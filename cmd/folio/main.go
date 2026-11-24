@@ -1,0 +1,540 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	_ "time/tzdata" // Embed full IANA tzdata so Asia/Shanghai & America/New_York work everywhere
+
+	"folio/internal/adapters/ibkr"
+	"folio/internal/adapters/moomoo"
+	"folio/internal/adapters/schwab"
+	"folio/internal/app/auth"
+	"folio/internal/app/demo"
+	"folio/internal/app/insights"
+	"folio/internal/app/ledger"
+	"folio/internal/app/quotes"
+	"folio/internal/app/scheduler"
+	"folio/internal/app/stream"
+	syncengine "folio/internal/app/sync"
+	"folio/internal/app/trading"
+	"folio/internal/broker"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/httpapi"
+	"folio/internal/security"
+	"folio/internal/storage/sqlite"
+	"github.com/shopspring/decimal"
+)
+
+type runtimeBundle struct {
+	cfgMgr    *config.Manager
+	store     *sqlite.Store
+	clock     *domain.MarketClock
+	keys      *security.KeyRing
+	schwabCli *schwab.Client
+	ibkrCli   *ibkr.Client
+	moomooCli *moomoo.RestClient
+	registry  *broker.Registry
+	hub       *stream.Hub
+	authSvc   *auth.Service
+	demoSvc   *demo.Service
+	quoteSvc  *quotes.Service
+	insightSv *insights.Service
+	ledgerSvc *ledger.Service
+	engine    *syncengine.Engine
+	tradeSvc  *trading.Service
+	streamer  *schwab.Streamer
+	sched     *scheduler.Scheduler
+}
+
+func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
+	baseCfg, err := config.Load(cfgPath, mockMode)
+	if err != nil {
+		return nil, err
+	}
+	cfgMgr := config.NewManager(baseCfg, mockMode)
+
+	dbPath := filepath.Join(baseCfg.App.DataDir, "folio.db")
+	store, err := sqlite.Open(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+
+	if overrides, err := store.GetRuntimeSettings(context.Background()); err == nil && len(overrides) > 0 {
+		if merged, _, vErr := config.ValidateAndApplyOverrides(baseCfg, nil, overrides); vErr == nil {
+			cfgMgr.ReplaceCurrent(merged)
+		}
+	}
+
+	keys, err := security.LoadOrCreateKeyRing(baseCfg.App.DataDir)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+
+	clock := domain.NewMarketClock()
+	schwabCli := schwab.NewClient(cfgMgr, store, keys)
+	ibkrCli := ibkr.NewClient(cfgMgr)
+	moomooCli := moomoo.NewRestClient(cfgMgr)
+	registry := broker.NewRegistry(schwabCli, ibkrCli)
+	hub := stream.NewHub()
+
+	authSvc := auth.NewService(cfgMgr, store)
+	demoSvc := demo.NewService(cfgMgr, clock, moomooCli)
+	quoteSvc := quotes.NewService(cfgMgr, store, clock, moomooCli, schwabCli, hub)
+	insightSv := insights.NewService(cfgMgr, store, clock, moomooCli, schwabCli)
+	ledgerSvc := ledger.NewService(cfgMgr, store, clock, registry)
+	engine := syncengine.NewEngine(cfgMgr, store, clock, registry, schwabCli, moomooCli, quoteSvc, insightSv, ledgerSvc, hub)
+	tradeSvc := trading.NewService(cfgMgr, store, registry, schwabCli, quoteSvc, engine, ledgerSvc, hub)
+
+	streamer := schwab.NewStreamer(schwabCli, schwab.StreamCallbacks{
+		Symbols: func(ctx context.Context) []string {
+			seen := map[string]bool{"SPY": true, "QQQ": true}
+			out := []string{"SPY", "QQQ"}
+			if pos, err := store.GetAccountPositions(ctx); err == nil {
+				for _, p := range pos {
+					u := strings.ToUpper(p.Symbol)
+					if u != "" && !seen[u] {
+						seen[u] = true
+						out = append(out, u)
+					}
+				}
+			}
+			return out
+		},
+		OnQuoteTick: func(tick schwab.QuoteTick) {
+			if tick.LastPrice != nil && *tick.LastPrice > 0 {
+				px := domain.Q6(decimal.NewFromFloat(*tick.LastPrice))
+				_ = store.UpsertQuotes(context.Background(), []domain.Quote{{
+					Symbol:    tick.Symbol,
+					LastPrice: &px,
+					Session:   clock.EffectiveSession(time.Now()),
+					Source:    "schwab-wss",
+					AsOf:      time.Now().UTC().Format(time.RFC3339),
+				}})
+			}
+			hub.Broadcast("quote_tick", tick)
+		},
+		OnOrderEvent: func(msgType string) {
+			hub.Broadcast("order_update", map[string]any{"event": msgType, "ts": time.Now().UTC().Format(time.RFC3339)})
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				engine.CheckFills(ctx)
+			}()
+		},
+	})
+
+	sched := scheduler.New(cfgMgr, store, clock, engine, insightSv, ledgerSvc, quoteSvc, schwabCli, streamer)
+
+	return &runtimeBundle{
+		cfgMgr:    cfgMgr,
+		store:     store,
+		clock:     clock,
+		keys:      keys,
+		schwabCli: schwabCli,
+		ibkrCli:   ibkrCli,
+		moomooCli: moomooCli,
+		registry:  registry,
+		hub:       hub,
+		authSvc:   authSvc,
+		demoSvc:   demoSvc,
+		quoteSvc:  quoteSvc,
+		insightSv: insightSv,
+		ledgerSvc: ledgerSvc,
+		engine:    engine,
+		tradeSvc:  tradeSvc,
+		streamer:  streamer,
+		sched:     sched,
+	}, nil
+}
+
+func (b *runtimeBundle) Close() {
+	b.sched.Stop()
+	_ = b.store.Close()
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(1)
+	}
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch cmd {
+	case "serve", "run":
+		err = cmdServe(args)
+	case "sync":
+		err = cmdSync(args)
+	case "auth":
+		err = cmdAuth(args)
+	case "doctor":
+		err = cmdDoctor(args)
+	case "import-csv":
+		err = cmdImportCSV(args)
+	case "export-watchlist":
+		err = cmdExportWatchlist(args)
+	case "hash-password":
+		err = cmdHashPassword(args)
+	case "migrate-legacy":
+		err = cmdMigrateLegacy(args)
+	case "-h", "--help", "help":
+		printUsage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "未知子命令：%s\n\n", cmd)
+		printUsage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "错误：%v\n", err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Println(`Folio · 个人跨境资产驾驶舱与交易终端 (Go + React 全新重建版)
+
+用法:
+  folio serve [--config config.yaml] [--mock] [--host 127.0.0.1] [--port 8787]
+  folio sync [--config config.yaml] [--mock] [--what full|positions|quotes|watchlist]
+  folio auth [--config config.yaml] [--manual]
+  folio doctor [--config config.yaml]
+  folio import-csv <positions.csv> [--config config.yaml]
+  folio export-watchlist [--config config.yaml] [--output watchlist.txt]
+  folio hash-password <password>
+  folio migrate-legacy <old-state.db> [--config config.yaml]`)
+}
+
+func cmdServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "YAML 配置文件路径")
+	mockMode := fs.Bool("mock", false, "启用独立模拟沙盒模式")
+	host := fs.String("host", "", "覆盖监听地址")
+	port := fs.Int("port", 0, "覆盖监听端口")
+	_ = fs.Parse(args)
+
+	bundle, err := buildRuntime(*cfgPath, *mockMode)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	cfg := bundle.cfgMgr.Current()
+	h := cfg.App.Host
+	if *host != "" {
+		h = *host
+	}
+	p := cfg.App.Port
+	if *port > 0 {
+		p = *port
+	}
+	addr := net.JoinHostPort(h, fmt.Sprintf("%d", p))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	bundle.sched.Start(ctx)
+
+	apiSrv := httpapi.NewServer(
+		bundle.cfgMgr, bundle.store, bundle.clock,
+		bundle.registry, bundle.authSvc, bundle.demoSvc, bundle.quoteSvc,
+		bundle.insightSv, bundle.ledgerSvc, bundle.hub, bundle.engine,
+		bundle.tradeSvc, bundle.sched, bundle.schwabCli,
+	)
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           apiSrv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("Folio server listening", "url", "http://"+addr, "mode", bundle.engine.ModeName(), "auth", cfg.Web.AuthEnabled())
+		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		slog.Info("shutting down Folio server...")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return httpSrv.Shutdown(shutCtx)
+	case err := <-errCh:
+		return err
+	}
+}
+
+func cmdSync(args []string) error {
+	fs := flag.NewFlagSet("sync", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "YAML 配置文件路径")
+	mockMode := fs.Bool("mock", false, "模拟沙盒模式")
+	what := fs.String("what", "full", "同步范围: full|positions|quotes|watchlist")
+	_ = fs.Parse(args)
+
+	bundle, err := buildRuntime(*cfgPath, *mockMode)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	ctx := context.Background()
+	var res any
+	switch *what {
+	case "positions":
+		res = bundle.engine.RefreshPositions(ctx, "cli")
+	case "quotes":
+		res = bundle.engine.RefreshQuotes(ctx)
+	case "watchlist":
+		res = bundle.engine.SyncWatchlist(ctx, true)
+	case "transactions":
+		res = bundle.ledgerSvc.SyncTransactions(ctx, 90)
+	case "benchmarks":
+		res = bundle.quoteSvc.RefreshBenchmarks(ctx)
+	default:
+		res = bundle.engine.FullSync(ctx, "cli")
+	}
+	b, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Println(string(b))
+	return nil
+}
+
+func cmdAuth(args []string) error {
+	fs := flag.NewFlagSet("auth", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "YAML 配置文件路径")
+	manual := fs.Bool("manual", false, "手动粘贴回调 URL 或授权码")
+	_ = fs.Parse(args)
+
+	bundle, err := buildRuntime(*cfgPath, false)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	state, err := security.RandomTokenHex(16)
+	if err != nil {
+		return err
+	}
+	authURL := bundle.schwabCli.BuildAuthURL(state)
+	fmt.Println("请在浏览器中打开以下 Schwab OAuth 授权地址：")
+	fmt.Println(authURL)
+
+	var code string
+	if *manual {
+		fmt.Print("\n请粘贴授权完成后的回调 URL 或 code：")
+		reader := bufio.NewReader(os.Stdin)
+		line, _ := reader.ReadString('\n')
+		code = schwab.ExtractCodeFromManualInput(line)
+	} else {
+		fmt.Println("\n正在本地 HTTPS 回调端口等待授权完成...")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		code, err = schwab.RunLocalOAuthCallback(ctx, bundle.cfgMgr.Current().Schwab.RedirectURI, state)
+		if err != nil {
+			return err
+		}
+	}
+
+	tok, err := bundle.schwabCli.ExchangeCode(context.Background(), code)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("授权成功！令牌已 AES-256-GCM 加密持久化至 SQLite，Access 有效期剩余 %d 秒。\n", tok.AccessExpiresAt-time.Now().Unix())
+	return nil
+}
+
+func cmdDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "YAML 配置文件路径")
+	_ = fs.Parse(args)
+
+	bundle, err := buildRuntime(*cfgPath, false)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	cfg := bundle.cfgMgr.Current()
+	report := map[string]any{
+		"database":        bundle.store.Path(),
+		"mode":            bundle.engine.ModeName(),
+		"positions_count": bundle.store.GetPositionCount(context.Background()),
+		"auth_enabled":    cfg.Web.AuthEnabled(),
+		"trading":         bundle.tradeSvc.Status(),
+		"market_session":  bundle.clock.EffectiveSession(time.Now()),
+		"schwab_token":    bundle.schwabCli.TokenStatus(context.Background()),
+		"ibkr":            bundle.ibkrCli.Status(context.Background()),
+		"moomoo_enabled":  bundle.moomooCli.Enabled(),
+	}
+	b, _ := json.MarshalIndent(report, "", "  ")
+	fmt.Println(string(b))
+	return nil
+}
+
+func cmdImportCSV(args []string) error {
+	fs := flag.NewFlagSet("import-csv", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "YAML 配置文件路径")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		return fmt.Errorf("请指定 CSV 文件路径：folio import-csv <file.csv>")
+	}
+	csvPath := fs.Arg(0)
+	raw, err := os.ReadFile(csvPath)
+	if err != nil {
+		return err
+	}
+	bundle, err := buildRuntime(*cfgPath, false)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	res, err := bundle.engine.ImportCSV(context.Background(), string(raw), filepath.Base(csvPath))
+	if err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Println(string(b))
+	return nil
+}
+
+func cmdExportWatchlist(args []string) error {
+	fs := flag.NewFlagSet("export-watchlist", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "YAML 配置文件路径")
+	outPath := fs.String("output", "", "输出文件路径（留空打印至标准输出）")
+	_ = fs.Parse(args)
+
+	bundle, err := buildRuntime(*cfgPath, false)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	pf, err := bundle.engine.PortfolioSummary(context.Background())
+	if err != nil {
+		return err
+	}
+	cfg := bundle.cfgMgr.Current()
+	lines := make([]string, 0, len(pf.Positions))
+	for _, p := range pf.Positions {
+		lines = append(lines, moomoo.ToMoomoo(p.Symbol, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides))
+	}
+	content := strings.Join(lines, "\n") + "\n"
+	if *outPath != "" {
+		return os.WriteFile(*outPath, []byte(content), 0o644)
+	}
+	fmt.Print(content)
+	return nil
+}
+
+func cmdHashPassword(args []string) error {
+	if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+		return fmt.Errorf("请提供待加密口令：folio hash-password '<password>'")
+	}
+	h, err := security.HashPassword(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println(h)
+	return nil
+}
+
+func cmdMigrateLegacy(args []string) error {
+	fs := flag.NewFlagSet("migrate-legacy", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "目标新工程 YAML 配置文件路径")
+	tokensPath := fs.String("tokens", "", "可选：旧版 schwab_tokens.json 路径（只读导入并加密落库）")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		return fmt.Errorf("请指定旧版只读数据库路径：folio migrate-legacy <old-state.db>")
+	}
+	legacyPath := fs.Arg(0)
+
+	bundle, err := buildRuntime(*cfgPath, false)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	rep, err := bundle.store.MigrateFromLegacySQLite(context.Background(), legacyPath)
+	if err != nil {
+		return err
+	}
+
+	tokensImported := false
+	if tp := strings.TrimSpace(*tokensPath); tp != "" {
+		if raw, rErr := os.ReadFile(tp); rErr == nil {
+			var leg struct {
+				AccessToken      string `json:"access_token"`
+				RefreshToken     string `json:"refresh_token"`
+				AccessExpiresAt  any    `json:"access_expires_at"`
+				RefreshExpiresAt any    `json:"refresh_expires_at"`
+				Scope            string `json:"scope"`
+				TokenType        string `json:"token_type"`
+				ObtainedAt       any    `json:"obtained_at"`
+			}
+			if json.Unmarshal(raw, &leg) == nil && leg.RefreshToken != "" {
+				ts := schwab.TokenSet{
+					AccessToken:      leg.AccessToken,
+					RefreshToken:     leg.RefreshToken,
+					AccessExpiresAt:  parseAnyUnix(leg.AccessExpiresAt),
+					RefreshExpiresAt: parseAnyUnix(leg.RefreshExpiresAt),
+					Scope:            leg.Scope,
+					TokenType:        leg.TokenType,
+					ObtainedAt:       parseAnyUnix(leg.ObtainedAt),
+				}
+				if ts.TokenType == "" {
+					ts.TokenType = "Bearer"
+				}
+				if sErr := bundle.schwabCli.SaveTokens(context.Background(), ts); sErr != nil {
+					return fmt.Errorf("encrypt & save schwab tokens: %w", sErr)
+				}
+				tokensImported = true
+			}
+		}
+	}
+
+	b, _ := json.MarshalIndent(map[string]any{
+		"database_migration": rep,
+		"schwab_tokens_encrypted_import": tokensImported,
+	}, "", "  ")
+	fmt.Println("已完成只读无损迁移（未修改源文件）：")
+	fmt.Println(string(b))
+	return nil
+}
+
+func parseAnyUnix(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		return int64(x)
+	case int64:
+		return x
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0
+		}
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.Unix()
+			}
+		}
+	}
+	return 0
+}

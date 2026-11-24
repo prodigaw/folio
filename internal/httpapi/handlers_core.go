@@ -1,0 +1,544 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"folio/internal/app/auth"
+	"folio/internal/app/demo"
+	"folio/internal/app/quotes"
+	"folio/internal/domain"
+)
+
+// --- Auth & Health Handlers ---
+
+// handleHealth exposes minimal status publicly (never leaks private stats to unauthenticated users!).
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	if id.Mode != auth.ModeLocal && id.Mode != auth.ModeOwner {
+		WriteOK(w, http.StatusOK, map[string]any{
+			"status": "up",
+			"time":   time.Now().UTC().Format(time.RFC3339),
+		})
+		return
+	}
+	WriteOK(w, http.StatusOK, map[string]any{
+		"status":         "up",
+		"mode":           s.engine.ModeName(),
+		"mock":           s.cfgMgr.IsMock(),
+		"positions":      s.store.GetPositionCount(r.Context()),
+		"market_session": s.clock.EffectiveSession(time.Now()),
+		"scheduler":      s.sched.Status(),
+		"time":           time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	cfg := s.cfgMgr.Current()
+	WriteOK(w, http.StatusOK, map[string]any{
+		"authenticated":   id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner,
+		"mode":            id.Mode,
+		"user":            id.Username,
+		"auth_enabled":    id.AuthEnabled,
+		"is_demo":         id.IsDemo,
+		"has_auth_hint":   id.HasAuthHint,
+		"public_demo":     cfg.Web.PublicDemo,
+		"mock":            s.cfgMgr.IsMock(),
+		"display_tz":      cfg.App.DisplayTimezone,
+		"refresh_seconds": cfg.Web.RefreshSeconds,
+		"ledger_method":   cfg.Ledger.CostBasisMethod,
+		"version":         "4.0.0",
+	})
+}
+
+func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	WriteOK(w, http.StatusOK, map[string]any{
+		"user":         id.Username,
+		"auth_enabled": id.AuthEnabled,
+		"mode":         id.Mode,
+	})
+}
+
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Username string `json:"username"`
+		User     string `json:"user"`
+		Password string `json:"password"`
+		P        string `json:"p"`
+	}
+	if err := DecodeJSON(r, 16*1024, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	user := body.Username
+	if user == "" {
+		user = body.User
+	}
+	pass := body.Password
+	if pass == "" {
+		pass = body.P
+	}
+
+	res, err := s.authSvc.Login(r.Context(), r, user, pass)
+	if err != nil {
+		if ae, ok := err.(*auth.AuthError); ok {
+			if ae.RetryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(ae.RetryAfter))
+			}
+			WriteError(w, ae.Status, ae.Code, ae.Message)
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "auth_error", "登录失败")
+		return
+	}
+	if res.Token != "" {
+		auth.SetSessionCookie(w, r, res.Token, res.TTLDays, s.cfgMgr.Current().App.TrustedProxies)
+	}
+	WriteOK(w, http.StatusOK, map[string]any{
+		"user":       res.Username,
+		"auth_on":    res.AuthOn,
+		"expires_at": res.ExpiresAt.Format(time.RFC3339),
+		"ttl_days":   res.TTLDays,
+	})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	s.authSvc.Logout(r.Context(), r)
+	auth.ClearSessionCookie(w)
+	WriteOK(w, http.StatusOK, map[string]any{"logged_out": true})
+}
+
+// --- Portfolio & Market Handlers ---
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	slim := r.URL.Query().Get("slim") == "1"
+	ctx := r.Context()
+	cfg := s.cfgMgr.Current()
+
+	if id.IsDemo {
+		pf := s.demoSvc.PortfolioSummary(ctx)
+		if slim {
+			slimPortfolio(&pf)
+		}
+		session := s.clock.EffectiveSession(time.Now())
+		WriteOK(w, http.StatusOK, map[string]any{
+			"is_demo":          true,
+			"portfolio":        pf,
+			"margin_snapshots": demo.BaseMarginSnapshots(),
+			"pulse":            quotes.GenerateMockPulse(),
+			"status": map[string]any{
+				"mode":           "demo",
+				"mock":           false,
+				"health":         "healthy",
+				"health_reason":  "访客演示模式（Schwab + IBKR 双券商仿真）",
+				"market_session": session,
+				"market_label":   domain.SessionLabel(session),
+				"display_tz":     cfg.App.DisplayTimezone,
+				"schwab":         map[string]any{"enabled": false, "mode": "demo"},
+				"brokers": map[string]any{
+					"schwab": map[string]any{"broker": "schwab", "label": "Charles Schwab", "enabled": true, "mode": "demo"},
+					"ibkr":   map[string]any{"broker": "ibkr", "label": "Interactive Brokers", "enabled": true, "mode": "demo", "fractional": true},
+				},
+				"sse_clients": 0,
+				"moomoo":      map[string]any{"enabled": false, "group": "Schwab", "manage_mode": "mirror", "prune_scope": "ours", "present": 9},
+				"quotes":      map[string]any{"provider": "demo", "last_source": "demo", "last_at": time.Now().UTC().Format(time.RFC3339), "priced": pf.PricedCount, "total": pf.Count, "errors": []string{}},
+				"insights":    map[string]any{"enabled": true, "trading_days": s.clock.CalendarMeta()},
+				"trading":     map[string]any{"mode": "disabled", "enabled": false, "can_trade": false, "reason": "访客演示模式下不开放交易功能"},
+				"updated_at":  time.Now().UTC().Format(time.RFC3339),
+			},
+			"events": []domain.SystemEvent{
+				{ID: 1, Timestamp: time.Now().UTC().Add(-4 * time.Minute).Format(time.RFC3339), Level: "info", Category: "sync", Message: "示例组合已加载 9 只美股/ETF（跨越 Schwab 整股 + IBKR 碎股账户）"},
+				{ID: 2, Timestamp: time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339), Level: "info", Category: "quote", Message: "已接入 120 天 HIFO 税务批次流水、股息日历与 SPY 基准对比"},
+			},
+			"server": map[string]any{
+				"version":         "4.0.0",
+				"display_tz":      cfg.App.DisplayTimezone,
+				"refresh_seconds": cfg.Web.RefreshSeconds,
+				"time":            time.Now().UTC().Format(time.RFC3339),
+			},
+		})
+		return
+	}
+
+	pf, err := s.engine.PortfolioSummary(ctx)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "portfolio_error", err.Error())
+		return
+	}
+	if slim {
+		slimPortfolio(&pf)
+	}
+	evLimit := 25
+	if slim {
+		evLimit = 8
+	}
+	events, _ := s.store.ListSystemEvents(ctx, evLimit)
+	margins, _ := s.store.ListMarginSnapshots(ctx)
+
+	WriteOK(w, http.StatusOK, map[string]any{
+		"is_demo":          false,
+		"portfolio":        pf,
+		"margin_snapshots": margins,
+		"pulse":            s.quoteSvc.GetPulse(ctx),
+		"status":           s.engine.StatusPayload(ctx, s.tradeSvc.Status()),
+		"scheduler":        s.sched.Status(),
+		"events":           events,
+		"server": map[string]any{
+			"version":         "4.0.0",
+			"display_tz":      cfg.App.DisplayTimezone,
+			"refresh_seconds": cfg.Web.RefreshSeconds,
+			"time":            time.Now().UTC().Format(time.RFC3339),
+		},
+	})
+}
+
+func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	rangeKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
+	if rangeKey == "" {
+		rangeKey = "1m"
+	}
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	bench := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("benchmark")))
+	if bench != "SPY" && bench != "QQQ" {
+		bench = ""
+	}
+	metricsBench := bench
+	if metricsBench == "" {
+		metricsBench = "SPY"
+	}
+
+	if id.IsDemo {
+		rows, metrics := s.demoSvc.EquityCurve(r.Context(), rangeKey, metricsBench)
+		WriteOK(w, http.StatusOK, map[string]any{
+			"range":     rangeKey,
+			"benchmark": bench,
+			"rows":      rows,
+			"metrics":   metrics,
+		})
+		return
+	}
+
+	rows, err := s.store.QueryEquityCurve(r.Context(), rangeKey, days)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "curve_error", err.Error())
+		return
+	}
+
+	// Anchor tail of the curve with the live PortfolioSummary (Total = MarketValue + Cash)
+	if pf, pfErr := s.engine.PortfolioSummary(r.Context()); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
+		minCov := s.cfgMgr.Current().Sync.MinSnapshotCoverage
+		if pf.Count == 0 || pf.CoverageRatio >= minCov {
+			tzName := s.cfgMgr.Current().App.DisplayTimezone
+			loc, locErr := time.LoadLocation(tzName)
+			if locErr != nil {
+				loc = time.UTC
+			}
+			now := time.Now()
+			today := now.In(loc).Format("2006-01-02")
+			pl := 0.0
+			if pf.UnrealizedPL != nil {
+				pl = *pf.UnrealizedPL
+			}
+			last := &rows[len(rows)-1]
+			if last.Day == today {
+				last.MarketValue = pf.MarketValue
+				last.CostBasis = pf.CostBasis
+				last.UnrealizedPL = pl
+				last.DayChange = pf.DayChange
+				last.Cash = pf.Cash
+				last.Total = pf.TotalAssets
+			} else if last.Day < today {
+				rows = append(rows, domain.EquitySnapshot{
+					Granularity:   last.Granularity,
+					BucketKey:     today,
+					Day:           today,
+					Timestamp:     now.UTC().Unix(),
+					MarketValue:   pf.MarketValue,
+					CostBasis:     pf.CostBasis,
+					UnrealizedPL:  pl,
+					DayChange:     pf.DayChange,
+					Cash:          pf.Cash,
+					Total:         pf.TotalAssets,
+					PricedCount:   pf.PricedCount,
+					TotalCount:    pf.Count,
+					CoverageRatio: pf.CoverageRatio,
+				})
+			}
+		}
+	}
+
+	var benchBars []domain.BenchmarkBar
+	if metricsBench != "" && len(rows) > 0 {
+		sinceDay := rows[0].Day
+		benchBars, _ = s.store.QueryBenchmarkBars(r.Context(), metricsBench, "daily", sinceDay)
+		if len(benchBars) < 2 {
+			benchBars, _ = s.store.QueryBenchmarkBars(r.Context(), metricsBench, "daily", "")
+		}
+	}
+	metrics := domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, metricsBench, benchBars)
+	WriteOK(w, http.StatusOK, map[string]any{
+		"range":     rangeKey,
+		"benchmark": bench,
+		"rows":      rows,
+		"metrics":   metrics,
+	})
+}
+
+func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	if sym == "" {
+		WriteError(w, http.StatusBadRequest, "missing_symbol", "缺少 symbol 参数")
+		return
+	}
+	ktype, err := strconv.Atoi(r.URL.Query().Get("ktype"))
+	if err != nil || ktype == 0 {
+		ktype = 2
+	}
+	num, err := strconv.Atoi(r.URL.Query().Get("num"))
+	if err != nil || num == 0 {
+		num = 160
+	}
+	extended := r.URL.Query().Get("extended") == "1"
+
+	bars, src, err := s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "kline_error", err.Error())
+		return
+	}
+	WriteOK(w, http.StatusOK, map[string]any{
+		"symbol": strings.ToUpper(sym),
+		"ktype":  ktype,
+		"source": src,
+		"bars":   bars,
+	})
+}
+
+func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	acctFilter := strings.TrimSpace(r.URL.Query().Get("account"))
+	if id.IsDemo {
+		WriteOK(w, http.StatusOK, s.demoSvc.XRay(r.Context(), acctFilter))
+		return
+	}
+	pf, err := s.engine.PortfolioSummary(r.Context())
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "xray_error", err.Error())
+		return
+	}
+	funds, _ := s.store.GetFundamentals(r.Context())
+	WriteOK(w, http.StatusOK, domain.ComputeXRay(pf, funds, acctFilter))
+}
+
+func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	var pf domain.PortfolioSummary
+	var err error
+	filename := "folio_positions.csv"
+	if id.IsDemo {
+		pf = s.demoSvc.PortfolioSummary(r.Context())
+		filename = "folio_demo_positions.csv"
+	} else {
+		pf, err = s.engine.PortfolioSummary(r.Context())
+		if err != nil {
+			WriteError(w, http.StatusInternalServerError, "export_error", err.Error())
+			return
+		}
+	}
+	csvBytes := domain.ExportPositionsCSV(pf)
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(csvBytes)
+}
+
+// --- Insights & Symbol Detail Handlers ---
+
+func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days <= 0 {
+		days = 14
+	}
+	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
+	var syms []string
+	if id.IsDemo {
+		pf := s.demoSvc.PortfolioSummary(r.Context())
+		for _, p := range pf.Positions {
+			syms = append(syms, p.Symbol)
+		}
+	} else {
+		pf, _ := s.engine.PortfolioSummary(r.Context())
+		for _, p := range pf.Positions {
+			syms = append(syms, p.Symbol)
+		}
+	}
+	WriteOK(w, http.StatusOK, s.insightSv.Calendar(r.Context(), syms, days, force, id.IsDemo))
+}
+
+func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
+	var pf domain.PortfolioSummary
+	if id.IsDemo {
+		pf = s.demoSvc.PortfolioSummary(r.Context())
+	} else {
+		pf, _ = s.engine.PortfolioSummary(r.Context())
+	}
+	WriteOK(w, http.StatusOK, s.insightSv.Movers(r.Context(), pf, force, id.IsDemo))
+}
+
+func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	sym := r.PathValue("symbol")
+	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
+	var demoQuotes map[string]domain.Quote
+	if id.IsDemo {
+		demoQuotes = s.demoSvc.GetQuotes(r.Context())
+	}
+	data, err := s.insightSv.SymbolDetail(r.Context(), sym, force, id.IsDemo, demoQuotes)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
+	WriteOK(w, http.StatusOK, data)
+}
+
+func (s *Server) handleFundamentalsRefresh(w http.ResponseWriter, r *http.Request) {
+	pos, _ := s.store.GetAccountPositions(r.Context())
+	res := s.insightSv.RefreshFundamentals(r.Context(), pos, true)
+	WriteOK(w, http.StatusOK, res)
+}
+
+// --- Sync & CSV Import Handlers ---
+
+func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		What string `json:"what"`
+	}
+	_ = DecodeJSON(r, 16*1024, &body)
+	what := strings.ToLower(strings.TrimSpace(body.What))
+	if what == "" {
+		what = "full"
+	}
+	ctx := r.Context()
+	switch what {
+	case "full":
+		WriteOK(w, http.StatusOK, s.engine.FullSync(ctx, "manual"))
+	case "positions":
+		WriteOK(w, http.StatusOK, s.engine.RefreshPositions(ctx, "manual"))
+	case "quotes":
+		WriteOK(w, http.StatusOK, s.engine.RefreshQuotes(ctx))
+	case "watchlist":
+		WriteOK(w, http.StatusOK, s.engine.SyncWatchlist(ctx, true))
+	case "transactions":
+		WriteOK(w, http.StatusOK, s.ledgerSvc.SyncTransactions(ctx, 90))
+	case "benchmarks":
+		WriteOK(w, http.StatusOK, map[string]any{"items": s.quoteSvc.RefreshBenchmarks(ctx)})
+	default:
+		WriteError(w, http.StatusBadRequest, "invalid_sync_target", "what 仅支持 full / positions / quotes / watchlist / transactions / benchmarks")
+	}
+}
+
+func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
+	const maxCSVBytes = 3 * 1024 * 1024 // 3 MB limit
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	filename := strings.TrimSpace(r.URL.Query().Get("name"))
+	var csvText string
+
+	if strings.Contains(ct, "application/json") {
+		var body struct {
+			Text string `json:"text"`
+			Name string `json:"name"`
+		}
+		if err := DecodeJSON(r, maxCSVBytes+64*1024, &body); err != nil {
+			status := http.StatusBadRequest
+			if err == ErrBodyTooLarge {
+				status = http.StatusRequestEntityTooLarge
+			}
+			WriteError(w, status, "import_error", err.Error())
+			return
+		}
+		csvText = body.Text
+		if body.Name != "" {
+			filename = body.Name
+		}
+	} else {
+		defer r.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxCSVBytes+1))
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "read_error", "读取 CSV 失败")
+			return
+		}
+		if len(raw) > maxCSVBytes {
+			WriteError(w, http.StatusRequestEntityTooLarge, "file_too_large", "CSV 文件不能超过 3 MB")
+			return
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			var body struct {
+				Text string `json:"text"`
+				Name string `json:"name"`
+			}
+			if jsonErr := json.Unmarshal(raw, &body); jsonErr == nil && body.Text != "" {
+				csvText = body.Text
+				if body.Name != "" {
+					filename = body.Name
+				}
+			} else {
+				csvText = string(raw)
+			}
+		} else {
+			csvText = string(raw)
+		}
+	}
+
+	if filename == "" {
+		filename = "pasted.csv"
+	}
+	res, err := s.engine.ImportCSV(r.Context(), csvText, filename)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "csv_parse_error", err.Error())
+		return
+	}
+	WriteOK(w, http.StatusOK, res)
+}
+
+func (s *Server) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="positions_template.csv"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(domain.TemplateCSV()))
+}
+
+func slimPortfolio(pf *domain.PortfolioSummary) {
+	heavyKeys := []string{"div_history", "holdings", "etf_dist", "splits", "buybacks", "plates"}
+	for i := range pf.Positions {
+		if pf.Positions[i].Fund != nil {
+			trimmed := make(map[string]any, len(pf.Positions[i].Fund))
+			for k, v := range pf.Positions[i].Fund {
+				skip := false
+				for _, hk := range heavyKeys {
+					if k == hk {
+						skip = true
+						break
+					}
+				}
+				if !skip {
+					trimmed[k] = v
+				}
+			}
+			pf.Positions[i].Fund = trimmed
+		}
+	}
+}

@@ -1,0 +1,30 @@
+# Binaries & Build Outputs
+/folio.exe
+/folio
+/folio-linux
+/build/
+*.tgz
+web/dist/
+web/node_modules/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+
+# Runtime Data & Secrets
+/config.yaml
+/data/
+*.db
+*.db-wal
+*.db-shm
+master.key
+*.pem
+*.key
+.env
+.env.*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,602 @@
+package domain
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+type internalLot struct {
+	lotID        string
+	broker       string
+	accountID    string
+	accountLabel string
+	symbol       string
+	openDate     string
+	openTime     time.Time
+	openTimeISO  string
+	qty          decimal.Decimal
+	unitCost     decimal.Decimal
+}
+
+// NormalizeCostBasisMethod normalizes cost basis selection ("hifo" | "fifo" | "avg"), defaulting to "hifo".
+func NormalizeCostBasisMethod(m string) string {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case "fifo":
+		return "fifo"
+	case "avg":
+		return "avg"
+	default:
+		return "hifo"
+	}
+}
+
+// ComputeTaxLots executes deterministic per-(account_id, symbol) tax-lot matching using
+// shopspring/decimal across chronological broker transactions.
+// Default method is HIFO (Highest-In, First-Out — matching Charles Schwab "High Cost" setting),
+// with tie-breaking by oldest open date first.
+func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
+	normMethod := NormalizeCostBasisMethod(method)
+	ordered := make([]BrokerTransaction, len(txs))
+	copy(ordered, txs)
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].TxTime != ordered[j].TxTime {
+			return ordered[i].TxTime < ordered[j].TxTime
+		}
+		return ordered[i].TxID < ordered[j].TxID
+	})
+
+	type poolKey struct {
+		accountID string
+		symbol    string
+	}
+	pools := map[poolKey][]*internalLot{}
+
+	realized := make([]RealizedTrade, 0)
+	totalRealized := Zero
+	shortTermPL := Zero
+	longTermPL := Zero
+	totalFees := Zero
+	netDeposits := Zero
+	dividendsCash := Zero
+	marginInterest := Zero
+
+	now := time.Now().UTC()
+	lotSeq := 0
+
+	for _, tx := range ordered {
+		txType := strings.ToUpper(strings.TrimSpace(tx.TxType))
+		sym := strings.ToUpper(strings.TrimSpace(tx.Symbol))
+		txTime := parseTxTime(tx.TxTime, tx.TradeDate)
+		tradeDate := tx.TradeDate
+		if tradeDate == "" && !txTime.IsZero() {
+			tradeDate = txTime.Format("2006-01-02")
+		}
+
+		fees := decimal.NewFromFloat(math.Abs(tx.Fees))
+		totalFees = totalFees.Add(fees)
+
+		switch txType {
+		case "DIVIDEND":
+			dividendsCash = dividendsCash.Add(decimal.NewFromFloat(tx.NetAmount))
+			if strings.ToUpper(tx.Side) != "REINVEST" || sym == "" || tx.Quantity <= 0 {
+				continue
+			}
+		case "DEPOSIT":
+			netDeposits = netDeposits.Add(decimal.NewFromFloat(tx.NetAmount))
+			continue
+		case "WITHDRAWAL":
+			netDeposits = netDeposits.Add(decimal.NewFromFloat(tx.NetAmount))
+			continue
+		case "INTEREST":
+			marginInterest = marginInterest.Add(decimal.NewFromFloat(tx.NetAmount))
+			continue
+		case "SPLIT":
+			if sym == "" || tx.Quantity <= 0 {
+				continue
+			}
+			// Quantity represents split multiplier when price == 0 (e.g. 10-for-1 = 10),
+			// or new added shares when existing qty > 0.
+			k := poolKey{accountID: tx.AccountID, symbol: sym}
+			lots := pools[k]
+			if len(lots) == 0 {
+				continue
+			}
+			ratio := decimal.NewFromFloat(tx.Quantity)
+			if ratio.GreaterThan(decimal.NewFromInt(1)) {
+				for _, l := range lots {
+					l.qty = Q4(l.qty.Mul(ratio))
+					l.unitCost = Q6(l.unitCost.Div(ratio))
+				}
+			}
+			continue
+		}
+
+		if txType != "TRADE" && !(txType == "DIVIDEND" && strings.ToUpper(tx.Side) == "REINVEST") {
+			continue
+		}
+		if sym == "" || tx.Quantity <= 0 {
+			continue
+		}
+
+		side := strings.ToUpper(strings.TrimSpace(tx.Side))
+		if side == "" {
+			if tx.NetAmount < 0 {
+				side = "BUY"
+			} else if tx.NetAmount > 0 {
+				side = "SELL"
+			}
+		}
+
+		k := poolKey{accountID: tx.AccountID, symbol: sym}
+		qty := Q4(decimal.NewFromFloat(math.Abs(tx.Quantity)))
+		px := decimal.NewFromFloat(math.Abs(tx.Price))
+		if px.IsZero() && qty.GreaterThan(Zero) && tx.NetAmount != 0 {
+			gross := decimal.NewFromFloat(math.Abs(tx.NetAmount))
+			if side == "BUY" {
+				gross = gross.Sub(fees)
+			} else {
+				gross = gross.Add(fees)
+			}
+			if gross.GreaterThan(Zero) {
+				px = gross.Div(qty)
+			}
+		}
+
+		if side == "BUY" || side == "REINVEST" {
+			lotSeq++
+			unitCost := px
+			if qty.GreaterThan(Zero) && fees.GreaterThan(Zero) {
+				unitCost = px.Add(fees.Div(qty))
+			}
+			acctLbl := tx.AccountLabel
+			if acctLbl == "" {
+				acctLbl = tx.AccountID
+			}
+			pools[k] = append(pools[k], &internalLot{
+				lotID:        fmt.Sprintf("LOT-%d-%s", lotSeq, tx.TxID),
+				broker:       tx.Broker,
+				accountID:    tx.AccountID,
+				accountLabel: acctLbl,
+				symbol:       sym,
+				openDate:     tradeDate,
+				openTime:     txTime,
+				openTimeISO:  tx.TxTime,
+				qty:          qty,
+				unitCost:     Q6(unitCost),
+			})
+			continue
+		}
+
+		if side == "SELL" {
+			lots := pools[k]
+			remaining := qty
+			proceeds := qty.Mul(px).Sub(fees)
+			matchedCost := Zero
+			matchedList := make([]MatchedLotDetail, 0)
+			hasShort, hasLong := false, false
+
+			if normMethod == "avg" && len(lots) > 0 {
+				poolQty := Zero
+				poolCost := Zero
+				for _, l := range lots {
+					poolQty = poolQty.Add(l.qty)
+					poolCost = poolCost.Add(l.qty.Mul(l.unitCost))
+				}
+				avgUnit := Zero
+				if poolQty.GreaterThan(Zero) {
+					avgUnit = poolCost.Div(poolQty)
+				}
+				// Consume FIFO shares physically while pricing at weighted avg cost
+				for _, l := range lots {
+					if remaining.LessThanOrEqual(Zero) {
+						break
+					}
+					if l.qty.LessThanOrEqual(Zero) {
+						continue
+					}
+					take := remaining
+					if l.qty.LessThan(take) {
+						take = l.qty
+					}
+					l.qty = l.qty.Sub(take)
+					remaining = remaining.Sub(take)
+					costSlice := take.Mul(avgUnit)
+					matchedCost = matchedCost.Add(costSlice)
+					holdDays := calcHoldingDays(l.openTime, txTime)
+					term := termLabel(holdDays)
+					if term == "LONG" {
+						hasLong = true
+					} else {
+						hasShort = true
+					}
+					sliceProceeds := Zero
+					if qty.GreaterThan(Zero) {
+						sliceProceeds = proceeds.Mul(take.Div(qty))
+					}
+					matchedList = append(matchedList, MatchedLotDetail{
+						LotID:       l.lotID,
+						OpenDate:    l.openDate,
+						Quantity:    Float64(take, 4),
+						UnitCost:    Float64(avgUnit, 4),
+						RealizedPL:  Float64(sliceProceeds.Sub(costSlice), 2),
+						HoldingDays: holdDays,
+						Term:        term,
+					})
+				}
+			} else {
+				// Sort candidate lots according to HIFO or FIFO
+				if normMethod == "hifo" {
+					sort.SliceStable(lots, func(i, j int) bool {
+						if !lots[i].unitCost.Equal(lots[j].unitCost) {
+							return lots[i].unitCost.GreaterThan(lots[j].unitCost)
+						}
+						if lots[i].openDate != lots[j].openDate {
+							return lots[i].openDate < lots[j].openDate
+						}
+						return lots[i].lotID < lots[j].lotID
+					})
+				} else {
+					sort.SliceStable(lots, func(i, j int) bool {
+						if lots[i].openDate != lots[j].openDate {
+							return lots[i].openDate < lots[j].openDate
+						}
+						return lots[i].lotID < lots[j].lotID
+					})
+				}
+
+				for _, l := range lots {
+					if remaining.LessThanOrEqual(Zero) {
+						break
+					}
+					if l.qty.LessThanOrEqual(Zero) {
+						continue
+					}
+					take := remaining
+					if l.qty.LessThan(take) {
+						take = l.qty
+					}
+					l.qty = l.qty.Sub(take)
+					remaining = remaining.Sub(take)
+					costSlice := take.Mul(l.unitCost)
+					matchedCost = matchedCost.Add(costSlice)
+					holdDays := calcHoldingDays(l.openTime, txTime)
+					term := termLabel(holdDays)
+					if term == "LONG" {
+						hasLong = true
+					} else {
+						hasShort = true
+					}
+					sliceProceeds := Zero
+					if qty.GreaterThan(Zero) {
+						sliceProceeds = proceeds.Mul(take.Div(qty))
+					}
+					slicePL := sliceProceeds.Sub(costSlice)
+					if term == "LONG" {
+						longTermPL = longTermPL.Add(slicePL)
+					} else {
+						shortTermPL = shortTermPL.Add(slicePL)
+					}
+					matchedList = append(matchedList, MatchedLotDetail{
+						LotID:       l.lotID,
+						OpenDate:    l.openDate,
+						Quantity:    Float64(take, 4),
+						UnitCost:    Float64(l.unitCost, 4),
+						RealizedPL:  Float64(slicePL, 2),
+						HoldingDays: holdDays,
+						Term:        term,
+					})
+				}
+			}
+
+			// Prune depleted lots
+			kept := make([]*internalLot, 0, len(lots))
+			for _, l := range lots {
+				if l.qty.GreaterThan(decimal.NewFromFloat(0.00005)) {
+					kept = append(kept, l)
+				}
+			}
+			pools[k] = kept
+
+			if len(matchedList) == 0 {
+				// Sold shares whose opening buy predates our transaction history window: skip fabricating false 100% profit
+				continue
+			}
+			// If partially covered by history window, pro-rate proceeds cleanly to matchedQty
+			matchedQty := qty.Sub(remaining)
+			if remaining.GreaterThan(Zero) && qty.GreaterThan(Zero) {
+				proceeds = proceeds.Mul(matchedQty.Div(qty))
+			}
+
+			pl := Q2(proceeds.Sub(matchedCost))
+			totalRealized = totalRealized.Add(pl)
+			if normMethod == "avg" {
+				if hasLong && !hasShort {
+					longTermPL = longTermPL.Add(pl)
+				} else {
+					shortTermPL = shortTermPL.Add(pl)
+				}
+			}
+
+			plPct := 0.0
+			if matchedCost.GreaterThan(Zero) {
+				plPct = Float64(pl.Div(matchedCost).Mul(Hundred), 2)
+			}
+			avgCost := Zero
+			if matchedQty.GreaterThan(Zero) {
+				avgCost = matchedCost.Div(matchedQty)
+			}
+			tradeTerm := "SHORT"
+			if hasLong && hasShort {
+				tradeTerm = "MIXED"
+			} else if hasLong {
+				tradeTerm = "LONG"
+			}
+			acctLbl := tx.AccountLabel
+			if acctLbl == "" {
+				acctLbl = tx.AccountID
+			}
+
+			realized = append(realized, RealizedTrade{
+				TxID:         tx.TxID,
+				Broker:       tx.Broker,
+				AccountID:    tx.AccountID,
+				AccountLabel: acctLbl,
+				Symbol:       sym,
+				TradeDate:    tradeDate,
+				TxTime:       tx.TxTime,
+				Quantity:     Float64(matchedQty, 4),
+				QuantityText: FmtQty(matchedQty),
+				SellPrice:    Float64(px, 4),
+				AvgCostBasis: Float64(avgCost, 4),
+				Proceeds:     Float64(proceeds, 2),
+				CostBasis:    Float64(matchedCost, 2),
+				Fees:         Float64(fees, 2),
+				RealizedPL:   Float64(pl, 2),
+				RealizedPct:  plPct,
+				Term:         tradeTerm,
+				MatchedLots:  matchedList,
+			})
+		}
+	}
+
+	// Build sorted OpenLots (highest cost first under HIFO)
+	openLots := make([]OpenTaxLot, 0)
+	for _, lots := range pools {
+		for _, l := range lots {
+			q := Q4(l.qty)
+			if q.LessThanOrEqual(Zero) {
+				continue
+			}
+			days := calcHoldingDays(l.openTime, now)
+			openLots = append(openLots, OpenTaxLot{
+				LotID:        l.lotID,
+				Broker:       l.broker,
+				AccountID:    l.accountID,
+				AccountLabel: l.accountLabel,
+				Symbol:       l.symbol,
+				OpenDate:     l.openDate,
+				OpenTime:     l.openTimeISO,
+				Quantity:     Float64(q, 4),
+				QuantityText: FmtQty(q),
+				UnitCost:     Float64(l.unitCost, 4),
+				TotalCost:    Float64(Q2(q.Mul(l.unitCost)), 2),
+				HoldingDays:  days,
+				Term:         termLabel(days),
+			})
+		}
+	}
+	sort.Slice(openLots, func(i, j int) bool {
+		if openLots[i].Symbol != openLots[j].Symbol {
+			return openLots[i].Symbol < openLots[j].Symbol
+		}
+		if normMethod == "hifo" && openLots[i].UnitCost != openLots[j].UnitCost {
+			return openLots[i].UnitCost > openLots[j].UnitCost
+		}
+		return openLots[i].OpenDate < openLots[j].OpenDate
+	})
+
+	// Reverse realized trades newest first
+	sort.Slice(realized, func(i, j int) bool {
+		if realized[i].TxTime != realized[j].TxTime {
+			return realized[i].TxTime > realized[j].TxTime
+		}
+		return realized[i].TxID > realized[j].TxID
+	})
+
+	// Aggregate stats
+	winCount, lossCount := 0, 0
+	grossWin, grossLoss := 0.0, 0.0
+	monthMap := map[string]*MonthlyRealized{}
+	symMap := map[string]*SymbolRealizedStat{}
+
+	for _, rt := range realized {
+		if rt.RealizedPL > 0 {
+			winCount++
+			grossWin += rt.RealizedPL
+		} else if rt.RealizedPL < 0 {
+			lossCount++
+			grossLoss += math.Abs(rt.RealizedPL)
+		}
+		if len(rt.TradeDate) >= 7 {
+			m := rt.TradeDate[:7]
+			mr, ok := monthMap[m]
+			if !ok {
+				mr = &MonthlyRealized{Month: m}
+				monthMap[m] = mr
+			}
+			mr.RealizedPL = round2(mr.RealizedPL + rt.RealizedPL)
+			mr.Trades++
+			if rt.RealizedPL > 0 {
+				mr.Wins++
+			}
+		}
+		sr, ok := symMap[rt.Symbol]
+		if !ok {
+			sr = &SymbolRealizedStat{Symbol: rt.Symbol}
+			symMap[rt.Symbol] = sr
+		}
+		sr.Trades++
+		if rt.RealizedPL > 0 {
+			sr.Wins++
+		}
+		sr.RealizedPL = round2(sr.RealizedPL + rt.RealizedPL)
+		sr.Volume = round2(sr.Volume + rt.Proceeds)
+	}
+
+	var winRatePtr, pfPtr *float64
+	if winCount+lossCount > 0 {
+		wr := math.Round((float64(winCount)/float64(winCount+lossCount))*10000) / 100
+		winRatePtr = &wr
+	}
+	if grossLoss > 0 {
+		pf := math.Round((grossWin/grossLoss)*100) / 100
+		pfPtr = &pf
+	}
+	avgWin, avgLoss := 0.0, 0.0
+	if winCount > 0 {
+		avgWin = round2(grossWin / float64(winCount))
+	}
+	if lossCount > 0 {
+		avgLoss = round2(grossLoss / float64(lossCount))
+	}
+
+	monthly := make([]MonthlyRealized, 0, len(monthMap))
+	for _, mr := range monthMap {
+		monthly = append(monthly, *mr)
+	}
+	sort.Slice(monthly, func(i, j int) bool { return monthly[i].Month < monthly[j].Month })
+
+	bySym := make([]SymbolRealizedStat, 0, len(symMap))
+	for _, sr := range symMap {
+		bySym = append(bySym, *sr)
+	}
+	sort.Slice(bySym, func(i, j int) bool {
+		if math.Abs(bySym[i].RealizedPL) != math.Abs(bySym[j].RealizedPL) {
+			return math.Abs(bySym[i].RealizedPL) > math.Abs(bySym[j].RealizedPL)
+		}
+		return bySym[i].Symbol < bySym[j].Symbol
+	})
+
+	return TaxLotsReport{
+		Method:         normMethod,
+		OpenLots:       openLots,
+		RealizedTrades: realized,
+		Summary: LedgerSummary{
+			Method:          normMethod,
+			TotalRealizedPL: Float64(totalRealized, 2),
+			ShortTermPL:     Float64(shortTermPL, 2),
+			LongTermPL:      Float64(longTermPL, 2),
+			TotalTrades:     len(realized),
+			WinCount:        winCount,
+			LossCount:       lossCount,
+			WinRatePct:      winRatePtr,
+			ProfitFactor:    pfPtr,
+			AvgWin:          avgWin,
+			AvgLoss:         avgLoss,
+			TotalFees:       Float64(totalFees, 2),
+			NetDeposits:     Float64(netDeposits, 2),
+			DividendsCash:   Float64(dividendsCash, 2),
+			MarginInterest:  Float64(marginInterest, 2),
+			Monthly:         monthly,
+			BySymbol:        bySym,
+		},
+	}
+}
+
+// PreviewHIFOSell simulates which tax lots in accountID would be consumed for a planned SELL order.
+func PreviewHIFOSell(openLots []OpenTaxLot, accountID, symbol string, qty, estPrice float64) HifoSellPreview {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	var cands []OpenTaxLot
+	for _, l := range openLots {
+		if l.Symbol != sym {
+			continue
+		}
+		if accountID != "" && l.AccountID != accountID && l.AccountLabel != accountID {
+			continue
+		}
+		cands = append(cands, l)
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].UnitCost != cands[j].UnitCost {
+			return cands[i].UnitCost > cands[j].UnitCost
+		}
+		return cands[i].OpenDate < cands[j].OpenDate
+	})
+
+	rem := qty
+	matchedQty := 0.0
+	matchedCost := 0.0
+	matched := make([]MatchedLotDetail, 0)
+	for _, c := range cands {
+		if rem <= 1e-6 {
+			break
+		}
+		take := math.Min(rem, c.Quantity)
+		rem -= take
+		matchedQty += take
+		costSlice := take * c.UnitCost
+		matchedCost += costSlice
+		plSlice := take*estPrice - costSlice
+		matched = append(matched, MatchedLotDetail{
+			LotID:       c.LotID,
+			OpenDate:    c.OpenDate,
+			Quantity:    math.Round(take*10000) / 10000,
+			UnitCost:    c.UnitCost,
+			RealizedPL:  round2(plSlice),
+			HoldingDays: c.HoldingDays,
+			Term:        c.Term,
+		})
+	}
+	avgCost := 0.0
+	estPL := 0.0
+	estPct := 0.0
+	if matchedQty > 0 {
+		avgCost = math.Round((matchedCost/matchedQty)*10000) / 10000
+		estPL = round2(matchedQty*estPrice - matchedCost)
+		if matchedCost > 0 {
+			estPct = round2((estPL / matchedCost) * 100)
+		}
+	}
+	return HifoSellPreview{
+		Method:         "hifo",
+		RequestedQty:   math.Round(qty*10000) / 10000,
+		MatchedQty:     math.Round(matchedQty*10000) / 10000,
+		AvgMatchedCost: avgCost,
+		EstRealizedPL:  estPL,
+		EstRealizedPct: estPct,
+		Lots:           matched,
+	}
+}
+
+func parseTxTime(txTime, tradeDate string) time.Time {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, strings.TrimSpace(txTime)); err == nil {
+			return t.UTC()
+		}
+	}
+	if len(tradeDate) >= 10 {
+		if t, err := time.Parse("2006-01-02", tradeDate[:10]); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func calcHoldingDays(openT, closeT time.Time) int {
+	if openT.IsZero() || closeT.IsZero() || closeT.Before(openT) {
+		return 0
+	}
+	return int(closeT.Sub(openT).Hours() / 24)
+}
+
+func termLabel(days int) string {
+	if days > 365 {
+		return "LONG"
+	}
+	return "SHORT"
+}

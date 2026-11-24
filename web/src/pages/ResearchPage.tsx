@@ -1,0 +1,796 @@
+import React, { useMemo, useState } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Briefcase, ChevronDown, ChevronUp, ExternalLink, ShieldCheck } from 'lucide-react';
+import { usePreferences } from '../context/PreferencesContext';
+import {
+  useWorkspaceLayout,
+  type WidgetInstance,
+  type WidgetSpan,
+} from '../context/WorkspaceLayoutContext';
+import { KLINE_RANGE_MAP, KlineChart } from '../components/charts/KlineChart';
+import {
+  useKlinesQuery,
+  useResearchExecutionsQuery,
+  useResearchFinancialsQuery,
+  useResearchNewsQuery,
+  useResearchOrderBookQuery,
+  useResearchOverviewQuery,
+  useResearchSignalsQuery,
+  useResearchSmartMoneyQuery,
+} from '../hooks/useAppQueries';
+import type { StateResponse } from '../types/api';
+import { fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
+import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
+import { Badge, Button, Card, EmptyState } from '../components/ui/Primitives';
+import {
+  fmtShareCount,
+  RESEARCH_SECTIONS,
+  ResearchHeroHeader,
+  type ResearchSection,
+} from '../components/research/ResearchHeroHeader';
+import {
+  CapitalSignalsPanel,
+  CompanyExtrasPanel,
+  FundamentalsPanel,
+  NewsPanel,
+  PositionExtrasPanel,
+} from '../components/research/ResearchTabPanels';
+
+export const ResearchPage: React.FC<{
+  state?: StateResponse;
+  canTrade: boolean;
+  onOpenTrade: (draft?: TradeDraft) => void;
+  onSync?: () => void;
+}> = ({ state, canTrade, onOpenTrade, onSync }) => {
+  const navigate = useNavigate();
+  const params = useParams<{ symbol?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { klineRange, privacy } = usePreferences();
+  const { editMode } = useWorkspaceLayout();
+
+  const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
+  const heldSymSet = useMemo(() => new Set(positions.map((p) => p.symbol.toUpperCase())), [positions]);
+  const symbol = (params.symbol || positions[0]?.symbol || 'NVDA').toUpperCase();
+  const heldPos = positions.find((p) => p.symbol === symbol);
+
+  const rawTabParam = searchParams.get('tab') as ResearchSection | null;
+  const activeSection: ResearchSection =
+    rawTabParam && RESEARCH_SECTIONS.includes(rawTabParam) ? rawTabParam : 'market';
+
+  const [jumpInput, setJumpInput] = useState('');
+  const [extendedHours, setExtendedHours] = useState(false);
+  const [descExpanded, setDescExpanded] = useState(false);
+  const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
+
+  const changeSection = (next: ResearchSection) => {
+    const p = new URLSearchParams(searchParams);
+    if (next === 'market') p.delete('tab');
+    else p.set('tab', next);
+    setSearchParams(p, { replace: true });
+  };
+
+  const handleSelectSymbol = (sym: string) => {
+    const s = sym.trim().toUpperCase();
+    if (!s) return;
+    setJumpInput('');
+    setDescExpanded(false);
+    const qs = activeSection !== 'market' ? `?tab=${activeSection}` : '';
+    navigate(`/research/${encodeURIComponent(s)}${qs}`);
+  };
+
+  const ktype = KLINE_RANGE_MAP[klineRange].ktype;
+  const isIntraday = klineRange === '60m' || klineRange === '5m';
+
+  const { data: overview, isLoading: ovLoading } = useResearchOverviewQuery(symbol, Boolean(symbol));
+
+  const q = overview?.quote;
+  const fund = overview?.fund;
+
+  const isETF = useMemo(() => {
+    return (
+      (fund?.holdings && fund.holdings.length > 0) ||
+      heldPos?.asset_type === 'ETF' ||
+      Boolean(fund?.style) ||
+      symbol === 'VOO' ||
+      symbol === 'SCHD' ||
+      symbol === 'QQQ' ||
+      symbol === 'SPY'
+    );
+  }, [fund?.holdings, fund?.style, heldPos?.asset_type, symbol]);
+
+  // Lazy-load data strictly for the active section (or when layout editMode reveals all widgets)
+  const { data: klinesData, isLoading: klineLoading } = useKlinesQuery(
+    symbol,
+    ktype,
+    Boolean(symbol) && (activeSection === 'market' || editMode),
+    isIntraday && extendedHours
+  );
+  const { data: bookData } = useResearchOrderBookQuery(
+    symbol,
+    Boolean(symbol) && (activeSection === 'market' || editMode)
+  );
+  const { data: execData } = useResearchExecutionsQuery(
+    symbol,
+    Boolean(symbol) && (activeSection === 'market' || activeSection === 'position' || editMode)
+  );
+  const { data: finData, isLoading: finLoading } = useResearchFinancialsQuery(
+    symbol,
+    !isETF && (activeSection === 'fundamentals' || editMode)
+  );
+  const { data: smartData, isLoading: smartLoading } = useResearchSmartMoneyQuery(
+    symbol,
+    activeSection === 'capital' || editMode
+  );
+  const { data: sigData, isLoading: sigLoading } = useResearchSignalsQuery(
+    symbol,
+    activeSection === 'capital' || activeSection === 'company' || editMode
+  );
+  const { data: newsData, isLoading: newsLoading } = useResearchNewsQuery(
+    symbol,
+    activeSection === 'news' || editMode
+  );
+
+  const lastPx = q?.last ?? heldPos?.last_price ?? null;
+  const prevPx = q?.prev_close ?? heldPos?.prev_close ?? null;
+  const dayPct = lastPx && prevPx && prevPx > 0 ? ((lastPx / prevPx) - 1) * 100 : heldPos?.day_change_pct ?? null;
+
+  const w52L = Number(fund?.w52l || 0);
+  const w52H = Number(fund?.w52h || 0);
+  const w52Pct = w52H > w52L && lastPx ? Math.max(0, Math.min(100, ((lastPx - w52L) / (w52H - w52L)) * 100)) : null;
+
+  // Multi-period momentum (prefer overview.fund, fallback to heldPos.momentum)
+  const momentumItems = useMemo(() => {
+    const pairs: Array<{ label: string; val?: number }> = [
+      { label: '5D', val: (fund?.chg_5d as number | undefined) ?? heldPos?.momentum?.['5d'] },
+      { label: '20D', val: (fund?.chg_20d as number | undefined) ?? heldPos?.momentum?.['20d'] },
+      { label: '60D', val: (fund?.chg_60d as number | undefined) ?? heldPos?.momentum?.['60d'] },
+      { label: 'YTD', val: (fund?.chg_ytd as number | undefined) ?? heldPos?.momentum?.['ytd'] },
+      { label: '1Y', val: (fund?.chg_1y as number | undefined) ?? heldPos?.momentum?.['1y'] },
+    ];
+    return pairs.filter((p) => p.val !== undefined && Number.isFinite(p.val)) as Array<{ label: string; val: number }>;
+  }, [fund, heldPos?.momentum]);
+
+  // Order book microstructure metrics (Bid/Ask imbalance, NBBO spread, max depth volume)
+  const bookMetrics = useMemo(() => {
+    const bids = bookData?.bids?.slice(0, 10) ?? [];
+    const asks = bookData?.asks?.slice(0, 10) ?? [];
+    if (bids.length === 0 && asks.length === 0) return null;
+    const totalBidVol = bids.reduce((acc, b) => acc + (b.volume || 0), 0);
+    const totalAskVol = asks.reduce((acc, a) => acc + (a.volume || 0), 0);
+    const totalVol = totalBidVol + totalAskVol;
+    const bidRatioPct = totalVol > 0 ? (totalBidVol / totalVol) * 100 : 50;
+    const maxVol = Math.max(1, ...bids.map((b) => b.volume || 0), ...asks.map((a) => a.volume || 0));
+    const bestBid = bids[0]?.price ?? 0;
+    const bestAsk = asks[0]?.price ?? 0;
+    const spread = bestBid > 0 && bestAsk >= bestBid ? bestAsk - bestBid : null;
+    const mid = bestBid > 0 && bestAsk >= bestBid ? (bestBid + bestAsk) / 2 : null;
+    const spreadBps = spread !== null && mid && mid > 0 ? (spread / mid) * 10000 : null;
+    return {
+      bids,
+      asks,
+      totalBidVol,
+      totalAskVol,
+      bidRatioPct,
+      askRatioPct: 100 - bidRatioPct,
+      maxVol,
+      bestBid,
+      bestAsk,
+      spread,
+      spreadBps,
+    };
+  }, [bookData]);
+
+  // Section-driven widget filtering (WorkspaceGrid bypasses this in Layout Edit Mode!)
+  const filterWidget = (widget: WidgetInstance): boolean => {
+    if (activeSection === 'market') {
+      return (
+        widget.type === 'research_chart' ||
+        widget.type === 'research_orderbook' ||
+        widget.type.startsWith('custom_')
+      );
+    }
+    if (activeSection === 'fundamentals' || activeSection === 'capital' || activeSection === 'news') {
+      return widget.type === 'research_analysis';
+    }
+    if (activeSection === 'company') {
+      return widget.type === 'research_profile' || widget.type === 'research_analysis';
+    }
+    if (activeSection === 'position') {
+      return widget.type === 'research_position' || widget.type === 'research_analysis';
+    }
+    return true;
+  };
+
+  // Expand focused cards cleanly to full 12-col width when viewed inside their dedicated tab
+  const resolveWidgetSpan = (widget: WidgetInstance): WidgetSpan => {
+    if (activeSection === 'company' && widget.type === 'research_profile') return 12;
+    if (activeSection === 'position' && widget.type === 'research_position') return 12;
+    if (widget.type === 'research_analysis') return 12;
+    return widget.span;
+  };
+
+  const renderWidget = (widget: WidgetInstance): React.ReactNode => {
+    if (widget.type.startsWith('custom_')) {
+      return (
+        <CustomWidgetRenderer
+          page="research"
+          widget={widget}
+          state={state}
+          canTrade={canTrade}
+          onOpenTrade={onOpenTrade}
+          onSync={onSync}
+        />
+      );
+    }
+
+    switch (widget.type) {
+      case 'research_chart': {
+        const klineH = resolveWidgetChartHeight(widget, { sm: 240, md: 310, lg: 375, xl: 480, auto: 360 });
+        const mcapVal = isETF ? fund?.aum : fund?.mv || fund?.mcap;
+        const peVal = overview?.valuation?.current ?? (fund?.pe ? Number(fund.pe) : null);
+        const divyVal = fund?.divy ? Number(fund.divy) : heldPos?.dividend_yield ?? null;
+
+        const coreQuoteStats: Array<{ label: string; value: string }> = [
+          ...(fund?.open !== undefined ? [{ label: '今开', value: fmtPrice(Number(fund.open)) }] : []),
+          ...(fund?.high !== undefined ? [{ label: '最高', value: fmtPrice(Number(fund.high)) }] : []),
+          ...(fund?.low !== undefined ? [{ label: '最低', value: fmtPrice(Number(fund.low)) }] : []),
+          ...(fund?.vol !== undefined ? [{ label: '成交量', value: fmtShareCount(Number(fund.vol)) }] : []),
+          ...(fund?.turnover ? [{ label: '成交额', value: fmtCompactMoney(Number(fund.turnover), false) }] : []),
+          ...(fund?.tr ? [{ label: '换手率', value: `${Number(fund.tr).toFixed(2)}%` }] : []),
+        ];
+
+        const extraQuoteStats: Array<{ label: string; value: string }> = [
+          ...(fund?.amp !== undefined ? [{ label: '振幅', value: `${Number(fund.amp).toFixed(2)}%` }] : []),
+          ...(fund?.vr ? [{ label: '量比', value: Number(fund.vr).toFixed(2) }] : []),
+          ...(fund?.pb ? [{ label: '市净率 PB', value: Number(fund.pb).toFixed(2) }] : []),
+          ...(mcapVal ? [{ label: isETF ? '基金规模' : '总市值', value: fmtCompactMoney(Number(mcapVal), false) }] : []),
+          ...(!isETF && peVal && Number.isFinite(peVal) && peVal > 0
+            ? [{ label: 'PE (TTM)', value: `${peVal.toFixed(1)}x` }]
+            : isETF && (fund?.style || fund?.style_size)
+              ? [
+                  {
+                    label: '投资风格',
+                    value:
+                      fund?.style_size && fund?.style_tone
+                        ? `${fund.style_size}·${fund.style_tone}`
+                        : String(fund?.style || ''),
+                  },
+                ]
+              : []),
+          ...(divyVal !== null && Number.isFinite(divyVal) && divyVal > 0
+            ? [{ label: '股息率', value: `${divyVal.toFixed(2)}%` }]
+            : []),
+        ];
+
+        const hasQuoteSummary =
+          coreQuoteStats.length > 0 || extraQuoteStats.length > 0 || momentumItems.length > 0 || w52Pct !== null;
+
+        return (
+          <Card title={widget.title || '交互 K 线与盘中动量'} subtitle={widget.subtitle}>
+            {/* Chart FIRST — immediately visible above the fold on mobile & desktop */}
+            <KlineChart
+              bars={klinesData?.bars ?? []}
+              avgCost={heldPos?.avg_cost ?? null}
+              hifoNextCost={execData?.hifo_next_cost ?? heldPos?.hifo_next_cost ?? null}
+              analystTargetAvg={overview?.analyst?.avg ?? null}
+              executions={execData?.markers}
+              loading={klineLoading}
+              extendedHours={extendedHours}
+              onToggleExtendedHours={() => setExtendedHours((prev) => !prev)}
+              mainHeight={klineH}
+            />
+
+            {/* Cleanly organized quote details & momentum BELOW the chart */}
+            {hasQuoteSummary && (
+              <div className="mt-3 pt-3 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+                {momentumItems.length > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {momentumItems.map((m) => (
+                      <span
+                        key={m.label}
+                        className="num shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
+                        style={{
+                          backgroundColor: m.val >= 0 ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
+                          color: m.val >= 0 ? 'var(--market-up)' : 'var(--market-down)',
+                        }}
+                      >
+                        {m.label} {fmtPct(m.val)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {coreQuoteStats.length > 0 && (
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px] num">
+                    {coreQuoteStats.map((st) => (
+                      <div key={st.label} className="rounded-lg px-2.5 py-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                        <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          {st.label}
+                        </div>
+                        <div className="font-semibold mt-0.5 truncate">{st.value}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(extraQuoteStats.length > 0 || w52Pct !== null) && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setQuoteDetailsOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer hover:underline"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {quoteDetailsOpen ? (
+                        <>
+                          收起更多指标 <ChevronUp className="h-3.5 w-3.5" />
+                        </>
+                      ) : (
+                        <>
+                          展开更多指标与 52W 区间 <ChevronDown className="h-3.5 w-3.5" />
+                        </>
+                      )}
+                    </button>
+
+                    {quoteDetailsOpen && (
+                      <div className="mt-2 space-y-2">
+                        {extraQuoteStats.length > 0 && (
+                          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px] num">
+                            {extraQuoteStats.map((st) => (
+                              <div key={st.label} className="rounded-lg px-2.5 py-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                  {st.label}
+                                </div>
+                                <div className="font-semibold mt-0.5 truncate">{st.value}</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {w52Pct !== null && (
+                          <div className="sm:hidden rounded-lg px-3 py-2 text-[11px]" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                            <div className="flex justify-between num mb-1" style={{ color: 'var(--text-muted)' }}>
+                              <span>52W 最低 {fmtPrice(w52L)}</span>
+                              <span>最高 {fmtPrice(w52H)}</span>
+                            </div>
+                            <div className="h-1.5 rounded-full relative" style={{ backgroundColor: 'var(--border)' }}>
+                              <div
+                                className="h-full rounded-full"
+                                style={{ width: `${w52Pct}%`, backgroundColor: 'var(--accent)' }}
+                              />
+                              <span
+                                className="absolute top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white shadow-xs"
+                                style={{ left: `calc(${w52Pct}% - 5px)`, backgroundColor: 'var(--accent)' }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
+        );
+      }
+
+      case 'research_orderbook':
+        return (
+          <Card
+            title={widget.title || '实时十档盘口 / NBBO 深度阶梯'}
+            subtitle={widget.subtitle || '点击任意买/卖档位价格自动带入限价单'}
+          >
+            {!bookMetrics ? (
+              <div className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                当前暂无盘口报价
+              </div>
+            ) : (
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-xl p-2.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                  <div className="flex items-center justify-between num text-[11px]">
+                    <span>
+                      价差 Spread：
+                      <strong>{bookMetrics.spread !== null ? fmtPrice(bookMetrics.spread) : '—'}</strong>
+                      {bookMetrics.spreadBps !== null ? ` (${bookMetrics.spreadBps.toFixed(1)} bps)` : ''}
+                    </span>
+                    <span className="uppercase text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      通道 {bookData?.source || 'NBBO'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between num text-[10px] font-semibold">
+                      <span style={{ color: 'var(--market-up)' }}>
+                        买盘力道 {bookMetrics.bidRatioPct.toFixed(0)}% ({bookMetrics.totalBidVol.toLocaleString()})
+                      </span>
+                      <span style={{ color: 'var(--market-down)' }}>
+                        卖盘力道 {bookMetrics.askRatioPct.toFixed(0)}% ({bookMetrics.totalAskVol.toLocaleString()})
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--market-down-soft)' }}>
+                      <div
+                        className="h-full"
+                        style={{ width: `${bookMetrics.bidRatioPct}%`, backgroundColor: 'var(--market-up)' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px] font-semibold pb-1" style={{ borderBottom: '1px solid var(--border)' }}>
+                  <span style={{ color: 'var(--market-up)' }}>买盘 BID (价格 / 量)</span>
+                  <span className="text-right" style={{ color: 'var(--market-down)' }}>卖盘 ASK (价格 / 量)</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    {bookMetrics.bids.map((b, i) => {
+                      const depthPct = Math.min(100, Math.max(8, (b.volume / bookMetrics.maxVol) * 100));
+                      return (
+                        <button
+                          key={`bid-${i}`}
+                          type="button"
+                          disabled={!canTrade}
+                          onClick={() => onOpenTrade({ symbol, side: 'BUY', order_type: 'LIMIT', price: b.price })}
+                          className="relative overflow-hidden w-full flex items-center justify-between rounded px-2 py-1 num text-[11px] cursor-pointer hover:opacity-85"
+                          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--market-up)' }}
+                        >
+                          <div
+                            className="absolute inset-y-0 right-0 pointer-events-none"
+                            style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-up-soft)' }}
+                          />
+                          <span className="relative z-10 font-semibold">{fmtPrice(b.price)}</span>
+                          <span className="relative z-10 text-[10px]">
+                            {b.volume.toLocaleString()}
+                            {b.orders > 0 ? ` · ${b.orders}笔` : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="space-y-1">
+                    {bookMetrics.asks.map((a, i) => {
+                      const depthPct = Math.min(100, Math.max(8, (a.volume / bookMetrics.maxVol) * 100));
+                      return (
+                        <button
+                          key={`ask-${i}`}
+                          type="button"
+                          disabled={!canTrade}
+                          onClick={() => onOpenTrade({ symbol, side: 'SELL', order_type: 'LIMIT', price: a.price })}
+                          className="relative overflow-hidden w-full flex items-center justify-between rounded px-2 py-1 num text-[11px] cursor-pointer hover:opacity-85"
+                          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--market-down)' }}
+                        >
+                          <div
+                            className="absolute inset-y-0 left-0 pointer-events-none"
+                            style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-down-soft)' }}
+                          />
+                          <span className="relative z-10 font-semibold">{fmtPrice(a.price)}</span>
+                          <span className="relative z-10 text-[10px]">
+                            {a.volume.toLocaleString()}
+                            {a.orders > 0 ? ` · ${a.orders}笔` : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </Card>
+        );
+
+      case 'research_position':
+        return (
+          <Card
+            title={widget.title || '我的持仓与 HIFO 税批成本'}
+            subtitle={widget.subtitle}
+            action={
+              heldPos ? (
+                <Badge tone="info">
+                  <ShieldCheck className="h-3 w-3" /> 持有中
+                </Badge>
+              ) : (
+                <Badge tone="neutral">未持有</Badge>
+              )
+            }
+          >
+            {!heldPos ? (
+              <EmptyState
+                icon={<Briefcase className="h-5 w-5" />}
+                title={`当前账户未持有 ${symbol}`}
+                description="买入建仓后，这里将展示你的跨券商聚合持仓、综合成本、HIFO 首抵批次与浮动盈亏。"
+                action={
+                  canTrade ? (
+                    <Button
+                      variant="market-buy"
+                      size="sm"
+                      onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
+                    >
+                      立即买入 {symbol}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div className="space-y-3.5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>持有数量</div>
+                    <div className="num font-bold mt-0.5 text-sm">{fmtQty(heldPos.quantity)} 股</div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>持仓市值</div>
+                    <div className="num font-bold mt-0.5 text-sm">{fmtMoney(heldPos.market_value, privacy)}</div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>组合权重</div>
+                    <div className="num font-bold mt-0.5 text-sm">
+                      {heldPos.weight !== null ? `${heldPos.weight.toFixed(2)}%` : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>综合持仓成本</div>
+                    <div className="num font-bold mt-0.5 text-sm">{fmtPrice(heldPos.avg_cost)}</div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>HIFO 首卖批次</div>
+                    <div className="num font-bold mt-0.5 text-sm" style={{ color: 'var(--status-warning)' }}>
+                      {fmtPrice(execData?.hifo_next_cost ?? heldPos.hifo_next_cost ?? heldPos.avg_cost)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>浮动盈亏</div>
+                    <div
+                      className="num font-bold mt-0.5 text-sm truncate"
+                      style={{ color: (heldPos.unrealized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                    >
+                      {fmtMoney(heldPos.unrealized_pl, privacy, true)}
+                      {heldPos.unrealized_pct !== null && heldPos.unrealized_pct !== undefined
+                        ? ` (${fmtPct(heldPos.unrealized_pct)})`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Multi-Broker Account Breakdown */}
+                {heldPos.lots && heldPos.lots.length > 0 && (
+                  <div className="space-y-1.5 pt-2" style={{ borderTop: '1px solid var(--border)' }}>
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                      分券商账户持仓分布
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {heldPos.lots.map((lot) => (
+                        <div
+                          key={lot.account_id}
+                          className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 num text-[11px]"
+                          style={{ backgroundColor: 'var(--surface-subtle)' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{lot.account}</div>
+                            <div style={{ color: 'var(--text-muted)' }}>
+                              占比 {lot.share_pct.toFixed(1)}% · 成本 {fmtPrice(lot.avg_cost)}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-bold">{lot.quantity_text} 股</div>
+                            <div style={{ color: 'var(--text-secondary)' }}>{fmtMoney(lot.market_value, privacy)}</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
+        );
+
+      case 'research_profile': {
+        const desc = overview?.profile?.description || '';
+        const isLongDesc = desc.length > 280;
+        return (
+          <Card
+            title={widget.title || (isETF ? '基金与证券基本档案' : '公司与证券基本档案')}
+            subtitle={widget.subtitle}
+            action={
+              overview?.profile?.website ? (
+                <a
+                  href={overview.profile.website}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  官网主页 <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : undefined
+            }
+          >
+            {!overview?.profile ? (
+              <div className="py-5 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                暂无公司与证券档案信息
+              </div>
+            ) : (
+              <div className="space-y-3.5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>所属行业</div>
+                    <div className="font-semibold mt-0.5 truncate">{overview.profile.sector || fund?.sector || '—'}</div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>细分领域</div>
+                    <div className="font-semibold mt-0.5 truncate">{overview.profile.industry || fund?.industry || '—'}</div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>总市值 / 流通市值</div>
+                    <div className="num font-semibold mt-0.5 truncate">
+                      {fund?.mv || fund?.mcap ? fmtCompactMoney(Number(fund.mv || fund.mcap), false) : '—'}
+                      {fund?.cmcap ? ` / ${fmtCompactMoney(Number(fund.cmcap), false)}` : ''}
+                    </div>
+                  </div>
+                  {overview.profile.ceo ? (
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>首席执行官 (CEO)</div>
+                      <div className="font-semibold mt-0.5 truncate">{overview.profile.ceo}</div>
+                    </div>
+                  ) : null}
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>员工规模</div>
+                    <div className="num font-semibold mt-0.5 truncate">{overview.profile.employees || '—'}</div>
+                  </div>
+                  {overview.profile.founded && (
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>成立时间</div>
+                      <div className="num font-semibold mt-0.5 truncate">{overview.profile.founded}</div>
+                    </div>
+                  )}
+                  {overview.profile.listed && (
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>上市日期</div>
+                      <div className="num font-semibold mt-0.5 truncate">{overview.profile.listed}</div>
+                    </div>
+                  )}
+                  {overview.profile.market && (
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>交易市场</div>
+                      <div className="font-semibold mt-0.5 truncate">{overview.profile.market}</div>
+                    </div>
+                  )}
+                  {overview.profile.isin && (
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>ISIN 代码</div>
+                      <div className="num font-semibold mt-0.5 truncate">{overview.profile.isin}</div>
+                    </div>
+                  )}
+                </div>
+
+                {desc && (
+                  <div
+                    className="rounded-xl p-3 space-y-1.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)' }}
+                  >
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                      {isETF ? '基金简介' : '公司主营业务简介'}
+                    </div>
+                    <p
+                      className={`text-xs leading-relaxed ${isLongDesc && !descExpanded ? 'line-clamp-4' : ''}`}
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {desc}
+                    </p>
+                    {isLongDesc && (
+                      <button
+                        type="button"
+                        onClick={() => setDescExpanded((prev) => !prev)}
+                        className="text-[11px] font-medium cursor-pointer hover:underline"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        {descExpanded ? '收起简介' : '展开全文'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
+        );
+      }
+
+      case 'research_analysis': {
+        const effectivePanel: Exclude<ResearchSection, 'market'> =
+          activeSection === 'market' ? 'fundamentals' : activeSection;
+
+        return (
+          <div role="tabpanel" data-research-panel={effectivePanel}>
+            {effectivePanel === 'fundamentals' && (
+              <FundamentalsPanel
+                symbol={symbol}
+                isETF={isETF}
+                overview={overview}
+                ovLoading={ovLoading}
+                finData={finData}
+                finLoading={finLoading}
+                lastPx={lastPx}
+                heldSymSet={heldSymSet}
+                onSelectSymbol={handleSelectSymbol}
+              />
+            )}
+            {effectivePanel === 'capital' && (
+              <CapitalSignalsPanel
+                isETF={isETF}
+                overview={overview}
+                smartData={smartData}
+                smartLoading={smartLoading}
+                sigData={sigData}
+                sigLoading={sigLoading}
+                privacy={privacy}
+              />
+            )}
+            {effectivePanel === 'news' && (
+              <NewsPanel
+                symbol={symbol}
+                overview={overview}
+                newsData={newsData}
+                newsLoading={newsLoading}
+              />
+            )}
+            {effectivePanel === 'company' && (
+              <CompanyExtrasPanel
+                overview={overview}
+                heldPos={heldPos}
+                sigData={sigData}
+                sigLoading={sigLoading}
+                privacy={privacy}
+              />
+            )}
+            {effectivePanel === 'position' && (
+              <PositionExtrasPanel
+                symbol={symbol}
+                execData={execData}
+                lastPx={lastPx}
+                privacy={privacy}
+              />
+            )}
+          </div>
+        );
+      }
+
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <WorkspaceGrid
+      page="research"
+      filterWidget={filterWidget}
+      resolveWidgetSpan={resolveWidgetSpan}
+      headerSlot={
+        <ResearchHeroHeader
+          symbol={symbol}
+          isETF={isETF}
+          positions={positions}
+          heldPos={heldPos}
+          overview={overview}
+          lastPx={lastPx}
+          dayPct={dayPct}
+          w52L={w52L}
+          w52H={w52H}
+          w52Pct={w52Pct}
+          privacy={privacy}
+          canTrade={canTrade}
+          section={activeSection}
+          onChangeSection={changeSection}
+          jumpInput={jumpInput}
+          onJumpInputChange={setJumpInput}
+          onSelectSymbol={handleSelectSymbol}
+          onOpenTrade={onOpenTrade}
+          newsCount={newsData?.items?.length}
+          openLotCount={execData?.open_lots?.length}
+        />
+      }
+      renderWidget={renderWidget}
+    />
+  );
+};

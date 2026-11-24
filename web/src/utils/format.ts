@@ -1,0 +1,76 @@
+export function fmtMoney(val: number | null | undefined, privacy = false, signed = false): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (privacy) return '••••';
+  const sign = signed && val > 0 ? '+' : val < 0 ? '-' : '';
+  const abs = Math.abs(val);
+  return `${sign}$${abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export function fmtCompactMoney(val: number | null | undefined, privacy = false): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (privacy) return '••••';
+  const abs = Math.abs(val);
+  const sign = val < 0 ? '-' : '';
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+export function fmtPrice(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  const dp = Math.abs(val) < 1 && val !== 0 ? 4 : 2;
+  return `$${val.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
+}
+
+export function fmtPct(val: number | null | undefined, signed = true): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  const sign = signed && val > 0 ? '+' : '';
+  return `${sign}${val.toFixed(2)}%`;
+}
+
+export function fmtQty(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  const rounded = Math.round(val * 10000) / 10000;
+  if (Math.abs(rounded - Math.round(rounded)) < 1e-6) {
+    return Math.round(rounded).toLocaleString('en-US');
+  }
+  return rounded.toFixed(4).replace(/\.?0+$/, '');
+}
+
+export function fmtDate(iso?: string): string {
+  if (!iso) return '—';
+  if (/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso.slice(0, 10);
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return iso;
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+export function fmtRelativeTime(isoStr: string | null | undefined): string {
+  if (!isoStr) return '尚未同步';
+  const t = Date.parse(isoStr);
+  if (Number.isNaN(t)) return isoStr;
+  const diffSec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (diffSec < 15) return '刚刚';
+  if (diffSec < 60) return `${diffSec} 秒前`;
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min} 分钟前`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} 小时前`;
+  return `${Math.floor(hr / 24)} 天前`;
+}
+
+export function directionColor(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val) || val === 0) {
+    return 'var(--text-secondary)';
+  }
+  return val > 0 ? 'var(--market-up)' : 'var(--market-down)';
+}
+
+export function directionBg(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val) || val === 0) {
+    return 'var(--surface-subtle)';
+  }
+  return val > 0 ? 'var(--market-up-soft)' : 'var(--market-down-soft)';
+}

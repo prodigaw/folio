@@ -1,0 +1,868 @@
+package syncengine
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"folio/internal/adapters/moomoo"
+	"folio/internal/adapters/schwab"
+	"folio/internal/app/demo"
+	"folio/internal/app/insights"
+	"folio/internal/app/ledger"
+	"folio/internal/app/quotes"
+	"folio/internal/app/stream"
+	"folio/internal/broker"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/storage/sqlite"
+	"github.com/shopspring/decimal"
+)
+
+type Engine struct {
+	cfgMgr    *config.Manager
+	store     *sqlite.Store
+	clock     *domain.MarketClock
+	registry  *broker.Registry
+	schwabCli *schwab.Client
+	moomooCli *moomoo.RestClient
+	quoteSvc  *quotes.Service
+	insightSv *insights.Service
+	ledgerSvc *ledger.Service
+	hub       *stream.Hub
+
+	mu               sync.RWMutex
+	lastPosSync      map[string]any
+	lastWatchSync    map[string]any
+	watchDirtyAt     time.Time
+	watchRetryAfter  time.Time
+	lastWatchReconAt time.Time
+	lastError        string
+	moomooGroups     []string
+}
+
+func NewEngine(
+	cfgMgr *config.Manager,
+	store *sqlite.Store,
+	clock *domain.MarketClock,
+	registry *broker.Registry,
+	schwabCli *schwab.Client,
+	moomooCli *moomoo.RestClient,
+	quoteSvc *quotes.Service,
+	insightSv *insights.Service,
+	ledgerSvc *ledger.Service,
+	hub *stream.Hub,
+) *Engine {
+	return &Engine{
+		cfgMgr:    cfgMgr,
+		store:     store,
+		clock:     clock,
+		registry:  registry,
+		schwabCli: schwabCli,
+		moomooCli: moomooCli,
+		quoteSvc:  quoteSvc,
+		insightSv: insightSv,
+		ledgerSvc: ledgerSvc,
+		hub:       hub,
+	}
+}
+
+func (e *Engine) ModeName() string {
+	if e.cfgMgr.IsMock() {
+		return "mock"
+	}
+	if e.cfgMgr.Current().Schwab.Mode == "api" || (e.registry != nil && len(e.registry.Enabled()) > 0) {
+		return "api"
+	}
+	return "csv"
+}
+
+// PortfolioSummary returns the authoritative multi-broker read-model from SQLite,
+// enriched with AccountDetails (Capabilities) and per-symbol HifoNextCost.
+func (e *Engine) PortfolioSummary(ctx context.Context) (domain.PortfolioSummary, error) {
+	pos, err := e.store.GetAccountPositions(ctx)
+	if err != nil {
+		return domain.PortfolioSummary{}, err
+	}
+	qMap, err := e.store.GetQuotes(ctx)
+	if err != nil {
+		return domain.PortfolioSummary{}, err
+	}
+	fMap, err := e.store.GetFundamentals(ctx)
+	if err != nil {
+		return domain.PortfolioSummary{}, err
+	}
+	cash, err := e.store.GetCashSummary(ctx)
+	if err != nil {
+		return domain.PortfolioSummary{}, err
+	}
+	summary := domain.BuildPortfolioSummary(pos, qMap, fMap, cash)
+
+	// Attach AccountDetails (with broker Capabilities)
+	accts, _ := e.store.ListAccounts(ctx)
+	cashRows, _ := e.store.ListCashBalances(ctx)
+	cashByAcct := map[string]domain.CashBalance{}
+	for _, cb := range cashRows {
+		cashByAcct[cb.AccountID] = cb
+	}
+	details := make([]domain.AccountSummary, 0, len(accts))
+	for _, a := range accts {
+		if !a.IsActive {
+			continue
+		}
+		brk := strings.ToLower(strings.TrimSpace(a.Broker))
+		if brk == "" {
+			brk = "schwab"
+		}
+		cb, hasCash := cashByAcct[a.ID]
+		if e.cfgMgr.IsMock() && !hasCash {
+			continue
+		}
+		details = append(details, domain.AccountSummary{
+			AccountID:        a.ID,
+			Broker:           brk,
+			BrokerLabel:      domain.BrokerDisplayName(brk),
+			AccountLabel:     a.AccountNumberMasked,
+			DisplayName:      a.DisplayName,
+			Cash:             domain.Float64(cb.Amount, 2),
+			BuyingPower:      domain.Float64(cb.BuyingPower, 2),
+			LiquidationValue: domain.Float64(cb.LiquidationValue, 2),
+			Capabilities:     domain.BrokerCapabilitiesFor(brk),
+		})
+	}
+	if len(details) == 0 && e.cfgMgr.IsMock() {
+		details = demo.BaseAccountDetails()
+	}
+	summary.AccountDetails = details
+
+	// Attach HIFO next sell cost basis hint per held symbol
+	if e.ledgerSvc != nil && len(summary.Positions) > 0 {
+		if lots, err := e.ledgerSvc.OpenLots(ctx, "", "", "hifo", false); err == nil && len(lots) > 0 {
+			nextHifo := map[string]float64{}
+			for _, l := range lots {
+				if _, exists := nextHifo[l.Symbol]; !exists || l.UnitCost > nextHifo[l.Symbol] {
+					nextHifo[l.Symbol] = l.UnitCost
+				}
+			}
+			for i := range summary.Positions {
+				if v, ok := nextHifo[summary.Positions[i].Symbol]; ok {
+					val := v
+					summary.Positions[i].HifoNextCost = &val
+				}
+			}
+		}
+	}
+
+	return summary, nil
+}
+
+// FullSync performs a coordinated position -> quotes -> transactions -> benchmarks -> watchlist sync.
+func (e *Engine) FullSync(ctx context.Context, trigger string) map[string]any {
+	posRes := e.RefreshPositions(ctx, trigger)
+	quoteRes := e.RefreshQuotes(ctx)
+	var txRes any
+	if e.ledgerSvc != nil {
+		txRes = e.ledgerSvc.SyncTransactions(ctx, 90)
+	}
+	var pulse any
+	if e.quoteSvc != nil {
+		pulse = e.quoteSvc.RefreshBenchmarks(ctx)
+	}
+	watchRes := e.SyncWatchlist(ctx, true)
+	if e.cfgMgr.IsMock() {
+		e.SeedMockHistoryIfEmpty(ctx)
+		pos, _ := e.store.GetAccountPositions(ctx)
+		e.insightSv.RefreshFundamentals(ctx, pos, false)
+		e.insightSv.RefreshTradingDays(ctx, false)
+	}
+	return map[string]any{
+		"positions":    posRes,
+		"quotes":       quoteRes,
+		"transactions": txRes,
+		"pulse":        pulse,
+		"watchlist":    watchRes,
+	}
+}
+
+// SeedMockHistoryIfEmpty populates 1y daily + 1w/1d intraday snapshots & benchmarks in --mock mode.
+func (e *Engine) SeedMockHistoryIfEmpty(ctx context.Context) {
+	if !e.cfgMgr.IsMock() {
+		return
+	}
+	existing, _ := e.store.QueryEquityCurve(ctx, "1y", 365)
+	if len(existing) < 30 {
+		pf, err := e.PortfolioSummary(ctx)
+		if err == nil && pf.TotalAssets > 0 {
+			daily := demo.BuildSyntheticCurve("1y", pf.MarketValue, pf.CostBasis, pf.Cash, e.clock.NowET())
+			weekly := demo.BuildSyntheticCurve("1w", pf.MarketValue, pf.CostBasis, pf.Cash, e.clock.NowET())
+			intraday := demo.BuildSyntheticCurve("1d", pf.MarketValue, pf.CostBasis, pf.Cash, e.clock.NowET())
+			all := make([]domain.EquitySnapshot, 0, len(daily)+len(weekly)+len(intraday))
+			all = append(all, daily...)
+			all = append(all, weekly...)
+			all = append(all, intraday...)
+			_ = e.store.BulkInsertSnapshots(ctx, all)
+		}
+	}
+	if e.ledgerSvc != nil {
+		e.ledgerSvc.SyncTransactions(ctx, 120)
+	}
+	if e.quoteSvc != nil {
+		e.quoteSvc.RefreshBenchmarks(ctx)
+	}
+}
+
+// RefreshPositions pulls positions across all enabled broker adapters (with per-broker isolation)
+// or initializes multi-broker Mock accounts in --mock mode.
+func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[string]any {
+	started := time.Now()
+	nowISO := started.UTC().Format(time.RFC3339)
+
+	switch e.ModeName() {
+	case "mock":
+		existing, _ := e.store.GetAccountPositions(ctx)
+		acctsInDB, _ := e.store.ListAccounts(ctx)
+		hasV4Mock := false
+		for _, a := range acctsInDB {
+			if a.ID == "demo:ibkr:8801" {
+				hasV4Mock = true
+				break
+			}
+		}
+		var diff sqlite.PositionDiff
+		if len(existing) == 0 || !hasV4Mock {
+			positions := demo.BasePositions()
+			for i := range positions {
+				positions[i].Source = "mock"
+			}
+			details := demo.BaseAccountDetails()
+			accts := make([]domain.Account, 0, len(details))
+			cashList := make([]domain.CashBalance, 0, len(details))
+			for _, d := range details {
+				accts = append(accts, domain.Account{
+					ID:                  d.AccountID,
+					Broker:              d.Broker,
+					AccountNumberMasked: d.AccountLabel,
+					DisplayName:         d.DisplayName,
+					Currency:            "USD",
+					IsActive:            true,
+				})
+				cashList = append(cashList, domain.CashBalance{
+					AccountID:        d.AccountID,
+					Broker:           d.Broker,
+					AccountLabel:     d.AccountLabel,
+					Currency:         "USD",
+					Amount:           decimal.NewFromFloat(d.Cash),
+					BuyingPower:      decimal.NewFromFloat(d.BuyingPower),
+					LiquidationValue: decimal.NewFromFloat(d.LiquidationValue),
+					Source:           "mock",
+				})
+			}
+			_ = e.store.UpsertAccounts(ctx, accts)
+			_ = e.store.SaveCashBalances(ctx, cashList, "mock")
+			_ = e.store.UpsertMarginSnapshots(ctx, "", demo.BaseMarginSnapshots())
+			var err error
+			diff, err = e.store.ReplacePositions(ctx, positions)
+			if err != nil {
+				e.setLastError("持仓入库失败: " + err.Error())
+				return map[string]any{"ok": false, "error": err.Error()}
+			}
+			if e.ledgerSvc != nil {
+				e.ledgerSvc.SyncTransactions(ctx, 120)
+			}
+		} else {
+			if snaps, _ := e.store.ListMarginSnapshots(ctx); len(snaps) == 0 {
+				_ = e.store.UpsertMarginSnapshots(ctx, "", demo.BaseMarginSnapshots())
+			}
+		}
+		if diff.Changed {
+			e.markWatchDirty()
+		}
+		e.setLastError("")
+		res := map[string]any{
+			"ok":      true,
+			"at":      nowISO,
+			"count":   e.store.GetPositionCount(ctx),
+			"trigger": trigger,
+			"changed": diff.Changed,
+			"diff":    diff,
+			"ms":      time.Since(started).Milliseconds(),
+		}
+		e.setLastPosSync(res)
+		e.broadcastSync(res)
+		return res
+
+	case "api":
+		adapters := e.activeAdapters()
+		if len(adapters) == 0 {
+			return map[string]any{"ok": false, "error": "未配置任何可用的 API 券商适配器"}
+		}
+
+		mergedDiff := sqlite.PositionDiff{Added: []string{}, Updated: []string{}, Removed: []string{}}
+		var warnings []string
+		var errs []string
+		existingAll, _ := e.store.GetAccountPositions(ctx)
+		countByBroker := map[string]int{}
+		for _, p := range existingAll {
+			countByBroker[strings.ToLower(p.Broker)]++
+		}
+
+		for _, ad := range adapters {
+			brk := ad.ID()
+			bRes, err := ad.FetchPortfolio(ctx)
+			if err != nil {
+				msg := fmt.Sprintf("%s 同步失败: %v", ad.Label(), err)
+				errs = append(errs, msg)
+				e.store.AddSystemEvent(ctx, "error", "sync", msg, map[string]any{"broker": brk, "trigger": trigger})
+				continue
+			}
+			// Empty-account guard per broker
+			if len(bRes.Accounts) == 0 && countByBroker[brk] > 0 {
+				msg := fmt.Sprintf("%s 返回 0 个匹配账户，已保护该券商现有持仓不被清空", ad.Label())
+				errs = append(errs, msg)
+				e.store.AddSystemEvent(ctx, "warn", "sync", msg, map[string]any{"broker": brk})
+				continue
+			}
+			_ = e.store.UpsertAccounts(ctx, bRes.Accounts)
+			_ = e.store.SaveBrokerCashBalances(ctx, brk, bRes.Cash, brk+"-api")
+			_ = e.store.UpsertMarginSnapshots(ctx, brk, bRes.Margins)
+			warnings = append(warnings, bRes.Warnings...)
+
+			bDiff, err := e.store.ReplaceBrokerPositions(ctx, brk, bRes.Positions)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%s 持仓入库失败: %v", ad.Label(), err))
+				continue
+			}
+			mergedDiff.Added = append(mergedDiff.Added, bDiff.Added...)
+			mergedDiff.Updated = append(mergedDiff.Updated, bDiff.Updated...)
+			mergedDiff.Removed = append(mergedDiff.Removed, bDiff.Removed...)
+			if bDiff.Changed {
+				mergedDiff.Changed = true
+			}
+		}
+
+		if mergedDiff.Changed {
+			e.markWatchDirty()
+			e.store.AddSystemEvent(ctx, "info", "sync",
+				fmt.Sprintf("多券商持仓变更（+%d / ~%d / -%d）", len(mergedDiff.Added), len(mergedDiff.Updated), len(mergedDiff.Removed)),
+				map[string]any{"added": mergedDiff.Added, "updated": mergedDiff.Updated, "removed": mergedDiff.Removed, "trigger": trigger})
+		}
+
+		if len(errs) == len(adapters) {
+			errMsg := strings.Join(errs, "；")
+			e.setLastError(errMsg)
+			return map[string]any{"ok": false, "error": errMsg, "errors": errs}
+		}
+		if len(errs) > 0 {
+			e.setLastError(strings.Join(errs, "；"))
+		} else {
+			e.setLastError("")
+		}
+
+		res := map[string]any{
+			"ok":       true,
+			"at":       nowISO,
+			"count":    e.store.GetPositionCount(ctx),
+			"trigger":  trigger,
+			"changed":  mergedDiff.Changed,
+			"diff":     mergedDiff,
+			"warnings": warnings,
+			"errors":   errs,
+			"ms":       time.Since(started).Milliseconds(),
+		}
+		e.setLastPosSync(res)
+		e.broadcastSync(res)
+		return res
+
+	default: // csv
+		existing, _ := e.store.GetAccountPositions(ctx)
+		res := map[string]any{
+			"ok":      true,
+			"at":      nowISO,
+			"count":   len(existing),
+			"trigger": trigger,
+			"changed": false,
+			"ms":      time.Since(started).Milliseconds(),
+		}
+		e.setLastPosSync(res)
+		return res
+	}
+}
+
+func (e *Engine) activeAdapters() []broker.Adapter {
+	if e.registry != nil {
+		return e.registry.Enabled()
+	}
+	if e.schwabCli != nil && e.schwabCli.Enabled() {
+		return []broker.Adapter{e.schwabCli}
+	}
+	return nil
+}
+
+// ImportCSV parses and imports Schwab CSV text (ONLY allowed when schwab.mode=csv; scopes overwrite to schwab).
+func (e *Engine) ImportCSV(ctx context.Context, text, filename string) (map[string]any, error) {
+	cfg := e.cfgMgr.Current()
+	if e.cfgMgr.IsMock() || cfg.Schwab.Mode != "csv" {
+		return nil, fmt.Errorf("仅当 schwab.mode=csv 且非 mock 模式时允许导入 CSV")
+	}
+	parsed, err := schwab.ParsePositionsCSV(text, cfg.Schwab)
+	if err != nil {
+		return nil, err
+	}
+	if len(parsed.Positions) == 0 && e.store.GetPositionCount(ctx) > 0 && !parsed.SawCash {
+		return nil, fmt.Errorf("CSV 未包含任何有效持仓，已拒绝覆盖现有快照")
+	}
+
+	var diff sqlite.PositionDiff
+	if len(parsed.Positions) > 0 {
+		diff, err = e.store.ReplaceBrokerPositions(ctx, "schwab", parsed.Positions)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if parsed.SawCash {
+		if err := e.store.SaveBrokerCashBalances(ctx, "schwab", parsed.Cash, "schwab-csv"); err != nil {
+			return nil, err
+		}
+	} else {
+		_ = e.store.MarkCashStale(ctx)
+	}
+
+	if diff.Changed {
+		e.markWatchDirty()
+	}
+	e.store.AddSystemEvent(ctx, "info", "sync",
+		fmt.Sprintf("已导入 CSV（%s）：%d 条分账户持仓，现金行=%v", filename, len(parsed.Positions), parsed.SawCash),
+		map[string]any{"file": filename, "warnings": parsed.Warnings})
+
+	qRes := e.RefreshQuotes(ctx)
+	wRes := e.SyncWatchlist(ctx, true)
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	posSync := map[string]any{
+		"ok":      true,
+		"at":      nowISO,
+		"count":   e.store.GetPositionCount(ctx),
+		"trigger": "csv-import",
+		"changed": diff.Changed,
+	}
+	e.setLastPosSync(posSync)
+	e.broadcastSync(posSync)
+
+	return map[string]any{
+		"imported":  len(parsed.Positions),
+		"saw_cash":  parsed.SawCash,
+		"warnings":  parsed.Warnings,
+		"positions": diff,
+		"quotes":    qRes,
+		"watchlist": wRes,
+	}, nil
+}
+
+// RefreshQuotes updates live quotes for all held symbols (plus SPY/QQQ) and records coverage-guarded equity snapshots.
+func (e *Engine) RefreshQuotes(ctx context.Context) quotes.RefreshResult {
+	pos, _ := e.store.GetAccountPositions(ctx)
+	syms := make([]string, 0, len(pos))
+	for _, p := range pos {
+		syms = append(syms, p.Symbol)
+	}
+	res := e.quoteSvc.Refresh(ctx, syms, false)
+	e.recordCoverageGuardedSnapshot(ctx)
+	return res
+}
+
+func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
+	pf, err := e.PortfolioSummary(ctx)
+	if err != nil || pf.TotalAssets <= 0 {
+		return
+	}
+	minCov := e.cfgMgr.Current().Sync.MinSnapshotCoverage
+	if pf.Count > 0 && pf.CoverageRatio < minCov {
+		e.store.AddSystemEvent(ctx, "warn", "quote",
+			fmt.Sprintf("报价覆盖率仅 %.0f%%（低于 %.0f%% 门槛），已跳过本次净值快照写入以防假回撤污染",
+				pf.CoverageRatio*100, minCov*100),
+			map[string]any{"priced": pf.PricedCount, "total": pf.Count})
+		return
+	}
+
+	tzName := e.cfgMgr.Current().App.DisplayTimezone
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		loc = time.UTC
+	}
+	now := time.Now()
+	pl := 0.0
+	if pf.UnrealizedPL != nil {
+		pl = *pf.UnrealizedPL
+	}
+	_ = e.store.RecordEquitySnapshots(ctx, domain.EquitySnapshot{
+		Day:           now.In(loc).Format("2006-01-02"),
+		Timestamp:     now.UTC().Unix(),
+		MarketValue:   pf.MarketValue,
+		CostBasis:     pf.CostBasis,
+		UnrealizedPL:  pl,
+		DayChange:     pf.DayChange,
+		Cash:          pf.Cash,
+		Total:         pf.TotalAssets,
+		PricedCount:   pf.PricedCount,
+		TotalCount:    pf.Count,
+		CoverageRatio: pf.CoverageRatio,
+	})
+}
+
+func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {
+	now := time.Now()
+	nowISO := now.UTC().Format(time.RFC3339)
+	cfg := e.cfgMgr.Current()
+
+	if e.cfgMgr.IsMock() || !cfg.Moomoo.Enabled || e.moomooCli == nil || !e.moomooCli.Enabled() {
+		return map[string]any{"ok": true, "skipped": true, "reason": "moomoo_disabled", "at": nowISO}
+	}
+
+	e.mu.RLock()
+	retryAfter := e.watchRetryAfter
+	dirtyAt := e.watchDirtyAt
+	lastRecon := e.lastWatchReconAt
+	e.mu.RUnlock()
+
+	if !force {
+		if now.Before(retryAfter) {
+			return map[string]any{"ok": true, "skipped": true, "reason": "cooldown", "at": nowISO}
+		}
+		dueDebounce := !dirtyAt.IsZero() && now.Sub(dirtyAt) >= time.Duration(cfg.Sync.DebounceSeconds)*time.Second
+		dueRecon := lastRecon.IsZero() || now.Sub(lastRecon) >= time.Duration(cfg.Sync.ReconcileSeconds)*time.Second
+		if !dueDebounce && !dueRecon {
+			return map[string]any{"ok": true, "skipped": true, "reason": "not_due", "at": nowISO}
+		}
+	}
+
+	group := cfg.Moomoo.Group
+	groups, err := e.moomooCli.ListGroups(ctx)
+	if err != nil {
+		e.tripWatchCooldown(err)
+		return map[string]any{"ok": false, "error": err.Error(), "at": nowISO}
+	}
+	e.mu.Lock()
+	e.moomooGroups = groups
+	e.mu.Unlock()
+
+	groupExists := false
+	for _, g := range groups {
+		if g == group {
+			groupExists = true
+			break
+		}
+	}
+	if !groupExists {
+		msg := fmt.Sprintf("moomoo 自选分组「%s」不存在，请先在 moomoo App 中手动创建", group)
+		res := map[string]any{"ok": false, "error": msg, "groups": groups, "at": nowISO}
+		e.setLastWatchSync(res)
+		return res
+	}
+
+	actualCodes, err := e.moomooCli.GetGroupMembers(ctx, group)
+	if err != nil {
+		e.tripWatchCooldown(err)
+		return map[string]any{"ok": false, "error": err.Error(), "at": nowISO}
+	}
+
+	pos, _ := e.store.GetAccountPositions(ctx)
+	desiredCodeToSym := map[string]string{}
+	for _, p := range pos {
+		code := moomoo.ToMoomoo(p.Symbol, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		desiredCodeToSym[code] = p.Symbol
+	}
+	actualSet := map[string]bool{}
+	for _, c := range actualCodes {
+		actualSet[c] = true
+	}
+
+	tracked, _ := e.store.ListWatchlistItems(ctx, "moomoo", group)
+
+	var toAdd, toKeep, toRemove []string
+	for code := range desiredCodeToSym {
+		if actualSet[code] {
+			toKeep = append(toKeep, code)
+		} else {
+			toAdd = append(toAdd, code)
+		}
+	}
+
+	if cfg.Moomoo.ManageMode == "mirror" {
+		for code := range actualSet {
+			if _, want := desiredCodeToSym[code]; want {
+				continue
+			}
+			sym := moomoo.ToSchwab(code, cfg.Moomoo.SymbolOverrides)
+			if cfg.Moomoo.PruneScope == "all" || tracked[sym].AddedBySystem {
+				toRemove = append(toRemove, code)
+			}
+		}
+	}
+	sort.Strings(toAdd)
+	sort.Strings(toRemove)
+
+	if cfg.Sync.DryRun {
+		e.clearWatchDirty(now)
+		res := map[string]any{
+			"ok": true, "dry_run": true, "group": group,
+			"would_add": toAdd, "would_remove": toRemove, "at": nowISO,
+		}
+		e.setLastWatchSync(res)
+		e.store.AddSystemEvent(ctx, "info", "watchlist",
+			fmt.Sprintf("自选演练（%s）：计划新增 %d / 移出 %d", group, len(toAdd), len(toRemove)), res)
+		return res
+	}
+
+	for _, code := range toKeep {
+		sym := desiredCodeToSym[code]
+		_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "keep", true, "")
+	}
+
+	addedOK, removedOK, failedCount := 0, 0, 0
+	if len(toAdd) > 0 {
+		failed, fatal := e.moomooCli.ModifyWatchlist(ctx, "ADD", group, toAdd)
+		failMap := map[string]bool{}
+		for _, f := range failed {
+			failMap[f] = true
+		}
+		for _, code := range toAdd {
+			sym := desiredCodeToSym[code]
+			if failMap[code] {
+				failedCount++
+				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "add", false, "ADD failed")
+			} else {
+				addedOK++
+				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "add", true, "")
+			}
+		}
+		if fatal != nil {
+			e.tripWatchCooldown(fatal)
+			res := map[string]any{"ok": false, "error": fatal.Error(), "added": addedOK, "failed": failedCount, "at": nowISO}
+			e.setLastWatchSync(res)
+			return res
+		}
+	}
+
+	if len(toRemove) > 0 {
+		failed, fatal := e.moomooCli.ModifyWatchlist(ctx, "MOVE_OUT", group, toRemove)
+		failMap := map[string]bool{}
+		for _, f := range failed {
+			failMap[f] = true
+		}
+		for _, code := range toRemove {
+			sym := moomoo.ToSchwab(code, cfg.Moomoo.SymbolOverrides)
+			if failMap[code] {
+				failedCount++
+				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "remove", true, "MOVE_OUT failed")
+			} else {
+				removedOK++
+				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "remove", false, "")
+			}
+		}
+		if fatal != nil {
+			e.tripWatchCooldown(fatal)
+			res := map[string]any{"ok": false, "error": fatal.Error(), "added": addedOK, "removed": removedOK, "failed": failedCount, "at": nowISO}
+			e.setLastWatchSync(res)
+			return res
+		}
+	}
+
+	e.clearWatchDirty(now)
+	res := map[string]any{
+		"ok": true, "group": group, "added": addedOK, "removed": removedOK, "failed": failedCount, "at": nowISO,
+	}
+	e.setLastWatchSync(res)
+	if addedOK > 0 || removedOK > 0 || failedCount > 0 {
+		e.store.AddSystemEvent(ctx, "info", "watchlist",
+			fmt.Sprintf("自选同步（%s）：新增 %d / 移出 %d / 失败 %d", group, addedOK, removedOK, failedCount), res)
+	}
+	return res
+}
+
+// CheckFills polls all enabled brokers for recent FILLED orders and refreshes positions + ledger on new fills.
+func (e *Engine) CheckFills(ctx context.Context) int {
+	if e.ModeName() != "api" {
+		return 0
+	}
+	adapters := e.activeAdapters()
+	if len(adapters) == 0 {
+		return 0
+	}
+	accts, _ := e.store.ListAccounts(ctx)
+	newFills := 0
+	for _, ad := range adapters {
+		for _, a := range accts {
+			if strings.ToLower(a.Broker) != ad.ID() || !a.IsActive {
+				continue
+			}
+			orders, err := ad.ListOrders(ctx, a.ID, 2, "FILLED")
+			if err != nil {
+				continue
+			}
+			for _, o := range orders {
+				if o.OrderID == "" {
+					continue
+				}
+				qty := fmt.Sprintf("%.4f", o.FilledQuantity)
+				changed, err := e.store.RecordSeenFill(ctx, o.OrderID, o.Status, qty)
+				if err == nil && changed {
+					newFills++
+					if e.hub != nil {
+						e.hub.Broadcast("order_update", o)
+					}
+				}
+			}
+		}
+	}
+	if newFills > 0 {
+		e.store.AddSystemEvent(ctx, "info", "sync", fmt.Sprintf("检测到 %d 笔新成交，已触发即时刷新持仓与账本", newFills), nil)
+		e.RefreshPositions(ctx, "fill")
+		e.RefreshQuotes(ctx)
+		if e.ledgerSvc != nil {
+			e.ledgerSvc.SyncTransactions(ctx, 7)
+		}
+	}
+	return newFills
+}
+
+func (e *Engine) MoomooGroups(ctx context.Context) []string {
+	e.mu.RLock()
+	cached := append([]string(nil), e.moomooGroups...)
+	e.mu.RUnlock()
+	if len(cached) > 0 {
+		return cached
+	}
+	if !e.cfgMgr.IsMock() && e.moomooCli != nil && e.moomooCli.Enabled() {
+		if g, err := e.moomooCli.ListGroups(ctx); err == nil {
+			e.mu.Lock()
+			e.moomooGroups = g
+			e.mu.Unlock()
+			return g
+		}
+	}
+	return []string{e.cfgMgr.Current().Moomoo.Group}
+}
+
+// StatusPayload builds unified sync health & multi-broker runtime status.
+func (e *Engine) StatusPayload(ctx context.Context, tradingStatus map[string]any) map[string]any {
+	cfg := e.cfgMgr.Current()
+	session := e.clock.EffectiveSession(time.Now())
+	qStat := e.quoteSvc.LastRefreshStatus(ctx)
+
+	e.mu.RLock()
+	lPos := e.lastPosSync
+	lWatch := e.lastWatchSync
+	lErr := e.lastError
+	e.mu.RUnlock()
+
+	health := "healthy"
+	healthReason := "运行正常"
+	qErrs, _ := qStat["errors"].([]string)
+	if lErr != "" {
+		health = "error"
+		healthReason = lErr
+	} else if len(qErrs) > 0 {
+		health = "degraded"
+		healthReason = "行情源告警：" + qErrs[0]
+	} else if e.ModeName() == "csv" && e.store.GetPositionCount(ctx) == 0 {
+		health = "idle"
+		healthReason = "尚未导入 CSV 持仓快照"
+	}
+
+	schwabStatus := map[string]any{
+		"enabled": cfg.Schwab.Enabled,
+		"mode":    cfg.Schwab.Mode,
+	}
+	if !e.cfgMgr.IsMock() && cfg.Schwab.Mode == "api" && e.schwabCli != nil {
+		schwabStatus["token"] = e.schwabCli.TokenStatus(ctx)
+	}
+
+	brokersStatus := map[string]any{}
+	if e.registry != nil {
+		for _, ad := range e.registry.All() {
+			brokersStatus[ad.ID()] = ad.Status(ctx)
+		}
+	}
+
+	sseClients := 0
+	if e.hub != nil {
+		sseClients = e.hub.ClientCount()
+	}
+
+	return map[string]any{
+		"mode":           e.ModeName(),
+		"mock":           e.cfgMgr.IsMock(),
+		"health":         health,
+		"health_reason":  healthReason,
+		"market_session": session,
+		"market_label":   domain.SessionLabel(session),
+		"display_tz":     cfg.App.DisplayTimezone,
+		"schwab":         schwabStatus,
+		"brokers":        brokersStatus,
+		"sse_clients":    sseClients,
+		"moomoo": map[string]any{
+			"enabled":     cfg.Moomoo.Enabled && !e.cfgMgr.IsMock(),
+			"channel":     cfg.Moomoo.Channel,
+			"group":       cfg.Moomoo.Group,
+			"manage_mode": cfg.Moomoo.ManageMode,
+			"prune_scope": cfg.Moomoo.PruneScope,
+			"dry_run":     cfg.Sync.DryRun,
+			"present":     e.store.CountPresentWatchlist(ctx, "moomoo", cfg.Moomoo.Group),
+			"last_sync":   lWatch,
+		},
+		"quotes":        qStat,
+		"insights":      e.insightSv.Status(),
+		"trading":       tradingStatus,
+		"last_pos_sync": lPos,
+		"last_error":    lErr,
+		"updated_at":    time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func (e *Engine) broadcastSync(res map[string]any) {
+	if e.hub != nil {
+		e.hub.Broadcast("sync_complete", res)
+	}
+}
+
+func (e *Engine) markWatchDirty() {
+	e.mu.Lock()
+	if e.watchDirtyAt.IsZero() {
+		e.watchDirtyAt = time.Now()
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) clearWatchDirty(now time.Time) {
+	e.mu.Lock()
+	e.watchDirtyAt = time.Time{}
+	e.lastWatchReconAt = now
+	e.mu.Unlock()
+}
+
+func (e *Engine) tripWatchCooldown(err error) {
+	e.mu.Lock()
+	e.watchRetryAfter = time.Now().Add(120 * time.Second)
+	e.mu.Unlock()
+	e.store.AddSystemEvent(context.Background(), "error", "watchlist", "自选同步熔断 120s: "+err.Error(), nil)
+}
+
+func (e *Engine) setLastPosSync(m map[string]any) {
+	e.mu.Lock()
+	e.lastPosSync = m
+	e.mu.Unlock()
+}
+
+func (e *Engine) setLastWatchSync(m map[string]any) {
+	e.mu.Lock()
+	e.lastWatchSync = m
+	e.mu.Unlock()
+}
+
+func (e *Engine) setLastError(msg string) {
+	e.mu.Lock()
+	e.lastError = msg
+	e.mu.Unlock()
+}

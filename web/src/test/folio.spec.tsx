@@ -1,0 +1,627 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { computeBOLL, computeMACD, computeRSI, computeSMA } from '../utils/indicators';
+import { layoutTreemap } from '../utils/treemap';
+import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { fuzzyMatchScore } from '../utils/fuzzySearch';
+import { EmptyState, Button } from '../components/ui/Primitives';
+import { EquityCurveChart } from '../components/charts/EquityCurveChart';
+import { PreferencesProvider } from '../context/PreferencesContext';
+import { buildPresetPages, LAYOUT_PRESETS, useWorkspaceLayout, WorkspaceLayoutProvider, type PageKey } from '../context/WorkspaceLayoutContext';
+import { WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
+import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { WorkspaceStudioModals } from '../components/workspace/WorkspaceStudioModals';
+import { ResearchPage } from '../pages/ResearchPage';
+import { CockpitPage } from '../pages/CockpitPage';
+import { RadarPage } from '../pages/RadarPage';
+import { api } from '../api/client';
+import type { EquityMetrics, EquitySnapshot, KlineBar, TradeAccount } from '../types/api';
+
+function makeBars(n: number): KlineBar[] {
+  return Array.from({ length: n }, (_, i) => {
+    const c = 100 + i * 0.8 + Math.sin(i * 0.4) * 3;
+    return { t: 1700000000 + i * 86400, o: c - 0.5, h: c + 1.5, l: c - 1.5, c, v: 1_000_000 };
+  });
+}
+
+describe('Technical indicators', () => {
+  it('computes SMA (including MA50/MA200), BOLL, MACD, and RSI accurately', () => {
+    const bars = makeBars(210);
+    const sma5 = computeSMA(bars, 5);
+    expect(sma5.length).toBe(206);
+    const sma50 = computeSMA(bars, 50);
+    expect(sma50.length).toBe(161);
+    const sma200 = computeSMA(bars, 200);
+    expect(sma200.length).toBe(11);
+
+    const boll = computeBOLL(bars, 20, 2);
+    expect(boll.mid.length).toBe(191);
+    expect(boll.upper[0].v).toBeGreaterThan(boll.mid[0].v);
+    expect(boll.lower[0].v).toBeLessThan(boll.mid[0].v);
+
+    const macd = computeMACD(bars);
+    expect(macd.dif.length).toBe(210);
+    expect(macd.hist.length).toBe(210);
+
+    const rsi = computeRSI(bars, 14);
+    expect(rsi.length).toBe(196);
+    for (const pt of rsi) {
+      expect(pt.v).toBeGreaterThanOrEqual(0);
+      expect(pt.v).toBeLessThanOrEqual(100);
+    }
+  });
+});
+
+describe('Squarified Treemap layout', () => {
+  it('fills bounding box without NaN or negative dimensions', () => {
+    const rects = layoutTreemap(
+      [
+        { id: 'NVDA', value: 45000, data: null },
+        { id: 'VOO', value: 35000, data: null },
+        { id: 'AAPL', value: 20000, data: null },
+        { id: 'MSFT', value: 12000, data: null },
+      ],
+      600,
+      300
+    );
+    expect(rects).toHaveLength(4);
+    const areaSum = rects.reduce((acc, r) => acc + r.w * r.h, 0);
+    expect(areaSum).toBeCloseTo(600 * 300, 0);
+    for (const r of rects) {
+      expect(r.w).toBeGreaterThan(0);
+      expect(r.h).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('Formatting, fractional shares & privacy masking', () => {
+  it('formats integer and fractional quantities cleanly without trailing zeroes', () => {
+    expect(fmtQty(40)).toBe('40');
+    expect(fmtQty(180.425)).toBe('180.425');
+    expect(fmtQty(0.1234)).toBe('0.1234');
+    expect(fmtQty(1250)).toBe('1,250');
+    expect(fmtDate('2026-11-23T15:30:00Z')).toBe('2026-11-23');
+    expect(fmtMoney(12345.67, false)).toBe('$12,345.67');
+    expect(fmtMoney(12345.67, true)).toBe('••••');
+    expect(fmtPrice(0.4521)).toBe('$0.4521');
+    expect(fmtPrice(234.5)).toBe('$234.50');
+    expect(fmtPct(2.345)).toBe('+2.35%');
+  });
+
+  it('distinguishes Schwab whole-share rules vs IBKR fractional/dollar capabilities', () => {
+    const schwab: TradeAccount = {
+      account_id: 's1',
+      account_hash: 's1',
+      broker: 'schwab',
+      broker_label: 'Charles Schwab',
+      account: 'Schwab · …4402',
+      type: 'MARGIN',
+      buying_power: 50000,
+      cash_available: 10000,
+      liquidation_value: 90000,
+      positions: { NVDA: 100 },
+      capabilities: { fractional_shares: false, dollar_orders: false, extended_hours: true, transactions: true, margin_metrics: true, live_stream: true },
+    };
+    const ibkr: TradeAccount = {
+      account_id: 'i1',
+      account_hash: 'i1',
+      broker: 'ibkr',
+      broker_label: 'Interactive Brokers',
+      account: 'IBKR · U***8801',
+      type: 'MARGIN',
+      buying_power: 30000,
+      cash_available: 6000,
+      liquidation_value: 60000,
+      positions: { NVDA: 60.75 },
+      capabilities: { fractional_shares: true, dollar_orders: true, extended_hours: true, transactions: true, margin_metrics: true, live_stream: false },
+    };
+    expect(schwab.capabilities.fractional_shares).toBe(false);
+    expect(schwab.capabilities.dollar_orders).toBe(false);
+    expect(ibkr.capabilities.fractional_shares).toBe(true);
+    expect(ibkr.capabilities.dollar_orders).toBe(true);
+  });
+});
+
+describe('UI Primitives regression fixes', () => {
+  it('renders EmptyState action buttons', () => {
+    render(
+      <EmptyState
+        title="暂无委托"
+        description="测试空态操作渲染"
+        action={<Button variant="primary">新建下单</Button>}
+      />
+    );
+    expect(screen.getByText('暂无委托')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新建下单' })).toBeInTheDocument();
+  });
+
+  it('supports Chinese, Pinyin, subsequence, and typo-tolerant fuzzy stock search', () => {
+    expect(fuzzyMatchScore('爱奇艺', 'IQ', '爱奇艺', 'iQIYI, Inc.')).toBeGreaterThan(900);
+    expect(fuzzyMatchScore('aiqiyi', 'IQ', '爱奇艺', 'iQIYI, Inc.')).toBeGreaterThan(800);
+    expect(fuzzyMatchScore('aqy', 'IQ', '爱奇艺', 'iQIYI, Inc.')).toBeGreaterThan(800);
+    expect(fuzzyMatchScore('爱艺', 'IQ', '爱奇艺', 'iQIYI, Inc.')).toBeGreaterThan(600);
+    expect(fuzzyMatchScore('nvida', 'NVDA', '英伟达', 'NVIDIA Corporation')).toBeGreaterThan(550);
+    expect(fuzzyMatchScore('tesal', 'TSLA', '特斯拉', 'Tesla, Inc.')).toBeGreaterThan(550);
+    expect(fuzzyMatchScore('b站', 'BILI', '哔哩哔哩', 'Bilibili Inc.')).toBeGreaterThan(800);
+    expect(fuzzyMatchScore('标普500', 'VOO', '标普500 ETF', 'Vanguard S&P 500 ETF')).toBeGreaterThan(800);
+  });
+
+  it('renders Total Assets (including Cash) EquityCurveChart with composition breakdown and attribution cards', () => {
+    const snapshots: EquitySnapshot[] = [
+      {
+        granularity: 'daily',
+        bucket_key: '2026-10-24',
+        day: '2026-10-24',
+        ts: 1792800000,
+        market_value: 145000,
+        cost_basis: 110000,
+        unrealized_pl: 35000,
+        day_change: 1200,
+        cash: 15420.5,
+        total: 160420.5,
+        priced_count: 9,
+        total_count: 9,
+        coverage_ratio: 1,
+        net_cash_flow: 0,
+      },
+      {
+        granularity: 'daily',
+        bucket_key: '2026-11-23',
+        day: '2026-11-23',
+        ts: 1795392000,
+        market_value: 158200,
+        cost_basis: 110000,
+        unrealized_pl: 48200,
+        day_change: 2150,
+        cash: 15420.5,
+        total: 173620.5,
+        priced_count: 9,
+        total_count: 9,
+        coverage_ratio: 1,
+        net_cash_flow: 0,
+      },
+    ];
+    const metrics: EquityMetrics = {
+      range: '1m',
+      start_total: 160420.5,
+      end_total: 173620.5,
+      total_return_amt: 13200,
+      total_return_pct: 8.23,
+      twr_pct: 8.23,
+      max_drawdown_pct: -2.15,
+      current_drawdown_pct: 0,
+      peak_day: '2026-11-23',
+      trough_day: '2026-11-02',
+      recovered_day: '2026-11-18',
+      annualized_volatility: 14.6,
+      win_rate_pct: 63.6,
+      winning_days: 14,
+      losing_days: 8,
+      best_day: { day: '2026-11-10', pct: 2.45, amt: 3980 },
+      worst_day: { day: '2026-11-02', pct: -1.62, amt: -2640 },
+      underwater: [
+        { day: '2026-10-24', pct: 0 },
+        { day: '2026-11-23', pct: 0 },
+      ],
+      monthly: [
+        { month: '2026-10', pct: 3.12 },
+        { month: '2026-11', pct: 4.95 },
+      ],
+      benchmark_symbol: 'SPY',
+      benchmark_return_pct: 5.1,
+      alpha_pct: 3.13,
+      benchmark_series: [
+        { day: '2026-10-24', portfolio_pct: 0, benchmark_pct: 0 },
+        { day: '2026-11-23', portfolio_pct: 8.23, benchmark_pct: 5.1 },
+      ],
+    };
+
+    render(
+      <EquityCurveChart
+        rows={snapshots}
+        metrics={metrics}
+        range="1m"
+        onRangeChange={() => {}}
+        benchmark=""
+        onBenchmarkChange={() => {}}
+        privacy={false}
+        liveSummary={{
+          total: 173620.5,
+          mv: 158200,
+          cash: 15420.5,
+          cost: 110000,
+          dayChg: 2150,
+          dayPct: 1.38,
+          unPl: 48200,
+          unPct: 43.82,
+          accountScope: 'ALL',
+          cashByAccount: { 'Schwab · …4402': 9420.5, 'IBKR · U***8801': 6000 },
+        }}
+      />
+    );
+
+    expect(screen.getByText('含现金总资产 (Total NAV)')).toBeInTheDocument();
+    expect(screen.getAllByText('$173,620.50').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('$158,200.00').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('$15,420.50').length).toBeGreaterThan(0);
+    expect(screen.getByText('总资产构成：持仓市值 + 账户现金')).toBeInTheDocument();
+    expect(screen.getByText('现金安全垫与仓位')).toBeInTheDocument();
+  });
+});
+
+const StudioTestHarness: React.FC = () => {
+  const {
+    layout,
+    editMode,
+    setEditMode,
+    addWidget,
+    updateWidget,
+    removeWidget,
+    applyPreset,
+    toggleNavItem,
+    renameNavItem,
+    exportConfigJson,
+    importConfigJson,
+  } = useWorkspaceLayout();
+
+  return (
+    <div>
+      <div data-testid="widget-count">{layout.pages.cockpit.length}</div>
+      <div data-testid="density">{layout.appearance.density}</div>
+      <div data-testid="nav-cockpit-label">{layout.features.navItems.find((n) => n.id === 'cockpit')?.label}</div>
+      <div data-testid="nav-enabled-count">{layout.features.navItems.filter((n) => n.enabled).length}</div>
+
+      <button type="button" onClick={() => setEditMode(!editMode)}>
+        toggle-edit
+      </button>
+      <button
+        type="button"
+        onClick={() => addWidget('cockpit', 'custom_goal', { title: '百万美金目标', span: 6, config: { metric: 'total_assets', target: 1000000 } })}
+      >
+        add-goal
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const first = layout.pages.cockpit[0];
+          if (first) updateWidget('cockpit', first.id, { span: 6, customHeight: 340, title: '已修改标题' });
+        }}
+      >
+        modify-first
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const last = layout.pages.cockpit[layout.pages.cockpit.length - 1];
+          if (last) removeWidget('cockpit', last.id);
+        }}
+      >
+        remove-last
+      </button>
+      <button type="button" onClick={() => applyPreset('compact_trader')}>
+        preset-trader
+      </button>
+      <button type="button" onClick={() => toggleNavItem('radar')}>
+        toggle-radar-nav
+      </button>
+      <button type="button" onClick={() => renameNavItem('cockpit', '主控台')}>
+        rename-cockpit
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const raw = exportConfigJson();
+          importConfigJson(raw);
+        }}
+      >
+        roundtrip-json
+      </button>
+
+      <WorkspaceGrid
+        page="cockpit"
+        renderWidget={(w) =>
+          w.type.startsWith('custom_') ? (
+            <CustomWidgetRenderer page="cockpit" widget={w} canTrade={false} />
+          ) : (
+            <div>{w.title || w.type}</div>
+          )
+        }
+      />
+      <WorkspaceStudioModals />
+    </div>
+  );
+};
+
+describe('Modular Workspace Layout & Component Studio', () => {
+  it('supports adding, resizing, modifying, deleting widgets, toggling/renaming features, and presets', () => {
+    localStorage.clear();
+    render(
+      <MemoryRouter>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <StudioTestHarness />
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </MemoryRouter>
+    );
+
+    const initialCount = Number(screen.getByTestId('widget-count').textContent);
+    expect(initialCount).toBeGreaterThanOrEqual(6);
+
+    // Enable layout edit mode and verify Studio Toolbar appears
+    fireEvent.click(screen.getByText('toggle-edit'));
+    expect(screen.getByTestId('layout-studio-toolbar')).toBeInTheDocument();
+
+    // Add custom goal widget
+    fireEvent.click(screen.getByText('add-goal'));
+    expect(Number(screen.getByTestId('widget-count').textContent)).toBe(initialCount + 1);
+    expect(screen.getAllByText('百万美金目标').length).toBeGreaterThan(0);
+
+    // Modify first widget title, span & height
+    fireEvent.click(screen.getByText('modify-first'));
+    expect(screen.getAllByText('已修改标题').length).toBeGreaterThan(0);
+
+    // Delete last widget (the newly added goal)
+    fireEvent.click(screen.getByText('remove-last'));
+    expect(Number(screen.getByTestId('widget-count').textContent)).toBe(initialCount);
+
+    // Apply preset & verify density update
+    fireEvent.click(screen.getByText('preset-trader'));
+    expect(screen.getByTestId('density').textContent).toBe('compact');
+
+    // Toggle & rename navigation features
+    fireEvent.click(screen.getByText('toggle-radar-nav'));
+    expect(Number(screen.getByTestId('nav-enabled-count').textContent)).toBe(4);
+    fireEvent.click(screen.getByText('rename-cockpit'));
+    expect(screen.getByTestId('nav-cockpit-label').textContent).toBe('主控台');
+
+    // JSON round-trip export/import preserves state
+    fireEvent.click(screen.getByText('roundtrip-json'));
+    expect(screen.getByTestId('nav-cockpit-label').textContent).toBe('主控台');
+  });
+
+  it('keeps all layout presets aligned to complete 12-column rows without orphan slots', () => {
+    const pageKeys: PageKey[] = ['cockpit', 'portfolio', 'research', 'ledger', 'radar'];
+    for (const preset of LAYOUT_PRESETS) {
+      const pages = buildPresetPages(preset.id);
+      for (const pk of pageKeys) {
+        let rowSum = 0;
+        for (const w of pages[pk]) {
+          rowSum += w.span;
+          expect(rowSum).toBeLessThanOrEqual(12);
+          if (rowSum === 12) rowSum = 0;
+        }
+        expect(rowSum).toBe(0);
+      }
+    }
+  });
+});
+
+describe('ResearchPage tabbed stock view', () => {
+  it('defaults to focused market view and switches cleanly across fundamentals, capital, news, company, and position tabs', async () => {
+    localStorage.clear();
+    vi.spyOn(api, 'researchOverview').mockResolvedValue({
+      symbol: 'NVDA',
+      code: 'US.NVDA',
+      quote: { last: 142.5, prev_close: 139.0, pre: null, post: null, night: null, session: 'regular', source: 'mock', as_of: '', error: '' },
+      fund: { mv: 3.4e12, pe: 48.2, vol: 45_000_000, divy: 0.03, plates: ['AI 算力', '半导体'] },
+      valuation: null,
+      analyst: null,
+      short: null,
+      profile: { name: 'NVIDIA Corporation', sector: 'Technology', industry: 'Semiconductors', description: 'AI computing leader.' },
+      flow: null,
+      errors: [],
+      fetched_at: '',
+    });
+    vi.spyOn(api, 'klines').mockResolvedValue({ symbol: 'NVDA', ktype: 2, source: 'mock', bars: [] });
+    vi.spyOn(api, 'researchOrderBook').mockResolvedValue({ symbol: 'NVDA', bids: [], asks: [], source: 'mock', updated_at: '' });
+    vi.spyOn(api, 'researchExecutions').mockResolvedValue({ symbol: 'NVDA', method: 'hifo', markers: [], open_lots: [], hifo_next_cost: null });
+    vi.spyOn(api, 'researchFinancials').mockResolvedValue({
+      symbol: 'NVDA',
+      currency: 'USD',
+      estimates: { historical: [], future: [] },
+      revenue_breakdown: [],
+      statements: [],
+      source: 'mock',
+    });
+    vi.spyOn(api, 'researchSmartMoney').mockResolvedValue({
+      symbol: 'NVDA',
+      history_flow: [],
+      insiders: [],
+      institutions: [],
+      source: 'mock',
+    });
+    vi.spyOn(api, 'researchSignals').mockResolvedValue({
+      symbol: 'NVDA',
+      shape: null,
+      backtest: null,
+      chains: [],
+      source: 'mock',
+    });
+    vi.spyOn(api, 'researchNews').mockResolvedValue({
+      symbol: 'NVDA',
+      items: [{ id: 'n1', symbol: 'NVDA', title: 'NVDA Data Center Demand Accelerates', source: 'Reuters', time: '2026-11-24', url: 'https://example.com' }],
+      source: 'mock',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/research/NVDA']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <Routes>
+                <Route path="/research/:symbol" element={<ResearchPage canTrade={true} onOpenTrade={() => {}} />} />
+              </Routes>
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // Default tab is 行情: shows chart + orderbook, does NOT dump company/news/financials
+    expect(screen.getByRole('tab', { name: '行情' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('交互 K 线与盘中动量')).toBeInTheDocument();
+    expect(screen.getByText('实时十档盘口 / NBBO 深度阶梯')).toBeInTheDocument();
+    expect(screen.queryByText('公司与证券基本档案')).not.toBeInTheDocument();
+    expect(screen.queryByText('NVDA 实时舆情与资讯快讯')).not.toBeInTheDocument();
+
+    // Switch to 资讯
+    fireEvent.click(screen.getByRole('tab', { name: '资讯' }));
+    expect(await screen.findByText('NVDA Data Center Demand Accelerates')).toBeInTheDocument();
+    expect(screen.queryByText('实时十档盘口 / NBBO 深度阶梯')).not.toBeInTheDocument();
+
+    // Switch to 公司
+    fireEvent.click(screen.getByRole('tab', { name: '公司' }));
+    expect(screen.getByText('公司与证券基本档案')).toBeInTheDocument();
+    expect(screen.getByText('分红派息与拆股记录 (公司行动)')).toBeInTheDocument();
+
+    // Switch to 财报估值
+    fireEvent.click(screen.getByRole('tab', { name: '财报估值' }));
+    expect(screen.getByText('华尔街分析师评级与目标价空间')).toBeInTheDocument();
+
+    // Switch to 资金技术
+    fireEvent.click(screen.getByRole('tab', { name: '资金技术' }));
+    expect(screen.getByText('近 30 日主力大单与总资金净流入趋势')).toBeInTheDocument();
+
+    // Switch to 持仓
+    fireEvent.click(screen.getByRole('tab', { name: '持仓' }));
+    expect(screen.getByText('我的持仓与 HIFO 税批成本')).toBeInTheDocument();
+    expect(screen.getByText('NVDA 未平仓 HIFO 税批明细')).toBeInTheDocument();
+
+    vi.restoreAllMocks();
+  });
+
+  it('adapts tab labels cleanly for ETF symbols', () => {
+    localStorage.clear();
+    vi.spyOn(api, 'researchOverview').mockResolvedValue({
+      symbol: 'VOO',
+      code: 'US.VOO',
+      quote: { last: 540, prev_close: 538, pre: null, post: null, night: null, session: 'regular', source: 'mock', as_of: '', error: '' },
+      fund: { style: '大盘核心' },
+      valuation: null,
+      analyst: null,
+      short: null,
+      profile: { name: 'Vanguard S&P 500 ETF' },
+      flow: null,
+      errors: [],
+      fetched_at: '',
+    });
+    vi.spyOn(api, 'klines').mockResolvedValue({ symbol: 'VOO', ktype: 2, source: 'mock', bars: [] });
+    vi.spyOn(api, 'researchOrderBook').mockResolvedValue({ symbol: 'VOO', bids: [], asks: [], source: 'mock', updated_at: '' });
+    vi.spyOn(api, 'researchExecutions').mockResolvedValue({ symbol: 'VOO', method: 'hifo', markers: [], open_lots: [], hifo_next_cost: null });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/research/VOO']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <Routes>
+                <Route path="/research/:symbol" element={<ResearchPage canTrade={false} onOpenTrade={() => {}} />} />
+              </Routes>
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByRole('tab', { name: 'ETF穿透' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '基金档案' })).toBeInTheDocument();
+
+    vi.restoreAllMocks();
+  });
+
+  it('applies focused tabbed navigation to CockpitPage and RadarPage without dumping all panels at once', () => {
+    localStorage.clear();
+    vi.spyOn(api, 'equityCurve').mockResolvedValue({ range: '1m', rows: [], metrics: null });
+    vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
+      method: 'hifo',
+      open_lots: [],
+      realized_trades: [],
+      summary: {
+        method: 'hifo',
+        total_realized_pl: 0,
+        short_term_pl: 0,
+        long_term_pl: 0,
+        total_trades: 0,
+        win_count: 0,
+        loss_count: 0,
+        win_rate_pct: null,
+        profit_factor: null,
+        avg_win: 0,
+        avg_loss: 0,
+        total_fees: 0,
+        net_deposits: 0,
+        dividends_cash: 0,
+        margin_interest: 0,
+        monthly: [],
+        by_symbol: [],
+      },
+    });
+    vi.spyOn(api, 'calendar').mockResolvedValue({ window_days: 14, updated_at: '', count: 0, days: [], macro: [], errors: [] });
+    const mockMovers = {
+      session: 'regular' as const,
+      label: '盘中',
+      board: [],
+      top: [],
+      by_session: { pre: [], regular: [], post: [], overnight: [] },
+      checked: 0,
+      updated_at: '',
+      errors: [],
+    };
+    vi.spyOn(api, 'movers').mockResolvedValue(mockMovers);
+    vi.spyOn(api, 'radarFeed').mockResolvedValue({
+      news: [],
+      smart_money: [],
+      macro_focus: [],
+      movers: mockMovers,
+      symbols: [],
+      updated_at: '',
+    });
+    vi.spyOn(api, 'usWatchlist').mockResolvedValue({ count: 0, items: [], updated_at: '' });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/cockpit']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <CockpitPage canTrade={false} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByRole('tab', { name: '净值总览' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('含现金总资产曲线与净值归因')).toBeInTheDocument();
+    expect(screen.queryByText('持仓市值热力图')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '持仓热度' }));
+    expect(screen.getByText('持仓市值热力图')).toBeInTheDocument();
+    expect(screen.queryByText('含现金总资产曲线与净值归因')).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/radar']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <RadarPage canTrade={false} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByRole('tab', { name: '异动广度' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText('美股与 ETF 专精自选池 (US-Only)')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: '自选监控' }));
+    expect(screen.getByText('美股与 ETF 专精自选池 (US-Only)')).toBeInTheDocument();
+
+    vi.restoreAllMocks();
+  });
+});

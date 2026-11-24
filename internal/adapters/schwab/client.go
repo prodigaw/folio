@@ -1,0 +1,1116 @@
+package schwab
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"folio/internal/broker"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/security"
+	"folio/internal/storage/sqlite"
+	"github.com/shopspring/decimal"
+)
+
+const DefaultAPIBase = "https://api.schwabapi.com"
+
+var (
+	ErrAuthRequired = errors.New("schwab authorization required")
+)
+
+type APIError struct {
+	Status     int
+	Message    string
+	RetryAfter time.Duration
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("Schwab API HTTP %d: %s", e.Status, e.Message)
+}
+
+// TokenSet holds Schwab OAuth2 access (30m) and rolling single-use refresh (7d) tokens.
+type TokenSet struct {
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	AccessExpiresAt  int64  `json:"access_expires_at"`
+	RefreshExpiresAt int64  `json:"refresh_expires_at"`
+	Scope            string `json:"scope"`
+	TokenType        string `json:"token_type"`
+	ObtainedAt       int64  `json:"obtained_at"`
+}
+
+func (t TokenSet) AccessValid(leewaySec int64) bool {
+	return t.AccessToken != "" && time.Now().Unix()+leewaySec < t.AccessExpiresAt
+}
+
+func (t TokenSet) RefreshValid() bool {
+	return t.RefreshToken != "" && time.Now().Unix() < t.RefreshExpiresAt
+}
+
+func (t TokenSet) Status() map[string]any {
+	now := time.Now().Unix()
+	accLeft := max64(0, t.AccessExpiresAt-now)
+	refLeft := max64(0, t.RefreshExpiresAt-now)
+	return map[string]any{
+		"authorized":           t.RefreshToken != "",
+		"access_valid":         t.AccessValid(60),
+		"refresh_valid":        t.RefreshValid(),
+		"access_seconds_left":  accLeft,
+		"refresh_seconds_left": refLeft,
+		"refresh_days_left":    math.Round(float64(refLeft)/86400*10) / 10,
+		"expiring_soon":        t.RefreshToken != "" && refLeft < 2*86400,
+		"needs_reauth":         t.RefreshToken == "" || refLeft <= 0,
+	}
+}
+
+// RateLimiter enforces Schwab's 120 req/min limit (buffered at 110 req/60s).
+type RateLimiter struct {
+	mu       sync.Mutex
+	maxCalls int
+	period   time.Duration
+	calls    []time.Time
+}
+
+func NewRateLimiter(maxCalls int, period time.Duration) *RateLimiter {
+	return &RateLimiter{maxCalls: maxCalls, period: period}
+}
+
+func (r *RateLimiter) Wait(ctx context.Context) error {
+	for {
+		r.mu.Lock()
+		now := time.Now()
+		cutoff := now.Add(-r.period)
+		pruned := r.calls[:0]
+		for _, t := range r.calls {
+			if t.After(cutoff) {
+				pruned = append(pruned, t)
+			}
+		}
+		r.calls = pruned
+		if len(r.calls) < r.maxCalls {
+			r.calls = append(r.calls, now)
+			r.mu.Unlock()
+			return nil
+		}
+		wait := r.period - now.Sub(r.calls[0]) + 50*time.Millisecond
+		r.mu.Unlock()
+
+		if wait > 5*time.Second {
+			wait = 5 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// StreamerInfo holds Schwab Trader WSS connection & login metadata from /trader/v1/userPreference.
+type StreamerInfo struct {
+	SocketURL    string `json:"streamerSocketUrl"`
+	CustomerID   string `json:"schwabClientCustomerId"`
+	CorrelID     string `json:"schwabClientCorrelId"`
+	Channel      string `json:"schwabClientChannel"`
+	FunctionID   string `json:"schwabClientFunctionId"`
+}
+
+// Client implements Charles Schwab Trader & Market Data API v1 + broker.Adapter.
+type Client struct {
+	cfgMgr  *config.Manager
+	store   *sqlite.Store
+	keys    *security.KeyRing
+	limiter *RateLimiter
+	tokenMu sync.Mutex
+	httpMu  sync.Mutex
+	httpCli *http.Client
+}
+
+var _ broker.Adapter = (*Client)(nil)
+
+func NewClient(cfgMgr *config.Manager, store *sqlite.Store, keys *security.KeyRing) *Client {
+	return &Client{
+		cfgMgr:  cfgMgr,
+		store:   store,
+		keys:    keys,
+		limiter: NewRateLimiter(110, 60*time.Second),
+	}
+}
+
+func (c *Client) ID() string    { return "schwab" }
+func (c *Client) Label() string { return "Charles Schwab" }
+func (c *Client) Enabled() bool {
+	sc := c.cfgMgr.Current().Schwab
+	return sc.Enabled && strings.EqualFold(sc.Mode, "api")
+}
+func (c *Client) Capabilities() domain.BrokerCapabilities {
+	return domain.BrokerCapabilitiesFor("schwab")
+}
+
+func (c *Client) Status(ctx context.Context) map[string]any {
+	sc := c.cfgMgr.Current().Schwab
+	out := map[string]any{
+		"broker":       "schwab",
+		"label":        "Charles Schwab",
+		"enabled":      c.Enabled(),
+		"mode":         sc.Mode,
+		"capabilities": c.Capabilities(),
+	}
+	if strings.EqualFold(sc.Mode, "api") {
+		out["token"] = c.TokenStatus(ctx)
+	}
+	return out
+}
+
+func (c *Client) httpClient() *http.Client {
+	c.httpMu.Lock()
+	defer c.httpMu.Unlock()
+	if c.httpCli != nil {
+		return c.httpCli
+	}
+	scfg := c.cfgMgr.Current().Schwab
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: !scfg.VerifySSL},
+	}
+	if scfg.Proxy != "" {
+		if pu, err := url.Parse(scfg.Proxy); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	} else {
+		tr.Proxy = http.ProxyFromEnvironment
+	}
+	c.httpCli = &http.Client{
+		Transport: tr,
+		Timeout:   25 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return c.httpCli
+}
+
+func (c *Client) baseURL() string {
+	b := strings.TrimRight(strings.TrimSpace(c.cfgMgr.Current().Schwab.BaseURL), "/")
+	if b == "" {
+		return DefaultAPIBase
+	}
+	return b
+}
+
+func (c *Client) BuildAuthURL(state string) string {
+	scfg := c.cfgMgr.Current().Schwab
+	if state == "" {
+		state = "folio-oauth"
+	}
+	scope := scfg.Scope
+	if scope == "" {
+		scope = "api"
+	}
+	q := url.Values{
+		"response_type": {"code"},
+		"client_id":     {scfg.ClientID},
+		"redirect_uri":  {scfg.RedirectURI},
+		"scope":         {scope},
+		"state":         {state},
+	}
+	return c.baseURL() + "/v1/oauth/authorize?" + q.Encode()
+}
+
+func (c *Client) LoadTokens(ctx context.Context) (TokenSet, error) {
+	enc, ok, err := c.store.LoadBrokerToken(ctx, "schwab")
+	if err != nil || !ok {
+		return TokenSet{}, err
+	}
+	plain, err := c.keys.Decrypt(enc.EncryptedBlob)
+	if err != nil {
+		return TokenSet{}, fmt.Errorf("decrypt schwab tokens: %w", err)
+	}
+	var ts TokenSet
+	if err := json.Unmarshal(plain, &ts); err != nil {
+		return TokenSet{}, err
+	}
+	return ts, nil
+}
+
+func (c *Client) SaveTokens(ctx context.Context, ts TokenSet) error {
+	b, err := json.Marshal(ts)
+	if err != nil {
+		return err
+	}
+	enc, err := c.keys.Encrypt(b)
+	if err != nil {
+		return err
+	}
+	return c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
+		Broker:           "schwab",
+		EncryptedBlob:    enc,
+		AccessExpiresAt:  ts.AccessExpiresAt,
+		RefreshExpiresAt: ts.RefreshExpiresAt,
+	})
+}
+
+func (c *Client) TokenStatus(ctx context.Context) map[string]any {
+	ts, _ := c.LoadTokens(ctx)
+	return ts.Status()
+}
+
+func (c *Client) ExchangeCode(ctx context.Context, code string) (TokenSet, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return TokenSet{}, fmt.Errorf("%w: 授权码为空", ErrAuthRequired)
+	}
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.tokenRequest(ctx, url.Values{
+		"grant_type":   {"authorization_code"},
+		"code":         {code},
+		"redirect_uri": {c.cfgMgr.Current().Schwab.RedirectURI},
+	})
+}
+
+func (c *Client) Refresh(ctx context.Context, expectedOldAccess string) (TokenSet, error) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+
+	cur, _ := c.LoadTokens(ctx)
+	if expectedOldAccess != "" && cur.AccessToken != "" && cur.AccessToken != expectedOldAccess && cur.AccessValid(30) {
+		return cur, nil
+	}
+	if !cur.RefreshValid() {
+		return TokenSet{}, fmt.Errorf("%w: refresh_token 不存在或已过 7 天有效期，请重新执行 folio auth", ErrAuthRequired)
+	}
+	return c.tokenRequest(ctx, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {cur.RefreshToken},
+	})
+}
+
+func (c *Client) EnsureAccess(ctx context.Context) (string, error) {
+	cur, _ := c.LoadTokens(ctx)
+	if cur.AccessValid(90) {
+		return cur.AccessToken, nil
+	}
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	cur, _ = c.LoadTokens(ctx)
+	if cur.AccessValid(90) {
+		return cur.AccessToken, nil
+	}
+	if !cur.RefreshValid() {
+		return "", fmt.Errorf("%w: 嘉信授权已失效，请重新授权", ErrAuthRequired)
+	}
+	next, err := c.tokenRequest(ctx, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {cur.RefreshToken},
+	})
+	if err != nil {
+		return "", err
+	}
+	return next.AccessToken, nil
+}
+
+func (c *Client) Keepalive(ctx context.Context) (map[string]any, error) {
+	ts, err := c.Refresh(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return ts.Status(), nil
+}
+
+func (c *Client) tokenRequest(ctx context.Context, form url.Values) (TokenSet, error) {
+	scfg := c.cfgMgr.Current().Schwab
+	if scfg.ClientID == "" || scfg.ClientSecret == "" {
+		return TokenSet{}, fmt.Errorf("%w: 未配置 schwab.client_id 或 client_secret", ErrAuthRequired)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL()+"/v1/oauth/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return TokenSet{}, err
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte(scfg.ClientID + ":" + scfg.ClientSecret))
+	req.Header.Set("Authorization", "Basic "+basic)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return TokenSet{}, &APIError{Status: 502, Message: err.Error()}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+
+	if resp.StatusCode >= 400 {
+		if (resp.StatusCode == 400 || resp.StatusCode == 401) && strings.Contains(strings.ToLower(string(body)), "invalid_grant") {
+			return TokenSet{}, fmt.Errorf("%w: invalid_grant，请重新登录嘉信授权", ErrAuthRequired)
+		}
+		return TokenSet{}, &APIError{Status: resp.StatusCode, Message: extractErrorText(body, resp.StatusCode)}
+	}
+	var payload struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+		Scope        string `json:"scope"`
+		TokenType    string `json:"token_type"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return TokenSet{}, &APIError{Status: resp.StatusCode, Message: "令牌响应非合法 JSON"}
+	}
+	now := time.Now().Unix()
+	old, _ := c.LoadTokens(ctx)
+	ref := payload.RefreshToken
+	if ref == "" {
+		ref = old.RefreshToken
+	}
+	if ref == "" {
+		return TokenSet{}, fmt.Errorf("%w: 授权响应缺少 refresh_token", ErrAuthRequired)
+	}
+	expIn := payload.ExpiresIn
+	if expIn <= 0 {
+		expIn = 1800
+	}
+	next := TokenSet{
+		AccessToken:      payload.AccessToken,
+		RefreshToken:     ref,
+		AccessExpiresAt:  now + expIn,
+		RefreshExpiresAt: now + 7*86400,
+		Scope:            payload.Scope,
+		TokenType:        payload.TokenType,
+		ObtainedAt:       now,
+	}
+	if err := c.SaveTokens(ctx, next); err != nil {
+		return TokenSet{}, err
+	}
+	return next, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, bodyObj any, allowRetry bool) ([]byte, http.Header, error) {
+	fullURL := c.baseURL() + path
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+	var bodyBytes []byte
+	if bodyObj != nil {
+		b, err := json.Marshal(bodyObj)
+		if err != nil {
+			return nil, nil, err
+		}
+		bodyBytes = b
+	}
+
+	maxRetries := 1
+	if allowRetry {
+		maxRetries = 3
+	}
+
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if err := c.limiter.Wait(ctx); err != nil {
+			return nil, nil, err
+		}
+		tok, err := c.EnsureAccess(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		var reader io.Reader
+		if len(bodyBytes) > 0 {
+			reader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
+		if err != nil {
+			return nil, nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Accept", "application/json")
+		if len(bodyBytes) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			lastErr = &APIError{Status: 502, Message: err.Error()}
+			if allowRetry && attempt < maxRetries {
+				sleepCtx(ctx, time.Duration(minInt(1<<attempt, 8))*time.Second)
+				continue
+			}
+			return nil, nil, lastErr
+		}
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+
+		if resp.StatusCode == 401 {
+			if attempt == 0 {
+				if _, rErr := c.Refresh(ctx, tok); rErr != nil {
+					return nil, nil, rErr
+				}
+				continue
+			}
+			return nil, nil, fmt.Errorf("%w: Schwab 返回 401", ErrAuthRequired)
+		}
+		if resp.StatusCode == 429 {
+			ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Duration(1<<attempt)*time.Second)
+			if allowRetry && attempt < maxRetries {
+				sleepCtx(ctx, ra)
+				continue
+			}
+			return nil, nil, &APIError{Status: 429, Message: "触发 Schwab 限流（429）", RetryAfter: ra}
+		}
+		if resp.StatusCode >= 500 && resp.StatusCode < 600 && allowRetry && attempt < maxRetries {
+			sleepCtx(ctx, time.Duration(minInt(1<<attempt, 8))*time.Second)
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			return nil, resp.Header, &APIError{
+				Status:  resp.StatusCode,
+				Message: extractErrorText(respBody, resp.StatusCode),
+			}
+		}
+		return respBody, resp.Header, nil
+	}
+	return nil, nil, lastErr
+}
+
+// GetUserPreference returns Schwab Streamer WSS endpoint and client identifiers.
+func (c *Client) GetUserPreference(ctx context.Context) (StreamerInfo, error) {
+	b, _, err := c.doJSON(ctx, http.MethodGet, "/trader/v1/userPreference", nil, nil, true)
+	if err != nil {
+		return StreamerInfo{}, err
+	}
+	var payload struct {
+		StreamerInfo []StreamerInfo `json:"streamerInfo"`
+	}
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return StreamerInfo{}, err
+	}
+	if len(payload.StreamerInfo) == 0 || strings.TrimSpace(payload.StreamerInfo[0].SocketURL) == "" {
+		return StreamerInfo{}, fmt.Errorf("schwab userPreference 未返回 streamerSocketUrl")
+	}
+	return payload.StreamerInfo[0], nil
+}
+
+// GetAccountNumbers fetches plaintext accountNumber -> encrypted hashValue mapping.
+func (c *Client) GetAccountNumbers(ctx context.Context) (map[string]string, error) {
+	b, _, err := c.doJSON(ctx, http.MethodGet, "/trader/v1/accounts/accountNumbers", nil, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		AccountNumber string `json:"accountNumber"`
+		HashValue     string `json:"hashValue"`
+	}
+	if err := json.Unmarshal(b, &rows); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if r.AccountNumber != "" && r.HashValue != "" {
+			out[r.AccountNumber] = r.HashValue
+		}
+	}
+	return out, nil
+}
+
+// FetchPortfolio implements broker.Adapter and extracts accounts, fractional positions,
+// cash balances, and full margin snapshots across initial/current/projected balances.
+func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, error) {
+	hashByNo, _ := c.GetAccountNumbers(ctx)
+	b, _, err := c.doJSON(ctx, http.MethodGet, "/trader/v1/accounts", url.Values{"fields": {"positions"}}, nil, true)
+	if err != nil {
+		return broker.PortfolioResult{}, err
+	}
+	var rawAccounts []map[string]any
+	if err := json.Unmarshal(b, &rawAccounts); err != nil {
+		return broker.PortfolioResult{}, err
+	}
+
+	scfg := c.cfgMgr.Current().Schwab
+	include := map[string]bool{}
+	for _, t := range scfg.IncludeAssetTypes {
+		include[strings.ToUpper(strings.TrimSpace(t))] = true
+	}
+	exclude := map[string]bool{}
+	for _, s := range scfg.ExcludeSymbols {
+		exclude[strings.ToUpper(strings.TrimSpace(s))] = true
+	}
+
+	var res broker.PortfolioResult
+
+	for _, item := range rawAccounts {
+		sec, _ := item["securitiesAccount"].(map[string]any)
+		if sec == nil {
+			sec = item
+		}
+		acctNo := strField(sec, "accountNumber")
+		hashVal := hashByNo[acctNo]
+		if hashVal == "" {
+			hashVal = acctNo
+		}
+		masked := MaskAccount(acctNo)
+		if len(scfg.AccountHashes) > 0 && !AccountMatchesFilter(acctNo, hashVal, masked, scfg.AccountHashes) {
+			continue
+		}
+		acctType := strings.ToUpper(strField(sec, "type"))
+		if acctType == "" {
+			acctType = "MARGIN"
+		}
+
+		res.Accounts = append(res.Accounts, domain.Account{
+			ID:                  hashVal,
+			Broker:              "schwab",
+			AccountNumberMasked: masked,
+			DisplayName:         acctType,
+			Currency:            "USD",
+			IsActive:            true,
+		})
+
+		curBal, _ := sec["currentBalances"].(map[string]any)
+		initBal, _ := sec["initialBalances"].(map[string]any)
+		projBal, _ := sec["projectedBalances"].(map[string]any)
+		balMap := curBal
+		if balMap == nil {
+			balMap = initBal
+		}
+
+		cashAmt := firstPresentDecimal(balMap, "cashBalance", "cashAvailableForTrading", "availableFunds")
+		bpAmt := firstPresentDecimal(balMap, "buyingPower", "buyingPowerNonMarginableTrade", "availableFunds", "cashAvailableForTrading")
+		liqAmt := firstPresentDecimal(balMap, "liquidationValue", "equity")
+		res.Cash = append(res.Cash, domain.CashBalance{
+			AccountID:        hashVal,
+			Broker:           "schwab",
+			AccountLabel:     masked,
+			Currency:         "USD",
+			Amount:           domain.Q2(cashAmt),
+			BuyingPower:      domain.Q2(bpAmt),
+			LiquidationValue: domain.Q2(liqAmt),
+			Source:           "schwab-api",
+		})
+
+		// Extract rich margin & risk snapshot across initial/current/projected
+		eqD := firstPresentDecimal(curBal, "equity", "liquidationValue")
+		if eqD.IsZero() {
+			eqD = firstPresentDecimal(initBal, "equity", "liquidationValue")
+		}
+		marginBalD := firstPresentDecimal(curBal, "marginBalance")
+		if marginBalD.IsZero() {
+			marginBalD = firstPresentDecimal(initBal, "marginBalance")
+		}
+		mReqD := firstPresentDecimal(curBal, "maintenanceRequirement", "margin")
+		if mReqD.IsZero() {
+			mReqD = firstPresentDecimal(initBal, "maintenanceRequirement")
+		}
+		mCallD := firstPresentDecimal(curBal, "maintenanceCall", "marginCall")
+		regTD := firstPresentDecimal(curBal, "regTCall")
+		sbpD := firstPresentDecimal(curBal, "stockBuyingPower")
+		dtbpD := firstPresentDecimal(curBal, "dayTradingBuyingPower", "intradayBuyingPowerAmount")
+		if dtbpD.IsZero() {
+			dtbpD = firstPresentDecimal(projBal, "dayTradingBuyingPower")
+		}
+		smaD := firstPresentDecimal(curBal, "sma")
+		if smaD.IsZero() {
+			smaD = firstPresentDecimal(initBal, "sma")
+		}
+		accruedD := firstPresentDecimal(initBal, "accruedInterest")
+		if accruedD.IsZero() {
+			accruedD = firstPresentDecimal(curBal, "accruedInterest")
+		}
+		isPDT, _ := sec["isDayTrader"].(bool)
+		isInCall := false
+		if v, ok := curBal["isInCall"].(bool); ok {
+			isInCall = v
+		} else if !mCallD.IsZero() || !regTD.IsZero() {
+			isInCall = true
+		}
+
+		res.Margins = append(res.Margins, domain.MarginSnapshot{
+			AccountID:       hashVal,
+			AccountLabel:    masked,
+			Broker:          "schwab",
+			AccountType:     acctType,
+			IsDayTrader:     isPDT,
+			Equity:          domain.Float64(eqD, 2),
+			CashBalance:     domain.Float64(cashAmt, 2),
+			BuyingPower:     domain.Float64(bpAmt, 2),
+			StockBP:         domain.Float64(sbpD, 2),
+			DayTradingBP:    domain.Float64(dtbpD, 2),
+			MarginBalance:   domain.Float64(marginBalD.Abs(), 2),
+			MaintenanceReq:  domain.Float64(mReqD, 2),
+			MaintenanceCall: domain.Float64(mCallD, 2),
+			RegTCall:        domain.Float64(regTD, 2),
+			IsInCall:        isInCall,
+			SMA:             domain.Float64(smaD, 2),
+			AccruedInterest: domain.Float64(accruedD, 2),
+			UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
+		})
+
+		rawPositions, _ := sec["positions"].([]any)
+		for _, rp := range rawPositions {
+			pm, _ := rp.(map[string]any)
+			if pm == nil {
+				continue
+			}
+			inst, _ := pm["instrument"].(map[string]any)
+			sym := strings.ToUpper(strField(inst, "symbol"))
+			if sym == "" || exclude[sym] {
+				continue
+			}
+			at := strings.ToUpper(strField(inst, "assetType"))
+			if at == "" {
+				at = strings.ToUpper(strField(pm, "assetType"))
+			}
+			if strings.ToUpper(strField(inst, "type")) == "EXCHANGE_TRADED_FUND" {
+				at = "ETF"
+			}
+			if at == "" {
+				at = "EQUITY"
+			}
+			// Strictly US spot equities/ETFs — skip OPTION positions if any exist in account
+			if at == "OPTION" {
+				continue
+			}
+			if len(include) > 0 && !include[at] {
+				continue
+			}
+
+			longQ := domain.D(pm["longQuantity"])
+			shortQ := domain.D(pm["shortQuantity"])
+			qty := domain.Q4(longQ.Sub(shortQ))
+			if qty.IsZero() {
+				continue
+			}
+			if qty.IsNegative() {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%s 为空头持仓（%s），已跳过", sym, qty.String()))
+				continue
+			}
+
+			avg := domain.D(pm["taxLotAverageLongPrice"])
+			if avg.IsZero() {
+				avg = domain.D(pm["averagePrice"])
+			}
+			if avg.IsZero() {
+				avg = domain.D(pm["averageLongPrice"])
+			}
+			avg = domain.Q4(avg)
+			if avg.IsZero() {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%s 缺少平均成本价，按 0 处理", sym))
+			}
+
+			cur := strings.ToUpper(strField(inst, "currency"))
+			if cur == "" {
+				cur = "USD"
+			}
+			res.Positions = append(res.Positions, domain.AccountPosition{
+				AccountID:    hashVal,
+				Broker:       "schwab",
+				AccountLabel: masked,
+				Symbol:       sym,
+				AssetType:    at,
+				Description:  strField(inst, "description"),
+				Quantity:     qty,
+				AvgCost:      avg,
+				Currency:     cur,
+				Source:       "schwab-api",
+			})
+		}
+	}
+
+	return res, nil
+}
+
+// GetOrders fetches raw orders across accounts (or one specific account_hash).
+func (c *Client) GetOrders(ctx context.Context, accountHash string, daysBack int, status string) ([]map[string]any, error) {
+	if daysBack <= 0 {
+		daysBack = 14
+	}
+	now := time.Now().UTC()
+	q := url.Values{
+		"fromEnteredTime": {now.AddDate(0, 0, -daysBack).Format("2006-01-02T15:04:05.000Z")},
+		"toEnteredTime":   {now.Format("2006-01-02T15:04:05.000Z")},
+		"maxResults":      {"100"},
+	}
+	if status != "" {
+		q.Set("status", status)
+	}
+	path := "/trader/v1/orders"
+	if accountHash != "" {
+		path = "/trader/v1/accounts/" + url.PathEscape(accountHash) + "/orders"
+	}
+	b, _, err := c.doJSON(ctx, http.MethodGet, path, q, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(b, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ListOrders implements broker.Adapter returning normalized TradeOrder records (excluding option legs).
+func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int, status string) ([]domain.TradeOrder, error) {
+	rawOrders, err := c.GetOrders(ctx, accountID, daysBack, status)
+	if err != nil {
+		return nil, err
+	}
+	label := MaskAccount(accountID)
+	out := make([]domain.TradeOrder, 0, len(rawOrders))
+	for _, raw := range rawOrders {
+		ord := NormalizeSchwabOrder(raw, accountID, label)
+		if ord.AssetType == "OPTION" || ord.Symbol == "" {
+			continue
+		}
+		out = append(out, ord)
+	}
+	return out, nil
+}
+
+func (c *Client) PreviewRawOrder(ctx context.Context, accountHash string, payload map[string]any) (map[string]any, error) {
+	path := "/trader/v1/accounts/" + url.PathEscape(accountHash) + "/previewOrder"
+	b, _, err := c.doJSON(ctx, http.MethodPost, path, nil, payload, false)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out, nil
+}
+
+func (c *Client) PreviewOrder(ctx context.Context, accountID string, spec domain.OrderSpec) (broker.BrokerPreview, error) {
+	payload := BuildOrderPayload(spec)
+	rawPrev, err := c.PreviewRawOrder(ctx, accountID, payload)
+	if err != nil {
+		return broker.BrokerPreview{}, err
+	}
+	var prev broker.BrokerPreview
+	if ob, ok := rawPrev["orderBalance"].(map[string]any); ok {
+		prev.EstimatedCommission = domain.Float64(domain.D(ob["projectedCommission"]), 2)
+	}
+	if v, ok := rawPrev["orderValidationResult"].(map[string]any); ok {
+		prev.Warnings = collectMsgStrings(v["warns"])
+		prev.Rejects = collectMsgStrings(v["rejects"])
+	}
+	return prev, nil
+}
+
+func (c *Client) PlaceRawOrder(ctx context.Context, accountHash string, payload map[string]any) (string, error) {
+	path := "/trader/v1/accounts/" + url.PathEscape(accountHash) + "/orders"
+	b, hdr, err := c.doJSON(ctx, http.MethodPost, path, nil, payload, false)
+	if err != nil {
+		return "", err
+	}
+	oid := orderIDFromLocation(hdr.Get("Location"))
+	if oid == "" {
+		var m map[string]any
+		if json.Unmarshal(b, &m) == nil {
+			oid = strField(m, "orderId")
+		}
+	}
+	return oid, nil
+}
+
+func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.OrderSpec) (string, string, error) {
+	oid, err := c.PlaceRawOrder(ctx, accountID, BuildOrderPayload(spec))
+	if err != nil {
+		return "", "", err
+	}
+	return oid, "ACCEPTED", nil
+}
+
+func (c *Client) ReplaceRawOrder(ctx context.Context, accountHash, orderID string, payload map[string]any) (string, error) {
+	path := fmt.Sprintf("/trader/v1/accounts/%s/orders/%s", url.PathEscape(accountHash), url.PathEscape(orderID))
+	_, hdr, err := c.doJSON(ctx, http.MethodPut, path, nil, payload, false)
+	if err != nil {
+		return "", err
+	}
+	newID := orderIDFromLocation(hdr.Get("Location"))
+	if newID == "" {
+		newID = orderID
+	}
+	return newID, nil
+}
+
+func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, spec domain.OrderSpec) (string, error) {
+	return c.ReplaceRawOrder(ctx, accountID, orderID, BuildOrderPayload(spec))
+}
+
+func (c *Client) CancelOrder(ctx context.Context, accountHash, orderID string) error {
+	path := fmt.Sprintf("/trader/v1/accounts/%s/orders/%s", url.PathEscape(accountHash), url.PathEscape(orderID))
+	_, _, err := c.doJSON(ctx, http.MethodDelete, path, nil, nil, false)
+	return err
+}
+
+// BuildOrderPayload converts validated OrderSpec into Schwab Trader API v1 whole-share JSON format.
+func BuildOrderPayload(spec domain.OrderSpec) map[string]any {
+	wholeQty := int(math.Round(spec.Quantity))
+	if wholeQty < 1 {
+		wholeQty = 1
+	}
+	p := map[string]any{
+		"orderStrategyType":        "SINGLE",
+		"complexOrderStrategyType": "NONE",
+		"orderType":                spec.OrderType,
+		"session":                  spec.Session,
+		"duration":                 spec.Duration,
+		"orderLegCollection": []map[string]any{
+			{
+				"instruction": spec.Side,
+				"quantity":    wholeQty,
+				"instrument": map[string]any{
+					"symbol":    spec.Symbol,
+					"assetType": "EQUITY",
+				},
+			},
+		},
+	}
+	if spec.Price != nil {
+		p["price"] = domain.FmtPrice(domain.D(*spec.Price))
+	}
+	if spec.StopPrice != nil {
+		p["stopPrice"] = domain.FmtPrice(domain.D(*spec.StopPrice))
+	}
+	return p
+}
+
+// NormalizeSchwabOrder converts a raw Schwab Trader API v1 order JSON object into domain.TradeOrder.
+func NormalizeSchwabOrder(raw map[string]any, acctHash, acctLabel string) domain.TradeOrder {
+	legs, _ := raw["orderLegCollection"].([]any)
+	var firstLeg, inst map[string]any
+	if len(legs) > 0 {
+		firstLeg, _ = legs[0].(map[string]any)
+		if firstLeg != nil {
+			inst, _ = firstLeg["instrument"].(map[string]any)
+		}
+	}
+	sym := strings.ToUpper(strField(inst, "symbol"))
+	at := strings.ToUpper(strField(inst, "assetType"))
+	if at == "" {
+		at = "EQUITY"
+	}
+	side := strings.ToUpper(strField(firstLeg, "instruction"))
+	qty := domain.Float64(domain.D(raw["quantity"]), 4)
+	if qty == 0 && firstLeg != nil {
+		qty = domain.Float64(domain.D(firstLeg["quantity"]), 4)
+	}
+	filled := domain.Float64(domain.D(raw["filledQuantity"]), 4)
+	rem := math.Max(0, qty-filled)
+	status := strings.ToUpper(strField(raw, "status"))
+	if status == "" {
+		status = "UNKNOWN"
+	}
+	ot := strings.ToUpper(strField(raw, "orderType"))
+	isAct := domain.IsOrderActive(status)
+
+	var pPtr, spPtr *float64
+	if d, ok := domain.ParseDecimal(raw["price"]); ok && d.GreaterThan(domain.Zero) {
+		pPtr = domain.Float64Ptr(&d, 4)
+	}
+	if d, ok := domain.ParseDecimal(raw["stopPrice"]); ok && d.GreaterThan(domain.Zero) {
+		spPtr = domain.Float64Ptr(&d, 4)
+	}
+
+	return domain.TradeOrder{
+		OrderID:           strField(raw, "orderId"),
+		BrokerOrderID:     strField(raw, "orderId"),
+		Broker:            "schwab",
+		AccountID:         acctHash,
+		Account:           acctLabel,
+		Symbol:            sym,
+		AssetType:         at,
+		Side:              side,
+		OrderType:         ot,
+		OrderMode:         "SHARES",
+		Session:           strings.ToUpper(strField(raw, "session")),
+		Duration:          strings.ToUpper(strField(raw, "duration")),
+		Quantity:          qty,
+		FilledQuantity:    filled,
+		RemainingQuantity: rem,
+		Price:             pPtr,
+		StopPrice:         spPtr,
+		Status:            status,
+		StatusLabel:       domain.OrderStatusLabel(status),
+		StatusDescription: strField(raw, "statusDescription"),
+		Mode:              "live",
+		Simulated:         false,
+		Editable:          isAct && len(legs) <= 1,
+		Cancelable:        isAct,
+		EnteredTime:       strField(raw, "enteredTime"),
+		CloseTime:         strField(raw, "closeTime"),
+	}
+}
+
+func MaskAccount(num string) string {
+	s := strings.TrimSpace(num)
+	if len(s) > 4 {
+		return "…" + s[len(s)-4:]
+	}
+	return s
+}
+
+func AccountMatchesFilter(acctNo, hashVal, masked string, filters []string) bool {
+	if len(filters) == 0 {
+		return true
+	}
+	for _, f := range filters {
+		ft := strings.TrimSpace(f)
+		if ft == "" {
+			continue
+		}
+		if strings.EqualFold(ft, hashVal) || strings.EqualFold(ft, acctNo) || strings.EqualFold(ft, masked) {
+			return true
+		}
+		clean := strings.TrimLeft(ft, "….")
+		if clean != "" && strings.HasSuffix(acctNo, clean) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstPresentDecimal(m map[string]any, keys ...string) decimal.Decimal {
+	if m == nil {
+		return domain.Zero
+	}
+	for _, k := range keys {
+		raw, exists := m[k]
+		if !exists || raw == nil {
+			continue
+		}
+		if d, ok := domain.ParseDecimal(raw); ok {
+			return d
+		}
+	}
+	return domain.Zero
+}
+
+func collectMsgStrings(raw any) []string {
+	list, _ := raw.([]any)
+	var out []string
+	for _, it := range list {
+		if m, ok := it.(map[string]any); ok {
+			for _, k := range []string{"message", "activityMessage", "code"} {
+				if s := strField(m, k); s != "" {
+					out = append(out, s)
+					break
+				}
+			}
+		} else if s := strings.TrimSpace(fmt.Sprint(it)); s != "" && s != "<nil>" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func strField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s := strings.TrimSpace(fmt.Sprint(v))
+	if s == "<nil>" {
+		return ""
+	}
+	return s
+}
+
+func orderIDFromLocation(loc string) string {
+	loc = strings.TrimRight(strings.TrimSpace(loc), "/")
+	if loc == "" {
+		return ""
+	}
+	idx := strings.LastIndex(loc, "/")
+	tail := loc
+	if idx >= 0 {
+		tail = loc[idx+1:]
+	}
+	if q := strings.Index(tail, "?"); q >= 0 {
+		tail = tail[:q]
+	}
+	return strings.TrimSpace(tail)
+}
+
+func extractErrorText(body []byte, status int) string {
+	var m map[string]any
+	if json.Unmarshal(body, &m) == nil {
+		var parts []string
+		for _, k := range []string{"message", "error_description", "error"} {
+			if s := strField(m, k); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if errs, ok := m["errors"].([]any); ok {
+			for i, e := range errs {
+				if i >= 3 {
+					break
+				}
+				if em, ok := e.(map[string]any); ok {
+					for _, k := range []string{"detail", "title", "message"} {
+						if s := strField(em, k); s != "" {
+							parts = append(parts, s)
+							break
+						}
+					}
+				}
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "；")
+		}
+	}
+	s := strings.TrimSpace(string(body))
+	if len(s) > 240 {
+		s = s[:240]
+	}
+	if s == "" {
+		return fmt.Sprintf("HTTP %d", status)
+	}
+	return s
+}
+
+func parseRetryAfter(val string, fallback time.Duration) time.Duration {
+	if secs, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && secs > 0 {
+		if secs > 30 {
+			secs = 30
+		}
+		return time.Duration(secs * float64(time.Second))
+	}
+	if fallback < 500*time.Millisecond {
+		return 500 * time.Millisecond
+	}
+	if fallback > 30*time.Second {
+		return 30 * time.Second
+	}
+	return fallback
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}

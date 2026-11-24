@@ -1,0 +1,482 @@
+package demo
+
+import (
+	"context"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"folio/internal/adapters/moomoo"
+	"folio/internal/app/quotes"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"github.com/shopspring/decimal"
+)
+
+// DemoUniverse restricts Visitor Demo live Moomoo quote & kline overlays to 26 known US symbols.
+var DemoUniverse = map[string]bool{
+	"NVDA": true, "AAPL": true, "MSFT": true, "GOOGL": true, "AMZN": true,
+	"META": true, "VOO": true, "SCHD": true, "BRK.B": true, "AVGO": true,
+	"LLY": true, "TSLA": true, "JPM": true, "COST": true, "PLTR": true,
+	"HD": true, "ABBV": true, "PEP": true, "KO": true, "CVX": true,
+	"TXN": true, "VZ": true, "CSCO": true, "LMT": true, "QQQ": true, "SPY": true,
+}
+
+type Service struct {
+	cfgMgr    *config.Manager
+	clock     *domain.MarketClock
+	moomooCli *moomoo.RestClient
+
+	mu           sync.Mutex
+	quoteCache   map[string]domain.Quote
+	quoteCacheAt time.Time
+	failUntil    time.Time
+}
+
+func NewService(cfgMgr *config.Manager, clock *domain.MarketClock, mm *moomoo.RestClient) *Service {
+	return &Service{
+		cfgMgr:     cfgMgr,
+		clock:      clock,
+		moomooCli:  mm,
+		quoteCache: map[string]domain.Quote{},
+	}
+}
+
+// BasePositions returns multi-broker (Schwab + IBKR) US spot & fractional holdings.
+func BasePositions() []domain.AccountPosition {
+	now := time.Now().UTC()
+	return []domain.AccountPosition{
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "NVDA", AssetType: "EQUITY", Description: "NVIDIA CORP", Quantity: decimal.NewFromFloat(180.4250), AvgCost: decimal.NewFromFloat(89.50), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "NVDA", AssetType: "EQUITY", Description: "NVIDIA CORP", Quantity: decimal.NewFromFloat(60.7500), AvgCost: decimal.NewFromFloat(118.20), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "VOO", AssetType: "ETF", Description: "VANGUARD S&P 500 ETF", Quantity: decimal.NewFromFloat(45.1200), AvgCost: decimal.NewFromFloat(448.60), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "VOO", AssetType: "ETF", Description: "VANGUARD S&P 500 ETF", Quantity: decimal.NewFromFloat(20.3800), AvgCost: decimal.NewFromFloat(492.10), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "AAPL", AssetType: "EQUITY", Description: "APPLE INC", Quantity: decimal.NewFromFloat(85.5000), AvgCost: decimal.NewFromFloat(176.40), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "MSFT", AssetType: "EQUITY", Description: "MICROSOFT CORP", Quantity: decimal.NewFromFloat(40.0000), AvgCost: decimal.NewFromFloat(362.80), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "SCHD", AssetType: "ETF", Description: "SCHWAB US DIVIDEND EQUITY ETF", Quantity: decimal.NewFromFloat(190.4000), AvgCost: decimal.NewFromFloat(75.20), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "GOOGL", AssetType: "EQUITY", Description: "ALPHABET INC CL A", Quantity: decimal.NewFromFloat(75.2500), AvgCost: decimal.NewFromFloat(142.30), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "AMZN", AssetType: "EQUITY", Description: "AMAZON.COM INC", Quantity: decimal.NewFromFloat(52.6250), AvgCost: decimal.NewFromFloat(158.90), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "META", AssetType: "EQUITY", Description: "META PLATFORMS INC", Quantity: decimal.NewFromFloat(18.2500), AvgCost: decimal.NewFromFloat(412.00), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "AVGO", AssetType: "EQUITY", Description: "BROADCOM INC", Quantity: decimal.NewFromFloat(24.1500), AvgCost: decimal.NewFromFloat(149.20), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+	}
+}
+
+// BaseCash returns realistic multi-broker cash balances.
+func BaseCash() domain.CashSummary {
+	return domain.CashSummary{
+		Total:     15420.50,
+		ByAccount: map[string]float64{"Schwab · …4402": 9420.50, "IBKR · U***8801": 6000.00},
+		Source:    "demo",
+		AsOf:      time.Now().UTC().Format(time.RFC3339),
+		Stale:     false,
+	}
+}
+
+func BaseAccountDetails() []domain.AccountSummary {
+	return []domain.AccountSummary{
+		{
+			AccountID:        "demo:schwab:4402",
+			Broker:           "schwab",
+			BrokerLabel:      "Charles Schwab",
+			AccountLabel:     "Schwab · …4402",
+			DisplayName:      "MARGIN",
+			Cash:             9420.50,
+			BuyingPower:      68500.00,
+			LiquidationValue: 109420.50,
+			Capabilities:     domain.BrokerCapabilitiesFor("schwab"),
+		},
+		{
+			AccountID:        "demo:ibkr:8801",
+			Broker:           "ibkr",
+			BrokerLabel:      "Interactive Brokers",
+			AccountLabel:     "IBKR · U***8801",
+			DisplayName:      "MARGIN (碎股启用)",
+			Cash:             6000.00,
+			BuyingPower:      34000.00,
+			LiquidationValue: 64200.00,
+			Capabilities:     domain.BrokerCapabilitiesFor("ibkr"),
+		},
+	}
+}
+
+func BaseMarginSnapshots() []domain.MarginSnapshot {
+	now := time.Now().UTC().Format(time.RFC3339)
+	return []domain.MarginSnapshot{
+		{
+			AccountID: "demo:schwab:4402", AccountLabel: "Schwab · …4402", Broker: "schwab", AccountType: "MARGIN",
+			IsDayTrader: false, Equity: 109420.50, CashBalance: 9420.50, BuyingPower: 68500.00,
+			StockBP: 68500.00, DayTradingBP: 0, MarginBalance: 0, MaintenanceReq: 27355.12,
+			MaintenanceCall: 0, RegTCall: 0, IsInCall: false, SMA: 34250.00, AccruedInterest: 0,
+			MarginUsagePct: 0, CushionPct: 75.00, UpdatedAt: now,
+		},
+		{
+			AccountID: "demo:ibkr:8801", AccountLabel: "IBKR · U***8801", Broker: "ibkr", AccountType: "MARGIN",
+			IsDayTrader: false, Equity: 64200.00, CashBalance: 6000.00, BuyingPower: 34000.00,
+			StockBP: 34000.00, DayTradingBP: 0, MarginBalance: 2400.00, MaintenanceReq: 16650.00,
+			MaintenanceCall: 0, RegTCall: 0, IsInCall: false, SMA: 17000.00, AccruedInterest: 14.25,
+			MarginUsagePct: 3.74, CushionPct: 74.07, UpdatedAt: now,
+		},
+	}
+}
+
+// BaseFundamentals returns rich fundamentals including 4-quarter dividends, GICS sectors,
+// and real VOO/SCHD top holdings & sector distributions.
+func BaseFundamentals(nowET time.Time) map[string]domain.FundamentalData {
+	makeDivs := func(qPs float64, daysUntilNext int) ([]domain.DividendRecord, float64, int, string, string, float64, float64) {
+		if qPs <= 0 {
+			return nil, 0, 0, "", "", 0, 0
+		}
+		var recs []domain.DividendRecord
+		if daysUntilNext > 0 {
+			ex := nowET.AddDate(0, 0, daysUntilNext)
+			recs = append(recs, domain.DividendRecord{
+				ExDate:   ex.Format("2006-01-02"),
+				PayDate:  ex.AddDate(0, 0, 14).Format("2006-01-02"),
+				PerShare: qPs,
+				Currency: "USD",
+			})
+		}
+		for q := 1; q <= 4; q++ {
+			ex := nowET.AddDate(0, -3*q, 12)
+			recs = append(recs, domain.DividendRecord{
+				ExDate:   ex.Format("2006-01-02"),
+				PayDate:  ex.AddDate(0, 0, 14).Format("2006-01-02"),
+				PerShare: qPs,
+				Currency: "USD",
+			})
+		}
+		return domain.ComputeDividendSummary(recs, nowET)
+	}
+
+	build := func(sym, sec, ind string, plates []string, qPs float64, nextDays int) domain.FundamentalData {
+		hist, ttm, cnt, lastEx, nextEx, nextPs, estNext := makeDivs(qPs, nextDays)
+		return domain.FundamentalData{
+			Symbol:          sym,
+			Sector:          sec,
+			Industry:        ind,
+			Plates:          plates,
+			DivPsTTM:        ttm,
+			DivCount:        cnt,
+			DivHistory:      hist,
+			LastEx:          lastEx,
+			NextEx:          nextEx,
+			NextPs:          nextPs,
+			EstimatedNextPs: estNext,
+			Splits: []domain.SplitRecord{
+				{ExDate: "2024-06-10", Rate: "1:10", Type: "拆股"},
+			},
+			Buybacks: []domain.BuybackRecord{
+				{Date: nowET.AddDate(0, -1, 0).Format("2006-01-02"), Amount: 8500000000, Shares: 62000000, Currency: "USD"},
+				{Date: nowET.AddDate(0, -4, 0).Format("2006-01-02"), Amount: 7200000000, Shares: 54000000, Currency: "USD"},
+			},
+			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+
+	out := map[string]domain.FundamentalData{
+		"NVDA":  build("NVDA", "Technology", "Semiconductors", []string{"AI 算力", "GPU", "数据中心", "费城半导体"}, 0.01, 18),
+		"AAPL":  build("AAPL", "Technology", "Consumer Electronics", []string{"消费电子", "AI 终端", "标普500权重"}, 0.25, 24),
+		"MSFT":  build("MSFT", "Technology", "Software - Infrastructure", []string{"云计算", "人工智能", "企业软件"}, 0.83, 11),
+		"GOOGL": build("GOOGL", "Communication Services", "Internet Content & Information", []string{"数字广告", "人工智能", "云计算"}, 0.20, 31),
+		"AMZN":  build("AMZN", "Consumer Cyclical", "Internet Retail", []string{"电商", "AWS 云计算", "AI 基础设施"}, 0, 0),
+		"META":  build("META", "Communication Services", "Internet Content & Information", []string{"社交媒体", "数字广告", "开源大模型"}, 0.50, 19),
+		"AVGO":  build("AVGO", "Technology", "Semiconductors", []string{"AI 芯片", "定制ASIC", "网络交换"}, 0.59, 14),
+		"VOO":   build("VOO", "Other", "Index ETF", []string{"标普500", "大盘核心", "低费率ETF"}, 1.71, 9),
+		"SCHD":  build("SCHD", "Other", "Dividend ETF", []string{"高股息", "价值红利", "防御配置"}, 0.745, 6),
+		"BRK.B": build("BRK.B", "Financial Services", "Insurance - Diversified", []string{"价值投资"}, 0, 0),
+		"LLY":   build("LLY", "Healthcare", "Drug Manufacturers", []string{"创新药"}, 1.30, 0),
+		"TSLA":  build("TSLA", "Consumer Cyclical", "Electric Vehicles", []string{"新能源汽车"}, 0, 0),
+		"JPM":   build("JPM", "Financial Services", "Banks - Diversified", []string{"大型银行"}, 1.25, 0),
+		"COST":  build("COST", "Consumer Defensive", "Discount Stores", []string{"仓储会员", "防御消费"}, 1.16, 0),
+		"PLTR":  build("PLTR", "Technology", "Software - Infrastructure", []string{"企业AI", "国防数据"}, 0, 0),
+		"HD":    build("HD", "Consumer Cyclical", "Home Improvement Retail", []string{"家居零售"}, 2.25, 0),
+		"ABBV":  build("ABBV", "Healthcare", "Drug Manufacturers", []string{"生物医药"}, 1.64, 0),
+		"PEP":   build("PEP", "Consumer Defensive", "Beverages - Non-Alcoholic", []string{"必选消费"}, 1.355, 0),
+		"KO":    build("KO", "Consumer Defensive", "Beverages - Non-Alcoholic", []string{"必选消费"}, 0.485, 0),
+		"CVX":   build("CVX", "Energy", "Oil & Gas Integrated", []string{"传统能源"}, 1.63, 0),
+		"TXN":   build("TXN", "Technology", "Semiconductors", []string{"模拟芯片"}, 1.36, 0),
+		"VZ":    build("VZ", "Communication Services", "Telecom Services", []string{"电信运营商"}, 0.6775, 0),
+		"CSCO":  build("CSCO", "Technology", "Communication Equipment", []string{"网络设备"}, 0.40, 0),
+		"LMT":   build("LMT", "Industrials", "Aerospace & Defense", []string{"航空航天"}, 3.30, 0),
+	}
+
+	voo := out["VOO"]
+	voo.Style = "Large Blend"
+	voo.StyleCode = 11
+	voo.StyleSize = "大盘"
+	voo.StyleTone = "均衡"
+	voo.Holdings = []domain.ETFHolding{
+		{Code: "AAPL", Name: "Apple Inc", Pct: 7.12},
+		{Code: "NVDA", Name: "NVIDIA Corp", Pct: 6.84},
+		{Code: "MSFT", Name: "Microsoft Corp", Pct: 6.45},
+		{Code: "AMZN", Name: "Amazon.com Inc", Pct: 3.88},
+		{Code: "META", Name: "Meta Platforms Inc", Pct: 2.56},
+		{Code: "GOOGL", Name: "Alphabet Inc Cl A", Pct: 2.12},
+		{Code: "BRK.B", Name: "Berkshire Hathaway Cl B", Pct: 1.74},
+		{Code: "AVGO", Name: "Broadcom Inc", Pct: 1.68},
+		{Code: "LLY", Name: "Eli Lilly & Co", Pct: 1.48},
+		{Code: "TSLA", Name: "Tesla Inc", Pct: 1.44},
+		{Code: "JPM", Name: "JPMorgan Chase & Co", Pct: 1.32},
+	}
+	voo.ETFDist = map[string][]domain.SectorDistItem{
+		"SECTORS": {
+			{Name: "Technology", Pct: 31.8},
+			{Name: "Financial Services", Pct: 13.4},
+			{Name: "Healthcare", Pct: 11.6},
+			{Name: "Consumer Cyclical", Pct: 10.3},
+			{Name: "Communication Services", Pct: 9.1},
+			{Name: "Industrials", Pct: 8.5},
+			{Name: "Consumer Defensive", Pct: 5.9},
+			{Name: "Energy", Pct: 3.5},
+			{Name: "Utilities", Pct: 2.4},
+			{Name: "Real Estate", Pct: 2.2},
+			{Name: "Basic Materials", Pct: 1.3},
+		},
+	}
+	out["VOO"] = voo
+
+	schd := out["SCHD"]
+	schd.Style = "Large Value"
+	schd.StyleCode = 10
+	schd.StyleSize = "大盘"
+	schd.StyleTone = "价值"
+	schd.Holdings = []domain.ETFHolding{
+		{Code: "HD", Name: "Home Depot Inc", Pct: 4.52},
+		{Code: "ABBV", Name: "AbbVie Inc", Pct: 4.38},
+		{Code: "CVX", Name: "Chevron Corp", Pct: 4.21},
+		{Code: "CSCO", Name: "Cisco Systems Inc", Pct: 4.16},
+		{Code: "TXN", Name: "Texas Instruments Inc", Pct: 4.08},
+		{Code: "PEP", Name: "PepsiCo Inc", Pct: 4.02},
+		{Code: "KO", Name: "Coca-Cola Co", Pct: 3.96},
+		{Code: "VZ", Name: "Verizon Communications", Pct: 3.92},
+		{Code: "LMT", Name: "Lockheed Martin Corp", Pct: 3.84},
+		{Code: "JPM", Name: "JPMorgan Chase & Co", Pct: 3.65},
+	}
+	schd.ETFDist = map[string][]domain.SectorDistItem{
+		"SECTORS": {
+			{Name: "Financial Services", Pct: 17.8},
+			{Name: "Healthcare", Pct: 16.4},
+			{Name: "Consumer Defensive", Pct: 14.2},
+			{Name: "Industrials", Pct: 13.6},
+			{Name: "Energy", Pct: 12.1},
+			{Name: "Technology", Pct: 10.5},
+			{Name: "Consumer Cyclical", Pct: 9.2},
+			{Name: "Communication Services", Pct: 4.8},
+			{Name: "Basic Materials", Pct: 1.4},
+		},
+	}
+	out["SCHD"] = schd
+	return out
+}
+
+// GetQuotes returns live Moomoo quotes for DemoUniverse or deterministic mock quotes.
+func (s *Service) GetQuotes(ctx context.Context) map[string]domain.Quote {
+	s.mu.Lock()
+	if len(s.quoteCache) > 0 && time.Since(s.quoteCacheAt) < 20*time.Second {
+		cp := copyQuoteMap(s.quoteCache)
+		s.mu.Unlock()
+		return cp
+	}
+	inCooldown := time.Now().Before(s.failUntil)
+	s.mu.Unlock()
+
+	syms := make([]string, 0, len(DemoUniverse))
+	for k := range DemoUniverse {
+		syms = append(syms, k)
+	}
+	sort.Strings(syms)
+	session := s.clock.EffectiveSession(time.Now())
+
+	out := map[string]domain.Quote{}
+	for _, q := range quotes.GenerateMockQuotes(syms, session) {
+		q.Source = "demo"
+		out[q.Symbol] = q
+	}
+
+	if !inCooldown && !s.cfgMgr.IsMock() && s.moomooCli != nil && s.moomooCli.Enabled() {
+		cfg := s.cfgMgr.Current()
+		codes := make([]string, 0, len(syms))
+		codeToSym := make(map[string]string, len(syms))
+		for _, sym := range syms {
+			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+			codes = append(codes, code)
+			codeToSym[code] = sym
+		}
+		snap, err := s.moomooCli.Snapshot(ctx, codes)
+		if err != nil {
+			s.mu.Lock()
+			s.failUntil = time.Now().Add(120 * time.Second)
+			s.mu.Unlock()
+		} else {
+			for code, sym := range codeToSym {
+				if liveQ, ok := snap[code]; ok && liveQ.LastPrice != nil {
+					picked, srcLabel := quotes.PickSessionPrice(liveQ, session)
+					liveQ.Symbol = sym
+					liveQ.LastPrice = picked
+					liveQ.Session = session
+					liveQ.Source = srcLabel
+					out[sym] = liveQ
+				}
+			}
+		}
+	}
+
+	s.mu.Lock()
+	s.quoteCache = copyQuoteMap(out)
+	s.quoteCacheAt = time.Now()
+	s.mu.Unlock()
+	return out
+}
+
+// PortfolioSummary builds Visitor Demo portfolio using the EXACT same domain serializer as Live.
+func (s *Service) PortfolioSummary(ctx context.Context) domain.PortfolioSummary {
+	qMap := s.GetQuotes(ctx)
+	fMap := BaseFundamentals(s.clock.NowET())
+	pf := domain.BuildPortfolioSummary(BasePositions(), qMap, fMap, BaseCash())
+	pf.AccountDetails = BaseAccountDetails()
+	// Populate HifoNextCost from BaseTransactions
+	rep := domain.ComputeTaxLots(BaseTransactions(time.Now().UTC()), "hifo")
+	nextCostBySym := map[string]float64{}
+	for _, lot := range rep.OpenLots {
+		if _, ok := nextCostBySym[lot.Symbol]; !ok {
+			nextCostBySym[lot.Symbol] = lot.UnitCost
+		}
+	}
+	for i := range pf.Positions {
+		if c, ok := nextCostBySym[pf.Positions[i].Symbol]; ok {
+			v := c
+			pf.Positions[i].HifoNextCost = &v
+		}
+	}
+	return pf
+}
+
+// EquityCurve generates a realistic historical curve anchored at today's demo TotalAssets
+// with optional SPY/QQQ benchmark alignment.
+func (s *Service) EquityCurve(ctx context.Context, rangeKey, benchmarkSym string) ([]domain.EquitySnapshot, *domain.EquityMetrics) {
+	pf := s.PortfolioSummary(ctx)
+	rows := BuildSyntheticCurve(rangeKey, pf.MarketValue, pf.CostBasis, pf.Cash, s.clock.NowET())
+	var benchBars []domain.BenchmarkBar
+	if benchmarkSym == "SPY" || benchmarkSym == "QQQ" {
+		benchBars = quotes.GenerateMockBenchmarkBars(benchmarkSym, 260)
+	}
+	metrics := domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, benchmarkSym, benchBars)
+	return rows, metrics
+}
+
+func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET time.Time) []domain.EquitySnapshot {
+	if curMV <= 0 {
+		curMV = 120000
+	}
+	if curCost <= 0 {
+		curCost = curMV * 0.82
+	}
+
+	now := time.Now().UTC()
+	var count int
+	var step time.Duration
+	gran := "daily"
+
+	switch rangeKey {
+	case "1d":
+		gran = "intraday"
+		count = 40
+		step = 10 * time.Minute
+	case "1w":
+		gran = "intraday"
+		count = 48
+		step = 3 * time.Hour
+	case "1m":
+		count = 30
+		step = 24 * time.Hour
+	case "3m":
+		count = 65
+		step = 24 * time.Hour
+	case "6m":
+		count = 130
+		step = 24 * time.Hour
+	case "ytd":
+		jan1 := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+		days := int(now.Sub(jan1).Hours()/24) + 1
+		if days < 15 {
+			days = 30
+		}
+		count = days
+		step = 24 * time.Hour
+	case "1y":
+		count = 252
+		step = 24 * time.Hour
+	default:
+		count = 90
+		step = 24 * time.Hour
+	}
+
+	factors := make([]float64, count)
+	v := 1.0
+	for i := 0; i < count; i++ {
+		t := float64(i)
+		wave := math.Sin(t*0.18)*0.008 + math.Cos(t*0.07)*0.006 + 0.0011
+		if rangeKey == "1d" {
+			wave = math.Sin(t*0.25)*0.0018 + 0.0002
+		} else if rangeKey == "1w" {
+			wave = math.Sin(t*0.22)*0.0032 + 0.0004
+		}
+		v *= (1.0 + wave)
+		factors[i] = v
+	}
+	norm := curMV / factors[count-1]
+
+	rows := make([]domain.EquitySnapshot, 0, count)
+	start := now.Add(-time.Duration(count-1) * step)
+	prevMV := factors[0] * norm
+
+	for i := 0; i < count; i++ {
+		ptTime := start.Add(time.Duration(i) * step)
+		mv := math.Round(factors[i]*norm*100) / 100
+		if i == count-1 {
+			mv = curMV
+		}
+		dc := math.Round((mv-prevMV)*100) / 100
+		tot := math.Round((mv+curCash)*100) / 100
+		day := ptTime.Format("2006-01-02")
+		key := day
+		if gran == "intraday" {
+			key = ptTime.Format(time.RFC3339)
+		}
+		rows = append(rows, domain.EquitySnapshot{
+			Granularity:   gran,
+			BucketKey:     key,
+			Day:           day,
+			Timestamp:     ptTime.Unix(),
+			MarketValue:   mv,
+			CostBasis:     curCost,
+			UnrealizedPL:  math.Round((mv-curCost)*100) / 100,
+			DayChange:     dc,
+			Cash:          curCash,
+			Total:         tot,
+			PricedCount:   9,
+			TotalCount:    9,
+			CoverageRatio: 1.0,
+		})
+		prevMV = mv
+	}
+	return rows
+}
+
+func (s *Service) XRay(ctx context.Context, accountFilter string) domain.XRayReport {
+	pf := s.PortfolioSummary(ctx)
+	return domain.ComputeXRay(pf, BaseFundamentals(s.clock.NowET()), accountFilter)
+}
+
+func (s *Service) SymbolAllowedInDemo(symbol string) bool {
+	return DemoUniverse[strings.ToUpper(strings.TrimSpace(symbol))]
+}
+
+func copyQuoteMap(in map[string]domain.Quote) map[string]domain.Quote {
+	out := make(map[string]domain.Quote, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}

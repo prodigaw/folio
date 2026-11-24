@@ -1,0 +1,309 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler } from './api/client';
+import { usePreferences } from './context/PreferencesContext';
+import { useInvalidatePortfolio, useSessionQuery, useStateQuery } from './hooks/useAppQueries';
+import { useLiveStream } from './hooks/useLiveStream';
+import { useGlobalHotkeys } from './hooks/useHotkeys';
+import { WorkstationShell } from './components/layout/WorkstationShell';
+import { OrderTicketDrawer, type TradeDraft } from './components/drawers/OrderTicketDrawer';
+import { QuickPeekDrawer } from './components/drawers/QuickPeekDrawer';
+import { CommandPalette } from './components/modals/CommandPalette';
+import { ImportCsvModal } from './components/modals/ImportCsvModal';
+import { WorkspaceStudioModals } from './components/workspace/WorkspaceStudioModals';
+import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
+import { CockpitPage } from './pages/CockpitPage';
+import { PortfolioPage } from './pages/PortfolioPage';
+import { ResearchPage } from './pages/ResearchPage';
+import { LedgerPage } from './pages/LedgerPage';
+import { RadarPage } from './pages/RadarPage';
+import { LoginPage } from './pages/LoginPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+export const App: React.FC = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { toast } = usePreferences();
+  const invalidate = useInvalidatePortfolio();
+
+  const { data: session, isLoading: sessionLoading } = useSessionQuery();
+  const canLoadPortfolio = Boolean(
+    session && (session.authenticated || session.is_demo) && location.pathname !== '/login'
+  );
+  const { data: state, isLoading: stateLoading } = useStateQuery(canLoadPortfolio, Boolean(session?.is_demo));
+  const { connected: sseConnected, livePulse } = useLiveStream(canLoadPortfolio, Boolean(session?.is_demo));
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [tradeDraft, setTradeDraft] = useState<TradeDraft | null>(null);
+  const [tradeOpen, setTradeOpen] = useState(false);
+  const [peekSymbol, setPeekSymbol] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (!session) return;
+    if (location.pathname !== '/login' && (session.mode === 'expired' || session.mode === 'anonymous')) {
+      navigate('/login', { replace: true });
+    }
+  }, [session, location.pathname, navigate]);
+
+  useEffect(() => {
+    registerSessionExpiredHandler((_code, msg) => {
+      toast(msg || '登录会话已过期，请重新登录', 'warning');
+      void qc.invalidateQueries({ queryKey: ['session'] });
+      navigate('/login', { replace: true });
+    });
+  }, [navigate, qc, toast]);
+
+  useEffect(() => {
+    const p = location.pathname;
+    if (p.startsWith('/research/')) {
+      document.title = `${decodeURIComponent(p.slice(10)).toUpperCase()} 投研 · Folio`;
+    } else if (p.startsWith('/research')) {
+      document.title = '个股投研 · Folio';
+    } else if (p.startsWith('/portfolio')) {
+      document.title = '持仓组合 · Folio';
+    } else if (p.startsWith('/ledger')) {
+      document.title = '账本与 HIFO 税批 · Folio';
+    } else if (p.startsWith('/radar')) {
+      document.title = '市场雷达 · Folio';
+    } else if (p.startsWith('/settings')) {
+      document.title = '系统设置 · Folio';
+    } else if (p === '/login') {
+      document.title = '登录 · Folio';
+    } else {
+      document.title = '驾驶舱 · Folio v4';
+    }
+  }, [location.pathname]);
+
+  useGlobalHotkeys(
+    useCallback(() => setPaletteOpen((o) => !o), []),
+    paletteOpen || importOpen || tradeOpen || Boolean(peekSymbol)
+  );
+
+  const handleSync = useCallback(
+    async (what: 'full' | 'positions' | 'quotes' | 'watchlist' | 'transactions' | 'benchmarks' = 'full') => {
+      setSyncing(true);
+      try {
+        await api.sync(what);
+        invalidate();
+        toast('同步完成，数据已更新', 'success');
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : '同步失败', 'danger');
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [invalidate, toast]
+  );
+
+  const handleExportCsv = useCallback(() => {
+    const fname = session?.is_demo ? 'folio_demo_positions.csv' : 'folio_positions.csv';
+    void downloadEndpointFile('/api/v1/export.csv', fname).catch((err) => {
+      toast(err instanceof ApiError ? err.message : '导出失败', 'danger');
+    });
+  }, [session, toast]);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } finally {
+      qc.clear();
+      toast('已安全退出并吊销本次会话', 'info');
+      navigate('/login', { replace: true });
+    }
+  }, [qc, toast, navigate]);
+
+  const handleOpenTrade = useCallback((draft?: TradeDraft) => {
+    setTradeDraft(draft ?? {});
+    setTradeOpen(true);
+  }, []);
+
+  const handleOpenResearch = useCallback(
+    (sym: string) => {
+      const clean = sym.trim().toUpperCase();
+      if (!clean) return;
+      navigate(`/research/${encodeURIComponent(clean)}`);
+    },
+    [navigate]
+  );
+
+  if (location.pathname === '/login') {
+    return (
+      <>
+        <LoginPage publicDemo={session?.public_demo ?? true} />
+        <ToastHost />
+      </>
+    );
+  }
+
+  if (sessionLoading || (canLoadPortfolio && stateLoading && !state)) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center text-xs" style={{ backgroundColor: 'var(--bg)', color: 'var(--text-muted)' }}>
+        正在初始化 Folio Workstation v4…
+      </div>
+    );
+  }
+
+  const isDemo = Boolean(session?.is_demo || state?.is_demo);
+  const canTrade = !isDemo && Boolean(state?.status?.trading?.can_trade);
+  const isCsvMode = state?.status?.mode === 'csv';
+  const positions = state?.portfolio?.positions ?? [];
+  const peekPosition = peekSymbol ? positions.find((p) => p.symbol === peekSymbol.toUpperCase()) : undefined;
+
+  return (
+    <>
+      <WorkstationShell
+        session={session}
+        state={state}
+        livePulse={livePulse}
+        sseConnected={sseConnected}
+        isDemo={isDemo}
+        syncing={syncing}
+        onSync={() => void handleSync('full')}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenTrade={() => handleOpenTrade()}
+        onLogout={() => void handleLogout()}
+      >
+        <Routes>
+          <Route path="/" element={<Navigate to="/cockpit" replace />} />
+          <Route path="/overview" element={<Navigate to="/cockpit" replace />} />
+          <Route path="/positions" element={<Navigate to="/portfolio" replace />} />
+          <Route path="/holdings" element={<Navigate to="/portfolio" replace />} />
+          <Route path="/insights" element={<Navigate to="/radar" replace />} />
+          <Route path="/insight/*" element={<Navigate to="/radar" replace />} />
+          <Route path="/s/:symbol" element={<LegacySymbolRedirect />} />
+
+          <Route
+            path="/cockpit"
+            element={
+              <CockpitPage
+                state={state}
+                canTrade={canTrade}
+                onQuickPeek={handleOpenResearch}
+                onOpenTrade={handleOpenTrade}
+                onSync={() => void handleSync('full')}
+              />
+            }
+          />
+          <Route
+            path="/portfolio"
+            element={
+              <PortfolioPage
+                state={state}
+                canTrade={canTrade}
+                onQuickPeek={handleOpenResearch}
+                onOpenTrade={handleOpenTrade}
+                onSync={() => void handleSync('full')}
+              />
+            }
+          />
+          <Route
+            path="/research"
+            element={
+              <ResearchPage
+                state={state}
+                canTrade={canTrade}
+                onOpenTrade={handleOpenTrade}
+                onSync={() => void handleSync('full')}
+              />
+            }
+          />
+          <Route
+            path="/research/:symbol"
+            element={
+              <ResearchPage
+                state={state}
+                canTrade={canTrade}
+                onOpenTrade={handleOpenTrade}
+                onSync={() => void handleSync('full')}
+              />
+            }
+          />
+          <Route
+            path="/ledger"
+            element={
+              <LedgerPage
+                state={state}
+                isDemo={isDemo}
+                canTrade={canTrade}
+                onOpenTrade={handleOpenTrade}
+                onSync={() => void handleSync('full')}
+              />
+            }
+          />
+          <Route
+            path="/radar"
+            element={
+              <RadarPage
+                state={state}
+                canTrade={canTrade}
+                onQuickPeek={handleOpenResearch}
+                onOpenTrade={handleOpenTrade}
+                onSync={() => void handleSync('full')}
+              />
+            }
+          />
+          <Route
+            path="/settings"
+            element={
+              <SettingsPage
+                session={session}
+                state={state}
+                isDemo={isDemo}
+                sseConnected={sseConnected}
+                onSync={handleSync}
+                onExportCsv={handleExportCsv}
+                onOpenImportCsv={() => setImportOpen(true)}
+                onLogout={() => void handleLogout()}
+              />
+            }
+          />
+          <Route path="*" element={<Navigate to="/cockpit" replace />} />
+        </Routes>
+      </WorkstationShell>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        positions={positions}
+        isDemo={isDemo}
+        canTrade={canTrade}
+        isCsvMode={isCsvMode}
+        onSync={() => void handleSync('full')}
+        onExportCsv={handleExportCsv}
+        onOpenImportCsv={() => setImportOpen(true)}
+        onOpenTrade={handleOpenTrade}
+      />
+
+      <ImportCsvModal open={importOpen} onClose={() => setImportOpen(false)} />
+
+      <QuickPeekDrawer
+        symbol={peekSymbol}
+        position={peekPosition}
+        canTrade={canTrade}
+        onClose={() => setPeekSymbol(null)}
+        onOpenTrade={handleOpenTrade}
+      />
+
+      <OrderTicketDrawer
+        open={tradeOpen}
+        draft={tradeDraft}
+        state={state}
+        onClose={() => setTradeOpen(false)}
+      />
+
+      <WorkspaceStudioModals />
+      <ConfirmDialogHost />
+      <ToastHost />
+    </>
+  );
+};
+
+const LegacySymbolRedirect: React.FC = () => {
+  const loc = useLocation();
+  const sym = loc.pathname.replace(/^\/s\//, '');
+  return <Navigate to={`/research/${sym}`} replace />;
+};

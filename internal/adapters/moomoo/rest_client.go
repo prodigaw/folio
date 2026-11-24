@@ -1,0 +1,698 @@
+package moomoo
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"folio/internal/config"
+	"folio/internal/domain"
+	"github.com/shopspring/decimal"
+)
+
+const DefaultBaseURL = "https://webapi.moomoo.com"
+
+type Error struct {
+	Status  int
+	RetCode int
+	Message string
+	Fatal   bool
+}
+
+func (e *Error) Error() string {
+	return e.Message
+}
+
+// RestClient speaks moomoo OpenAPI REST with native Go Ed25519 signing
+// plus a bounded concurrency semaphore to prevent 439 rate limiting on 1GB VPS.
+type RestClient struct {
+	cfgMgr     *config.Manager
+	httpCli    *http.Client
+	keyMu      sync.Mutex
+	privKey    ed25519.PrivateKey
+	loadedPath string
+	modMu      sync.Mutex
+	lastModify time.Time
+	resSem     chan struct{}
+	resSpaceMu sync.Mutex
+	lastResAt  time.Time
+}
+
+func NewRestClient(cfgMgr *config.Manager) *RestClient {
+	return &RestClient{
+		cfgMgr: cfgMgr,
+		httpCli: &http.Client{
+			Timeout: 25 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        12,
+				MaxIdleConnsPerHost: 6,
+				IdleConnTimeout:     60 * time.Second,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		resSem: make(chan struct{}, 2),
+	}
+}
+
+func (c *RestClient) Enabled() bool {
+	mc := c.cfgMgr.Current().Moomoo
+	return mc.Enabled && strings.TrimSpace(mc.AppKeyID) != "" && strings.TrimSpace(mc.AppKeyPEM) != ""
+}
+
+func (c *RestClient) baseURL() (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(c.cfgMgr.Current().Moomoo.BaseURL), "/")
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", &Error{Message: "moomoo.base_url 格式无效", Fatal: true}
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "http" && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return "", &Error{Message: "moomoo.base_url 非本机地址必须使用 https://", Fatal: true}
+	}
+	return base, nil
+}
+
+func (c *RestClient) privateKey() (ed25519.PrivateKey, error) {
+	pemPath := strings.TrimSpace(c.cfgMgr.Current().Moomoo.AppKeyPEM)
+	c.keyMu.Lock()
+	defer c.keyMu.Unlock()
+	if c.privKey != nil && c.loadedPath == pemPath {
+		return c.privKey, nil
+	}
+	if pemPath == "" {
+		return nil, &Error{Message: "未配置 moomoo.appkey_pem", Fatal: true}
+	}
+	raw, err := os.ReadFile(pemPath)
+	if err != nil {
+		return nil, &Error{Message: "AppKey 私钥无法读取", Fatal: true}
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil, &Error{Message: "AppKey 私钥 PEM 格式无效", Fatal: true}
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, &Error{Message: "AppKey 私钥解析失败（需 PKCS8 Ed25519）", Fatal: true}
+	}
+	ed, ok := parsed.(ed25519.PrivateKey)
+	if !ok {
+		return nil, &Error{Message: "AppKey 私钥必须是 Ed25519 格式", Fatal: true}
+	}
+	c.privKey = ed
+	c.loadedPath = pemPath
+	return ed, nil
+}
+
+// RequestJSON performs an Ed25519-signed request with retry backoff on 429/439/502/503/504 and ret=-11.
+func (c *RestClient) RequestJSON(ctx context.Context, method, path string, params url.Values, body any) (map[string]any, error) {
+	mc := c.cfgMgr.Current().Moomoo
+	appKey := strings.TrimSpace(mc.AppKeyID)
+	if appKey == "" {
+		return nil, &Error{Message: "未配置 moomoo.appkey_id", Fatal: true}
+	}
+	base, err := c.baseURL()
+	if err != nil {
+		return nil, err
+	}
+	priv, err := c.privateKey()
+	if err != nil {
+		return nil, err
+	}
+
+	method = strings.ToUpper(method)
+	queryStr := ""
+	if len(params) > 0 {
+		queryStr = params.Encode()
+	}
+	var rawBody []byte
+	bodyHash := ""
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rawBody = b
+		sum := sha256.Sum256(rawBody)
+		bodyHash = hex.EncodeToString(sum[:])
+	}
+	fullURL := base + path
+	if queryStr != "" {
+		fullURL += "?" + queryStr
+	}
+
+	const maxRetries = 2
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+		nonceBytes := make([]byte, 8)
+		_, _ = rand.Read(nonceBytes)
+		nonce := hex.EncodeToString(nonceBytes)
+
+		signingStr := strings.Join([]string{ts, method, path, queryStr, bodyHash}, "\n")
+		sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(signingStr)))
+
+		var bodyReader io.Reader
+		if len(rawBody) > 0 {
+			bodyReader = bytes.NewReader(rawBody)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("X-Api-Key", appKey)
+		req.Header.Set("X-Timestamp", ts)
+		req.Header.Set("X-Nonce", nonce)
+		req.Header.Set("Authorization", sig)
+		if len(rawBody) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		resp, err := c.httpCli.Do(req)
+		if err != nil {
+			if attempt < maxRetries {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Duration((attempt+1)*1200) * time.Millisecond):
+					continue
+				}
+			}
+			return nil, &Error{Message: fmt.Sprintf("moomoo 请求失败 %s: %v", path, err), Fatal: true}
+		}
+		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+
+		if resp.StatusCode >= 400 {
+			if (resp.StatusCode == 429 || resp.StatusCode == 439 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) && attempt < maxRetries {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Duration((attempt+1)*2500) * time.Millisecond):
+					continue
+				}
+			}
+			fatal := resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode == 439 || resp.StatusCode >= 500
+			detail := string(respBytes)
+			if len(detail) > 200 {
+				detail = detail[:200]
+			}
+			return nil, &Error{Status: resp.StatusCode, Message: fmt.Sprintf("HTTP %d %s: %s", resp.StatusCode, path, detail), Fatal: fatal}
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(respBytes, &payload); err != nil {
+			return nil, &Error{Message: fmt.Sprintf("moomoo 响应非 JSON %s", path)}
+		}
+		retCode := int(toFloat(payload["ret_code"]))
+		if retCode == 0 {
+			return payload, nil
+		}
+		if retCode == -11 && attempt < maxRetries {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration((attempt+1)*2000) * time.Millisecond):
+				continue
+			}
+		}
+		fatal := retCode == -11 || retCode == -12009 || retCode == -12006
+		return nil, &Error{
+			RetCode: retCode,
+			Message: fmt.Sprintf("ret=%d %v (%s)", retCode, payload["ret_msg"], path),
+			Fatal:   fatal,
+		}
+	}
+	return nil, &Error{Message: "moomoo 请求重试耗尽"}
+}
+
+func dataMap(payload map[string]any) map[string]any {
+	if payload == nil {
+		return map[string]any{}
+	}
+	if d, ok := payload["data"].(map[string]any); ok {
+		return d
+	}
+	return map[string]any{}
+}
+
+// ListGroups returns user's moomoo watchlist custom group names.
+func (c *RestClient) ListGroups(ctx context.Context) ([]string, error) {
+	p, err := c.RequestJSON(ctx, http.MethodGet, "/api/v1.0/quote/user-security-group", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := dataMap(p)["group_list"].([]any)
+	out := make([]string, 0, len(raw))
+	for _, it := range raw {
+		if m, ok := it.(map[string]any); ok {
+			if name := strings.TrimSpace(fmt.Sprint(m["group_name"])); name != "" && name != "<nil>" {
+				out = append(out, name)
+			}
+		} else if s := strings.TrimSpace(fmt.Sprint(it)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// GetGroupMembers returns normalized moomoo codes currently inside groupName.
+func (c *RestClient) GetGroupMembers(ctx context.Context, groupName string) ([]string, error) {
+	p, err := c.RequestJSON(ctx, http.MethodGet, "/api/v1.0/quote/user-security", url.Values{"group_name": {groupName}}, nil)
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.ToUpper(strings.TrimSpace(c.cfgMgr.Current().Moomoo.MarketPrefix))
+	if prefix == "" {
+		prefix = "US"
+	}
+	raw, _ := dataMap(p)["security_list"].([]any)
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, it := range raw {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		code := strings.ToUpper(strings.TrimSpace(fmt.Sprint(m["code"])))
+		if code == "" || code == "<NIL>" {
+			continue
+		}
+		if !strings.Contains(code, ".") {
+			code = prefix + "." + code
+		}
+		if !seen[code] {
+			seen[code] = true
+			out = append(out, code)
+		}
+	}
+	return out, nil
+}
+
+// GetUSGroupMembers returns strictly US.* watchlist codes inside groupName (filtering out HK/CN/etc.).
+func (c *RestClient) GetUSGroupMembers(ctx context.Context, groupName string) ([]string, error) {
+	all, err := c.GetGroupMembers(ctx, groupName)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(all))
+	for _, code := range all {
+		if strings.HasPrefix(code, "US.") {
+			out = append(out, code)
+		}
+	}
+	return out, nil
+}
+
+func (c *RestClient) throttleModify(ctx context.Context) error {
+	c.modMu.Lock()
+	wait := time.Second - time.Since(c.lastModify)
+	c.modMu.Unlock()
+	if wait > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+	c.modMu.Lock()
+	c.lastModify = time.Now()
+	c.modMu.Unlock()
+	return nil
+}
+
+// ModifyWatchlist executes batched ADD / MOVE_OUT (200/batch, 1s throttle).
+func (c *RestClient) ModifyWatchlist(ctx context.Context, op, groupName string, codes []string) (failed []string, fatalErr error) {
+	const batchSize = 200
+	for i := 0; i < len(codes); i += batchSize {
+		end := i + batchSize
+		if end > len(codes) {
+			end = len(codes)
+		}
+		chunk := codes[i:end]
+		if err := c.throttleModify(ctx); err != nil {
+			return append(failed, codes[i:]...), err
+		}
+		body := map[string]any{"op": op, "code_list": chunk}
+		if op != "DEL" {
+			body["group_name"] = groupName
+		}
+		_, err := c.RequestJSON(ctx, http.MethodPost, "/api/v1.0/quote/modify-user-security", nil, body)
+		if err == nil {
+			continue
+		}
+		if mErr, ok := err.(*Error); ok && mErr.Fatal {
+			return append(failed, codes[i:]...), mErr
+		}
+		for _, single := range chunk {
+			if tErr := c.throttleModify(ctx); tErr != nil {
+				return append(failed, single), tErr
+			}
+			sb := map[string]any{"op": op, "code_list": []string{single}}
+			if op != "DEL" {
+				sb["group_name"] = groupName
+			}
+			_, sErr := c.RequestJSON(ctx, http.MethodPost, "/api/v1.0/quote/modify-user-security", nil, sb)
+			if sErr != nil {
+				if mErr, ok := sErr.(*Error); ok && mErr.Fatal {
+					return append(failed, single), mErr
+				}
+				failed = append(failed, single)
+			}
+		}
+	}
+	return failed, nil
+}
+
+// Snapshot fetches quotes in chunks of 400 preserving up to 6 decimals, 32 valuation/extended fields,
+// AND multi-period historical closing prices & momentum percentages (zero extra API calls!).
+func (c *RestClient) Snapshot(ctx context.Context, codes []string) (map[string]domain.Quote, error) {
+	out := map[string]domain.Quote{}
+	uniq := uniqueCodes(codes)
+	for i := 0; i < len(uniq); i += 400 {
+		end := i + 400
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		p, err := c.RequestJSON(ctx, http.MethodPost, "/api/v1.0/quote/snapshot", nil, map[string]any{"code_list": uniq[i:end]})
+		if err != nil {
+			return out, err
+		}
+		list, _ := dataMap(p)["snapshot_list"].([]any)
+		for _, raw := range list {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			code := strings.ToUpper(strings.TrimSpace(fmt.Sprint(item["code"])))
+			if code == "" || code == "<NIL>" {
+				continue
+			}
+			metrics := map[string]any{}
+			putOpt := func(dst, src string, signed bool) {
+				if v, ok := optNum(item[src], signed); ok {
+					metrics[dst] = v
+				}
+			}
+			putFirst := func(dst string, signed bool, srcs ...string) {
+				for _, src := range srcs {
+					if v, ok := optNum(item[src], signed); ok {
+						metrics[dst] = v
+						return
+					}
+				}
+			}
+			putOpt("open", "open_price", false)
+			putOpt("high", "high_price", false)
+			putOpt("low", "low_price", false)
+			putOpt("avg", "avg_price", false)
+			putOpt("vol", "volume", false)
+			putOpt("turnover", "turnover", false)
+			putOpt("amp", "amplitude", false)
+			putOpt("vr", "volume_ratio", false)
+			putOpt("tr", "turnover_rate", false)
+			if v, ok := optNum(item["pe_ttm_ratio"], true); ok {
+				metrics["pe"] = v
+			} else if v, ok := optNum(item["pe_ratio"], true); ok {
+				metrics["pe"] = v
+			}
+			putOpt("pe_static", "pe_ratio", true)
+			putOpt("pb", "pb_ratio", true)
+			putOpt("eps", "earning_per_share", true)
+			putOpt("div", "dividend_ttm", false)
+			putOpt("divy", "dividend_ratio_ttm", false)
+			putOpt("mcap", "total_market_val", false)
+			putOpt("cmcap", "circular_market_val", false)
+			putOpt("w52h", "highest52weeks_price", false)
+			putOpt("w52l", "lowest52weeks_price", false)
+			putOpt("bid", "bid_price", false)
+			putOpt("ask", "ask_price", false)
+			putOpt("bidv", "bid_vol", false)
+			putOpt("askv", "ask_vol", false)
+			putOpt("lot", "lot_size", false)
+			putOpt("pre_chg", "pre_change_rate", true)
+			putOpt("post_chg", "after_change_rate", true)
+			putOpt("night_chg", "overnight_change_rate", true)
+			putOpt("pre_vol", "pre_volume", false)
+			putOpt("post_vol", "after_volume", false)
+			putOpt("night_vol", "overnight_volume", false)
+			putOpt("aum", "trust_aum", false)
+			putOpt("premium", "trust_premium", true)
+
+			// Multi-period historical closes embedded in moomoo 105-field snapshot response
+			putFirst("c5d", false, "close_price_5day", "close_5day", "day5_close_price")
+			putFirst("c10d", false, "close_price_10day", "close_10day")
+			putFirst("c20d", false, "close_price_20day", "close_20day")
+			putFirst("c60d", false, "close_price_60day", "close_60day")
+			putFirst("c120d", false, "close_price_120day", "close_120day")
+			putFirst("c250d", false, "close_price_250day", "close_250day")
+			putFirst("cytd", false, "close_price_this_year", "close_price_year", "year_close_price")
+			putFirst("c3y", false, "close_price_3year")
+
+			lastP := optPrice(item["last_price"])
+			if lastP != nil && lastP.GreaterThan(domain.Zero) {
+				lf, _ := lastP.Float64()
+				for _, pair := range [][2]string{
+					{"c5d", "chg_5d"},
+					{"c20d", "chg_20d"},
+					{"c60d", "chg_60d"},
+					{"cytd", "chg_ytd"},
+					{"c250d", "chg_1y"},
+				} {
+					if ref, ok := metrics[pair[0]].(float64); ok && ref > 0 {
+						metrics[pair[1]] = math.Round(((lf/ref)-1.0)*10000) / 100
+					}
+				}
+			}
+
+			out[code] = domain.Quote{
+				Symbol:     code,
+				LastPrice:  lastP,
+				PrevClose:  optPrice(item["prev_close_price"]),
+				PrePrice:   optPrice(item["pre_price"]),
+				PostPrice:  optPrice(item["after_price"]),
+				NightPrice: optPrice(item["overnight_price"]),
+				Name:       safeStr(item["name"]),
+				CNName:     safeStr(item["sc_name"]),
+				AsOf:       time.Now().UTC().Format(time.RFC3339),
+				Metrics:    metrics,
+			}
+		}
+	}
+	return out, nil
+}
+
+// Klines fetches OHLCV bars for allowed ktypes (2=day, 3=week, 6=5m, 8=60m).
+func (c *RestClient) Klines(ctx context.Context, code string, ktype, num int, endDate string, extended bool) ([]domain.KlineBar, error) {
+	if num < 20 {
+		num = 20
+	}
+	if num > 370 {
+		num = 370
+	}
+	params := url.Values{
+		"ktype":  {strconv.Itoa(ktype)},
+		"num":    {strconv.Itoa(num)},
+		"autype": {"1"},
+		"end":    {endDate},
+	}
+	if extended {
+		params.Set("extended_time", "1")
+	}
+	p, err := c.RequestJSON(ctx, http.MethodGet, "/api/v1.0/quote/"+url.PathEscape(code)+"/history-kline", params, nil)
+	if err != nil {
+		return nil, err
+	}
+	list, _ := dataMap(p)["kline_list"].([]any)
+	bars := make([]domain.KlineBar, 0, len(list))
+	for _, raw := range list {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ts := parseKlineTime(m["time_key"], m["timestamp"])
+		if ts <= 0 {
+			continue
+		}
+		bars = append(bars, domain.KlineBar{
+			Time:   ts,
+			Open:   toFloat(m["open"]),
+			High:   toFloat(m["high"]),
+			Low:    toFloat(m["low"]),
+			Close:  toFloat(m["close"]),
+			Volume: toFloat(m["volume"]),
+		})
+	}
+	return bars, nil
+}
+
+func (c *RestClient) TradingDays(ctx context.Context, market, start, end string) ([]domain.TradingDayInfo, error) {
+	if market == "" {
+		market = "US"
+	}
+	p, err := c.RequestJSON(ctx, http.MethodGet, "/api/v1.0/quote/trading-days", url.Values{
+		"market": {market}, "start": {start}, "end": {end},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	list, _ := dataMap(p)["trading_days"].([]any)
+	out := make([]domain.TradingDayInfo, 0, len(list))
+	for _, raw := range list {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		d := safeStr(m["time"])
+		if len(d) < 10 {
+			continue
+		}
+		out = append(out, domain.TradingDayInfo{
+			Date:         d[:10],
+			DayType:      strings.ToUpper(safeStr(m["trade_date_type"])),
+			TradeSeconds: int(toFloat(m["trade_second"])),
+		})
+	}
+	return out, nil
+}
+
+// GetData executes a rate-limited GET against moomoo OpenAPI.
+func (c *RestClient) GetData(ctx context.Context, path string, params url.Values) (map[string]any, error) {
+	if err := c.acquireResearchSlot(ctx); err != nil {
+		return nil, err
+	}
+	defer c.releaseResearchSlot()
+	p, err := c.RequestJSON(ctx, http.MethodGet, path, params, nil)
+	if err != nil {
+		return nil, err
+	}
+	return dataMap(p), nil
+}
+
+func (c *RestClient) PostData(ctx context.Context, path string, body any) (map[string]any, error) {
+	if err := c.acquireResearchSlot(ctx); err != nil {
+		return nil, err
+	}
+	defer c.releaseResearchSlot()
+	p, err := c.RequestJSON(ctx, http.MethodPost, path, nil, body)
+	if err != nil {
+		return nil, err
+	}
+	return dataMap(p), nil
+}
+
+func (c *RestClient) acquireResearchSlot(ctx context.Context) error {
+	select {
+	case c.resSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	c.resSpaceMu.Lock()
+	wait := 280*time.Millisecond - time.Since(c.lastResAt)
+	if wait > 0 {
+		c.resSpaceMu.Unlock()
+		select {
+		case <-ctx.Done():
+			<-c.resSem
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		c.resSpaceMu.Lock()
+	}
+	c.lastResAt = time.Now()
+	c.resSpaceMu.Unlock()
+	return nil
+}
+
+func (c *RestClient) releaseResearchSlot() {
+	select {
+	case <-c.resSem:
+	default:
+	}
+}
+
+func optPrice(raw any) *decimal.Decimal {
+	d, ok := domain.ParseDecimal(raw)
+	if !ok || d.LessThanOrEqual(domain.Zero) {
+		return nil
+	}
+	r := domain.Q6(d)
+	return &r
+}
+
+func optNum(raw any, signed bool) (float64, bool) {
+	d, ok := domain.ParseDecimal(raw)
+	if !ok {
+		return 0, false
+	}
+	if !signed && d.IsZero() {
+		return 0, false
+	}
+	f, _ := d.Float64()
+	return f, true
+}
+
+func toFloat(raw any) float64 {
+	d, ok := domain.ParseDecimal(raw)
+	if !ok {
+		return 0
+	}
+	f, _ := d.Float64()
+	return f
+}
+
+func safeStr(raw any) string {
+	if raw == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(raw))
+}
+
+func parseKlineTime(timeKey, tsRaw any) int64 {
+	if n := int64(toFloat(tsRaw)); n > 0 {
+		if n > 1e12 {
+			return n / 1000
+		}
+		return n
+	}
+	s := safeStr(timeKey)
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
+func uniqueCodes(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		u := strings.ToUpper(strings.TrimSpace(s))
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}

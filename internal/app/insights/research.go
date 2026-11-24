@@ -1,0 +1,951 @@
+package insights
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"folio/internal/adapters/moomoo"
+	"folio/internal/app/demo"
+	"folio/internal/domain"
+)
+
+const (
+	researchFinTTL   = 6 * time.Hour
+	researchSmartTTL = 2 * time.Hour
+	researchSigTTL   = 30 * time.Minute
+	researchNewsTTL  = 10 * time.Minute
+)
+
+func (s *Service) ResearchOverview(ctx context.Context, symbol string, force bool, isDemo bool, demoQuotes map[string]domain.Quote) (map[string]any, error) {
+	return s.SymbolDetail(ctx, symbol, force, isDemo, demoQuotes)
+}
+
+func (s *Service) ResearchFinancials(ctx context.Context, symbol string, force, isDemo bool, demoQuotes map[string]domain.Quote) (map[string]any, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, err
+	}
+	if isDemo || s.cfgMgr.IsMock() {
+		price := 0.0
+		if q, ok := demoQuotes[sym]; ok && q.LastPrice != nil {
+			price = domain.Float64(*q.LastPrice, 2)
+		}
+		return demo.DemoFinancials(sym, price), nil
+	}
+	return s.cachedResearch(ctx, sym, "financials", researchFinTTL, force, func() map[string]any {
+		cfg := s.cfgMgr.Current()
+		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		out := map[string]any{
+			"symbol":            sym,
+			"currency":          "USD",
+			"estimates":         map[string]any{"historical": []any{}, "future": []any{}},
+			"revenue_breakdown": []any{},
+			"statements":        []any{},
+			"ratios":            map[string]any{},
+			"source":            "live",
+			"updated_at":        time.Now().UTC().Format(time.RFC3339),
+		}
+		if s.schwabCli != nil && s.schwabCli.Enabled() {
+			if sf, err := s.schwabCli.GetInstrumentFundamentals(ctx, sym); err == nil && len(sf) > 0 {
+				ratios := map[string]any{}
+				mergeSchwabFundamentals(ratios, sf)
+				out["ratios"] = ratios
+			}
+		}
+		if s.moomooCli == nil || !s.moomooCli.Enabled() {
+			return out
+		}
+		if est, err := s.moomooCli.FinancialEstimates(ctx, code); err == nil {
+			if cur := cleanStr(est["currency"]); cur != "" {
+				out["currency"] = cur
+			}
+			out["estimates"] = normalizeEstimates(est)
+		}
+		if rb, err := s.moomooCli.RevenueBreakdown(ctx, code); err == nil {
+			out["revenue_breakdown"] = normalizeRevenueBreakdown(rb)
+		}
+		if st, err := s.moomooCli.FinancialStatements(ctx, code, 1); err == nil {
+			out["statements"] = normalizeStatements(st)
+		}
+		return out
+	}), nil
+}
+
+func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, isDemo bool) (map[string]any, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, err
+	}
+	if isDemo || s.cfgMgr.IsMock() {
+		return demo.DemoSmartMoney(sym), nil
+	}
+	return s.cachedResearch(ctx, sym, "smart_money", researchSmartTTL, force, func() map[string]any {
+		cfg := s.cfgMgr.Current()
+		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		out := map[string]any{
+			"symbol":       sym,
+			"history_flow": []any{},
+			"insiders":     []any{},
+			"institutions": []any{},
+			"changes":      map[string]any{},
+			"ark":          nil,
+			"overview":     map[string]any{},
+			"source":       "live",
+			"updated_at":   time.Now().UTC().Format(time.RFC3339),
+		}
+		if s.moomooCli == nil || !s.moomooCli.Enabled() {
+			return out
+		}
+		if fl, err := s.moomooCli.CapitalFlowHistory(ctx, code); err == nil {
+			out["history_flow"] = normalizeHistoryFlow(fl)
+		}
+		var rawOv, rawIh, rawCh map[string]any
+		if ov, err := s.moomooCli.ShareholdersOverview(ctx, code); err == nil {
+			rawOv = ov
+		}
+		if ih, err := s.moomooCli.InstitutionalHolders(ctx, code); err == nil {
+			rawIh = ih
+		}
+		if ch, err := s.moomooCli.HoldingChanges(ctx, code); err == nil {
+			rawCh = ch
+		}
+		out["overview"] = normalizeShareholdersOverview(rawOv, rawIh)
+		out["changes"] = normalizeHoldingChanges(rawCh, rawIh)
+		out["institutions"] = normalizeInstitutions(rawIh, rawOv, rawCh)
+
+		if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
+			out["insiders"] = normalizeInsiders(it)
+		}
+		if ak, err := s.moomooCli.ArkDynamic(ctx, code); err == nil && len(ak) > 0 {
+			if cleanStr(ak["dynamic_type"]) != "NO_DYNAMIC" || domain.Float64(domain.D(ak["net_shares"]), 0) != 0 {
+				out["ark"] = ak
+			}
+		}
+		return out
+	}), nil
+}
+
+func (s *Service) ResearchSignals(ctx context.Context, symbol string, force, isDemo bool) (map[string]any, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, err
+	}
+	if isDemo || s.cfgMgr.IsMock() {
+		return demo.DemoSignals(sym), nil
+	}
+	return s.cachedResearch(ctx, sym, "signals", researchSigTTL, force, func() map[string]any {
+		cfg := s.cfgMgr.Current()
+		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		out := map[string]any{
+			"symbol":     sym,
+			"shape":      nil,
+			"backtest":   nil,
+			"chains":     []any{},
+			"source":     "live",
+			"updated_at": time.Now().UTC().Format(time.RFC3339),
+		}
+		if s.moomooCli == nil || !s.moomooCli.Enabled() {
+			return out
+		}
+		if sh, err := s.moomooCli.KlineShape(ctx, code); err == nil && len(sh) > 0 {
+			out["shape"] = normalizeKlineShape(sh)
+		}
+		if bt, err := s.moomooCli.IndicatorBacktest(ctx, code, 1); err == nil && len(bt) > 0 {
+			if cleanStr(bt["indicator"]) == "" {
+				bt["indicator"] = "MACD 趋势信号"
+			}
+			out["backtest"] = bt
+		}
+		if ic, err := s.moomooCli.IndustrialChain(ctx); err == nil {
+			if rows, ok := ic["items"].([]any); ok {
+				out["chains"] = normalizeIndustrialChains(rows)
+			}
+		}
+		return out
+	}), nil
+}
+
+func (s *Service) ResearchOrderBook(ctx context.Context, symbol string, isDemo bool, demoQuotes map[string]domain.Quote) (map[string]any, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, err
+	}
+	if isDemo || s.cfgMgr.IsMock() {
+		price := 0.0
+		if q, ok := demoQuotes[sym]; ok && q.LastPrice != nil {
+			price = domain.Float64(*q.LastPrice, 2)
+		}
+		return demo.DemoOrderBook(sym, price), nil
+	}
+	if s.moomooCli != nil && s.moomooCli.Enabled() {
+		cfg := s.cfgMgr.Current()
+		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		if ob, err := s.moomooCli.OrderBook(ctx, code, 10); err == nil {
+			bids := normalizeBookSide(ob["bid_list"], ob["bids"])
+			asks := normalizeBookSide(ob["ask_list"], ob["asks"])
+			if len(bids) > 0 || len(asks) > 0 {
+				sort.Slice(bids, func(i, j int) bool {
+					return bids[i]["price"].(float64) > bids[j]["price"].(float64)
+				})
+				sort.Slice(asks, func(i, j int) bool {
+					return asks[i]["price"].(float64) < asks[j]["price"].(float64)
+				})
+				return map[string]any{
+					"symbol":     sym,
+					"bids":       bids,
+					"asks":       asks,
+					"source":     "moomoo-lv2",
+					"updated_at": time.Now().UTC().Format(time.RFC3339),
+				}, nil
+			}
+		}
+	}
+	// Fallback: top-of-book NBBO from local quote / Schwab metrics.
+	q, ok, _ := s.store.GetQuote(ctx, sym)
+	bids, asks := []map[string]any{}, []map[string]any{}
+	if ok {
+		bid := domain.Float64(domain.D(q.Metrics["bid"]), 2)
+		ask := domain.Float64(domain.D(q.Metrics["ask"]), 2)
+		bidv := domain.Float64(domain.D(q.Metrics["bidv"]), 0)
+		askv := domain.Float64(domain.D(q.Metrics["askv"]), 0)
+		if bid > 0 {
+			bids = append(bids, map[string]any{"price": bid, "volume": bidv, "orders": 0})
+		}
+		if ask > 0 {
+			asks = append(asks, map[string]any{"price": ask, "volume": askv, "orders": 0})
+		}
+	}
+	return map[string]any{
+		"symbol":     sym,
+		"bids":       bids,
+		"asks":       asks,
+		"source":     "nbbo",
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (s *Service) ResearchNews(ctx context.Context, symbol string, force, isDemo bool) (map[string]any, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, err
+	}
+	if isDemo || s.cfgMgr.IsMock() {
+		return map[string]any{
+			"symbol":     sym,
+			"items":      demo.DemoNews(sym),
+			"source":     "demo",
+			"updated_at": time.Now().UTC().Format(time.RFC3339),
+		}, nil
+	}
+	return s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func() map[string]any {
+		cfg := s.cfgMgr.Current()
+		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		items := []map[string]any{}
+		if s.moomooCli != nil && s.moomooCli.Enabled() {
+			if raw, err := s.moomooCli.NewsBySecurity(ctx, code, 20); err == nil {
+				items = normalizeNewsItems(sym, raw["items"])
+			}
+		}
+		return map[string]any{
+			"symbol":     sym,
+			"items":      items,
+			"source":     "live",
+			"updated_at": time.Now().UTC().Format(time.RFC3339),
+		}
+	}), nil
+}
+
+func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl time.Duration, force bool, build func() map[string]any) map[string]any {
+	if !force {
+		if raw, _, expired, ok := s.store.LoadResearchCache(ctx, sym, section); ok && !expired {
+			var cached map[string]any
+			if json.Unmarshal(raw, &cached) == nil {
+				return cached
+			}
+		}
+	}
+	res := build()
+	_ = s.store.SaveResearchCache(ctx, sym, section, res, ttl)
+	return res
+}
+
+func mergeSchwabFundamentals(dst, sf map[string]any) {
+	mapKeys := map[string]string{
+		"beta":                "beta",
+		"grossMarginTTM":      "gross_margin",
+		"operatingMarginTTM":  "operating_margin",
+		"netProfitMarginTTM":  "net_margin",
+		"returnOnEquity":      "roe",
+		"returnOnAssets":      "roa",
+		"currentRatio":        "current_ratio",
+		"quickRatio":          "quick_ratio",
+		"totalDebtToEquity":   "debt_to_equity",
+		"epsChangePercentTTM": "eps_growth_ttm",
+		"divGrowthRate3Year":  "div_growth_3y",
+		"dividendAmount":      "div",
+		"dividendYield":       "divy",
+		"peRatio":             "pe",
+		"marketCap":           "mv",
+	}
+	for srcKey, dstKey := range mapKeys {
+		if v, ok := sf[srcKey]; ok && v != nil {
+			d := domain.D(v)
+			if !d.IsZero() {
+				val := domain.Float64(d, 4)
+				// Filter out bogus ETF margin numbers (> 300%) from Schwab fundamental projection
+				if (dstKey == "operating_margin" || dstKey == "net_margin" || dstKey == "gross_margin") && (val > 250 || val < -250) {
+					continue
+				}
+				dst[dstKey] = val
+			}
+		}
+	}
+}
+
+func normalizeBookSide(primary, secondary any) []map[string]any {
+	raw, ok := primary.([]any)
+	if !ok {
+		raw, _ = secondary.([]any)
+	}
+	byPrice := map[float64]int{}
+	out := make([]map[string]any, 0, len(raw))
+	for _, it := range raw {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		p := domain.Float64(domain.D(m["price"]), 4)
+		v := domain.Float64(domain.D(m["volume"]), 0)
+		o := int(domain.Float64(domain.D(m["order_count"]), 0))
+		if p <= 0 || v <= 0 {
+			continue
+		}
+		if idx, exists := byPrice[p]; exists {
+			out[idx]["volume"] = out[idx]["volume"].(float64) + v
+			out[idx]["orders"] = out[idx]["orders"].(int) + o
+			continue
+		}
+		byPrice[p] = len(out)
+		out = append(out, map[string]any{
+			"price":  p,
+			"volume": v,
+			"orders": o,
+		})
+	}
+	return out
+}
+
+func normalizeNewsItems(sym string, raw any) []map[string]any {
+	list, _ := raw.([]any)
+	out := make([]map[string]any, 0, len(list))
+	for _, it := range list {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		title := cleanStr(m["title"])
+		if title == "" {
+			continue
+		}
+		timeStr := cleanStr(m["publish_time_str"])
+		if timeStr == "" {
+			timeStr = cleanStr(m["time"])
+		}
+		if timeStr == "" {
+			if ts := int64(domain.Float64(domain.D(m["publish_time"]), 0)); ts > 0 {
+				if ts > 1e12 {
+					ts /= 1000
+				}
+				timeStr = time.Unix(ts, 0).UTC().Format("2006-01-02 15:04")
+			}
+		}
+		out = append(out, map[string]any{
+			"id":      cleanStr(m["news_id"]),
+			"symbol":  sym,
+			"title":   title,
+			"source":  cleanStr(m["source"]),
+			"time":    timeStr,
+			"url":     cleanStr(m["url"]),
+			"summary": cleanStr(m["summary"]),
+		})
+	}
+	return out
+}
+
+func normalizeEstimates(raw map[string]any) map[string]any {
+	mapRows := func(key string) []map[string]any {
+		rows, _ := raw[key].([]any)
+		out := make([]map[string]any, 0, len(rows))
+		for _, r := range rows {
+			m, ok := r.(map[string]any)
+			if !ok {
+				continue
+			}
+			period := cleanStr(m["period_str"])
+			if period == "" {
+				period = cleanStr(m["period"])
+			}
+			dateStr := cleanStr(m["report_date"])
+			if dateStr == "" {
+				if na := int(domain.Float64(domain.D(m["num_analysts"]), 0)); na > 0 {
+					dateStr = fmt.Sprintf("%d位分析师", na)
+				}
+			}
+			est := domain.Float64(domain.D(m["consensus_mean"]), 4)
+			if est == 0 {
+				est = domain.Float64(domain.D(m["eps_estimate"]), 4)
+			}
+			act := domain.Float64(domain.D(m["actual_value"]), 4)
+			if act == 0 {
+				act = domain.Float64(domain.D(m["eps_actual"]), 4)
+			}
+			surprise := domain.Float64(domain.D(m["surprise_percent"]), 2)
+			if est != 0 && act != 0 && surprise == 0 {
+				surprise = domain.Float64(domain.D((act-est)/absNonZero(est)*100), 2)
+			}
+			if period == "" && est == 0 && act == 0 {
+				continue
+			}
+			out = append(out, map[string]any{
+				"period":   period,
+				"date":     dateStr,
+				"eps_est":  est,
+				"eps_act":  act,
+				"surprise": surprise,
+			})
+		}
+		return out
+	}
+	return map[string]any{
+		"historical": mapRows("historical_estimates"),
+		"future":     mapRows("future_estimates"),
+	}
+}
+
+func normalizeRevenueBreakdown(raw map[string]any) []map[string]any {
+	rows, _ := raw["breakdown_list"].([]any)
+	out := make([]map[string]any, 0, 8)
+	// Moomoo returns grouped breakdown_list: type=8 (Business Segment), type=4 (Region).
+	// Sort so type=8 (Business Segment) comes before type=4 (Region).
+	sort.SliceStable(rows, func(i, j int) bool {
+		mi, _ := rows[i].(map[string]any)
+		mj, _ := rows[j].(map[string]any)
+		ti := int(domain.Float64(domain.D(mi["type"]), 0))
+		tj := int(domain.Float64(domain.D(mj["type"]), 0))
+		return ti > tj
+	})
+	for _, r := range rows {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		bType := int(domain.Float64(domain.D(m["type"]), 0))
+		catPrefix := ""
+		if bType == 4 && len(rows) > 1 {
+			catPrefix = "[地区] "
+		} else if bType == 8 && len(rows) > 1 {
+			catPrefix = "[业务] "
+		}
+		if itemList, ok := m["item_list"].([]any); ok && len(itemList) > 0 {
+			for _, it := range itemList {
+				im, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				name := cleanStr(im["name"])
+				if name == "" {
+					name = cleanStr(im["item_name"])
+				}
+				if name == "" {
+					continue
+				}
+				out = append(out, map[string]any{
+					"name":   catPrefix + name,
+					"value":  domain.Float64(domain.D(im["ratio"]), 2),
+					"amount": domain.Float64(domain.D(im["main_oper_income"]), 2),
+					"yoy":    domain.Float64(domain.D(im["yoy"]), 2),
+				})
+			}
+			continue
+		}
+		name := cleanStr(m["item_name"])
+		if name == "" {
+			name = cleanStr(m["name"])
+		}
+		if name == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"name":   name,
+			"value":  domain.Float64(domain.D(m["ratio"]), 2),
+			"amount": domain.Float64(domain.D(m["main_oper_income"]), 2),
+			"yoy":    domain.Float64(domain.D(m["yoy"]), 2),
+		})
+	}
+	return out
+}
+
+func normalizeStatements(raw map[string]any) []map[string]any {
+	// Moomoo /financials/statements returns report_list with nested item_list
+	if repList, ok := raw["report_list"].([]any); ok && len(repList) > 0 {
+		out := make([]map[string]any, 0, len(repList))
+		for _, r := range repList {
+			m, ok := r.(map[string]any)
+			if !ok {
+				continue
+			}
+			period := cleanStr(m["period_text"])
+			if period == "" {
+				period = cleanStr(m["report_date"])
+			}
+			items, _ := m["item_list"].([]any)
+			var rev, revYoY, grossProfit, opProfit, netInc, netYoY float64
+			for _, it := range items {
+				im, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				fid := int(domain.Float64(domain.D(im["field_id"]), 0))
+				dName := strings.ToLower(cleanStr(im["display_name"]))
+				val := domain.Float64(domain.D(im["data"]), 2)
+				yoy := domain.Float64(domain.D(im["yoy"]), 2)
+				switch {
+				case fid == 1 || (rev == 0 && (fid == 2 || strings.Contains(dName, "total revenue"))):
+					rev = val
+					revYoY = yoy
+				case fid == 4 || strings.Contains(dName, "gross profit"):
+					grossProfit = val
+				case fid == 17 || strings.Contains(dName, "operating profit"):
+					opProfit = val
+				case fid == 37 || (netInc == 0 && (fid == 43 || strings.Contains(dName, "net profit") || strings.Contains(dName, "net income"))):
+					netInc = val
+					netYoY = yoy
+				}
+			}
+			if rev == 0 && netInc == 0 {
+				continue
+			}
+			gm := 0.0
+			if rev > 0 && grossProfit != 0 {
+				gm = math.Round((grossProfit/rev)*10000) / 100
+			}
+			out = append(out, map[string]any{
+				"period":           period,
+				"revenue":          rev,
+				"revenue_yoy":      revYoY,
+				"gross_margin":     gm,
+				"operating_profit": opProfit,
+				"net_income":       netInc,
+				"net_income_yoy":   netYoY,
+				"fcf":              opProfit,
+			})
+		}
+		return out
+	}
+
+	rows, _ := raw["statements"].([]any)
+	if len(rows) == 0 {
+		rows, _ = raw["items"].([]any)
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, map[string]any{
+			"period":           cleanStr(m["report_date"]),
+			"revenue":          domain.Float64(domain.D(m["total_revenue"]), 2),
+			"gross_margin":     domain.Float64(domain.D(m["gross_margin"]), 2),
+			"operating_profit": domain.Float64(domain.D(m["operating_profit"]), 2),
+			"net_income":       domain.Float64(domain.D(m["net_income"]), 2),
+			"fcf":              domain.Float64(domain.D(m["free_cash_flow"]), 2),
+		})
+	}
+	return out
+}
+
+func normalizeHistoryFlow(raw map[string]any) []map[string]any {
+	rows, _ := raw["flow_list"].([]any)
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		d := cleanStr(m["date"])
+		if d == "" {
+			d = cleanStr(m["time_str"])
+		}
+		if d == "" {
+			if ts := int64(domain.Float64(domain.D(m["capital_flow_item_time"]), 0)); ts > 0 {
+				if ts > 1e12 {
+					ts /= 1000
+				}
+				d = time.Unix(ts, 0).UTC().Format("2006-01-02")
+			}
+		}
+		mainNet := domain.D(m["main_in_flow"])
+		if mainNet.IsZero() {
+			mainNet = domain.D(m["main_inflow"])
+		}
+		if mainNet.IsZero() {
+			mainNet = domain.D(m["super_in_flow"]).Add(domain.D(m["big_in_flow"]))
+		}
+		if mainNet.IsZero() {
+			mainNet = domain.D(m["capital_in_super"]).Add(domain.D(m["capital_in_big"])).
+				Sub(domain.D(m["capital_out_super"])).Sub(domain.D(m["capital_out_big"]))
+		}
+
+		totalNet := domain.D(m["in_flow"])
+		if totalNet.IsZero() {
+			totalNet = mainNet.Add(domain.D(m["mid_in_flow"])).Add(domain.D(m["sml_in_flow"]))
+		}
+		if totalNet.IsZero() {
+			totalNet = mainNet.Add(domain.D(m["capital_in_mid"])).Add(domain.D(m["capital_in_small"])).
+				Sub(domain.D(m["capital_out_mid"])).Sub(domain.D(m["capital_out_small"]))
+		}
+		if d == "" && mainNet.IsZero() && totalNet.IsZero() {
+			continue
+		}
+		out = append(out, map[string]any{
+			"date":     d,
+			"main_net": domain.Float64(domain.Q2(mainNet), 2),
+			"net":      domain.Float64(domain.Q2(totalNet), 2),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return fmt.Sprint(out[i]["date"]) < fmt.Sprint(out[j]["date"])
+	})
+	if len(out) > 30 {
+		out = out[len(out)-30:]
+	}
+	return out
+}
+
+func normalizeInstitutions(rawIh, rawOv, rawCh map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, 12)
+	seen := map[string]bool{}
+
+	// 1. Check holding-changes list (contains full name, share_num, share_ratio, share_change_num)
+	if chList, ok := rawCh["changes"].([]any); ok && len(chList) > 0 {
+		// Also merge top main_holder from overview first so BlackRock / Vanguard appear at the top
+		changeByName := map[string]map[string]any{}
+		for _, item := range chList {
+			if m, ok := item.(map[string]any); ok {
+				n := cleanStr(m["name"])
+				if n != "" {
+					changeByName[strings.ToLower(n)] = m
+				}
+			}
+		}
+		if mhList, ok := rawOv["main_holder"].([]any); ok {
+			for _, item := range mhList {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				name := cleanStr(m["name"])
+				if name == "" || strings.EqualFold(name, "Other") || seen[name] {
+					continue
+				}
+				pct := domain.Float64(domain.D(m["holder_pct"]), 2)
+				var shares, chgShares float64
+				if cm, ok := changeByName[strings.ToLower(name)]; ok {
+					shares = domain.Float64(domain.D(cm["share_num"]), 0)
+					chgShares = domain.Float64(domain.D(cm["share_change_num"]), 0)
+				}
+				seen[name] = true
+				out = append(out, map[string]any{
+					"name":          name,
+					"shares":        shares,
+					"pct":           pct,
+					"change_shares": chgShares,
+				})
+			}
+		}
+		for _, item := range chList {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name := cleanStr(m["name"])
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, map[string]any{
+				"name":          name,
+				"shares":        domain.Float64(domain.D(m["share_num"]), 0),
+				"pct":           domain.Float64(domain.D(m["share_ratio"]), 2),
+				"change_shares": domain.Float64(domain.D(m["share_change_num"]), 0),
+			})
+			if len(out) >= 10 {
+				break
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	// 2. Fallback to overview.main_holder
+	if mhList, ok := rawOv["main_holder"].([]any); ok && len(mhList) > 0 {
+		for _, item := range mhList {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name := cleanStr(m["name"])
+			if name == "" || strings.EqualFold(name, "Other") {
+				continue
+			}
+			out = append(out, map[string]any{
+				"name":          name,
+				"shares":        domain.Float64(domain.D(m["shares"]), 0),
+				"pct":           domain.Float64(domain.D(m["holder_pct"]), 2),
+				"change_shares": 0.0,
+			})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	// 3. Legacy fallback
+	rows, _ := rawIh["holders"].([]any)
+	for _, r := range rows {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := cleanStr(m["holder_name"])
+		if name == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"name":          name,
+			"shares":        domain.Float64(domain.D(m["shares"]), 0),
+			"pct":           domain.Float64(domain.D(m["ratio"]), 2),
+			"change_shares": domain.Float64(domain.D(m["change"]), 0),
+		})
+	}
+	return out
+}
+
+func normalizeShareholdersOverview(rawOv, rawIh map[string]any) map[string]any {
+	out := map[string]any{}
+	var instPct, insPct float64
+	var instCnt int
+
+	// Moomoo /shareholders/institutional holders[0] has total institutional ownership stats!
+	if holders, ok := rawIh["holders"].([]any); ok && len(holders) > 0 {
+		if h0, ok := holders[0].(map[string]any); ok {
+			instPct = domain.Float64(domain.D(h0["holder_pct"]), 2)
+			instCnt = int(domain.Float64(domain.D(h0["institution_quantity"]), 0))
+		}
+	}
+	if htList, ok := rawOv["holder_type"].([]any); ok {
+		for _, it := range htList {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			n := strings.ToLower(cleanStr(m["name"]))
+			pct := domain.Float64(domain.D(m["holder_pct"]), 2)
+			if strings.Contains(n, "insider") || strings.Contains(n, "individual") {
+				insPct = pct
+			}
+		}
+	}
+	if instPct > 0 {
+		out["institution_pct"] = instPct
+	}
+	if instCnt > 0 {
+		out["institution_count"] = instCnt
+	}
+	if insPct > 0 {
+		out["insider_pct"] = insPct
+	}
+	return out
+}
+
+func normalizeHoldingChanges(rawCh, rawIh map[string]any) map[string]any {
+	out := map[string]any{}
+	var netShares float64
+	if holders, ok := rawIh["holders"].([]any); ok && len(holders) > 0 {
+		if h0, ok := holders[0].(map[string]any); ok {
+			netShares = domain.Float64(domain.D(h0["holder_quantity_change"]), 0)
+		}
+	}
+	var inc, dec int
+	if chList, ok := rawCh["changes"].([]any); ok {
+		for _, it := range chList {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			sc := domain.Float64(domain.D(m["share_change_num"]), 0)
+			if sc > 0 {
+				inc++
+			} else if sc < 0 {
+				dec++
+			}
+		}
+	}
+	if inc > 0 || dec > 0 {
+		out["increased_count"] = inc
+		out["decreased_count"] = dec
+	}
+	if netShares != 0 {
+		out["net_change_shares"] = netShares
+	}
+	return out
+}
+
+func normalizeInsiders(raw map[string]any) []map[string]any {
+	rows, _ := raw["trades"].([]any)
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := cleanStr(m["name"])
+		if name == "" {
+			name = cleanStr(m["insider_name"])
+		}
+		rawShares := domain.Float64(domain.D(m["trade_shares"]), 0)
+		if rawShares == 0 {
+			rawShares = domain.Float64(domain.D(m["shares"]), 0)
+		}
+		price := domain.Float64(domain.D(m["max_price"]), 2)
+		if price == 0 {
+			price = domain.Float64(domain.D(m["min_price"]), 2)
+		}
+		if price == 0 {
+			price = domain.Float64(domain.D(m["price"]), 2)
+		}
+		dateStr := cleanStr(m["max_trade_date_str"])
+		if dateStr == "" {
+			dateStr = cleanStr(m["min_trade_date_str"])
+		}
+		if dateStr == "" {
+			dateStr = cleanStr(m["transaction_date"])
+		}
+		txType := cleanStr(m["transaction_type"])
+		action := "SELL"
+		if rawShares > 0 && !strings.Contains(strings.ToLower(txType), "sell") && !strings.Contains(strings.ToLower(txType), "disposition") {
+			action = "BUY"
+		} else if strings.Contains(strings.ToLower(txType), "buy") || strings.Contains(strings.ToLower(txType), "acquisition") {
+			action = "BUY"
+		}
+		title := cleanStr(m["title"])
+		if txType != "" && !strings.EqualFold(txType, action) {
+			if title != "" {
+				title = title + " · " + txType
+			} else {
+				title = txType
+			}
+		}
+		out = append(out, map[string]any{
+			"name":   name,
+			"action": action,
+			"shares": math.Abs(rawShares),
+			"price":  price,
+			"date":   dateStr,
+			"note":   title,
+		})
+	}
+	return out
+}
+
+func normalizeKlineShape(sh map[string]any) map[string]any {
+	name := cleanStr(sh["shape_name"])
+	dir := cleanStr(sh["direction"])
+	forecast := cleanStr(sh["forecast"])
+	if name == "" || strings.EqualFold(name, "NONE") || name == "0" {
+		name = "当前周期均线走平，暂无显著反转形态"
+		dir = ""
+		forecast = ""
+	}
+	return map[string]any{
+		"shape_name": name,
+		"direction":  dir,
+		"forecast":   forecast,
+	}
+}
+
+func normalizeIndustrialChains(rows []any) []map[string]any {
+	out := make([]map[string]any, 0, 8)
+	for _, r := range rows {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := cleanStr(m["name"])
+		if name == "" {
+			continue
+		}
+		detail := cleanStr(m["detail"])
+		stocksNum := int(domain.Float64(domain.D(m["stocks_num"]), 0))
+		mcap := domain.Float64(domain.D(m["market_cap"]), 0)
+		role := cleanStr(m["role"])
+		if role == "" {
+			var parts []string
+			if stocksNum > 0 {
+				parts = append(parts, fmt.Sprintf("涵盖 %d 只美股", stocksNum))
+			}
+			if detail != "" {
+				parts = append(parts, detail)
+			}
+			role = strings.Join(parts, " · ")
+		}
+		item := map[string]any{
+			"name":       name,
+			"role":       role,
+			"stocks_num": stocksNum,
+			"market_cap": mcap,
+		}
+		if v, ok := m["change_pct"]; ok && v != nil {
+			item["change_pct"] = domain.Float64(domain.D(v), 2)
+		}
+		out = append(out, item)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
+
+func absNonZero(v float64) float64 {
+	if v == 0 {
+		return 1
+	}
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func demoSPXMovers() map[string]any {
+	return map[string]any{
+		"gainers": []map[string]any{
+			{"symbol": "NVDA", "description": "NVIDIA CORP", "pct": 4.82, "last": 146.20, "volume": 58420000},
+			{"symbol": "PLTR", "description": "PALANTIR TECH", "pct": 3.91, "last": 64.80, "volume": 41200000},
+			{"symbol": "AVGO", "description": "BROADCOM INC", "pct": 3.18, "last": 182.40, "volume": 24800000},
+			{"symbol": "LLY", "description": "ELI LILLY & CO", "pct": 2.45, "last": 824.10, "volume": 4120000},
+		},
+		"losers": []map[string]any{
+			{"symbol": "TSLA", "description": "TESLA INC", "pct": -3.14, "last": 318.60, "volume": 64100000},
+			{"symbol": "PEP", "description": "PEPSICO INC", "pct": -1.42, "last": 162.30, "volume": 5210000},
+			{"symbol": "CVX", "description": "CHEVRON CORP", "pct": -1.18, "last": 154.90, "volume": 7450000},
+		},
+		"note": fmt.Sprintf("S&P 500 成分广度快照（%s）", time.Now().Format("15:04")),
+	}
+}

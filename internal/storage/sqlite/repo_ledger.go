@@ -1,0 +1,391 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"folio/internal/domain"
+)
+
+// TransactionFilter specifies query filters for broker_transactions.
+type TransactionFilter struct {
+	TxType    string
+	Symbol    string
+	AccountID string
+	Days      int
+	Limit     int
+}
+
+// UpsertBrokerTransactions deduplicates and stores normalized broker execution, dividend, and cash flow records.
+func (s *Store) UpsertBrokerTransactions(ctx context.Context, txs []domain.BrokerTransaction) error {
+	if len(txs) == 0 {
+		return nil
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO broker_transactions
+				(tx_id, broker, account_id, account_label, tx_type, sub_type, symbol, asset_type, side,
+				 quantity, price, net_amount, fees, currency, order_id, trade_date, settlement_date,
+				 tx_time, description, raw_json, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(tx_id) DO UPDATE SET
+				account_label = CASE WHEN excluded.account_label <> '' THEN excluded.account_label ELSE broker_transactions.account_label END,
+				tx_type = excluded.tx_type,
+				sub_type = excluded.sub_type,
+				symbol = excluded.symbol,
+				asset_type = excluded.asset_type,
+				side = excluded.side,
+				quantity = excluded.quantity,
+				price = excluded.price,
+				net_amount = excluded.net_amount,
+				fees = excluded.fees,
+				order_id = CASE WHEN excluded.order_id <> '' THEN excluded.order_id ELSE broker_transactions.order_id END,
+				trade_date = excluded.trade_date,
+				settlement_date = excluded.settlement_date,
+				tx_time = excluded.tx_time,
+				description = excluded.description,
+				raw_json = CASE WHEN excluded.raw_json <> '{}' THEN excluded.raw_json ELSE broker_transactions.raw_json END,
+				synced_at = excluded.synced_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, t := range txs {
+			if strings.TrimSpace(t.TxID) == "" {
+				continue
+			}
+			raw := t.RawJSON
+			if raw == "" {
+				raw = "{}"
+			}
+			cur := t.Currency
+			if cur == "" {
+				cur = "USD"
+			}
+			if _, err := stmt.ExecContext(ctx,
+				t.TxID,
+				strings.ToLower(strings.TrimSpace(t.Broker)),
+				t.AccountID,
+				t.AccountLabel,
+				strings.ToUpper(strings.TrimSpace(t.TxType)),
+				t.SubType,
+				strings.ToUpper(strings.TrimSpace(t.Symbol)),
+				strings.ToUpper(strings.TrimSpace(t.AssetType)),
+				strings.ToUpper(strings.TrimSpace(t.Side)),
+				fmt.Sprintf("%.4f", t.Quantity),
+				fmt.Sprintf("%.4f", t.Price),
+				fmt.Sprintf("%.2f", t.NetAmount),
+				fmt.Sprintf("%.2f", t.Fees),
+				cur,
+				t.OrderID,
+				t.TradeDate,
+				t.SettlementDate,
+				t.TxTime,
+				t.Description,
+				raw,
+				nowISO,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) ListBrokerTransactions(ctx context.Context, f TransactionFilter) ([]domain.BrokerTransaction, error) {
+	query := `
+		SELECT tx_id, broker, account_id, account_label, tx_type, sub_type, symbol, asset_type, side,
+		       quantity, price, net_amount, fees, currency, order_id, trade_date, settlement_date,
+		       tx_time, description, synced_at
+		FROM broker_transactions WHERE 1=1
+	`
+	var args []any
+	if tt := strings.ToUpper(strings.TrimSpace(f.TxType)); tt != "" && tt != "ALL" {
+		query += ` AND tx_type = ?`
+		args = append(args, tt)
+	}
+	if sym := strings.ToUpper(strings.TrimSpace(f.Symbol)); sym != "" {
+		query += ` AND symbol = ?`
+		args = append(args, sym)
+	}
+	if acct := strings.TrimSpace(f.AccountID); acct != "" && acct != "ALL" {
+		query += ` AND (account_id = ? OR account_label = ?)`
+		args = append(args, acct, acct)
+	}
+	if f.Days > 0 {
+		cutoff := time.Now().UTC().AddDate(0, 0, -f.Days).Format("2006-01-02")
+		query += ` AND (trade_date >= ? OR tx_time >= ?)`
+		args = append(args, cutoff, cutoff)
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 2000 {
+		limit = 1000
+	}
+	query += ` ORDER BY tx_time DESC, tx_id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.BrokerTransaction, 0)
+	for rows.Next() {
+		var t domain.BrokerTransaction
+		var qtyS, pxS, netS, feeS string
+		if err := rows.Scan(
+			&t.TxID, &t.Broker, &t.AccountID, &t.AccountLabel, &t.TxType, &t.SubType,
+			&t.Symbol, &t.AssetType, &t.Side, &qtyS, &pxS, &netS, &feeS,
+			&t.Currency, &t.OrderID, &t.TradeDate, &t.SettlementDate,
+			&t.TxTime, &t.Description, &t.SyncedAt,
+		); err != nil {
+			return nil, err
+		}
+		t.Quantity = domain.Float64(domain.D(qtyS), 4)
+		t.Price = domain.Float64(domain.D(pxS), 4)
+		t.NetAmount = domain.Float64(domain.D(netS), 2)
+		t.Fees = domain.Float64(domain.D(feeS), 2)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// UpsertMarginSnapshots persists margin & buying power health for a broker's accounts.
+func (s *Store) UpsertMarginSnapshots(ctx context.Context, broker string, snaps []domain.MarginSnapshot) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	brk := strings.ToLower(strings.TrimSpace(broker))
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if brk != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM margin_snapshots WHERE LOWER(broker) = ?`, brk); err != nil {
+				return err
+			}
+		}
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO margin_snapshots
+				(account_id, broker, account_type, is_day_trader, equity, cash_balance, buying_power,
+				 stock_buying_power, day_trading_bp, margin_balance, maintenance_req, maintenance_call,
+				 reg_t_call, is_in_call, sma, accrued_interest, raw_json, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+			ON CONFLICT(account_id) DO UPDATE SET
+				broker = excluded.broker,
+				account_type = excluded.account_type,
+				is_day_trader = excluded.is_day_trader,
+				equity = excluded.equity,
+				cash_balance = excluded.cash_balance,
+				buying_power = excluded.buying_power,
+				stock_buying_power = excluded.stock_buying_power,
+				day_trading_bp = excluded.day_trading_bp,
+				margin_balance = excluded.margin_balance,
+				maintenance_req = excluded.maintenance_req,
+				maintenance_call = excluded.maintenance_call,
+				reg_t_call = excluded.reg_t_call,
+				is_in_call = excluded.is_in_call,
+				sma = excluded.sma,
+				accrued_interest = excluded.accrued_interest,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, m := range snaps {
+			b := strings.ToLower(strings.TrimSpace(m.Broker))
+			if b == "" {
+				b = brk
+			}
+			pdt, inCall := 0, 0
+			if m.IsDayTrader {
+				pdt = 1
+			}
+			if m.IsInCall {
+				inCall = 1
+			}
+			if _, err := stmt.ExecContext(ctx,
+				m.AccountID, b, m.AccountType, pdt,
+				fmt.Sprintf("%.2f", m.Equity),
+				fmt.Sprintf("%.2f", m.CashBalance),
+				fmt.Sprintf("%.2f", m.BuyingPower),
+				fmt.Sprintf("%.2f", m.StockBP),
+				fmt.Sprintf("%.2f", m.DayTradingBP),
+				fmt.Sprintf("%.2f", m.MarginBalance),
+				fmt.Sprintf("%.2f", m.MaintenanceReq),
+				fmt.Sprintf("%.2f", m.MaintenanceCall),
+				fmt.Sprintf("%.2f", m.RegTCall),
+				inCall,
+				fmt.Sprintf("%.2f", m.SMA),
+				fmt.Sprintf("%.2f", m.AccruedInterest),
+				nowISO,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) ListMarginSnapshots(ctx context.Context) ([]domain.MarginSnapshot, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT m.account_id, COALESCE(a.account_number_masked, m.account_id), m.broker, m.account_type,
+		       m.is_day_trader, m.equity, m.cash_balance, m.buying_power, m.stock_buying_power,
+		       m.day_trading_bp, m.margin_balance, m.maintenance_req, m.maintenance_call,
+		       m.reg_t_call, m.is_in_call, m.sma, m.accrued_interest, m.updated_at
+		FROM margin_snapshots m
+		LEFT JOIN accounts a ON a.id = m.account_id
+		ORDER BY m.broker ASC, a.account_number_masked ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.MarginSnapshot, 0)
+	for rows.Next() {
+		var m domain.MarginSnapshot
+		var pdt, inCall int
+		var eqS, cashS, bpS, sbpS, dtbpS, mbS, mreqS, mcallS, regtS, smaS, accS string
+		if err := rows.Scan(
+			&m.AccountID, &m.AccountLabel, &m.Broker, &m.AccountType, &pdt,
+			&eqS, &cashS, &bpS, &sbpS, &dtbpS, &mbS, &mreqS, &mcallS, &regtS, &inCall, &smaS, &accS, &m.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		m.IsDayTrader = pdt != 0
+		m.IsInCall = inCall != 0
+		m.Equity = domain.Float64(domain.D(eqS), 2)
+		m.CashBalance = domain.Float64(domain.D(cashS), 2)
+		m.BuyingPower = domain.Float64(domain.D(bpS), 2)
+		m.StockBP = domain.Float64(domain.D(sbpS), 2)
+		m.DayTradingBP = domain.Float64(domain.D(dtbpS), 2)
+		m.MarginBalance = domain.Float64(domain.D(mbS), 2)
+		m.MaintenanceReq = domain.Float64(domain.D(mreqS), 2)
+		m.MaintenanceCall = domain.Float64(domain.D(mcallS), 2)
+		m.RegTCall = domain.Float64(domain.D(regtS), 2)
+		m.SMA = domain.Float64(domain.D(smaS), 2)
+		m.AccruedInterest = domain.Float64(domain.D(accS), 2)
+		if m.Equity > 0 && m.MarginBalance > 0 {
+			m.MarginUsagePct = domain.Float64(domain.D(m.MarginBalance).Div(domain.D(m.Equity)).Mul(domain.Hundred), 2)
+		}
+		if m.Equity > 0 {
+			cushion := ((m.Equity - m.MaintenanceReq) / m.Equity) * 100
+			if cushion < 0 {
+				cushion = 0
+			}
+			m.CushionPct = float64(int(cushion*100)) / 100
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// UpsertBenchmarkBars persists daily/intraday benchmark OHLCV rows (SPY, QQQ, etc.).
+func (s *Store) UpsertBenchmarkBars(ctx context.Context, bars []domain.BenchmarkBar) error {
+	if len(bars) == 0 {
+		return nil
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO benchmark_bars (symbol, granularity, bar_date, ts, open, high, low, close, volume, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(symbol, granularity, bar_date) DO UPDATE SET
+				ts = excluded.ts,
+				open = excluded.open,
+				high = excluded.high,
+				low = excluded.low,
+				close = excluded.close,
+				volume = excluded.volume,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, b := range bars {
+			gran := b.Granularity
+			if gran == "" {
+				gran = "daily"
+			}
+			if _, err := stmt.ExecContext(ctx,
+				strings.ToUpper(b.Symbol), gran, b.BarDate, b.Timestamp,
+				b.Open, b.High, b.Low, b.Close, b.Volume, nowISO,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) QueryBenchmarkBars(ctx context.Context, symbol, granularity, sinceDay string) ([]domain.BenchmarkBar, error) {
+	if granularity == "" {
+		granularity = "daily"
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT symbol, granularity, bar_date, ts, open, high, low, close, volume, updated_at
+		FROM benchmark_bars
+		WHERE symbol = ? AND granularity = ? AND bar_date >= ?
+		ORDER BY ts ASC
+	`, strings.ToUpper(symbol), granularity, sinceDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.BenchmarkBar, 0)
+	for rows.Next() {
+		var b domain.BenchmarkBar
+		if err := rows.Scan(&b.Symbol, &b.Granularity, &b.BarDate, &b.Timestamp, &b.Open, &b.High, &b.Low, &b.Close, &b.Volume, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// SaveResearchCache caches per-symbol research payloads with explicit TTL.
+func (s *Store) SaveResearchCache(ctx context.Context, symbol, section string, payload any, ttl time.Duration) error {
+	now := time.Now().UTC()
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	exp := ""
+	if ttl > 0 {
+		exp = now.Add(ttl).Format(time.RFC3339)
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO research_cache (symbol, section, payload_json, updated_at, expires_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(symbol, section) DO UPDATE SET
+				payload_json = excluded.payload_json,
+				updated_at = excluded.updated_at,
+				expires_at = excluded.expires_at
+		`, strings.ToUpper(strings.TrimSpace(symbol)), section, string(b), now.Format(time.RFC3339), exp)
+		return err
+	})
+}
+
+func (s *Store) LoadResearchCache(ctx context.Context, symbol, section string) (raw []byte, updatedAt time.Time, expired bool, ok bool) {
+	var body, updS, expS string
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT payload_json, updated_at, expires_at
+		FROM research_cache WHERE symbol = ? AND section = ?
+	`, strings.ToUpper(strings.TrimSpace(symbol)), section).Scan(&body, &updS, &expS)
+	if err != nil {
+		return nil, time.Time{}, true, false
+	}
+	upd, _ := time.Parse(time.RFC3339, updS)
+	if expS != "" {
+		if exp, err := time.Parse(time.RFC3339, expS); err == nil && time.Now().UTC().After(exp) {
+			return []byte(body), upd, true, true
+		}
+	}
+	return []byte(body), upd, false, true
+}

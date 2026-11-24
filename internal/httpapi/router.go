@@ -1,0 +1,213 @@
+package httpapi
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"folio/internal/adapters/schwab"
+	"folio/internal/app/auth"
+	"folio/internal/app/demo"
+	"folio/internal/app/insights"
+	"folio/internal/app/ledger"
+	"folio/internal/app/quotes"
+	"folio/internal/app/scheduler"
+	"folio/internal/app/stream"
+	syncengine "folio/internal/app/sync"
+	"folio/internal/app/trading"
+	"folio/internal/broker"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/storage/sqlite"
+)
+
+type Server struct {
+	cfgMgr    *config.Manager
+	store     *sqlite.Store
+	clock     *domain.MarketClock
+	registry  *broker.Registry
+	authSvc   *auth.Service
+	demoSvc   *demo.Service
+	quoteSvc  *quotes.Service
+	insightSv *insights.Service
+	ledgerSvc *ledger.Service
+	hub       *stream.Hub
+	engine    *syncengine.Engine
+	tradeSvc  *trading.Service
+	sched     *scheduler.Scheduler
+	schwabCli *schwab.Client
+}
+
+func NewServer(
+	cfgMgr *config.Manager,
+	store *sqlite.Store,
+	clock *domain.MarketClock,
+	registry *broker.Registry,
+	authSvc *auth.Service,
+	demoSvc *demo.Service,
+	quoteSvc *quotes.Service,
+	insightSv *insights.Service,
+	ledgerSvc *ledger.Service,
+	hub *stream.Hub,
+	engine *syncengine.Engine,
+	tradeSvc *trading.Service,
+	sched *scheduler.Scheduler,
+	schwabCli *schwab.Client,
+) *Server {
+	return &Server{
+		cfgMgr:    cfgMgr,
+		store:     store,
+		clock:     clock,
+		registry:  registry,
+		authSvc:   authSvc,
+		demoSvc:   demoSvc,
+		quoteSvc:  quoteSvc,
+		insightSv: insightSv,
+		ledgerSvc: ledgerSvc,
+		hub:       hub,
+		engine:    engine,
+		tradeSvc:  tradeSvc,
+		sched:     sched,
+		schwabCli: schwabCli,
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Health & Session
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/auth/session", s.handleAuthSession)
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("GET /api/v1/auth/me", requireOwner(s.handleAuthMe))
+
+	// Real-time SSE & Benchmarks
+	mux.HandleFunc("GET /api/v1/stream", requireOwnerOrDemo(s.handleStream))
+	mux.HandleFunc("GET /api/v1/benchmarks/pulse", requireOwnerOrDemo(s.handlePulse))
+
+	// Portfolio & Market Data (Owner or Visitor Demo parity)
+	mux.HandleFunc("GET /api/v1/state", requireOwnerOrDemo(s.handleState))
+	mux.HandleFunc("GET /api/v1/equity-curve", requireOwnerOrDemo(s.handleEquityCurve))
+	mux.HandleFunc("GET /api/v1/klines", requireOwnerOrDemo(s.handleKlines))
+	mux.HandleFunc("GET /api/v1/xray", requireOwnerOrDemo(s.handleXRay))
+	mux.HandleFunc("GET /api/v1/export.csv", requireOwnerOrDemo(s.handleExportCSV))
+
+	// Ledger (Transactions, HIFO Tax Lots, Dividends)
+	mux.HandleFunc("GET /api/v1/ledger/summary", requireOwnerOrDemo(s.handleLedgerSummary))
+	mux.HandleFunc("GET /api/v1/ledger/transactions", requireOwnerOrDemo(s.handleLedgerTransactions))
+	mux.HandleFunc("GET /api/v1/ledger/tax-lots", requireOwnerOrDemo(s.handleLedgerTaxLots))
+	mux.HandleFunc("GET /api/v1/ledger/dividends", requireOwnerOrDemo(s.handleLedgerDividends))
+	mux.HandleFunc("POST /api/v1/ledger/sync", requireOwner(s.handleLedgerSync))
+
+	// Equity / ETF Research Workbench (Zero Options Endpoints)
+	mux.HandleFunc("GET /api/v1/research/{symbol}/overview", requireOwnerOrDemo(s.handleResearchOverview))
+	mux.HandleFunc("GET /api/v1/research/{symbol}/financials", requireOwnerOrDemo(s.handleResearchFinancials))
+	mux.HandleFunc("GET /api/v1/research/{symbol}/smart-money", requireOwnerOrDemo(s.handleResearchSmartMoney))
+	mux.HandleFunc("GET /api/v1/research/{symbol}/signals", requireOwnerOrDemo(s.handleResearchSignals))
+	mux.HandleFunc("GET /api/v1/research/{symbol}/order-book", requireOwnerOrDemo(s.handleResearchOrderBook))
+	mux.HandleFunc("GET /api/v1/research/{symbol}/news", requireOwnerOrDemo(s.handleResearchNews))
+	mux.HandleFunc("GET /api/v1/research/{symbol}/executions", requireOwnerOrDemo(s.handleResearchExecutions))
+
+	// Market Radar & US Watchlist (Removed legacy /api/v1/unusual)
+	mux.HandleFunc("GET /api/v1/search", requireOwnerOrDemo(s.handleSearch))
+	mux.HandleFunc("GET /api/v1/radar/feed", requireOwnerOrDemo(s.handleRadarFeed))
+	mux.HandleFunc("GET /api/v1/watchlist/us", requireOwnerOrDemo(s.handleUSWatchlist))
+	mux.HandleFunc("GET /api/v1/calendar", requireOwnerOrDemo(s.handleCalendar))
+	mux.HandleFunc("GET /api/v1/movers", requireOwnerOrDemo(s.handleMovers))
+	mux.HandleFunc("GET /api/v1/symbol/{symbol}", requireOwnerOrDemo(s.handleSymbolDetail))
+	mux.HandleFunc("POST /api/v1/fundamentals/refresh", requireOwner(s.handleFundamentalsRefresh))
+
+	// Sync & CSV Import
+	mux.HandleFunc("POST /api/v1/sync", requireOwner(s.handleSync))
+	mux.HandleFunc("POST /api/v1/import/csv", requireOwner(s.handleImportCSV))
+	mux.HandleFunc("GET /api/v1/import/template", requireOwner(s.handleImportTemplate))
+
+	// Guarded Multi-Broker US Spot/Fractional Trading
+	mux.HandleFunc("GET /api/v1/trade/status", requireOwner(s.handleTradeStatus))
+	mux.HandleFunc("GET /api/v1/trade/accounts", requireOwner(s.handleTradeAccounts))
+	mux.HandleFunc("GET /api/v1/trade/orders", requireOwner(s.handleTradeOrders))
+	mux.HandleFunc("POST /api/v1/trade/preview", requireOwner(s.handleTradePreview))
+	mux.HandleFunc("POST /api/v1/trade/orders", requireOwner(s.handleTradePlaceOrder))
+	mux.HandleFunc("PUT /api/v1/trade/orders/{orderId}", requireOwner(s.handleTradeReplaceOrder))
+	mux.HandleFunc("DELETE /api/v1/trade/orders/{orderId}", requireOwner(s.handleTradeCancelOrder))
+
+	// System & Hot Settings
+	mux.HandleFunc("GET /api/v1/settings", requireOwnerOrDemo(s.handleGetSettings))
+	mux.HandleFunc("POST /api/v1/settings", requireOwner(s.handleUpdateSettings))
+	mux.HandleFunc("GET /api/v1/events", requireOwnerOrDemo(s.handleEvents))
+
+	// Android APK / downloads static mount
+	mux.HandleFunc("GET /static/download/", s.handleDownloads)
+
+	// Legacy /me and /m entry redirects cleanly to unified Workstation SPA
+	mux.HandleFunc("GET /m", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/cockpit", http.StatusFound)
+	})
+	mux.HandleFunc("GET /m/", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/cockpit", http.StatusFound)
+	})
+	mux.HandleFunc("GET /me", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/cockpit", http.StatusFound)
+	})
+	mux.HandleFunc("GET /me/", s.handleSPA)
+
+	// SPA Static Files & Clean History Fallback
+	mux.HandleFunc("GET /", s.handleSPA)
+
+	return ChainMiddleware(s.cfgMgr, s.authSvc, mux)
+}
+
+func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
+	dir := s.cfgMgr.Current().Web.DownloadsDir
+	if dir == "" {
+		dir = "data/downloads"
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/static/download/")
+	rel = filepath.Clean("/" + rel)
+	full := filepath.Join(dir, rel)
+	if info, err := os.Stat(full); err != nil || info.IsDir() {
+		WriteError(w, http.StatusNotFound, "not_found", "下载文件不存在")
+		return
+	}
+	http.ServeFile(w, r, full)
+}
+
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		WriteError(w, http.StatusNotFound, "not_found", "API 端点不存在")
+		return
+	}
+	distDir := s.cfgMgr.Current().Web.StaticDistDir
+	if distDir == "" {
+		distDir = "web/dist"
+	}
+
+	reqPath := r.URL.Path
+	if strings.HasPrefix(reqPath, "/me/") {
+		reqPath = strings.TrimPrefix(reqPath, "/me")
+	}
+	clean := filepath.Clean("/" + reqPath)
+	if clean != "/" && !strings.Contains(clean, "..") {
+		cand := filepath.Join(distDir, clean)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			if strings.HasSuffix(strings.ToLower(clean), ".webmanifest") {
+				w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+			}
+			http.ServeFile(w, r, cand)
+			return
+		}
+	}
+
+	indexFile := filepath.Join(distDir, "index.html")
+	if _, err := os.Stat(indexFile); err != nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:system-ui;padding:48px"><h2>Folio 前端尚未构建</h2><p>请在 <code>web/</code> 目录执行 <code>npm run build</code>，或启动 Vite 开发服务器。</p></body></html>`))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+	http.ServeFile(w, r, indexFile)
+}

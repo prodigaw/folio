@@ -1,0 +1,186 @@
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$port = 18787
+$base = "http://127.0.0.1:$port"
+
+Push-Location $root
+try {
+    Write-Host "==> Verifying CLI: hash-password" -ForegroundColor Cyan
+    $hash = & .\folio.exe hash-password "TestPassword!2026"
+    if (-not $hash.StartsWith('$argon2id$')) { throw "Unexpected hash output: $hash" }
+    Write-Host "    Argon2id hash OK: $($hash.Substring(0, 32))..."
+
+    Write-Host "==> Starting folio.exe serve --mock on $base" -ForegroundColor Cyan
+    $proc = Start-Process -FilePath (Join-Path $root "folio.exe") `
+        -ArgumentList @("serve", "--mock", "--host", "127.0.0.1", "--port", "$port") `
+        -WorkingDirectory $root -PassThru -WindowStyle Hidden
+
+    try {
+        # Wait for health endpoint
+        $ready = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            try {
+                $h = Invoke-RestMethod -Uri "$base/api/v1/health" -TimeoutSec 2
+                if ($h.ok -and $h.data.positions -ge 8) { $ready = $true; break }
+            } catch {}
+            Start-Sleep -Milliseconds 300
+        }
+        if (-not $ready) { throw "Server failed to become healthy within timeout" }
+        Write-Host "    Server healthy: mode=$($h.data.mode), positions=$($h.data.positions)"
+
+        # Verify SPA HTML delivery on clean History route (/cockpit)
+        $spaResp = Invoke-WebRequest -Uri "$base/cockpit" -UseBasicParsing
+        if ($spaResp.StatusCode -ne 200 -or $spaResp.Content -notmatch '<div id="root">') {
+            throw "SPA HTML check failed"
+        }
+        if (-not $spaResp.Headers["Content-Security-Policy"]) {
+            throw "Missing CSP header on SPA response"
+        }
+        Write-Host "    SPA History Route (/cockpit) + CSP header OK"
+
+        # Verify legacy /api/v1/unusual is completely removed (HTTP 404)
+        try {
+            $null = Invoke-WebRequest -Uri "$base/api/v1/unusual" -UseBasicParsing
+            throw "Legacy /api/v1/unusual should have returned 404"
+        } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 404) {
+                throw "Expected 404 for /api/v1/unusual, got $($_.Exception.Response.StatusCode)"
+            }
+        }
+        Write-Host "    Legacy /api/v1/unusual removed (404) OK"
+
+        # Verify all read API v4 endpoints
+        $endpoints = @(
+            "/api/v1/auth/session",
+            "/api/v1/state",
+            "/api/v1/benchmarks/pulse",
+            "/api/v1/equity-curve?range=1d",
+            "/api/v1/equity-curve?range=1m&benchmark=SPY",
+            "/api/v1/equity-curve?range=1y&benchmark=QQQ",
+            "/api/v1/xray",
+            "/api/v1/ledger/summary?method=hifo",
+            "/api/v1/ledger/tax-lots?method=hifo",
+            "/api/v1/ledger/transactions",
+            "/api/v1/ledger/dividends",
+            "/api/v1/research/NVDA/overview",
+            "/api/v1/research/NVDA/financials",
+            "/api/v1/research/NVDA/smart-money",
+            "/api/v1/research/NVDA/signals",
+            "/api/v1/research/NVDA/order-book",
+            "/api/v1/research/NVDA/news",
+            "/api/v1/research/NVDA/executions",
+            "/api/v1/radar/feed",
+            "/api/v1/watchlist/us",
+            "/api/v1/calendar?days=14",
+            "/api/v1/movers",
+            "/api/v1/symbol/NVDA",
+            "/api/v1/klines?symbol=NVDA&ktype=2&num=60",
+            "/api/v1/settings",
+            "/api/v1/trade/status",
+            "/api/v1/trade/accounts",
+            "/api/v1/trade/orders?days=14"
+        )
+        foreach ($ep in $endpoints) {
+            $res = Invoke-RestMethod -Uri "$base$ep"
+            if (-not $res.ok) { throw "Endpoint $ep returned ok=false" }
+        }
+        Write-Host "    All $($endpoints.Count) API v4 endpoints returned ok=true"
+
+        # Verify 1m curve returns benchmark alpha + metrics
+        $c1m = Invoke-RestMethod -Uri "$base/api/v1/equity-curve?range=1m&benchmark=SPY"
+        if ($null -eq $c1m.data.metrics -or $c1m.data.metrics.benchmark_symbol -ne "SPY") {
+            throw "1m equity curve missing benchmark metrics"
+        }
+        Write-Host "    1m SPY benchmark equity-curve OK: return=$($c1m.data.metrics.total_return_pct)%, alpha=$($c1m.data.metrics.alpha_pct)%"
+
+        # Verify Movers has all 4 sessions
+        $mov = Invoke-RestMethod -Uri "$base/api/v1/movers"
+        if ($null -eq $mov.data.by_session.pre -or $null -eq $mov.data.by_session.overnight) {
+            throw "Movers missing by_session 4-session data"
+        }
+        Write-Host "    Movers 4-session payload OK"
+
+        # Verify CSV export
+        $csv = Invoke-WebRequest -Uri "$base/api/v1/export.csv" -UseBasicParsing
+        if ($csv.Content -notmatch 'NVDA' -or $csv.Content -notmatch 'CASH') {
+            throw "CSV export missing expected rows"
+        }
+        Write-Host "    CSV export OK ($($csv.RawContentLength) bytes)"
+
+        # Verify Multi-Broker Capabilities: Schwab whole-share vs IBKR fractional LIMIT
+        $accts = Invoke-RestMethod -Uri "$base/api/v1/trade/accounts"
+        $schwabAcct = $accts.data.accounts | Where-Object { $_.broker -eq "schwab" } | Select-Object -First 1
+        $ibkrAcct = $accts.data.accounts | Where-Object { $_.broker -eq "ibkr" } | Select-Object -First 1
+        if (-not $schwabAcct -or -not $ibkrAcct) {
+            throw "Expected both Schwab and IBKR mock accounts"
+        }
+
+        # Schwab MUST reject fractional order (0.5 shares) with HTTP 400
+        $badSchwab = @{
+            account_hash = $schwabAcct.account_hash
+            symbol = "NVDA"
+            side = "BUY"
+            order_mode = "SHARES"
+            quantity = 0.5
+            order_type = "LIMIT"
+            session = "NORMAL"
+            duration = "DAY"
+            price = 120.50
+        } | ConvertTo-Json
+        try {
+            $null = Invoke-RestMethod -Method Post -Uri "$base/api/v1/trade/preview" -ContentType "application/json" -Body $badSchwab
+            throw "Schwab should have rejected fractional 0.5 share order"
+        } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 400) {
+                throw "Expected 400 from Schwab fractional rejection, got $($_.Exception.Response.StatusCode)"
+            }
+        }
+        Write-Host "    Schwab whole-share enforcement (400 rejection on 0.5) OK"
+
+        # IBKR accepts fractional LIMIT buy (0.25 shares) -> Submit -> Cancel
+        $prevBody = @{
+            account_hash = $ibkrAcct.account_hash
+            symbol = "NVDA"
+            side = "BUY"
+            order_mode = "SHARES"
+            quantity = 0.25
+            order_type = "LIMIT"
+            session = "NORMAL"
+            duration = "DAY"
+            price = 120.50
+        } | ConvertTo-Json
+        $prev = Invoke-RestMethod -Method Post -Uri "$base/api/v1/trade/preview" -ContentType "application/json" -Body $prevBody
+        if (-not $prev.data.preview_token) { throw "IBKR preview missing token" }
+
+        $subBody = @{
+            account_hash = $ibkrAcct.account_hash
+            symbol = "NVDA"
+            side = "BUY"
+            order_mode = "SHARES"
+            quantity = 0.25
+            order_type = "LIMIT"
+            session = "NORMAL"
+            duration = "DAY"
+            price = 120.50
+            preview_token = $prev.data.preview_token
+            idempotency_key = "live-verify-$([guid]::NewGuid().ToString())"
+        } | ConvertTo-Json
+        $sub = Invoke-RestMethod -Method Post -Uri "$base/api/v1/trade/orders" -ContentType "application/json" -Body $subBody
+        $oid = $sub.data.order.order_id
+        if (-not $oid.StartsWith("MOCK-")) { throw "Unexpected order_id: $oid" }
+
+        $canc = Invoke-RestMethod -Method Delete -Uri "$base/api/v1/trade/orders/${oid}?account_hash=$($ibkrAcct.account_hash)"
+        if ($canc.data.order.status -ne "CANCELED") { throw "Cancel failed: $($canc.data.order.status)" }
+        Write-Host "    IBKR fractional Mock Trade (Preview 0.25 -> Submit $oid -> Cancel) OK"
+
+        Write-Host "`nALL LIVE V4 E2E VERIFICATIONS PASSED!" -ForegroundColor Green
+    }
+    finally {
+        if ($proc -and -not $proc.HasExited) {
+            Stop-Process -Id $proc.Id -Force
+        }
+    }
+}
+finally {
+    Pop-Location
+}

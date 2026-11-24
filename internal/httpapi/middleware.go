@@ -1,0 +1,226 @@
+package httpapi
+
+import (
+	"compress/gzip"
+	"context"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"folio/internal/app/auth"
+	"folio/internal/config"
+	"folio/internal/security"
+)
+
+type ctxKey int
+
+const identityCtxKey ctxKey = 1
+
+func GetIdentity(r *http.Request) auth.Identity {
+	if id, ok := r.Context().Value(identityCtxKey).(auth.Identity); ok {
+		return id
+	}
+	return auth.Identity{Mode: auth.ModeAnonymous}
+}
+
+func withIdentity(ctx context.Context, id auth.Identity) context.Context {
+	return context.WithValue(ctx, identityCtxKey, id)
+}
+
+// ChainMiddleware applies middleware in strictly verified outer-to-inner security order:
+// Recovery -> SecurityHeaders (outermost!) -> CORS -> GZip -> CacheHeaders -> CSRF -> IdentityResolver
+func ChainMiddleware(cfgMgr *config.Manager, authSvc *auth.Service, next http.Handler) http.Handler {
+	h := next
+	h = identityMiddleware(authSvc, h)
+	h = csrfMiddleware(cfgMgr, h)
+	h = cacheHeadersMiddleware(h)
+	h = gzipMiddleware(h)
+	h = corsMiddleware(cfgMgr, h)
+	h = securityHeadersMiddleware(h)
+	h = recoveryMiddleware(h)
+	return h
+}
+
+func recoveryMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("http panic recovered", "path", r.URL.Path, "panic", rec)
+				WriteError(w, http.StatusInternalServerError, "internal_error", "服务器内部错误")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		security.ApplySecurityHeaders(w)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func corsMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			allowed := cfgMgr.Current().App.CORSOrigins
+			for _, a := range allowed {
+				if strings.EqualFold(strings.TrimRight(strings.TrimSpace(a), "/"), strings.TrimRight(origin, "/")) {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Vary", "Origin")
+					w.Header().Set("Access-Control-Allow-Credentials", "true")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+					w.Header().Set("Access-Control-Max-Age", "600")
+					break
+				}
+			}
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func cacheHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case strings.HasPrefix(p, "/api/"):
+			w.Header().Set("Cache-Control", "no-store")
+		case strings.HasPrefix(p, "/assets/"):
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case p == "/static/download/latest.json" || p == "/sw.js" || p == "/manifest.webmanifest":
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func csrfMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !security.ValidateCSRFOrigin(r, cfgMgr.Current().App.CORSOrigins) {
+			WriteError(w, http.StatusForbidden, "csrf_blocked", "跨站写请求已被安全策略拦截")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func identityMiddleware(authSvc *auth.Service, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := authSvc.ResolveRequest(r.Context(), r)
+		next.ServeHTTP(w, r.WithContext(withIdentity(r.Context(), id)))
+	})
+}
+
+// --- Route-Level Authorization Guards ---
+
+func requireOwner(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := GetIdentity(r)
+		if id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner {
+			h(w, r)
+			return
+		}
+		if id.Mode == auth.ModeExpired {
+			WriteError(w, http.StatusUnauthorized, "session_expired", "登录会话已过期或已注销，请重新登录")
+			return
+		}
+		WriteError(w, http.StatusUnauthorized, "auth_required", "此操作需要管理员登录授权")
+	}
+}
+
+func requireOwnerOrDemo(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := GetIdentity(r)
+		if id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner || id.Mode == auth.ModeDemo {
+			h(w, r)
+			return
+		}
+		if id.Mode == auth.ModeExpired {
+			WriteError(w, http.StatusUnauthorized, "session_expired", "登录会话已过期，请重新登录")
+			return
+		}
+		WriteError(w, http.StatusUnauthorized, "auth_required", "请先登录查看资产数据")
+	}
+}
+
+// --- GZip ResponseWriter ---
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	skipGzip    bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if code == http.StatusNoContent || code == http.StatusNotModified || (code >= 100 && code < 200) {
+		g.skipGzip = true
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.wroteHeader {
+		if g.Header().Get("Content-Type") == "" {
+			g.Header().Set("Content-Type", http.DetectContentType(b))
+		}
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.skipGzip {
+		return g.ResponseWriter.Write(b)
+	}
+	if g.gz == nil {
+		gz, err := gzip.NewWriterLevel(g.ResponseWriter, gzip.DefaultCompression)
+		if err != nil {
+			g.skipGzip = true
+			return g.ResponseWriter.Write(b)
+		}
+		g.gz = gz
+	}
+	return g.gz.Write(b)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+	}
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.ToLower(r.URL.Path)
+		accept := strings.ToLower(r.Header.Get("Accept"))
+		if r.Method == http.MethodHead ||
+			strings.HasPrefix(p, "/api/v1/stream") ||
+			strings.Contains(accept, "text/event-stream") ||
+			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
+			strings.HasSuffix(p, ".apk") ||
+			strings.HasSuffix(p, ".png") ||
+			strings.HasSuffix(p, ".jpg") ||
+			strings.HasSuffix(p, ".jpeg") ||
+			strings.HasSuffix(p, ".webp") ||
+			strings.HasSuffix(p, ".woff2") ||
+			strings.HasSuffix(p, ".gz") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Add("Vary", "Accept-Encoding")
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.Close()
+		next.ServeHTTP(gw, r)
+	})
+}

@@ -1,0 +1,812 @@
+package quotes
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"folio/internal/adapters/moomoo"
+	"folio/internal/adapters/schwab"
+	"folio/internal/app/stream"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/storage/sqlite"
+	"github.com/shopspring/decimal"
+)
+
+// AllowedKTypes strictly enforces the supported K-line interval whitelist.
+var AllowedKTypes = map[int]string{
+	2: "day",
+	3: "week",
+	6: "5m",
+	8: "60m",
+}
+
+type RefreshResult struct {
+	Priced int      `json:"priced"`
+	Total  int      `json:"total"`
+	Source string   `json:"source"`
+	Errors []string `json:"errors"`
+	At     string   `json:"at"`
+}
+
+type PulseItem struct {
+	Symbol    string  `json:"symbol"`
+	Label     string  `json:"label"`
+	Price     float64 `json:"price"`
+	PrevClose float64 `json:"prev_close"`
+	Change    float64 `json:"change"`
+	ChangePct float64 `json:"change_pct"`
+	Source    string  `json:"source"`
+}
+
+type klineEntry struct {
+	fetchedAt time.Time
+	bars      []domain.KlineBar
+	source    string
+}
+
+type Service struct {
+	cfgMgr    *config.Manager
+	store     *sqlite.Store
+	clock     *domain.MarketClock
+	moomooCli *moomoo.RestClient
+	schwabCli *schwab.Client
+	hub       *stream.Hub
+
+	mu             sync.RWMutex
+	lastRefresh    RefreshResult
+	pulseCache     []PulseItem
+	pulseAt        time.Time
+	authKlineCache map[string]klineEntry
+	demoKlineCache map[string]klineEntry
+}
+
+func NewService(
+	cfgMgr *config.Manager,
+	store *sqlite.Store,
+	clock *domain.MarketClock,
+	mm *moomoo.RestClient,
+	sc *schwab.Client,
+	hub *stream.Hub,
+) *Service {
+	return &Service{
+		cfgMgr:         cfgMgr,
+		store:          store,
+		clock:          clock,
+		moomooCli:      mm,
+		schwabCli:      sc,
+		hub:            hub,
+		authKlineCache: map[string]klineEntry{},
+		demoKlineCache: map[string]klineEntry{},
+	}
+}
+
+// PickSessionPrice selects the most realistic execution price for the active market session.
+func PickSessionPrice(q domain.Quote, session string) (*decimal.Decimal, string) {
+	prefix := "moomoo"
+	if q.Source == "schwab" {
+		prefix = "schwab"
+	}
+	switch session {
+	case "pre":
+		if q.PrePrice != nil && q.PrePrice.GreaterThan(domain.Zero) {
+			return q.PrePrice, prefix + "·盘前"
+		}
+	case "post":
+		if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+			return q.PostPrice, prefix + "·盘后"
+		}
+	case "overnight":
+		if q.NightPrice != nil && q.NightPrice.GreaterThan(domain.Zero) {
+			return q.NightPrice, prefix + "·夜盘"
+		}
+	}
+	return q.LastPrice, prefix
+}
+
+// Refresh updates quotes in SQLite using moomoo REST -> Schwab Market Data API fallback chain.
+func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe bool) RefreshResult {
+	uniq := uniqueUpper(symbols)
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if len(uniq) == 0 {
+		return RefreshResult{Source: "none", At: nowISO}
+	}
+
+	if s.cfgMgr.IsMock() {
+		mockQuotes := GenerateMockQuotes(uniq, s.clock.EffectiveSession(time.Now()))
+		_ = s.store.UpsertQuotes(ctx, mockQuotes)
+		res := RefreshResult{
+			Priced: len(mockQuotes),
+			Total:  len(uniq),
+			Source: "mock",
+			Errors: []string{},
+			At:     nowISO,
+		}
+		if !isolatedProbe {
+			s.setLastRefresh(res)
+		}
+		return res
+	}
+
+	cfg := s.cfgMgr.Current()
+	provider := strings.ToLower(cfg.Quotes.Provider)
+	session := s.clock.EffectiveSession(time.Now())
+	fresh := map[string]bool{}
+	sources := map[string]bool{}
+	var errs []string
+	var batch []domain.Quote
+
+	// 1) Moomoo REST (primary: 105-field multi-session + multi-period momentum)
+	if (provider == "auto" || provider == "moomoo") && s.moomooCli != nil && s.moomooCli.Enabled() {
+		codeToSym := make(map[string]string, len(uniq))
+		codes := make([]string, 0, len(uniq))
+		for _, sym := range uniq {
+			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+			codeToSym[code] = sym
+			codes = append(codes, code)
+		}
+		snap, err := s.moomooCli.Snapshot(ctx, codes)
+		if err != nil {
+			errs = append(errs, "moomoo行情: "+err.Error())
+		} else {
+			for code, sym := range codeToSym {
+				q, ok := snap[code]
+				if !ok || q.LastPrice == nil {
+					continue
+				}
+				picked, srcLabel := PickSessionPrice(q, session)
+				q.Symbol = sym
+				q.LastPrice = picked
+				q.Session = session
+				q.Source = srcLabel
+				q.Error = ""
+				batch = append(batch, q)
+				fresh[sym] = true
+				sources["moomoo"] = true
+			}
+		}
+	}
+
+	// 2) Schwab Market Data API fallback (or explicit provider=schwab; COALESCE preserves existing metrics_json!)
+	var schwabTargets []string
+	if provider == "schwab" {
+		schwabTargets = uniq
+	} else if provider == "auto" {
+		for _, sym := range uniq {
+			if !fresh[sym] {
+				schwabTargets = append(schwabTargets, sym)
+			}
+		}
+	}
+	if len(schwabTargets) > 0 && s.schwabCli != nil && s.schwabCli.Enabled() {
+		sq, err := s.schwabCli.GetMarketQuotes(ctx, schwabTargets)
+		if err != nil {
+			errs = append(errs, "嘉信行情: "+err.Error())
+		} else {
+			for _, sym := range schwabTargets {
+				q, ok := sq[sym]
+				if !ok || q.LastPrice == nil {
+					continue
+				}
+				picked, srcLabel := PickSessionPrice(q, session)
+				q.Symbol = sym
+				q.LastPrice = picked
+				q.Session = session
+				q.Source = srcLabel
+				q.Error = ""
+				batch = append(batch, q)
+				fresh[sym] = true
+				sources["schwab"] = true
+			}
+		}
+	}
+
+	if len(batch) > 0 {
+		_ = s.store.UpsertQuotes(ctx, batch)
+		if !isolatedProbe && s.hub != nil {
+			ticks := make([]map[string]any, 0, len(batch))
+			for _, q := range batch {
+				if q.LastPrice != nil {
+					ticks = append(ticks, map[string]any{
+						"symbol":     q.Symbol,
+						"last_price": domain.Float64(*q.LastPrice, 4),
+						"source":     q.Source,
+					})
+				}
+			}
+			if len(ticks) > 0 {
+				s.hub.Broadcast("quote_batch", ticks)
+			}
+		}
+	}
+
+	stored, _ := s.store.GetQuotes(ctx)
+	priced := 0
+	for _, sym := range uniq {
+		if q, ok := stored[sym]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+			priced++
+		}
+	}
+
+	srcList := make([]string, 0, len(sources))
+	for k := range sources {
+		srcList = append(srcList, k)
+	}
+	srcStr := strings.Join(srcList, "+")
+	if srcStr == "" {
+		if priced > 0 {
+			srcStr = "cache"
+		} else {
+			srcStr = "none"
+		}
+	}
+	if len(errs) > 5 {
+		errs = errs[:5]
+	}
+	res := RefreshResult{
+		Priced: priced,
+		Total:  len(uniq),
+		Source: srcStr,
+		Errors: errs,
+		At:     nowISO,
+	}
+	if !isolatedProbe {
+		s.setLastRefresh(res)
+	}
+	return res
+}
+
+// RefreshBenchmarks updates SPX/QQQ/VIX global pulse and caches SPY/QQQ daily bars in SQLite.
+func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
+	if s.cfgMgr.IsMock() {
+		pulse := GenerateMockPulse()
+		s.mu.Lock()
+		s.pulseCache = pulse
+		s.pulseAt = time.Now()
+		s.mu.Unlock()
+		for _, sym := range []string{"SPY", "QQQ"} {
+			if existing, _ := s.store.QueryBenchmarkBars(ctx, sym, "daily", time.Now().AddDate(-1, 0, -5).Format("2006-01-02")); len(existing) < 30 {
+				_ = s.store.UpsertBenchmarkBars(ctx, GenerateMockBenchmarkBars(sym, 260))
+			}
+		}
+		if s.hub != nil {
+			s.hub.Broadcast("pulse", pulse)
+		}
+		return pulse
+	}
+
+	var pulse []PulseItem
+	if s.schwabCli != nil && s.schwabCli.Enabled() {
+		if qs, err := s.schwabCli.GetMarketQuotes(ctx, []string{"$SPX", "SPY", "QQQ", "$VIX"}); err == nil {
+			specs := []struct{ sym, label string }{
+				{"$SPX", "标普500"},
+				{"QQQ", "纳指100"},
+				{"$VIX", "VIX恐慌"},
+				{"SPY", "SPY"},
+			}
+			for _, sp := range specs {
+				if q, ok := qs[sp.sym]; ok && q.LastPrice != nil {
+					p := domain.Float64(*q.LastPrice, 2)
+					prev := p
+					if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
+						prev = domain.Float64(*q.PrevClose, 2)
+					}
+					chg := math.Round((p-prev)*100) / 100
+					chgPct := 0.0
+					if prev > 0 {
+						chgPct = math.Round(((p/prev)-1)*10000) / 100
+					}
+					pulse = append(pulse, PulseItem{
+						Symbol: sp.sym, Label: sp.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "schwab",
+					})
+				}
+			}
+		}
+	}
+
+	// Fallback pulse via moomoo snapshot if Schwab unavailable
+	if len(pulse) == 0 && s.moomooCli != nil && s.moomooCli.Enabled() {
+		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US..SPX", "US.QQQ", "US.SPY"}); err == nil {
+			for _, spec := range []struct{ code, sym, label string }{
+				{"US..SPX", "$SPX", "标普500"},
+				{"US.QQQ", "QQQ", "纳指100"},
+				{"US.SPY", "SPY", "SPY"},
+			} {
+				if q, ok := snap[spec.code]; ok && q.LastPrice != nil {
+					p := domain.Float64(*q.LastPrice, 2)
+					prev := p
+					if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
+						prev = domain.Float64(*q.PrevClose, 2)
+					}
+					chg := math.Round((p-prev)*100) / 100
+					chgPct := 0.0
+					if prev > 0 {
+						chgPct = math.Round(((p/prev)-1)*10000) / 100
+					}
+					pulse = append(pulse, PulseItem{
+						Symbol: spec.sym, Label: spec.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "moomoo",
+					})
+				}
+			}
+		}
+	}
+
+	// Cache SPY & QQQ daily benchmark bars (at most once per 4 hours unless empty)
+	for _, sym := range []string{"SPY", "QQQ"} {
+		existing, _ := s.store.QueryBenchmarkBars(ctx, sym, "daily", time.Now().AddDate(-1, 0, -5).Format("2006-01-02"))
+		needRefresh := len(existing) < 20
+		if !needRefresh && len(existing) > 0 {
+			lastUpd := existing[len(existing)-1].UpdatedAt
+			if t, err := time.Parse(time.RFC3339, lastUpd); err != nil || time.Since(t) > 4*time.Hour {
+				needRefresh = true
+			}
+		}
+		if needRefresh {
+			var kbars []domain.KlineBar
+			var err error
+			if s.moomooCli != nil && s.moomooCli.Enabled() {
+				kbars, err = s.moomooCli.Klines(ctx, "US."+sym, 2, 260, s.clock.NowET().Format("2006-01-02"), false)
+			}
+			if (err != nil || len(kbars) == 0) && s.schwabCli != nil && s.schwabCli.Enabled() {
+				kbars, err = s.schwabCli.GetPriceHistory(ctx, sym, 2, 260, false)
+			}
+			if err == nil && len(kbars) > 0 {
+				bBars := make([]domain.BenchmarkBar, 0, len(kbars))
+				for _, kb := range kbars {
+					bBars = append(bBars, domain.BenchmarkBar{
+						Symbol:      sym,
+						Granularity: "daily",
+						BarDate:     time.Unix(kb.Time, 0).UTC().Format("2006-01-02"),
+						Timestamp:   kb.Time,
+						Open:        kb.Open,
+						High:        kb.High,
+						Low:         kb.Low,
+						Close:       kb.Close,
+						Volume:      kb.Volume,
+					})
+				}
+				_ = s.store.UpsertBenchmarkBars(ctx, bBars)
+			}
+		}
+	}
+
+	if len(pulse) > 0 {
+		s.mu.Lock()
+		s.pulseCache = pulse
+		s.pulseAt = time.Now()
+		s.mu.Unlock()
+		if s.hub != nil {
+			s.hub.Broadcast("pulse", pulse)
+		}
+	}
+	return pulse
+}
+
+func (s *Service) GetPulse(ctx context.Context) []PulseItem {
+	s.mu.RLock()
+	cached := append([]PulseItem(nil), s.pulseCache...)
+	age := time.Since(s.pulseAt)
+	s.mu.RUnlock()
+	if len(cached) > 0 && age < 60*time.Second {
+		return cached
+	}
+	if s.cfgMgr.IsMock() {
+		return s.RefreshBenchmarks(ctx)
+	}
+	if len(cached) > 0 {
+		return cached
+	}
+	return s.RefreshBenchmarks(ctx)
+}
+
+func (s *Service) LastRefreshStatus(ctx context.Context) map[string]any {
+	s.mu.RLock()
+	lr := s.lastRefresh
+	s.mu.RUnlock()
+
+	positions, _ := s.store.GetAccountPositions(ctx)
+	quotes, _ := s.store.GetQuotes(ctx)
+	syms := map[string]bool{}
+	for _, p := range positions {
+		syms[p.Symbol] = true
+	}
+	priced := 0
+	for sym := range syms {
+		if q, ok := quotes[sym]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+			priced++
+		}
+	}
+	return map[string]any{
+		"provider":    s.cfgMgr.Current().Quotes.Provider,
+		"last_source": lr.Source,
+		"last_at":     lr.At,
+		"priced":      priced,
+		"total":       len(syms),
+		"errors":      lr.Errors,
+	}
+}
+
+func (s *Service) setLastRefresh(r RefreshResult) {
+	s.mu.Lock()
+	s.lastRefresh = r
+	s.mu.Unlock()
+}
+
+// Klines returns OHLCV bars with moomoo primary -> Schwab Market Data API fallback.
+func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, extended bool, isDemo bool) ([]domain.KlineBar, string, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, ok := AllowedKTypes[ktype]; !ok {
+		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 6=5分 / 8=60分）", ktype)
+	}
+	if num < 20 {
+		num = 20
+	}
+	if num > 370 {
+		num = 370
+	}
+
+	cacheKey := fmt.Sprintf("%s:%d:%d:%v", sym, ktype, num, extended)
+	ttl := 20 * time.Second
+	if isDemo {
+		ttl = 60 * time.Second
+	}
+
+	s.mu.RLock()
+	cache := s.authKlineCache
+	if isDemo {
+		cache = s.demoKlineCache
+	}
+	if hit, ok := cache[cacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
+		s.mu.RUnlock()
+		return hit.bars, hit.source, nil
+	}
+	s.mu.RUnlock()
+
+	if s.cfgMgr.IsMock() {
+		bars := GenerateMockKlines(sym, ktype, num)
+		s.putKlineCache(isDemo, cacheKey, bars, "mock")
+		return bars, "mock", nil
+	}
+
+	cfg := s.cfgMgr.Current()
+	if s.moomooCli != nil && s.moomooCli.Enabled() {
+		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		endDate := s.clock.NowET().Format("2006-01-02")
+		bars, err := s.moomooCli.Klines(ctx, code, ktype, num, endDate, extended)
+		if err == nil && len(bars) > 0 {
+			s.putKlineCache(isDemo, cacheKey, bars, "moomoo")
+			return bars, "moomoo", nil
+		}
+	}
+
+	// Fallback to Schwab Market Data pricehistory (owner only; demo falls back cleanly to synthetic)
+	if !isDemo && s.schwabCli != nil && s.schwabCli.Enabled() {
+		bars, err := s.schwabCli.GetPriceHistory(ctx, sym, ktype, num, extended)
+		if err == nil && len(bars) > 0 {
+			s.putKlineCache(false, cacheKey, bars, "schwab")
+			return bars, "schwab", nil
+		}
+	}
+
+	if isDemo {
+		bars := GenerateMockKlines(sym, ktype, num)
+		s.putKlineCache(true, cacheKey, bars, "demo")
+		return bars, "demo", nil
+	}
+	return nil, "", fmt.Errorf("当前未启用 moomoo 或嘉信行情通道，无法获取历史 K 线")
+}
+
+func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar, source string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cache := s.authKlineCache
+	if isDemo {
+		cache = s.demoKlineCache
+	}
+	if len(cache) >= 256 {
+		for k := range cache {
+			delete(cache, k)
+			break
+		}
+	}
+	cache[key] = klineEntry{fetchedAt: time.Now(), bars: bars, source: source}
+}
+
+// BaseMockPrices defines realistic reference prices, beta, and multi-period baseline for US mega-caps & ETFs.
+var BaseMockPrices = map[string]struct {
+	Price  float64
+	CNName string
+	Name   string
+	PE     float64
+	PB     float64
+	Div    float64
+	MCap   float64
+	W52H   float64
+	W52L   float64
+	Beta   float64
+}{
+	"NVDA":  {142.80, "英伟达", "NVIDIA CORP", 52.4, 48.2, 0.04, 3.51e12, 153.13, 86.62, 1.68},
+	"AAPL":  {234.50, "苹果", "APPLE INC", 34.8, 52.1, 1.00, 3.56e12, 241.80, 164.08, 1.18},
+	"MSFT":  {438.20, "微软", "MICROSOFT CORP", 36.1, 12.4, 3.32, 3.26e12, 468.35, 366.50, 0.96},
+	"GOOGL": {182.60, "谷歌-A", "ALPHABET INC CL A", 24.2, 7.1, 0.80, 2.24e12, 193.31, 130.67, 1.05},
+	"AMZN":  {210.40, "亚马逊", "AMAZON.COM INC", 44.5, 8.9, 0.00, 2.21e12, 218.90, 144.05, 1.19},
+	"META":  {592.30, "Meta Platforms", "META PLATFORMS INC", 27.9, 9.2, 2.00, 1.49e12, 612.00, 390.42, 1.24},
+	"VOO":   {548.90, "标普500ETF-Vanguard", "VANGUARD S&P 500 ETF", 25.1, 4.6, 6.84, 5.60e11, 558.40, 442.10, 1.00},
+	"SCHD":  {84.65, "美国红利股ETF-Schwab", "SCHWAB US DIVIDEND EQUITY ETF", 16.8, 3.2, 2.98, 6.50e10, 87.20, 73.15, 0.78},
+	"QQQ":   {514.20, "纳指100ETF-Invesco", "INVESCO QQQ TRUST", 32.4, 7.8, 2.92, 3.12e11, 524.80, 405.30, 1.16},
+	"SPY":   {598.40, "标普500ETF-SPDR", "SPDR S&P 500 ETF TRUST", 25.2, 4.7, 6.96, 6.10e11, 608.00, 480.00, 1.00},
+	"BRK.B": {468.40, "伯克希尔-B", "BERKSHIRE HATHAWAY CL B", 21.5, 1.6, 0.00, 1.01e12, 484.82, 356.10, 0.85},
+	"TSLA":  {342.10, "特斯拉", "TESLA INC", 88.2, 15.6, 0.00, 1.09e12, 358.64, 138.80, 2.15},
+	"AVGO":  {178.90, "博通", "BROADCOM INC", 39.6, 12.1, 2.36, 8.36e11, 186.42, 118.20, 1.38},
+	"LLY":   {812.50, "礼来", "ELI LILLY & CO", 62.3, 54.0, 5.20, 7.72e11, 972.53, 610.00, 0.54},
+	"JPM":   {242.80, "摩根大通", "JPMORGAN CHASE & CO", 13.4, 2.1, 5.00, 6.84e11, 249.60, 165.40, 1.08},
+	"COST":  {945.60, "好市多", "COSTCO WHOLESALE CORP", 54.2, 17.8, 4.64, 4.19e11, 965.00, 610.00, 0.79},
+	"PLTR":  {64.20, "Palantir", "PALANTIR TECHNOLOGIES", 160.0, 28.4, 0.00, 1.46e11, 66.00, 16.00, 2.40},
+	"HD":    {408.20, "家得宝", "HOME DEPOT INC", 26.8, 120.0, 9.00, 4.05e11, 421.56, 323.77, 0.97},
+	"ABBV":  {184.30, "艾伯维", "ABBVIE INC", 16.5, 38.2, 6.56, 3.25e11, 207.32, 153.58, 0.62},
+	"PEP":   {164.70, "百事可乐", "PEPSICO INC", 20.1, 11.8, 5.42, 2.26e11, 183.41, 158.03, 0.52},
+	"KO":    {64.80, "可口可乐", "COCA-COLA CO", 22.8, 10.4, 1.94, 2.79e11, 73.53, 57.93, 0.58},
+	"CVX":   {158.90, "雪佛龙", "CHEVRON CORP", 14.9, 1.8, 6.52, 2.86e11, 167.11, 135.37, 0.91},
+	"TXN":   {204.50, "德州仪器", "TEXAS INSTRUMENTS INC", 36.2, 10.7, 5.44, 1.86e11, 220.39, 158.11, 1.02},
+	"VZ":    {42.90, "威瑞森", "VERIZON COMMUNICATIONS", 9.4, 1.9, 2.71, 1.81e11, 45.36, 37.59, 0.41},
+	"CSCO":  {58.60, "思科", "CISCO SYSTEMS INC", 16.2, 5.1, 1.60, 2.34e11, 59.88, 44.50, 0.82},
+	"LMT":   {542.30, "洛克希德马丁", "LOCKHEED MARTIN CORP", 19.8, 18.5, 13.20, 1.29e11, 618.95, 413.92, 0.49},
+}
+
+func GenerateMockPulse() []PulseItem {
+	qs := GenerateMockQuotes([]string{"SPY", "QQQ"}, "regular")
+	tMin := float64(time.Now().Unix()) / 60.0
+	var out []PulseItem
+	for _, q := range qs {
+		p := domain.Float64(*q.LastPrice, 2)
+		prev := domain.Float64(*q.PrevClose, 2)
+		if q.Symbol == "SPY" {
+			spx := math.Round(p*10.02*100) / 100
+			spxPrev := math.Round(prev*10.02*100) / 100
+			out = append(out, PulseItem{
+				Symbol: "$SPX", Label: "标普500", Price: spx, PrevClose: spxPrev,
+				Change: math.Round((spx-spxPrev)*100) / 100,
+				ChangePct: math.Round(((spx/spxPrev)-1)*10000) / 100,
+				Source: "mock",
+			})
+		}
+		if q.Symbol == "QQQ" {
+			out = append(out, PulseItem{
+				Symbol: "QQQ", Label: "纳指100", Price: p, PrevClose: prev,
+				Change: math.Round((p-prev)*100) / 100,
+				ChangePct: math.Round(((p/prev)-1)*10000) / 100,
+				Source: "mock",
+			})
+		}
+	}
+	vixPrev := 15.80
+	vix := math.Round((vixPrev+math.Sin(tMin*0.05)*0.65)*100) / 100
+	out = append(out, PulseItem{
+		Symbol: "$VIX", Label: "VIX恐慌", Price: vix, PrevClose: vixPrev,
+		Change: math.Round((vix-vixPrev)*100) / 100,
+		ChangePct: math.Round(((vix/vixPrev)-1)*10000) / 100,
+		Source: "mock",
+	})
+	return out
+}
+
+func GenerateMockBenchmarkBars(symbol string, num int) []domain.BenchmarkBar {
+	kbars := GenerateMockKlines(symbol, 2, num)
+	out := make([]domain.BenchmarkBar, 0, len(kbars))
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	for _, kb := range kbars {
+		out = append(out, domain.BenchmarkBar{
+			Symbol:      strings.ToUpper(symbol),
+			Granularity: "daily",
+			BarDate:     time.Unix(kb.Time, 0).UTC().Format("2006-01-02"),
+			Timestamp:   kb.Time,
+			Open:        kb.Open,
+			High:        kb.High,
+			Low:         kb.Low,
+			Close:       kb.Close,
+			Volume:      kb.Volume,
+			UpdatedAt:   nowISO,
+		})
+	}
+	return out
+}
+
+// GenerateMockQuotes creates realistic deterministic-plus-sinusoidal quotes with multi-period momentum & NBBO.
+func GenerateMockQuotes(symbols []string, session string) []domain.Quote {
+	now := time.Now()
+	nowISO := now.UTC().Format(time.RFC3339)
+	tMin := float64(now.Unix()) / 60.0
+	out := make([]domain.Quote, 0, len(symbols))
+
+	for _, sym := range symbols {
+		u := strings.ToUpper(sym)
+		seed := deterministicSeed(u)
+		base := 100.0 + float64(seed%260)
+		cnName, name := "", u
+		pe, pb, div, mcap, w52h, w52l, beta := 22.0, 4.5, 1.2, 1.2e11, base*1.25, base*0.76, 1.05
+		if info, ok := BaseMockPrices[u]; ok {
+			base = info.Price
+			cnName = info.CNName
+			name = info.Name
+			pe, pb, div, mcap, w52h, w52l, beta = info.PE, info.PB, info.Div, info.MCap, info.W52H, info.W52L, info.Beta
+		}
+
+		phase := float64(seed%360) * math.Pi / 180.0
+		dayDeltaPct := math.Sin(phase+tMin*0.04)*0.022 + math.Cos(phase*1.7)*0.009
+		prev := math.Round(base*100) / 100
+		last := math.Round(prev*(1+dayDeltaPct)*100) / 100
+		pre := math.Round(last*(1+math.Sin(phase+1)*0.004)*100) / 100
+		post := math.Round(last*(1+math.Cos(phase+2)*0.005)*100) / 100
+		night := math.Round(last*(1+math.Sin(phase+3)*0.003)*100) / 100
+
+		lastD := decimal.NewFromFloat(last)
+		prevD := decimal.NewFromFloat(prev)
+		preD := decimal.NewFromFloat(pre)
+		postD := decimal.NewFromFloat(post)
+		nightD := decimal.NewFromFloat(night)
+
+		divy := 0.0
+		if last > 0 && div > 0 {
+			divy = math.Round((div/last)*10000) / 100
+		}
+
+		c5d := math.Round(last/(1+math.Sin(phase*1.2)*0.045)*100) / 100
+		c20d := math.Round(last/(1+0.025+math.Cos(phase*0.8)*0.065)*100) / 100
+		c60d := math.Round(last/(1+0.075+math.Sin(phase*0.5)*0.095)*100) / 100
+		cytd := math.Round(last/(1+0.18+math.Cos(phase*0.3)*0.16)*100) / 100
+		c250d := math.Round(last/(1+0.24+math.Sin(phase*0.2)*0.22)*100) / 100
+
+		out = append(out, domain.Quote{
+			Symbol:     u,
+			LastPrice:  &lastD,
+			PrevClose:  &prevD,
+			PrePrice:   &preD,
+			PostPrice:  &postD,
+			NightPrice: &nightD,
+			Session:    session,
+			Source:     "mock",
+			AsOf:       nowISO,
+			Name:       name,
+			CNName:     cnName,
+			Metrics: map[string]any{
+				"open":         math.Round(prev*(1+dayDeltaPct*0.35)*100) / 100,
+				"high":         math.Round(math.Max(last, prev)*1.012*100) / 100,
+				"low":          math.Round(math.Min(last, prev)*0.988*100) / 100,
+				"bid":          math.Round((last-0.02)*100) / 100,
+				"ask":          math.Round((last+0.02)*100) / 100,
+				"bidv":         float64(400 + (seed % 1200)),
+				"askv":         float64(300 + (seed % 1000)),
+				"vol":          float64(1_200_000 + (seed%18_000_000)),
+				"amp":          math.Round((math.Abs(dayDeltaPct)*100+1.15)*100) / 100,
+				"pe":           pe,
+				"pb":           pb,
+				"eps":          math.Round((last/math.Max(pe, 1))*100) / 100,
+				"div":          div,
+				"divy":         divy,
+				"mcap":         mcap,
+				"w52h":         w52h,
+				"w52l":         w52l,
+				"beta":         beta,
+				"is_shortable": true,
+				"is_htb":       false,
+				"htb_rate":     0.25,
+				"pre_chg":      math.Round(((pre/prev)-1)*10000) / 100,
+				"post_chg":     math.Round(((post/last)-1)*10000) / 100,
+				"night_chg":    math.Round(((night/last)-1)*10000) / 100,
+				"c5d":          c5d,
+				"c20d":         c20d,
+				"c60d":         c60d,
+				"cytd":         cytd,
+				"c250d":        c250d,
+				"chg_5d":       math.Round(((last/c5d)-1)*10000) / 100,
+				"chg_20d":      math.Round(((last/c20d)-1)*10000) / 100,
+				"chg_60d":      math.Round(((last/c60d)-1)*10000) / 100,
+				"chg_ytd":      math.Round(((last/cytd)-1)*10000) / 100,
+				"chg_1y":       math.Round(((last/c250d)-1)*10000) / 100,
+			},
+		})
+	}
+	return out
+}
+
+// GenerateMockKlines builds realistic deterministic OHLCV series ending near current mock price.
+func GenerateMockKlines(symbol string, ktype, num int) []domain.KlineBar {
+	u := strings.ToUpper(symbol)
+	seed := deterministicSeed(u)
+	target := 120.0 + float64(seed%220)
+	if info, ok := BaseMockPrices[u]; ok {
+		target = info.Price
+	}
+
+	step := 24 * time.Hour
+	volScale := 0.017
+	switch ktype {
+	case 3:
+		step = 7 * 24 * time.Hour
+		volScale = 0.032
+	case 8:
+		step = time.Hour
+		volScale = 0.0065
+	case 6:
+		step = 5 * time.Minute
+		volScale = 0.0025
+	}
+
+	now := time.Now().UTC().Truncate(time.Minute)
+	rawCloses := make([]float64, num)
+	cur := 100.0
+	for i := 0; i < num; i++ {
+		h := hashInt(seed, uint64(i))
+		drift := 0.00045
+		shock := ((float64(h%2001) / 1000.0) - 1.0) * volScale
+		cur = cur * (1 + drift + shock)
+		if cur < 10 {
+			cur = 10
+		}
+		rawCloses[i] = cur
+	}
+	scale := target / rawCloses[num-1]
+
+	bars := make([]domain.KlineBar, 0, num)
+	ts := now.Add(-time.Duration(num) * step)
+	prevClose := rawCloses[0] * scale
+	for i := 0; i < num; i++ {
+		ts = ts.Add(step)
+		if ktype == 2 && (ts.Weekday() == time.Saturday || ts.Weekday() == time.Sunday) {
+			ts = ts.Add(48 * time.Hour)
+		}
+		c := math.Round(rawCloses[i]*scale*100) / 100
+		o := math.Round(prevClose*100) / 100
+		h := hashInt(seed+99, uint64(i))
+		wickUp := (float64(h%90) / 10000.0) + 0.002
+		wickDn := (float64((h/97)%90) / 10000.0) + 0.002
+		hi := math.Round(math.Max(o, c)*(1+wickUp)*100) / 100
+		lo := math.Round(math.Min(o, c)*(1-wickDn)*100) / 100
+		vol := float64(800_000 + (h % 9_500_000))
+		bars = append(bars, domain.KlineBar{
+			Time:   ts.Unix(),
+			Open:   o,
+			High:   hi,
+			Low:    lo,
+			Close:  c,
+			Volume: vol,
+		})
+		prevClose = c
+	}
+	return bars
+}
+
+func deterministicSeed(s string) uint64 {
+	sum := sha256.Sum256([]byte("folio-seed:" + s))
+	return binary.BigEndian.Uint64(sum[:8])
+}
+
+func hashInt(seed, idx uint64) uint64 {
+	var buf [16]byte
+	binary.BigEndian.PutUint64(buf[:8], seed)
+	binary.BigEndian.PutUint64(buf[8:], idx)
+	sum := sha256.Sum256(buf[:])
+	return binary.BigEndian.Uint64(sum[:8])
+}
+
+func uniqueUpper(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		u := strings.ToUpper(strings.TrimSpace(s))
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}

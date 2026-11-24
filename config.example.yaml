@@ -1,0 +1,81 @@
+# Folio Workstation v4 配置示例（config.example.yaml）
+# 所有敏感项均支持环境变量覆盖，严禁将真实密钥或密码提交至版本库。
+
+app:
+  host: 127.0.0.1            # 仅监听本机回环，通过 Cloudflare Tunnel / 反向代理暴露
+  port: 8787
+  log_level: INFO            # DEBUG | INFO | WARN | ERROR
+  display_timezone: Asia/Shanghai
+  market_timezone: America/New_York
+  data_dir: data
+  cors_origins: []           # 留空默认仅同源，按需填写精确 Origin（绝不使用通配 *）
+  trusted_proxies: ["127.0.0.1", "::1"]
+
+schwab:
+  enabled: true
+  mode: csv                  # api = Schwab Trader & MarketData API v1；csv = 嘉信导出 CSV 模式
+  base_url: https://api.schwabapi.com
+  client_id: ""
+  client_secret: ""
+  redirect_uri: "https://127.0.0.1:8443/callback"
+  scope: "api"               # 含账户、流水、市场行情与现货交易权限
+  account_hashes: []         # 留空同步全部账户；填写加密 hashValue 或末四位过滤
+  include_asset_types: [EQUITY, ETF, COLLECTIVE_INVESTMENT, MUTUAL_FUND, FIXED_INCOME]
+  exclude_symbols: []
+  verify_ssl: true
+  proxy: ""
+  poll_seconds_market: 30
+  poll_seconds_offhours: 300
+  orders_poll_seconds: 20
+
+ibkr:
+  enabled: false             # 启用 IBKR Client Portal Web API（本地网关 / 私有通道）
+  base_url: "https://127.0.0.1:5000/v1/api"
+  account_ids: []            # 留空同步全部账户；填写如 ["U1234567"]
+  verify_ssl: false          # 本地 Client Portal Gateway 通常使用自签名证书
+  poll_seconds_market: 30
+  poll_seconds_offhours: 300
+  fractional_enabled: true   # 启用美股碎股小数股数 & 按金额（cashQty）下单
+  auto_confirm_warnings: false
+
+moomoo:
+  enabled: false
+  channel: rest              # rest = 官方 OpenAPI REST (Ed25519 签名)
+  base_url: https://webapi.moomoo.com
+  appkey_id: ""
+  appkey_pem: ""
+  group: "Schwab"            # 需先在 moomoo App 中手动创建该自选分组
+  manage_mode: mirror        # mirror = 镜像对齐；additive = 只增不删
+  prune_scope: ours          # ours = 仅清理本系统添加项；all = 严格清理全部非持仓项
+  market_prefix: US
+  quote_seconds: 20
+  symbol_overrides: {}       # 例：{ "BRK.B": "US.BRK.B" }
+
+sync:
+  reconcile_seconds: 600
+  debounce_seconds: 45
+  dry_run: false
+  min_snapshot_coverage: 0.80 # 报价覆盖率低于 80% 时对缺失标的沿用前值，防止假回撤毛刺
+
+quotes:
+  provider: auto             # auto (moomoo -> schwab) | moomoo | schwab | none
+
+ledger:
+  cost_basis_method: hifo    # hifo（最高成本优先，匹配嘉信 High Cost）| fifo | avg
+
+trading:
+  # 默认关闭实盘交易；启用交易与风控上限只能通过服务器配置/环境变量变更，不可经 Web 修改
+  enabled: false
+  dry_run: true              # true = 演练模式（真调预检，本地模拟记账，保护真实委托）
+  require_preview: true
+  max_order_notional: 25000  # 单笔预估委托金额上限（USD），0 表示不限额
+  allowed_accounts: []       # 允许交易的账户 hashValue / accountID 或末四位；留空沿用券商账户列表
+
+web:
+  refresh_seconds: 5
+  auth_user: ""              # 公网部署必须配置；留空则进入本机免鉴权模式
+  auth_password_hash: ""     # 支持 Argon2id（推荐）、PBKDF2-SHA256 与旧 SHA-256 格式
+  auth_ttl_days: 30
+  public_demo: true          # 启用鉴权时，无认证凭据的匿名访客自动进入只读演示模式
+  static_dist_dir: web/dist
+  downloads_dir: data/downloads

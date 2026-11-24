@@ -1,0 +1,1139 @@
+package trading
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"folio/internal/adapters/schwab"
+	"folio/internal/app/ledger"
+	"folio/internal/app/quotes"
+	"folio/internal/app/stream"
+	syncengine "folio/internal/app/sync"
+	"folio/internal/broker"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/security"
+	"folio/internal/storage/sqlite"
+	"github.com/shopspring/decimal"
+)
+
+const (
+	previewTTL        = 180 * time.Second
+	idempotencyTTL    = 600 * time.Second
+	accountCacheTTL   = 15 * time.Second
+	maxPreviewEntries = 200
+)
+
+type TradeError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *TradeError) Error() string { return e.Message }
+
+type previewRecord struct {
+	token       string
+	fingerprint string
+	expiresAt   time.Time
+}
+
+type Service struct {
+	cfgMgr    *config.Manager
+	store     *sqlite.Store
+	registry  *broker.Registry
+	schwabCli *schwab.Client
+	quoteSvc  *quotes.Service
+	engine    *syncengine.Engine
+	ledgerSvc *ledger.Service
+	hub       *stream.Hub
+
+	mu           sync.Mutex
+	previews     map[string]previewRecord
+	inflightIdem map[string]bool
+	acctCacheAt  time.Time
+	acctCache    []domain.TradeAccount
+}
+
+func NewService(
+	cfgMgr *config.Manager,
+	store *sqlite.Store,
+	registry *broker.Registry,
+	schwabCli *schwab.Client,
+	quoteSvc *quotes.Service,
+	engine *syncengine.Engine,
+	ledgerSvc *ledger.Service,
+	hub *stream.Hub,
+) *Service {
+	return &Service{
+		cfgMgr:       cfgMgr,
+		store:        store,
+		registry:     registry,
+		schwabCli:    schwabCli,
+		quoteSvc:     quoteSvc,
+		engine:       engine,
+		ledgerSvc:    ledgerSvc,
+		hub:          hub,
+		previews:     map[string]previewRecord{},
+		inflightIdem: map[string]bool{},
+	}
+}
+
+// Mode returns one of: mock | disabled | unavailable | dry_run | live.
+func (s *Service) Mode() string {
+	if s.cfgMgr.IsMock() {
+		return "mock"
+	}
+	cfg := s.cfgMgr.Current()
+	if !cfg.Trading.Enabled {
+		return "disabled"
+	}
+	hasRegistry := s.registry != nil && len(s.registry.Enabled()) > 0
+	hasSchwab := cfg.Schwab.Mode == "api" && s.schwabCli != nil
+	if !hasRegistry && !hasSchwab {
+		return "unavailable"
+	}
+	if cfg.Trading.DryRun {
+		return "dry_run"
+	}
+	return "live"
+}
+
+func (s *Service) CanTrade() bool {
+	m := s.Mode()
+	return m == "mock" || m == "dry_run" || m == "live"
+}
+
+func (s *Service) Status() map[string]any {
+	m := s.Mode()
+	tcfg := s.cfgMgr.Current().Trading
+	reason := ""
+	switch m {
+	case "disabled":
+		reason = "服务端默认关闭交易功能（需在 config.yaml 中设置 trading.enabled: true 或环境变量 TRADING_ENABLED=true）"
+	case "unavailable":
+		reason = "当前无已启用的在线券商交易通道，无法执行下单"
+	case "dry_run":
+		reason = "演练模式：预检调用券商接口，下单/改单/撤单落本地模拟账本并保护真实委托"
+	case "mock":
+		reason = "模拟沙盒模式：开放 Schwab（整股）+ IBKR（碎股 / 按金额）双券商沙盒成交"
+	case "live":
+		reason = "实盘模式已开启：委托将直接路由至对应券商账户执行"
+	}
+	return map[string]any{
+		"mode":               m,
+		"enabled":            m != "disabled",
+		"can_trade":          s.CanTrade(),
+		"live":               m == "live",
+		"dry_run":            m == "dry_run",
+		"mock":               m == "mock",
+		"require_preview":    tcfg.RequirePreview,
+		"max_order_notional": tcfg.MaxOrderNotional,
+		"reason":             reason,
+	}
+}
+
+func (s *Service) requireEnabled() error {
+	switch s.Mode() {
+	case "disabled":
+		return &TradeError{Status: 403, Code: "trading_disabled", Message: "交易功能已关闭，需通过服务端配置文件开启"}
+	case "unavailable":
+		return &TradeError{Status: 503, Code: "trading_unavailable", Message: "当前无可用券商 API 通道，交易服务不可用"}
+	default:
+		return nil
+	}
+}
+
+// ListAccounts returns eligible multi-broker trading accounts with buying power, capabilities, and per-account holdings.
+func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain.TradeAccount, error) {
+	if err := s.requireEnabled(); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	if !forceRefresh && len(s.acctCache) > 0 && time.Since(s.acctCacheAt) < accountCacheTTL {
+		out := append([]domain.TradeAccount(nil), s.acctCache...)
+		s.mu.Unlock()
+		return out, nil
+	}
+	s.mu.Unlock()
+
+	var accounts []domain.TradeAccount
+	mode := s.Mode()
+	if mode == "mock" {
+		storedAccts, _ := s.store.ListAccounts(ctx)
+		acctBrokerMap := map[string]domain.Account{}
+		for _, sa := range storedAccts {
+			acctBrokerMap[sa.ID] = sa
+		}
+		posList, _ := s.store.GetAccountPositions(ctx)
+		cashList, _ := s.store.ListCashBalances(ctx)
+		byAcct := map[string]*domain.TradeAccount{}
+
+		for _, cb := range cashList {
+			brk := strings.ToLower(strings.TrimSpace(cb.Broker))
+			if brk == "" {
+				if sa, ok := acctBrokerMap[cb.AccountID]; ok && sa.Broker != "" {
+					brk = strings.ToLower(sa.Broker)
+				} else if strings.Contains(strings.ToLower(cb.AccountID), "ibkr") {
+					brk = "ibkr"
+				} else {
+					brk = "schwab"
+				}
+			}
+			bp := domain.Float64(cb.BuyingPower, 2)
+			if bp <= 0 {
+				bp = domain.Float64(cb.Amount, 2)
+			}
+			liq := domain.Float64(cb.LiquidationValue, 2)
+			dispType := "MARGIN"
+			if sa, ok := acctBrokerMap[cb.AccountID]; ok && sa.DisplayName != "" {
+				dispType = sa.DisplayName
+			}
+			byAcct[cb.AccountID] = &domain.TradeAccount{
+				AccountID:        cb.AccountID,
+				AccountHash:      cb.AccountID,
+				Broker:           brk,
+				BrokerLabel:      domain.BrokerDisplayName(brk),
+				Account:          cb.AccountLabel,
+				Type:             dispType,
+				BuyingPower:      bp,
+				CashAvailable:    domain.Float64(cb.Amount, 2),
+				LiquidationValue: liq,
+				Positions:        map[string]float64{},
+				Capabilities:     domain.BrokerCapabilitiesFor(brk),
+			}
+		}
+		for _, p := range posList {
+			a, ok := byAcct[p.AccountID]
+			if !ok {
+				brk := strings.ToLower(strings.TrimSpace(p.Broker))
+				if brk == "" {
+					brk = "schwab"
+				}
+				a = &domain.TradeAccount{
+					AccountID:    p.AccountID,
+					AccountHash:  p.AccountID,
+					Broker:       brk,
+					BrokerLabel:  domain.BrokerDisplayName(brk),
+					Account:      p.AccountLabel,
+					Type:         "MARGIN",
+					Positions:    map[string]float64{},
+					Capabilities: domain.BrokerCapabilitiesFor(brk),
+				}
+				byAcct[p.AccountID] = a
+			}
+			a.Positions[p.Symbol] += domain.Float64(p.Quantity, 4)
+		}
+		for _, a := range byAcct {
+			accounts = append(accounts, *a)
+		}
+	} else {
+		cfg := s.cfgMgr.Current()
+		allowed := cfg.Trading.AllowedAccounts
+		if len(allowed) == 0 {
+			allowed = cfg.Schwab.AccountHashes
+		}
+		adapters := s.activeAdapters()
+		var lastErr error
+		for _, ad := range adapters {
+			bRes, err := ad.FetchPortfolio(ctx)
+			if err != nil {
+				lastErr = mapBrokerErr(ad.ID(), err)
+				continue
+			}
+			cashMap := map[string]domain.CashBalance{}
+			for _, cb := range bRes.Cash {
+				cashMap[cb.AccountID] = cb
+			}
+			posMap := map[string]map[string]float64{}
+			for _, p := range bRes.Positions {
+				if posMap[p.AccountID] == nil {
+					posMap[p.AccountID] = map[string]float64{}
+				}
+				posMap[p.AccountID][p.Symbol] += domain.Float64(p.Quantity, 4)
+			}
+			for _, a := range bRes.Accounts {
+				if len(allowed) > 0 && !schwab.AccountMatchesFilter("", a.ID, a.AccountNumberMasked, allowed) {
+					continue
+				}
+				cb := cashMap[a.ID]
+				accounts = append(accounts, domain.TradeAccount{
+					AccountID:        a.ID,
+					AccountHash:      a.ID,
+					Broker:           ad.ID(),
+					BrokerLabel:      ad.Label(),
+					Account:          a.AccountNumberMasked,
+					Type:             a.DisplayName,
+					BuyingPower:      domain.Float64(cb.BuyingPower, 2),
+					CashAvailable:    domain.Float64(cb.Amount, 2),
+					LiquidationValue: domain.Float64(cb.LiquidationValue, 2),
+					Positions:        nonNilFloatMap(posMap[a.ID]),
+					Capabilities:     ad.Capabilities(),
+				})
+			}
+		}
+		if len(accounts) == 0 && lastErr != nil {
+			return nil, lastErr
+		}
+	}
+
+	sort.Slice(accounts, func(i, j int) bool {
+		if accounts[i].Broker != accounts[j].Broker {
+			return accounts[i].Broker < accounts[j].Broker
+		}
+		return accounts[i].Account < accounts[j].Account
+	})
+	s.mu.Lock()
+	s.acctCache = append([]domain.TradeAccount(nil), accounts...)
+	s.acctCacheAt = time.Now()
+	s.mu.Unlock()
+	return accounts, nil
+}
+
+// ListOrders returns recent orders across enabled brokers (or mock/dry_run ledger).
+func (s *Service) ListOrders(ctx context.Context, days int, statusFilter, accountFilter string) ([]domain.TradeOrder, error) {
+	if err := s.requireEnabled(); err != nil {
+		return nil, err
+	}
+	if days < 1 {
+		days = 14
+	}
+	if days > 60 {
+		days = 60
+	}
+
+	mode := s.Mode()
+	var orders []domain.TradeOrder
+	if mode == "mock" {
+		local, err := s.store.ListTradeOrders(ctx, "mock", days, accountFilter)
+		if err != nil {
+			return nil, err
+		}
+		orders = local
+	} else {
+		accts, err := s.ListAccounts(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range accts {
+			if accountFilter != "" && a.AccountHash != accountFilter && a.Account != accountFilter {
+				continue
+			}
+			ad := s.adapterForBroker(a.Broker)
+			if ad == nil {
+				continue
+			}
+			bOrders, err := ad.ListOrders(ctx, a.AccountHash, days, "")
+			if err != nil {
+				return nil, mapBrokerErr(a.Broker, err)
+			}
+			for i := range bOrders {
+				if bOrders[i].Account == "" {
+					bOrders[i].Account = a.Account
+				}
+				if bOrders[i].Broker == "" {
+					bOrders[i].Broker = a.Broker
+				}
+			}
+			orders = append(orders, bOrders...)
+		}
+		if mode == "dry_run" {
+			dryOrders, _ := s.store.ListTradeOrders(ctx, "dry_run", days, accountFilter)
+			orders = append(orders, dryOrders...)
+		}
+	}
+
+	if sf := strings.ToUpper(strings.TrimSpace(statusFilter)); sf != "" && sf != "ALL" {
+		filtered := make([]domain.TradeOrder, 0, len(orders))
+		for _, o := range orders {
+			switch sf {
+			case "ACTIVE":
+				if domain.IsOrderActive(o.Status) {
+					filtered = append(filtered, o)
+				}
+			case "FILLED":
+				if o.Status == "FILLED" {
+					filtered = append(filtered, o)
+				}
+			case "CLOSED":
+				if !domain.IsOrderActive(o.Status) && o.Status != "FILLED" {
+					filtered = append(filtered, o)
+				}
+			default:
+				if o.Status == sf {
+					filtered = append(filtered, o)
+				}
+			}
+		}
+		orders = filtered
+	}
+
+	sort.Slice(orders, func(i, j int) bool { return orders[i].EnteredTime > orders[j].EnteredTime })
+	return orders, nil
+}
+
+type PreviewResult struct {
+	PreviewToken        string                    `json:"preview_token"`
+	ExpiresAt           string                    `json:"expires_at"`
+	ExpiresInSeconds    int                       `json:"expires_in_seconds"`
+	AccountHash         string                    `json:"account_hash"`
+	Account             string                    `json:"account"`
+	Broker              string                    `json:"broker"`
+	BrokerLabel         string                    `json:"broker_label"`
+	Capabilities        domain.BrokerCapabilities `json:"capabilities"`
+	Spec                domain.OrderSpec          `json:"spec"`
+	ReferencePrice      float64                   `json:"reference_price"`
+	EstimatedShares     float64                   `json:"estimated_shares"`
+	EstimatedNotional   float64                   `json:"estimated_notional"`
+	EstimatedCommission float64                   `json:"estimated_commission"`
+	EstimatedFees       float64                   `json:"estimated_fees"`
+	BuyingPowerBefore   float64                   `json:"buying_power_before"`
+	BuyingPowerAfter    float64                   `json:"buying_power_after"`
+	HifoPreview         *domain.HifoSellPreview   `json:"hifo_preview,omitempty"`
+	Warnings            []string                  `json:"warnings"`
+	Rejects             []string                  `json:"rejects"`
+	Mode                string                    `json:"mode"`
+}
+
+// PreviewOrder validates broker-specific rules (Schwab whole-share vs IBKR fractional/dollars),
+// computes buying power + HIFO tax-lot impact preview on SELL, calls broker whatif/preview, and mints a 180s token.
+func (s *Service) PreviewOrder(ctx context.Context, input domain.OrderInput) (PreviewResult, error) {
+	if err := s.requireEnabled(); err != nil {
+		return PreviewResult{}, err
+	}
+	acct, err := s.resolveAccount(ctx, input.AccountHash)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	input.AccountHash = acct.AccountHash
+
+	spec, err := domain.ValidateOrderInputWithRules(input, rulesForAccount(acct))
+	if err != nil {
+		return PreviewResult{}, &TradeError{Status: 400, Code: "invalid_order", Message: err.Error()}
+	}
+
+	refPrice, err := s.referencePrice(ctx, spec)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+
+	estShares, estNotional := computeNotionalAndShares(spec, refPrice)
+	if err := s.enforceRiskGuardrails(ctx, acct, spec, estShares, estNotional, spec.ReplaceOrderID != ""); err != nil {
+		return PreviewResult{}, err
+	}
+
+	mode := s.Mode()
+	commission, fees := 0.0, 0.0
+	bpAfter := acct.BuyingPower
+	if spec.Side == "BUY" {
+		bpAfter = math.Round((acct.BuyingPower-estNotional)*100) / 100
+	}
+	var warnings, rejects []string
+
+	if mode == "live" || mode == "dry_run" {
+		ad := s.adapterForBroker(acct.Broker)
+		if ad == nil {
+			return PreviewResult{}, &TradeError{Status: 503, Code: "broker_unavailable", Message: fmt.Sprintf("券商 %s 适配器未启用", acct.BrokerLabel)}
+		}
+		bp, err := ad.PreviewOrder(ctx, acct.AccountHash, spec)
+		if err != nil {
+			return PreviewResult{}, mapBrokerErr(acct.Broker, err)
+		}
+		commission = bp.EstimatedCommission
+		fees = bp.EstimatedFees
+		warnings = append(warnings, bp.Warnings...)
+		rejects = append(rejects, bp.Rejects...)
+		if len(rejects) > 0 {
+			return PreviewResult{}, &TradeError{Status: 400, Code: "broker_rejected", Message: acct.BrokerLabel + " 预检拒绝：" + strings.Join(rejects, "；")}
+		}
+	} else {
+		warnings = []string{"当前处于模拟交易沙盒，委托将在本地账本模拟执行"}
+	}
+
+	var hifoPrev *domain.HifoSellPreview
+	if spec.Side == "SELL" {
+		hifoPrev = s.computeHifoSellPreview(ctx, acct, spec.Symbol, estShares, refPrice)
+	}
+
+	tok, err := security.RandomTokenHex(24)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	exp := time.Now().UTC().Add(previewTTL)
+	s.storePreview(previewRecord{
+		token:       tok,
+		fingerprint: spec.Fingerprint(),
+		expiresAt:   exp,
+	})
+
+	s.store.AddSystemEvent(ctx, "info", "trade",
+		fmt.Sprintf("订单预检通过：%s %s %s %s（预估 %.4g 股 / $%.2f）", acct.BrokerLabel, spec.Side, spec.Symbol, spec.OrderType, estShares, estNotional),
+		map[string]any{"account": acct.Account, "broker": acct.Broker, "mode": mode})
+
+	return PreviewResult{
+		PreviewToken:        tok,
+		ExpiresAt:           exp.Format(time.RFC3339),
+		ExpiresInSeconds:    int(previewTTL.Seconds()),
+		AccountHash:         acct.AccountHash,
+		Account:             acct.Account,
+		Broker:              acct.Broker,
+		BrokerLabel:         acct.BrokerLabel,
+		Capabilities:        acct.Capabilities,
+		Spec:                spec,
+		ReferencePrice:      refPrice,
+		EstimatedShares:     estShares,
+		EstimatedNotional:   estNotional,
+		EstimatedCommission: commission,
+		EstimatedFees:       fees,
+		BuyingPowerBefore:   acct.BuyingPower,
+		BuyingPowerAfter:    bpAfter,
+		HifoPreview:         hifoPrev,
+		Warnings:            nonNilStrSlice(warnings),
+		Rejects:             nonNilStrSlice(rejects),
+		Mode:                mode,
+	}, nil
+}
+
+type SubmitInput struct {
+	domain.OrderInput
+	PreviewToken   string `json:"preview_token"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+type SubmitResult struct {
+	Order     domain.TradeOrder `json:"order"`
+	Duplicate bool              `json:"duplicate"`
+	Mode      string            `json:"mode"`
+}
+
+// SubmitOrder executes a new or replaced order with idempotency, preview token verification, and multi-broker routing.
+func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderID string) (SubmitResult, error) {
+	if err := s.requireEnabled(); err != nil {
+		return SubmitResult{}, err
+	}
+	idem := strings.TrimSpace(in.IdempotencyKey)
+	if len(idem) < 8 || len(idem) > 128 {
+		return SubmitResult{}, &TradeError{Status: 400, Code: "invalid_idempotency_key", Message: "缺少有效的幂等键 idempotency_key（8–128 字符）"}
+	}
+
+	acct, err := s.resolveAccount(ctx, in.AccountHash)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	in.OrderInput.AccountHash = acct.AccountHash
+	in.ReplaceOrderID = strings.TrimSpace(replaceOrderID)
+
+	spec, err := domain.ValidateOrderInputWithRules(in.OrderInput, rulesForAccount(acct))
+	if err != nil {
+		return SubmitResult{}, &TradeError{Status: 400, Code: "invalid_order", Message: err.Error()}
+	}
+	fp := spec.Fingerprint()
+
+	if prevOrder, prevHash, found, _ := s.store.FindOrderByIdempotencyKey(ctx, idem); found {
+		if prevHash != "" && prevHash != fp {
+			return SubmitResult{}, &TradeError{
+				Status:  409,
+				Code:    "idempotency_mismatch",
+				Message: "该幂等键已绑定不同参数的委托请求，禁止复用",
+			}
+		}
+		return SubmitResult{Order: prevOrder, Duplicate: true, Mode: s.Mode()}, nil
+	}
+
+	s.mu.Lock()
+	if s.inflightIdem[idem] {
+		s.mu.Unlock()
+		return SubmitResult{}, &TradeError{Status: 409, Code: "duplicate_inflight", Message: "相同委托正在提交中，请勿重复点击"}
+	}
+	s.inflightIdem[idem] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflightIdem, idem)
+		s.mu.Unlock()
+	}()
+
+	tcfg := s.cfgMgr.Current().Trading
+	if tcfg.RequirePreview {
+		if err := s.checkPreviewToken(in.PreviewToken, fp); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+
+	refPrice, err := s.referencePrice(ctx, spec)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	estShares, estNotional := computeNotionalAndShares(spec, refPrice)
+	if err := s.enforceRiskGuardrails(ctx, acct, spec, estShares, estNotional, replaceOrderID != ""); err != nil {
+		return SubmitResult{}, err
+	}
+
+	mode := s.Mode()
+	if mode == "dry_run" && replaceOrderID != "" && !strings.HasPrefix(replaceOrderID, "DRY-") && !strings.HasPrefix(replaceOrderID, "MOCK-") {
+		return SubmitResult{}, &TradeError{Status: 403, Code: "dry_run_protected", Message: "演练模式禁止修改真实券商委托"}
+	}
+
+	var order domain.TradeOrder
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
+	if mode == "live" {
+		ad := s.adapterForBroker(acct.Broker)
+		if ad == nil {
+			return SubmitResult{}, &TradeError{Status: 503, Code: "broker_unavailable", Message: fmt.Sprintf("券商 %s 适配器未启用", acct.BrokerLabel)}
+		}
+		var brokerOID, status string
+		if replaceOrderID != "" {
+			brokerOID, err = ad.ReplaceOrder(ctx, acct.AccountHash, replaceOrderID, spec)
+			status = "ACCEPTED"
+		} else {
+			brokerOID, status, err = ad.PlaceOrder(ctx, acct.AccountHash, spec)
+		}
+		if err != nil {
+			var apiErr *schwab.APIError
+			if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 {
+				s.consumePreviewToken(in.PreviewToken)
+			}
+			return SubmitResult{}, mapBrokerErr(acct.Broker, err)
+		}
+		s.consumePreviewToken(in.PreviewToken)
+		if brokerOID == "" {
+			brokerOID = "LIVE-" + idem[:8]
+		}
+		if status == "" {
+			status = "ACCEPTED"
+		}
+		order = domain.TradeOrder{
+			OrderID:           brokerOID,
+			BrokerOrderID:     brokerOID,
+			Broker:            acct.Broker,
+			AccountID:         acct.AccountHash,
+			Account:           acct.Account,
+			Symbol:            spec.Symbol,
+			AssetType:         "EQUITY",
+			Side:              spec.Side,
+			OrderType:         spec.OrderType,
+			OrderMode:         spec.OrderMode,
+			Session:           spec.Session,
+			Duration:          spec.Duration,
+			Quantity:          estShares,
+			CashAmount:        spec.CashAmount,
+			RemainingQuantity: estShares,
+			Price:             spec.Price,
+			StopPrice:         spec.StopPrice,
+			Status:            status,
+			StatusLabel:       domain.OrderStatusLabel(status),
+			Mode:              "live",
+			Simulated:         false,
+			Editable:          true,
+			Cancelable:        true,
+			EnteredTime:       nowISO,
+		}
+		_ = s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker})
+		s.invalidateAccountCache()
+		go s.engine.RefreshPositions(context.Background(), "trade")
+	} else {
+		s.consumePreviewToken(in.PreviewToken)
+		prefix := "MOCK-"
+		if mode == "dry_run" {
+			prefix = "DRY-"
+		}
+		if replaceOrderID != "" {
+			if prev, ok, _ := s.store.GetTradeOrder(ctx, replaceOrderID); ok {
+				if prev.AccountID != acct.AccountHash {
+					return SubmitResult{}, &TradeError{Status: 403, Code: "account_mismatch", Message: "原委托不属于当前选中账户"}
+				}
+				prev.Status = "REPLACED"
+				prev.StatusLabel = domain.OrderStatusLabel("REPLACED")
+				prev.Editable = false
+				prev.Cancelable = false
+				prev.CloseTime = nowISO
+				_ = s.store.SaveTradeOrder(ctx, prev, "", "", "replaced", map[string]any{"by": idem})
+			}
+		}
+
+		randSuffix, _ := security.RandomTokenHex(4)
+		oid := prefix + strings.ToUpper(randSuffix)
+		status := "WORKING"
+		filledQty, remQty := 0.0, estShares
+		var avgFill *float64
+		editable, cancelable := true, true
+		closeTime := ""
+
+		if spec.OrderType == "MARKET" {
+			status = "FILLED"
+			filledQty = estShares
+			remQty = 0
+			p := refPrice
+			avgFill = &p
+			editable = false
+			cancelable = false
+			closeTime = nowISO
+		}
+
+		order = domain.TradeOrder{
+			OrderID:           oid,
+			Broker:            acct.Broker,
+			AccountID:         acct.AccountHash,
+			Account:           acct.Account,
+			Symbol:            spec.Symbol,
+			AssetType:         "EQUITY",
+			Side:              spec.Side,
+			OrderType:         spec.OrderType,
+			OrderMode:         spec.OrderMode,
+			Session:           spec.Session,
+			Duration:          spec.Duration,
+			Quantity:          estShares,
+			CashAmount:        spec.CashAmount,
+			FilledQuantity:    filledQty,
+			RemainingQuantity: remQty,
+			Price:             spec.Price,
+			StopPrice:         spec.StopPrice,
+			AvgFillPrice:      avgFill,
+			Status:            status,
+			StatusLabel:       domain.OrderStatusLabel(status),
+			Mode:              mode,
+			Simulated:         true,
+			Editable:          editable,
+			Cancelable:        cancelable,
+			EnteredTime:       nowISO,
+			CloseTime:         closeTime,
+		}
+		if err := s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_"+mode, map[string]any{"notional": estNotional, "broker": acct.Broker}); err != nil {
+			return SubmitResult{}, err
+		}
+		if mode == "mock" && status == "FILLED" {
+			s.applyMockFillToLedger(ctx, acct, spec, estShares, refPrice, order.OrderID)
+		}
+		s.invalidateAccountCache()
+	}
+
+	if s.hub != nil {
+		s.hub.Broadcast("order_update", order)
+	}
+
+	s.store.AddSystemEvent(ctx, "info", "trade",
+		fmt.Sprintf("已提交委托 %s：%s %s %s %.4g 股（%s）", order.OrderID, acct.BrokerLabel, order.Side, order.Symbol, estShares, order.StatusLabel),
+		map[string]any{"order_id": order.OrderID, "broker": acct.Broker, "mode": mode})
+
+	return SubmitResult{Order: order, Duplicate: false, Mode: mode}, nil
+}
+
+// CancelOrder cancels an active order across adapters or local sandbox ledger.
+func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) (domain.TradeOrder, error) {
+	if err := s.requireEnabled(); err != nil {
+		return domain.TradeOrder{}, err
+	}
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" {
+		return domain.TradeOrder{}, &TradeError{Status: 400, Code: "invalid_order_id", Message: "缺少订单编号"}
+	}
+
+	mode := s.Mode()
+	if mode == "dry_run" && !strings.HasPrefix(orderID, "DRY-") && !strings.HasPrefix(orderID, "MOCK-") {
+		return domain.TradeOrder{}, &TradeError{Status: 403, Code: "dry_run_protected", Message: "演练模式禁止撤销真实券商委托"}
+	}
+
+	if mode == "mock" || strings.HasPrefix(orderID, "DRY-") || strings.HasPrefix(orderID, "MOCK-") {
+		o, found, err := s.store.GetTradeOrder(ctx, orderID)
+		if err != nil {
+			return domain.TradeOrder{}, err
+		}
+		if !found {
+			return domain.TradeOrder{}, &TradeError{Status: 404, Code: "order_not_found", Message: "未找到该委托记录"}
+		}
+		if accountHash != "" && o.AccountID != accountHash && o.Account != accountHash {
+			return domain.TradeOrder{}, &TradeError{Status: 403, Code: "account_mismatch", Message: "委托归属账户不匹配"}
+		}
+		if !domain.IsOrderActive(o.Status) {
+			return domain.TradeOrder{}, &TradeError{Status: 400, Code: "not_cancelable", Message: "该委托已结束，无法撤单"}
+		}
+		o.Status = "CANCELED"
+		o.StatusLabel = domain.OrderStatusLabel("CANCELED")
+		o.Editable = false
+		o.Cancelable = false
+		o.CloseTime = time.Now().UTC().Format(time.RFC3339)
+		_ = s.store.SaveTradeOrder(ctx, o, "", "", "canceled", nil)
+		s.invalidateAccountCache()
+		if s.hub != nil {
+			s.hub.Broadcast("order_update", o)
+		}
+		s.store.AddSystemEvent(ctx, "info", "trade", fmt.Sprintf("已撤销模拟委托 %s（%s）", o.OrderID, o.Symbol), nil)
+		return o, nil
+	}
+
+	acct, err := s.resolveAccount(ctx, accountHash)
+	if err != nil {
+		return domain.TradeOrder{}, err
+	}
+	ad := s.adapterForBroker(acct.Broker)
+	if ad == nil {
+		return domain.TradeOrder{}, &TradeError{Status: 503, Code: "broker_unavailable", Message: fmt.Sprintf("券商 %s 适配器未启用", acct.BrokerLabel)}
+	}
+	if err := ad.CancelOrder(ctx, acct.AccountHash, orderID); err != nil {
+		return domain.TradeOrder{}, mapBrokerErr(acct.Broker, err)
+	}
+	s.invalidateAccountCache()
+	resOrder := domain.TradeOrder{
+		OrderID:     orderID,
+		Broker:      acct.Broker,
+		AccountID:   acct.AccountHash,
+		Account:     acct.Account,
+		Status:      "PENDING_CANCEL",
+		StatusLabel: domain.OrderStatusLabel("PENDING_CANCEL"),
+		Mode:        "live",
+	}
+	if s.hub != nil {
+		s.hub.Broadcast("order_update", resOrder)
+	}
+	s.store.AddSystemEvent(ctx, "info", "trade", fmt.Sprintf("已发送撤单指令 %s（%s）", orderID, acct.BrokerLabel), map[string]any{"account": acct.Account})
+	return resOrder, nil
+}
+
+// --- Risk Guardrails & Helpers ---
+
+func rulesForAccount(acct domain.TradeAccount) domain.BrokerOrderRules {
+	return domain.BrokerOrderRules{
+		AllowFractional:   acct.Capabilities.FractionalShares,
+		AllowDollarOrders: acct.Capabilities.DollarOrders,
+	}
+}
+
+func computeNotionalAndShares(spec domain.OrderSpec, refPrice float64) (shares float64, notional float64) {
+	if spec.OrderMode == "DOLLARS" && spec.CashAmount != nil && refPrice > 0 {
+		notional = math.Round(*spec.CashAmount*100) / 100
+		shares = math.Round((notional/refPrice)*10000) / 10000
+		return shares, notional
+	}
+	shares = math.Round(spec.Quantity*10000) / 10000
+	notional = math.Round(shares*refPrice*100) / 100
+	return shares, notional
+}
+
+func (s *Service) computeHifoSellPreview(ctx context.Context, acct domain.TradeAccount, symbol string, qty, refPrice float64) *domain.HifoSellPreview {
+	var openLots []domain.OpenTaxLot
+	if s.ledgerSvc != nil {
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, symbol, acct.AccountID, "hifo", false)
+	}
+	if len(openLots) == 0 {
+		if held := acct.Positions[symbol]; held > 0 {
+			positions, _ := s.store.GetAccountPositions(ctx)
+			for _, p := range positions {
+				if p.AccountID == acct.AccountID && p.Symbol == symbol {
+					uc := domain.Float64(p.AvgCost, 4)
+					openLots = append(openLots, domain.OpenTaxLot{
+						LotID:        "pos:" + acct.AccountID + ":" + symbol,
+						Broker:       acct.Broker,
+						AccountID:    acct.AccountID,
+						AccountLabel: acct.Account,
+						Symbol:       symbol,
+						OpenDate:     time.Now().UTC().AddDate(0, -3, 0).Format("2006-01-02"),
+						Quantity:     domain.Float64(p.Quantity, 4),
+						UnitCost:     uc,
+						TotalCost:    math.Round(domain.Float64(p.Quantity, 4)*uc*100) / 100,
+						Term:         "SHORT",
+					})
+					break
+				}
+			}
+		}
+	}
+	if len(openLots) == 0 {
+		return nil
+	}
+	prev := domain.PreviewHIFOSell(openLots, acct.AccountID, symbol, qty, refPrice)
+	return &prev
+}
+
+func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAccount, spec domain.OrderSpec, estShares, estNotional float64, isReplace bool) error {
+	tcfg := s.cfgMgr.Current().Trading
+	if tcfg.MaxOrderNotional > 0 && estNotional > tcfg.MaxOrderNotional {
+		return &TradeError{
+			Status:  400,
+			Code:    "notional_limit_exceeded",
+			Message: fmt.Sprintf("预估委托金额 $%.2f 超出单笔风控上限 $%.2f", estNotional, tcfg.MaxOrderNotional),
+		}
+	}
+
+	if spec.Side == "SELL" {
+		held := acct.Positions[spec.Symbol]
+		reserved := 0.0
+		if orders, err := s.ListOrders(ctx, 14, "ACTIVE", acct.AccountHash); err == nil {
+			for _, o := range orders {
+				if o.Symbol == spec.Symbol && o.Side == "SELL" && o.OrderID != spec.ReplaceOrderID {
+					reserved += o.RemainingQuantity
+				}
+			}
+		}
+		available := held - reserved
+		if estShares > available+1e-6 {
+			return &TradeError{
+				Status:  400,
+				Code:    "insufficient_shares",
+				Message: fmt.Sprintf("账户 %s 可卖 %s 股数不足（持有 %.4f，在途卖单占用 %.4f，可用 %.4f，禁止做空）", acct.Account, spec.Symbol, held, reserved, math.Max(0, available)),
+			}
+		}
+	}
+
+	if spec.Side == "BUY" && !isReplace {
+		if acct.BuyingPower <= 0 {
+			return &TradeError{
+				Status:  400,
+				Code:    "insufficient_buying_power",
+				Message: fmt.Sprintf("账户 %s 当前可用购买力不足（$%.2f）", acct.Account, acct.BuyingPower),
+			}
+		}
+		required := estNotional * 1.05
+		if required > acct.BuyingPower {
+			return &TradeError{
+				Status:  400,
+				Code:    "insufficient_buying_power",
+				Message: fmt.Sprintf("预估需购买力（含 5%% 缓冲）$%.2f 超出账户可用购买力 $%.2f", required, acct.BuyingPower),
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) resolveAccount(ctx context.Context, requested string) (domain.TradeAccount, error) {
+	accts, err := s.ListAccounts(ctx, false)
+	if err != nil {
+		return domain.TradeAccount{}, err
+	}
+	if len(accts) == 0 {
+		return domain.TradeAccount{}, &TradeError{Status: 400, Code: "no_accounts", Message: "未找到允许交易的账户"}
+	}
+	req := strings.TrimSpace(requested)
+	if req == "" {
+		if len(accts) == 1 {
+			return accts[0], nil
+		}
+		return domain.TradeAccount{}, &TradeError{Status: 400, Code: "account_required", Message: "多账户环境下必须显式选择交易账户"}
+	}
+	for _, a := range accts {
+		if a.AccountHash == req || a.AccountID == req || a.Account == req {
+			return a, nil
+		}
+	}
+	return domain.TradeAccount{}, &TradeError{Status: 403, Code: "account_not_allowed", Message: "指定账户不在允许交易白名单内"}
+}
+
+func (s *Service) referencePrice(ctx context.Context, spec domain.OrderSpec) (float64, error) {
+	if spec.Price != nil && *spec.Price > 0 {
+		return *spec.Price, nil
+	}
+	if spec.StopPrice != nil && *spec.StopPrice > 0 {
+		return *spec.StopPrice, nil
+	}
+	if q, ok, _ := s.store.GetQuote(ctx, spec.Symbol); ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+		return domain.Float64(*q.LastPrice, 4), nil
+	}
+	s.quoteSvc.Refresh(ctx, []string{spec.Symbol}, true)
+	if q, ok, _ := s.store.GetQuote(ctx, spec.Symbol); ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+		return domain.Float64(*q.LastPrice, 4), nil
+	}
+	return 0, &TradeError{Status: 400, Code: "no_reference_price", Message: fmt.Sprintf("无法获取 %s 的参考报价，请改用限价单", spec.Symbol)}
+}
+
+func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAccount, spec domain.OrderSpec, fillShares, fillPrice float64, orderID string) {
+	positions, _ := s.store.GetAccountPositions(ctx)
+	qtyD := decimal.NewFromFloat(fillShares)
+	pxD := decimal.NewFromFloat(fillPrice)
+	found := false
+	nextPos := make([]domain.AccountPosition, 0, len(positions)+1)
+
+	for _, p := range positions {
+		if p.AccountID == acct.AccountID && p.Symbol == spec.Symbol {
+			found = true
+			if spec.Side == "BUY" {
+				newQ := p.Quantity.Add(qtyD)
+				newCost := p.Quantity.Mul(p.AvgCost).Add(qtyD.Mul(pxD)).Div(newQ)
+				p.Quantity = domain.Q4(newQ)
+				p.AvgCost = domain.Q4(newCost)
+				nextPos = append(nextPos, p)
+			} else {
+				rem := p.Quantity.Sub(qtyD)
+				if rem.GreaterThan(domain.Zero) {
+					p.Quantity = domain.Q4(rem)
+					nextPos = append(nextPos, p)
+				}
+			}
+		} else {
+			nextPos = append(nextPos, p)
+		}
+	}
+	if !found && spec.Side == "BUY" {
+		nextPos = append(nextPos, domain.AccountPosition{
+			AccountID:    acct.AccountID,
+			Broker:       acct.Broker,
+			AccountLabel: acct.Account,
+			Symbol:       spec.Symbol,
+			AssetType:    "EQUITY",
+			Description:  spec.Symbol,
+			Quantity:     domain.Q4(qtyD),
+			AvgCost:      domain.Q4(pxD),
+			Currency:     "USD",
+			Source:       "mock",
+		})
+	}
+	_, _ = s.store.ReplacePositions(ctx, nextPos)
+
+	// Record matching fill into broker_transactions so HIFO tax lots & K-line B/S markers reflect the fill!
+	now := time.Now().UTC()
+	net := -math.Round(fillShares*fillPrice*100) / 100
+	if spec.Side == "SELL" {
+		net = math.Round(fillShares*fillPrice*100) / 100
+	}
+	_ = s.store.UpsertBrokerTransactions(ctx, []domain.BrokerTransaction{
+		{
+			TxID:           "mocktx-" + orderID,
+			Broker:         acct.Broker,
+			AccountID:      acct.AccountID,
+			AccountLabel:   acct.Account,
+			TxType:         "TRADE",
+			SubType:        spec.OrderMode,
+			Symbol:         spec.Symbol,
+			AssetType:      "EQUITY",
+			Side:           spec.Side,
+			Quantity:       math.Round(fillShares*10000) / 10000,
+			Price:          math.Round(fillPrice*10000) / 10000,
+			NetAmount:      net,
+			Fees:           0,
+			Currency:       "USD",
+			OrderID:        orderID,
+			TradeDate:      now.Format("2006-01-02"),
+			SettlementDate: now.Format("2006-01-02"),
+			TxTime:         now.Format(time.RFC3339),
+			Description:    fmt.Sprintf("模拟成交：%s %.4g %s @ $%.2f", spec.Side, fillShares, spec.Symbol, fillPrice),
+		},
+	})
+
+	// Adjust mock cash balance
+	balances, _ := s.store.ListCashBalances(ctx)
+	delta := qtyD.Mul(pxD)
+	if spec.Side == "BUY" {
+		delta = delta.Neg()
+	}
+	for i := range balances {
+		if balances[i].AccountID == acct.AccountID {
+			balances[i].Amount = domain.Q2(balances[i].Amount.Add(delta))
+			balances[i].BuyingPower = domain.Q2(balances[i].BuyingPower.Add(delta))
+		}
+	}
+	if len(balances) > 0 {
+		_ = s.store.SaveCashBalances(ctx, balances, "mock")
+	}
+}
+
+func (s *Service) activeAdapters() []broker.Adapter {
+	if s.registry != nil {
+		return s.registry.Enabled()
+	}
+	if s.schwabCli != nil && s.schwabCli.Enabled() {
+		return []broker.Adapter{s.schwabCli}
+	}
+	return nil
+}
+
+func (s *Service) adapterForBroker(brk string) broker.Adapter {
+	b := strings.ToLower(strings.TrimSpace(brk))
+	if b == "" {
+		b = "schwab"
+	}
+	if s.registry != nil {
+		if a, ok := s.registry.Get(b); ok && a.Enabled() {
+			return a
+		}
+	}
+	if b == "schwab" && s.schwabCli != nil && s.schwabCli.Enabled() {
+		return s.schwabCli
+	}
+	return nil
+}
+
+func (s *Service) storePreview(rec previewRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	for k, v := range s.previews {
+		if now.After(v.expiresAt) {
+			delete(s.previews, k)
+		}
+	}
+	if len(s.previews) >= maxPreviewEntries {
+		for k := range s.previews {
+			delete(s.previews, k)
+			break
+		}
+	}
+	s.previews[rec.token] = rec
+}
+
+func (s *Service) checkPreviewToken(tok, expectedFP string) error {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return &TradeError{Status: 400, Code: "preview_required", Message: "提交委托前必须先完成预检"}
+	}
+	s.mu.Lock()
+	rec, ok := s.previews[tok]
+	s.mu.Unlock()
+	if !ok {
+		return &TradeError{Status: 400, Code: "invalid_preview_token", Message: "预检令牌无效或已使用，请重新预检"}
+	}
+	if time.Now().UTC().After(rec.expiresAt) {
+		s.consumePreviewToken(tok)
+		return &TradeError{Status: 400, Code: "preview_expired", Message: "预检令牌已过期（180秒），请重新预检"}
+	}
+	if rec.fingerprint != expectedFP {
+		return &TradeError{Status: 400, Code: "preview_mismatch", Message: "订单参数已变更，请重新执行预检"}
+	}
+	return nil
+}
+
+func (s *Service) consumePreviewToken(tok string) {
+	s.mu.Lock()
+	delete(s.previews, strings.TrimSpace(tok))
+	s.mu.Unlock()
+}
+
+func (s *Service) invalidateAccountCache() {
+	s.mu.Lock()
+	s.acctCache = nil
+	s.acctCacheAt = time.Time{}
+	s.mu.Unlock()
+}
+
+func mapBrokerErr(brk string, err error) error {
+	if errors.Is(err, schwab.ErrAuthRequired) {
+		return &TradeError{Status: 401, Code: "schwab_auth", Message: "嘉信账户 OAuth 授权已过期，请在服务端重新授权：" + err.Error()}
+	}
+	var apiErr *schwab.APIError
+	if errors.As(err, &apiErr) {
+		return &TradeError{Status: 502, Code: "schwab_api_error", Message: apiErr.Error()}
+	}
+	if brk == "ibkr" {
+		return &TradeError{Status: 502, Code: "ibkr_api_error", Message: err.Error()}
+	}
+	return &TradeError{Status: 502, Code: "broker_error", Message: err.Error()}
+}
+
+func nonNilFloatMap(m map[string]float64) map[string]float64 {
+	if m == nil {
+		return map[string]float64{}
+	}
+	return m
+}
+
+func nonNilStrSlice(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

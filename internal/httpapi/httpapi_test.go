@@ -1,0 +1,464 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"folio/internal/adapters/ibkr"
+	"folio/internal/adapters/moomoo"
+	"folio/internal/adapters/schwab"
+	"folio/internal/app/auth"
+	"folio/internal/app/demo"
+	"folio/internal/app/insights"
+	"folio/internal/app/ledger"
+	"folio/internal/app/quotes"
+	"folio/internal/app/scheduler"
+	"folio/internal/app/stream"
+	syncengine "folio/internal/app/sync"
+	"folio/internal/app/trading"
+	"folio/internal/broker"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/httpapi"
+	"folio/internal/security"
+	"folio/internal/storage/sqlite"
+)
+
+func buildTestServer(t *testing.T, withAuth bool, mockMode bool) (http.Handler, *sqlite.Store, *syncengine.Engine) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Web.PublicDemo = true
+	if withAuth {
+		h, err := security.HashPassword("test-pass-123")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Web.AuthUser = "owner"
+		cfg.Web.AuthPasswordHash = h
+	}
+	cfgMgr := config.NewManager(cfg, mockMode)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	clock := domain.NewMarketClock()
+	keys := security.NewEphemeralKeyRing()
+	schwabCli := schwab.NewClient(cfgMgr, store, keys)
+	ibkrCli := ibkr.NewClient(cfgMgr)
+	moomooCli := moomoo.NewRestClient(cfgMgr)
+	registry := broker.NewRegistry(schwabCli, ibkrCli)
+	hub := stream.NewHub()
+
+	authSvc := auth.NewService(cfgMgr, store)
+	demoSvc := demo.NewService(cfgMgr, clock, moomooCli)
+	quoteSvc := quotes.NewService(cfgMgr, store, clock, moomooCli, schwabCli, hub)
+	insightSv := insights.NewService(cfgMgr, store, clock, moomooCli, schwabCli)
+	ledgerSvc := ledger.NewService(cfgMgr, store, clock, registry)
+	engine := syncengine.NewEngine(cfgMgr, store, clock, registry, schwabCli, moomooCli, quoteSvc, insightSv, ledgerSvc, hub)
+	tradeSvc := trading.NewService(cfgMgr, store, registry, schwabCli, quoteSvc, engine, ledgerSvc, hub)
+	sched := scheduler.New(cfgMgr, store, clock, engine, insightSv, ledgerSvc, quoteSvc, schwabCli, nil)
+
+	if mockMode {
+		engine.FullSync(context.Background(), "test")
+	}
+
+	srv := httpapi.NewServer(cfgMgr, store, clock, registry, authSvc, demoSvc, quoteSvc, insightSv, ledgerSvc, hub, engine, tradeSvc, sched, schwabCli)
+	return srv.Handler(), store, engine
+}
+
+func TestAuthDemoExpiredHintAndSessionRevocation(t *testing.T) {
+	h, _, _ := buildTestServer(t, true, true)
+
+	// 1. Anonymous visitor with NO cookie/header enters Demo mode seamlessly
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/state", nil))
+	if rec.Code != 200 {
+		t.Fatalf("demo /api/v1/state expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Security headers MUST be present even on all responses
+	if rec.Header().Get("Content-Security-Policy") == "" {
+		t.Fatal("missing CSP header")
+	}
+	var env map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &env)
+	data := env["data"].(map[string]any)
+	if data["is_demo"] != true {
+		t.Fatalf("expected is_demo=true, got %v", data["is_demo"])
+	}
+	// Demo MUST block write operations
+	recW := httptest.NewRecorder()
+	h.ServeHTTP(recW, httptest.NewRequest(http.MethodPost, "/api/v1/sync", bytes.NewBufferString(`{"what":"full"}`)))
+	if recW.Code != 401 {
+		t.Fatalf("demo POST /sync expected 401, got %d", recW.Code)
+	}
+	if recW.Header().Get("Content-Security-Policy") == "" {
+		t.Fatal("401 response missing CSP header (middleware order bug)")
+	}
+
+	// 2. Expired / forged cookie MUST return 401 session_expired, NEVER degrade to Demo!
+	reqExp := httptest.NewRequest(http.MethodGet, "/api/v1/state", nil)
+	reqExp.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "forged-expired-token"})
+	recExp := httptest.NewRecorder()
+	h.ServeHTTP(recExp, reqExp)
+	if recExp.Code != 401 {
+		t.Fatalf("expired hint must return 401, got %d", recExp.Code)
+	}
+
+	// 3. Health check when unauthenticated MUST NOT leak live position counts
+	recH := httptest.NewRecorder()
+	h.ServeHTTP(recH, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if bytes.Contains(recH.Body.Bytes(), []byte("positions")) {
+		t.Fatalf("unauthenticated /health leaked live stats: %s", recH.Body.String())
+	}
+
+	// 4. Login -> access owner endpoint -> Logout -> session IMMEDIATELY revoked server-side!
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"owner","password":"test-pass-123"}`))
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != 200 {
+		t.Fatalf("login expected 200, got %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+	cookies := loginRec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("expected HttpOnly session cookie")
+	}
+	sessCookie := cookies[0]
+
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meReq.AddCookie(sessCookie)
+	meRec := httptest.NewRecorder()
+	h.ServeHTTP(meRec, meReq)
+	if meRec.Code != 200 {
+		t.Fatalf("authenticated /auth/me expected 200, got %d", meRec.Code)
+	}
+
+	// Logout revokes token in DB
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq.AddCookie(sessCookie)
+	logoutRec := httptest.NewRecorder()
+	h.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != 200 {
+		t.Fatalf("logout expected 200, got %d", logoutRec.Code)
+	}
+
+	// Reusing the logged-out cookie MUST fail with 401!
+	replayReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	replayReq.AddCookie(sessCookie)
+	replayRec := httptest.NewRecorder()
+	h.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != 401 {
+		t.Fatalf("revoked session cookie should be rejected with 401, got %d", replayRec.Code)
+	}
+}
+
+func TestMockTradingPreviewIdempotencyAndOversellProtection(t *testing.T) {
+	h, _, _ := buildTestServer(t, false, true)
+
+	// 1. Fetch accounts
+	recA := httptest.NewRecorder()
+	h.ServeHTTP(recA, httptest.NewRequest(http.MethodGet, "/api/v1/trade/accounts", nil))
+	if recA.Code != 200 {
+		t.Fatalf("trade accounts expected 200, got %d: %s", recA.Code, recA.Body.String())
+	}
+	var envA struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Accounts []domain.TradeAccount `json:"accounts"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recA.Body.Bytes(), &envA)
+	if len(envA.Data.Accounts) < 2 {
+		t.Fatalf("expected 2 mock accounts, got %d", len(envA.Data.Accounts))
+	}
+	acct := envA.Data.Accounts[0]
+
+	// 2. Preview a valid LIMIT buy order
+	prevBody := map[string]any{
+		"account_hash": acct.AccountHash,
+		"symbol":       "AAPL",
+		"side":         "BUY",
+		"quantity":     2,
+		"order_type":   "LIMIT",
+		"session":      "NORMAL",
+		"duration":     "DAY",
+		"price":        200.0,
+	}
+	pb, _ := json.Marshal(prevBody)
+	recP := httptest.NewRecorder()
+	h.ServeHTTP(recP, httptest.NewRequest(http.MethodPost, "/api/v1/trade/preview", bytes.NewReader(pb)))
+	if recP.Code != 200 {
+		t.Fatalf("trade preview expected 200, got %d: %s", recP.Code, recP.Body.String())
+	}
+	var envP struct {
+		Data struct {
+			PreviewToken string `json:"preview_token"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recP.Body.Bytes(), &envP)
+	if envP.Data.PreviewToken == "" {
+		t.Fatal("missing preview_token")
+	}
+
+	// 3. Submit order with idempotency_key
+	prevBody["preview_token"] = envP.Data.PreviewToken
+	prevBody["idempotency_key"] = "idem-test-order-0001"
+	sb, _ := json.Marshal(prevBody)
+	recO := httptest.NewRecorder()
+	h.ServeHTTP(recO, httptest.NewRequest(http.MethodPost, "/api/v1/trade/orders", bytes.NewReader(sb)))
+	if recO.Code != 201 {
+		t.Fatalf("trade submit expected 201, got %d: %s", recO.Code, recO.Body.String())
+	}
+
+	// 4. Replaying SAME idempotency_key with SAME params returns duplicate=true
+	recDup := httptest.NewRecorder()
+	h.ServeHTTP(recDup, httptest.NewRequest(http.MethodPost, "/api/v1/trade/orders", bytes.NewReader(sb)))
+	if recDup.Code != 201 || !bytes.Contains(recDup.Body.Bytes(), []byte(`"duplicate":true`)) {
+		t.Fatalf("expected idempotent replay duplicate=true, got %d: %s", recDup.Code, recDup.Body.String())
+	}
+
+	// 5. Replaying SAME idempotency_key with CHANGED quantity MUST be rejected with 409 idempotency_mismatch!
+	prevBody["quantity"] = 5
+	sbChanged, _ := json.Marshal(prevBody)
+	recMis := httptest.NewRecorder()
+	h.ServeHTTP(recMis, httptest.NewRequest(http.MethodPost, "/api/v1/trade/orders", bytes.NewReader(sbChanged)))
+	if recMis.Code != 409 {
+		t.Fatalf("expected 409 idempotency_mismatch, got %d: %s", recMis.Code, recMis.Body.String())
+	}
+
+	// 5b. Cancel the active MOCK order and verify CANCELED status!
+	var envO struct {
+		Data struct {
+			Order domain.TradeOrder `json:"order"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recO.Body.Bytes(), &envO)
+	recCanc := httptest.NewRecorder()
+	h.ServeHTTP(recCanc, httptest.NewRequest(http.MethodDelete, "/api/v1/trade/orders/"+envO.Data.Order.OrderID+"?account_hash="+acct.AccountHash, nil))
+	if recCanc.Code != 200 || !bytes.Contains(recCanc.Body.Bytes(), []byte(`"status":"CANCELED"`)) {
+		t.Fatalf("cancel order failed: %d %s", recCanc.Code, recCanc.Body.String())
+	}
+
+	// 6. Equity curve MUST compute metrics even for 1m range with benchmark, and include cash in total_nav across all ranges!
+	for _, rg := range []string{"1d", "1w", "1m", "3m", "6m", "ytd", "1y"} {
+		recC := httptest.NewRecorder()
+		h.ServeHTTP(recC, httptest.NewRequest(http.MethodGet, "/api/v1/equity-curve?range="+rg, nil))
+		if recC.Code != 200 {
+			t.Fatalf("%s equity-curve expected 200, got %d: %s", rg, recC.Code, recC.Body.String())
+		}
+		var envC struct {
+			Data struct {
+				Rows    []domain.EquitySnapshot `json:"rows"`
+				Metrics *domain.EquityMetrics   `json:"metrics"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(recC.Body.Bytes(), &envC); err != nil {
+			t.Fatalf("%s equity-curve unmarshal error: %v", rg, err)
+		}
+		if len(envC.Data.Rows) < 2 || envC.Data.Metrics == nil {
+			t.Fatalf("%s equity-curve expected >=2 rows and non-nil metrics, got rows=%d metrics=%v", rg, len(envC.Data.Rows), envC.Data.Metrics)
+		}
+		lastSnap := envC.Data.Rows[len(envC.Data.Rows)-1]
+		if lastSnap.Cash <= 0 || lastSnap.Total < lastSnap.MarketValue+lastSnap.Cash-0.05 {
+			t.Fatalf("%s equity-curve tail snapshot must include cash in total: mv=%.2f cash=%.2f total=%.2f", rg, lastSnap.MarketValue, lastSnap.Cash, lastSnap.Total)
+		}
+		if envC.Data.Metrics.BenchmarkSymbol != "SPY" || envC.Data.Metrics.AlphaPct == nil {
+			t.Fatalf("%s equity-curve expected default SPY benchmark alpha metrics, got %+v", rg, envC.Data.Metrics)
+		}
+	}
+}
+
+func TestWorkstationV4BrokersFractionalLedgerResearchAndSSE(t *testing.T) {
+	h, _, _ := buildTestServer(t, false, true)
+
+	// 1. Legacy /api/v1/unusual MUST be removed (404)
+	recUn := httptest.NewRecorder()
+	h.ServeHTTP(recUn, httptest.NewRequest(http.MethodGet, "/api/v1/unusual", nil))
+	if recUn.Code != 404 {
+		t.Fatalf("expected legacy /api/v1/unusual to return 404, got %d", recUn.Code)
+	}
+
+	// 2. Multi-broker capability gating: Schwab rejects fractional, IBKR accepts fractional + dollars
+	recA := httptest.NewRecorder()
+	h.ServeHTTP(recA, httptest.NewRequest(http.MethodGet, "/api/v1/trade/accounts", nil))
+	var envA struct {
+		Data struct {
+			Accounts []domain.TradeAccount `json:"accounts"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recA.Body.Bytes(), &envA)
+	var schwabAcct, ibkrAcct domain.TradeAccount
+	for _, a := range envA.Data.Accounts {
+		if a.Broker == "schwab" {
+			schwabAcct = a
+		} else if a.Broker == "ibkr" {
+			ibkrAcct = a
+		}
+	}
+	if schwabAcct.AccountHash == "" || ibkrAcct.AccountHash == "" {
+		t.Fatalf("expected both schwab and ibkr mock accounts, got %+v", envA.Data.Accounts)
+	}
+	if schwabAcct.Capabilities.FractionalShares || !ibkrAcct.Capabilities.FractionalShares {
+		t.Fatalf("unexpected capabilities: schwab=%+v ibkr=%+v", schwabAcct.Capabilities, ibkrAcct.Capabilities)
+	}
+
+	// Schwab rejects fractional 0.5 shares
+	badSchwab, _ := json.Marshal(map[string]any{
+		"account_hash": schwabAcct.AccountHash,
+		"symbol":       "AAPL",
+		"side":         "BUY",
+		"order_mode":   "SHARES",
+		"quantity":     0.5,
+		"order_type":   "LIMIT",
+		"price":        200.0,
+	})
+	recBadS := httptest.NewRecorder()
+	h.ServeHTTP(recBadS, httptest.NewRequest(http.MethodPost, "/api/v1/trade/preview", bytes.NewReader(badSchwab)))
+	if recBadS.Code != 400 {
+		t.Fatalf("schwab fractional order must fail 400, got %d: %s", recBadS.Code, recBadS.Body.String())
+	}
+
+	// IBKR accepts fractional 0.25 MARKET buy and records fill in ledger
+	goodIBKR, _ := json.Marshal(map[string]any{
+		"account_hash": ibkrAcct.AccountHash,
+		"symbol":       "NVDA",
+		"side":         "BUY",
+		"order_mode":   "SHARES",
+		"quantity":     0.25,
+		"order_type":   "MARKET",
+		"session":      "NORMAL",
+		"duration":     "DAY",
+	})
+	recPI := httptest.NewRecorder()
+	h.ServeHTTP(recPI, httptest.NewRequest(http.MethodPost, "/api/v1/trade/preview", bytes.NewReader(goodIBKR)))
+	if recPI.Code != 200 {
+		t.Fatalf("ibkr fractional preview expected 200, got %d: %s", recPI.Code, recPI.Body.String())
+	}
+	var prevRes struct {
+		Data struct {
+			PreviewToken    string  `json:"preview_token"`
+			EstimatedShares float64 `json:"estimated_shares"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recPI.Body.Bytes(), &prevRes)
+	subIBKR, _ := json.Marshal(map[string]any{
+		"account_hash":    ibkrAcct.AccountHash,
+		"symbol":          "NVDA",
+		"side":            "BUY",
+		"order_mode":      "SHARES",
+		"quantity":        0.25,
+		"order_type":      "MARKET",
+		"session":         "NORMAL",
+		"duration":        "DAY",
+		"preview_token":   prevRes.Data.PreviewToken,
+		"idempotency_key": "idem-ibkr-frac-0001",
+	})
+	recSI := httptest.NewRecorder()
+	h.ServeHTTP(recSI, httptest.NewRequest(http.MethodPost, "/api/v1/trade/orders", bytes.NewReader(subIBKR)))
+	if recSI.Code != 201 || !strings.Contains(recSI.Body.String(), `"status":"FILLED"`) {
+		t.Fatalf("ibkr fractional MARKET buy failed: %d %s", recSI.Code, recSI.Body.String())
+	}
+
+	// 3. IBKR SELL preview includes HIFO tax-lot matching impact
+	sellIBKR, _ := json.Marshal(map[string]any{
+		"account_hash": ibkrAcct.AccountHash,
+		"symbol":       "NVDA",
+		"side":         "SELL",
+		"order_mode":   "SHARES",
+		"quantity":     2.5,
+		"order_type":   "LIMIT",
+		"price":        150.0,
+	})
+	recSellP := httptest.NewRecorder()
+	h.ServeHTTP(recSellP, httptest.NewRequest(http.MethodPost, "/api/v1/trade/preview", bytes.NewReader(sellIBKR)))
+	if recSellP.Code != 200 || !strings.Contains(recSellP.Body.String(), `"hifo_preview"`) {
+		t.Fatalf("ibkr SELL preview expected hifo_preview, got %d: %s", recSellP.Code, recSellP.Body.String())
+	}
+
+	// 4. Verify Ledger, Research, Radar, Watchlist, Pulse endpoints
+	endpoints := []string{
+		"/api/v1/benchmarks/pulse",
+		"/api/v1/ledger/summary?method=hifo",
+		"/api/v1/ledger/tax-lots?method=hifo",
+		"/api/v1/ledger/transactions",
+		"/api/v1/ledger/dividends",
+		"/api/v1/research/NVDA/overview",
+		"/api/v1/research/NVDA/financials",
+		"/api/v1/research/NVDA/smart-money",
+		"/api/v1/research/NVDA/signals",
+		"/api/v1/research/NVDA/order-book",
+		"/api/v1/research/NVDA/news",
+		"/api/v1/research/NVDA/executions",
+		"/api/v1/radar/feed",
+		"/api/v1/watchlist/us",
+	}
+	for _, ep := range endpoints {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != 200 {
+			t.Fatalf("endpoint %s returned %d: %s", ep, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 5. SSE /api/v1/stream bypasses gzip even when Accept-Encoding: gzip is sent!
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	defer cancel()
+	reqSSE := httptest.NewRequest(http.MethodGet, "/api/v1/stream", nil).WithContext(ctx)
+	reqSSE.Header.Set("Accept-Encoding", "gzip")
+	recSSE := httptest.NewRecorder()
+	h.ServeHTTP(recSSE, reqSSE)
+	if recSSE.Header().Get("Content-Encoding") == "gzip" {
+		t.Fatalf("SSE stream MUST bypass gzip compression")
+	}
+	if !strings.Contains(recSSE.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected SSE content-type: %s", recSSE.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(recSSE.Body.String(), "event: pulse") {
+		t.Fatalf("expected initial pulse SSE event, got: %s", recSSE.Body.String())
+	}
+}
+
+func TestChineseAndFuzzySymbolSearch(t *testing.T) {
+	h, _, _ := buildTestServer(t, true, true)
+
+	checkTop := func(q, wantSym string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q="+url.QueryEscape(q)+"&limit=8", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("search %q status=%d body=%s", q, rec.Code, rec.Body.String())
+		}
+		var env struct {
+			OK   bool `json:"ok"`
+			Data struct {
+				Items []domain.SearchResult `json:"items"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || !env.OK {
+			t.Fatalf("bad search envelope for %q: %s", q, rec.Body.String())
+		}
+		if len(env.Data.Items) == 0 {
+			t.Fatalf("search %q returned 0 items", q)
+		}
+		if env.Data.Items[0].Symbol != wantSym {
+			t.Fatalf("search %q top=%s (%s), want %s", q, env.Data.Items[0].Symbol, env.Data.Items[0].CNName, wantSym)
+		}
+	}
+
+	checkTop("爱奇艺", "IQ")
+	checkTop("aiqiyi", "IQ")
+	checkTop("aqy", "IQ")
+	checkTop("爱艺", "IQ")
+	checkTop("nvida", "NVDA")
+	checkTop("b站", "BILI")
+	checkTop("英伟达", "NVDA")
+}

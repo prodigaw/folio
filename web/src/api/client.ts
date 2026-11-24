@@ -1,0 +1,309 @@
+import type {
+  ApiEnvelope,
+  BrokerTransaction,
+  CalendarResponse,
+  CostBasisMethod,
+  CurveRange,
+  DividendLedgerReport,
+  EquityCurveResponse,
+  HotSettings,
+  KlineResponse,
+  LedgerSummary,
+  MoversResponse,
+  OrderInput,
+  PulseItem,
+  RadarFeedResponse,
+  ResearchFinancialsResponse,
+  ResearchNewsResponse,
+  ResearchOrderBookResponse,
+  ResearchSignalsResponse,
+  ResearchSmartMoneyResponse,
+  SessionInfo,
+  SettingsResponse,
+  StateResponse,
+  SymbolDetailResponse,
+  SymbolExecutionsResponse,
+  SymbolSearchResponse,
+  TaxLotsReport,
+  TradeAccount,
+  TradeOrder,
+  TradePreviewResponse,
+  TradingStatus,
+  USWatchlistResponse,
+  XRayReport,
+} from '../types/api';
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+type SessionExpiredListener = (code: string, message: string) => void;
+let onSessionExpired: SessionExpiredListener | null = null;
+let lastExpiredNotifyAt = 0;
+
+export function registerSessionExpiredHandler(fn: SessionExpiredListener) {
+  onSessionExpired = fn;
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  body?: unknown;
+  timeoutMs?: number;
+}
+
+async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const method = opts.method ?? 'GET';
+  const timeoutMs = opts.timeoutMs ?? 30_000;
+  const maxAttempts = method === 'GET' ? 2 : 1;
+
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      let payload: string | undefined;
+      if (opts.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        payload = JSON.stringify(opts.body);
+      }
+      const res = await fetch(path, {
+        method,
+        headers,
+        body: payload,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+
+      let env: ApiEnvelope<T> | null = null;
+      try {
+        env = (await res.json()) as ApiEnvelope<T>;
+      } catch {
+        env = null;
+      }
+
+      if (!res.ok || !env || !env.ok) {
+        const code = env?.error?.code ?? `http_${res.status}`;
+        const msg = env?.error?.message ?? `请求失败（HTTP ${res.status}）`;
+
+        if (
+          res.status === 401 &&
+          (code === 'session_expired' || code === 'auth_required') &&
+          !path.startsWith('/api/v1/auth/')
+        ) {
+          const now = Date.now();
+          if (onSessionExpired && now - lastExpiredNotifyAt > 2000) {
+            lastExpiredNotifyAt = now;
+            onSessionExpired(code, msg);
+          }
+        }
+
+        if (method === 'GET' && attempt < maxAttempts && [502, 503, 504].includes(res.status)) {
+          await new Promise((r) => setTimeout(r, 550));
+          continue;
+        }
+        throw new ApiError(res.status, code, msg, env?.error?.details);
+      }
+
+      return env.data as T;
+    } catch (err) {
+      window.clearTimeout(timer);
+      if (err instanceof ApiError) throw err;
+      lastErr = err;
+      if (method === 'GET' && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new ApiError(0, 'timeout', '请求超时，请检查网络连接');
+      }
+      throw new ApiError(0, 'network_error', '无法连接服务器，请检查网络或服务状态');
+    }
+  }
+  throw lastErr;
+}
+
+declare global {
+  interface Window {
+    FolioApp?: {
+      versionName?: () => string;
+      versionCode?: () => number;
+      checkUpdate?: () => void;
+    };
+  }
+}
+
+export const api = {
+  session: () => request<SessionInfo>('/api/v1/auth/session'),
+  login: (username: string, password: string) =>
+    request<{ user: string; auth_on: boolean; expires_at: string; ttl_days: number }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: { username, password },
+    }),
+  logout: () => request<{ logged_out: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+
+  state: (slim = false) => request<StateResponse>(`/api/v1/state${slim ? '?slim=1' : ''}`),
+  pulse: () => request<{ items: PulseItem[]; is_demo: boolean }>('/api/v1/benchmarks/pulse'),
+  equityCurve: (range: CurveRange, benchmark = '') => {
+    const q = new URLSearchParams({ range });
+    if (benchmark) q.set('benchmark', benchmark);
+    return request<EquityCurveResponse>(`/api/v1/equity-curve?${q.toString()}`);
+  },
+  klines: (symbol: string, ktype: number, num = 160, extended = false) =>
+    request<KlineResponse>(
+      `/api/v1/klines?symbol=${encodeURIComponent(symbol)}&ktype=${ktype}&num=${num}&extended=${extended ? 1 : 0}`,
+      { timeoutMs: 40_000 }
+    ),
+  xray: (account = '') =>
+    request<XRayReport>(`/api/v1/xray${account ? `?account=${encodeURIComponent(account)}` : ''}`, {
+      timeoutMs: 45_000,
+    }),
+
+  // Ledger (Transactions, HIFO Tax Lots, Dividends)
+  ledgerSummary: (method?: CostBasisMethod, account = '', days = 0) => {
+    const q = new URLSearchParams();
+    if (method) q.set('method', method);
+    if (account && account !== 'ALL') q.set('account', account);
+    if (days > 0) q.set('days', String(days));
+    const s = q.toString();
+    return request<{ method: CostBasisMethod; summary: LedgerSummary }>(`/api/v1/ledger/summary${s ? `?${s}` : ''}`);
+  },
+  ledgerTaxLots: (method?: CostBasisMethod, account = '', days = 0) => {
+    const q = new URLSearchParams();
+    if (method) q.set('method', method);
+    if (account && account !== 'ALL') q.set('account', account);
+    if (days > 0) q.set('days', String(days));
+    const s = q.toString();
+    return request<TaxLotsReport>(`/api/v1/ledger/tax-lots${s ? `?${s}` : ''}`);
+  },
+  ledgerTransactions: (params: { type?: string; symbol?: string; account?: string; days?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.type && params.type !== 'ALL') q.set('type', params.type);
+    if (params.symbol) q.set('symbol', params.symbol);
+    if (params.account && params.account !== 'ALL') q.set('account', params.account);
+    if (params.days && params.days > 0) q.set('days', String(params.days));
+    const s = q.toString();
+    return request<{ items: BrokerTransaction[]; count: number }>(`/api/v1/ledger/transactions${s ? `?${s}` : ''}`);
+  },
+  ledgerDividends: (account = '') =>
+    request<DividendLedgerReport>(
+      `/api/v1/ledger/dividends${account && account !== 'ALL' ? `?account=${encodeURIComponent(account)}` : ''}`
+    ),
+  ledgerSync: (days = 90) =>
+    request<Record<string, unknown>>(`/api/v1/ledger/sync?days=${days}`, { method: 'POST', timeoutMs: 90_000 }),
+
+  // Equity / ETF Research Workbench (Zero Options)
+  researchOverview: (symbol: string, refresh = false) =>
+    request<SymbolDetailResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/overview?refresh=${refresh ? 1 : 0}`, {
+      timeoutMs: 40_000,
+    }),
+  researchFinancials: (symbol: string, refresh = false) =>
+    request<ResearchFinancialsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/financials?refresh=${refresh ? 1 : 0}`, {
+      timeoutMs: 40_000,
+    }),
+  researchSmartMoney: (symbol: string, refresh = false) =>
+    request<ResearchSmartMoneyResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/smart-money?refresh=${refresh ? 1 : 0}`, {
+      timeoutMs: 40_000,
+    }),
+  researchSignals: (symbol: string, refresh = false) =>
+    request<ResearchSignalsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/signals?refresh=${refresh ? 1 : 0}`, {
+      timeoutMs: 40_000,
+    }),
+  researchOrderBook: (symbol: string) =>
+    request<ResearchOrderBookResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/order-book`),
+  researchNews: (symbol: string, refresh = false) =>
+    request<ResearchNewsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/news?refresh=${refresh ? 1 : 0}`),
+  researchExecutions: (symbol: string) =>
+    request<SymbolExecutionsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/executions`),
+
+  // Radar, Symbol Search & US Watchlist
+  searchSymbols: (q: string, limit = 12) =>
+    request<SymbolSearchResponse>(`/api/v1/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  radarFeed: (refresh = false) => request<RadarFeedResponse>(`/api/v1/radar/feed?refresh=${refresh ? 1 : 0}`),
+  usWatchlist: (refresh = false) => request<USWatchlistResponse>(`/api/v1/watchlist/us?refresh=${refresh ? 1 : 0}`),
+  calendar: (days = 14, refresh = false) =>
+    request<CalendarResponse>(`/api/v1/calendar?days=${days}&refresh=${refresh ? 1 : 0}`, { timeoutMs: 45_000 }),
+  movers: (refresh = false) => request<MoversResponse>(`/api/v1/movers?refresh=${refresh ? 1 : 0}`),
+  symbolDetail: (symbol: string, refresh = false) =>
+    request<SymbolDetailResponse>(`/api/v1/symbol/${encodeURIComponent(symbol)}?refresh=${refresh ? 1 : 0}`, {
+      timeoutMs: 40_000,
+    }),
+  refreshFundamentals: () =>
+    request<Record<string, unknown>>('/api/v1/fundamentals/refresh', { method: 'POST', timeoutMs: 120_000 }),
+
+  sync: (what: 'full' | 'positions' | 'quotes' | 'watchlist' | 'transactions' | 'benchmarks' = 'full') =>
+    request<Record<string, unknown>>('/api/v1/sync', { method: 'POST', body: { what }, timeoutMs: 120_000 }),
+  importCsv: (text: string, name: string) =>
+    request<{ imported: number; saw_cash: boolean; warnings: string[] }>('/api/v1/import/csv', {
+      method: 'POST',
+      body: { text, name },
+      timeoutMs: 120_000,
+    }),
+
+  tradeStatus: () => request<TradingStatus>('/api/v1/trade/status'),
+  tradeAccounts: (refresh = false) =>
+    request<{ accounts: TradeAccount[]; mode: string }>(`/api/v1/trade/accounts?refresh=${refresh ? 1 : 0}`),
+  tradeOrders: (days = 14, status = '', accountHash = '') => {
+    const q = new URLSearchParams({ days: String(days) });
+    if (status) q.set('status', status);
+    if (accountHash) q.set('account_hash', accountHash);
+    return request<{ orders: TradeOrder[]; days: number; mode: string }>(`/api/v1/trade/orders?${q.toString()}`);
+  },
+  tradePreview: (input: OrderInput) =>
+    request<TradePreviewResponse>('/api/v1/trade/preview', { method: 'POST', body: input }),
+  tradePlaceOrder: (input: OrderInput & { preview_token: string; idempotency_key: string }) =>
+    request<{ order: TradeOrder; duplicate: boolean; mode: string }>('/api/v1/trade/orders', {
+      method: 'POST',
+      body: input,
+    }),
+  tradeReplaceOrder: (orderId: string, input: OrderInput & { preview_token: string; idempotency_key: string }) =>
+    request<{ order: TradeOrder; duplicate: boolean; mode: string }>(
+      `/api/v1/trade/orders/${encodeURIComponent(orderId)}`,
+      { method: 'PUT', body: input }
+    ),
+  tradeCancelOrder: (orderId: string, accountHash = '') =>
+    request<{ order: TradeOrder }>(
+      `/api/v1/trade/orders/${encodeURIComponent(orderId)}${accountHash ? `?account_hash=${encodeURIComponent(accountHash)}` : ''}`,
+      { method: 'DELETE' }
+    ),
+
+  settings: () => request<SettingsResponse>('/api/v1/settings'),
+  updateSettings: (values: Partial<HotSettings>) =>
+    request<{ values: HotSettings }>('/api/v1/settings', { method: 'POST', body: { values } }),
+  resetSettings: () =>
+    request<{ reset: boolean; values: HotSettings }>('/api/v1/settings', { method: 'POST', body: { reset: true } }),
+};
+
+export async function downloadEndpointFile(url: string, fallbackName: string): Promise<void> {
+  if (typeof window !== 'undefined' && window.FolioApp) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+  const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+  if (!res.ok) throw new ApiError(res.status, 'download_failed', `下载失败（HTTP ${res.status}）`);
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+}

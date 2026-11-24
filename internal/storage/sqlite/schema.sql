@@ -1,0 +1,320 @@
+-- Folio Workstation Normalized Relational Schema (v2)
+-- 22 dedicated physical tables. Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache.
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    broker TEXT NOT NULL DEFAULT 'schwab',
+    account_number_masked TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT 'USD',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS instruments (
+    symbol TEXT PRIMARY KEY,
+    asset_type TEXT NOT NULL DEFAULT 'EQUITY',
+    name TEXT NOT NULL DEFAULT '',
+    cn_name TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT 'USD',
+    gics_sector TEXT NOT NULL DEFAULT '',
+    industry TEXT NOT NULL DEFAULT '',
+    plates_json TEXT NOT NULL DEFAULT '[]',
+    style_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS account_positions (
+    account_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    asset_type TEXT NOT NULL DEFAULT 'EQUITY',
+    description TEXT NOT NULL DEFAULT '',
+    quantity TEXT NOT NULL,
+    avg_cost TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    source TEXT NOT NULL DEFAULT 'schwab-csv',
+    position_changed_at TEXT NOT NULL,
+    last_verified_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, symbol),
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_positions_symbol ON account_positions(symbol);
+
+CREATE TABLE IF NOT EXISTS cash_balances (
+    account_id TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    amount TEXT NOT NULL DEFAULT '0',
+    buying_power TEXT NOT NULL DEFAULT '0',
+    liquidation_value TEXT NOT NULL DEFAULT '0',
+    source TEXT NOT NULL DEFAULT '',
+    is_stale INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, currency),
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS cash_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    total_amount TEXT NOT NULL,
+    by_account_json TEXT NOT NULL,
+    net_flow TEXT NOT NULL DEFAULT '0',
+    flow_type TEXT NOT NULL DEFAULT 'snapshot',
+    source TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_cash_ledger_ts ON cash_ledger(ts DESC);
+
+CREATE TABLE IF NOT EXISTS quotes (
+    symbol TEXT PRIMARY KEY,
+    last_price TEXT,
+    prev_close TEXT,
+    pre_price TEXT,
+    post_price TEXT,
+    night_price TEXT,
+    session TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    as_of TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    cn_name TEXT NOT NULL DEFAULT '',
+    metrics_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fundamentals (
+    symbol TEXT PRIMARY KEY,
+    sector TEXT NOT NULL DEFAULT '',
+    industry TEXT NOT NULL DEFAULT '',
+    plates_json TEXT NOT NULL DEFAULT '[]',
+    dividends_json TEXT NOT NULL DEFAULT '{}',
+    etf_holdings_json TEXT NOT NULL DEFAULT '[]',
+    etf_sectors_json TEXT NOT NULL DEFAULT '{}',
+    style_json TEXT NOT NULL DEFAULT '{}',
+    splits_json TEXT NOT NULL DEFAULT '[]',
+    buybacks_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT '',
+    actions_updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS watchlist_items (
+    provider TEXT NOT NULL DEFAULT 'moomoo',
+    group_name TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    added_by_system INTEGER NOT NULL DEFAULT 0,
+    present INTEGER NOT NULL DEFAULT 0,
+    last_action TEXT NOT NULL DEFAULT '',
+    last_action_at TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, group_name, symbol)
+);
+
+CREATE INDEX IF NOT EXISTS idx_watchlist_group ON watchlist_items(provider, group_name);
+
+CREATE TABLE IF NOT EXISTS equity_snapshots (
+    granularity TEXT NOT NULL,
+    bucket_key TEXT NOT NULL,
+    day TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    market_value TEXT NOT NULL,
+    cost_basis TEXT NOT NULL,
+    unrealized_pl TEXT NOT NULL,
+    day_change TEXT NOT NULL,
+    cash_total TEXT NOT NULL,
+    total_nav TEXT NOT NULL,
+    priced_count INTEGER NOT NULL DEFAULT 0,
+    total_count INTEGER NOT NULL DEFAULT 0,
+    coverage_ratio REAL NOT NULL DEFAULT 1.0,
+    net_cash_flow TEXT NOT NULL DEFAULT '0',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (granularity, bucket_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_equity_snapshots_lookup ON equity_snapshots(granularity, ts DESC);
+
+CREATE TABLE IF NOT EXISTS trade_orders (
+    order_id TEXT PRIMARY KEY,
+    broker_order_id TEXT NOT NULL DEFAULT '',
+    broker TEXT NOT NULL DEFAULT 'schwab',
+    account_id TEXT NOT NULL,
+    account_label TEXT NOT NULL DEFAULT '',
+    symbol TEXT NOT NULL,
+    asset_type TEXT NOT NULL DEFAULT 'EQUITY',
+    side TEXT NOT NULL,
+    order_type TEXT NOT NULL,
+    order_mode TEXT NOT NULL DEFAULT 'SHARES',
+    session TEXT NOT NULL DEFAULT 'NORMAL',
+    duration TEXT NOT NULL DEFAULT 'DAY',
+    quantity TEXT NOT NULL,
+    cash_amount TEXT,
+    filled_quantity TEXT NOT NULL DEFAULT '0',
+    remaining_quantity TEXT NOT NULL DEFAULT '0',
+    limit_price TEXT,
+    stop_price TEXT,
+    avg_fill_price TEXT,
+    status TEXT NOT NULL,
+    status_description TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'mock',
+    editable INTEGER NOT NULL DEFAULT 0,
+    cancelable INTEGER NOT NULL DEFAULT 0,
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    request_hash TEXT NOT NULL DEFAULT '',
+    entered_at TEXT NOT NULL,
+    closed_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_trade_orders_mode_entered ON trade_orders(mode, entered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_idem ON trade_orders(idempotency_key);
+
+CREATE TABLE IF NOT EXISTS order_audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_audit_order ON order_audit_events(order_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS seen_fills (
+    order_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    filled_qty TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    ip_addr TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
+
+CREATE TABLE IF NOT EXISTS broker_tokens (
+    broker TEXT PRIMARY KEY,
+    encrypted_blob BLOB NOT NULL,
+    access_expires_at INTEGER NOT NULL DEFAULT 0,
+    refresh_expires_at INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runtime_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS insight_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS trading_calendar_days (
+    market TEXT NOT NULL DEFAULT 'US',
+    trade_date TEXT NOT NULL,
+    day_type TEXT NOT NULL DEFAULT 'WHOLE',
+    trade_seconds INTEGER NOT NULL DEFAULT 23400,
+    source TEXT NOT NULL DEFAULT 'moomoo',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (market, trade_date)
+);
+
+CREATE TABLE IF NOT EXISTS system_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'info',
+    category TEXT NOT NULL DEFAULT 'system',
+    message TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_system_events_id ON system_events(id DESC);
+
+-- v2 Tables: Real Broker Transactions, Margin Snapshots, Benchmark Bars, On-Demand Research Cache
+
+CREATE TABLE IF NOT EXISTS broker_transactions (
+    tx_id TEXT PRIMARY KEY,
+    broker TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    account_label TEXT NOT NULL DEFAULT '',
+    tx_type TEXT NOT NULL,
+    sub_type TEXT NOT NULL DEFAULT '',
+    symbol TEXT NOT NULL DEFAULT '',
+    asset_type TEXT NOT NULL DEFAULT 'EQUITY',
+    side TEXT NOT NULL DEFAULT '',
+    quantity TEXT NOT NULL DEFAULT '0',
+    price TEXT NOT NULL DEFAULT '0',
+    net_amount TEXT NOT NULL DEFAULT '0',
+    fees TEXT NOT NULL DEFAULT '0',
+    currency TEXT NOT NULL DEFAULT 'USD',
+    order_id TEXT NOT NULL DEFAULT '',
+    trade_date TEXT NOT NULL DEFAULT '',
+    settlement_date TEXT NOT NULL DEFAULT '',
+    tx_time TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    raw_json TEXT NOT NULL DEFAULT '{}',
+    synced_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_broker_tx_acct_sym_time ON broker_transactions(account_id, symbol, tx_time);
+CREATE INDEX IF NOT EXISTS idx_broker_tx_type_time ON broker_transactions(tx_type, tx_time DESC);
+
+CREATE TABLE IF NOT EXISTS margin_snapshots (
+    account_id TEXT PRIMARY KEY,
+    broker TEXT NOT NULL,
+    account_type TEXT NOT NULL DEFAULT '',
+    is_day_trader INTEGER NOT NULL DEFAULT 0,
+    equity TEXT NOT NULL DEFAULT '0',
+    cash_balance TEXT NOT NULL DEFAULT '0',
+    buying_power TEXT NOT NULL DEFAULT '0',
+    stock_buying_power TEXT NOT NULL DEFAULT '0',
+    day_trading_bp TEXT NOT NULL DEFAULT '0',
+    margin_balance TEXT NOT NULL DEFAULT '0',
+    maintenance_req TEXT NOT NULL DEFAULT '0',
+    maintenance_call TEXT NOT NULL DEFAULT '0',
+    reg_t_call TEXT NOT NULL DEFAULT '0',
+    is_in_call INTEGER NOT NULL DEFAULT 0,
+    sma TEXT NOT NULL DEFAULT '0',
+    accrued_interest TEXT NOT NULL DEFAULT '0',
+    raw_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS benchmark_bars (
+    symbol TEXT NOT NULL,
+    granularity TEXT NOT NULL,
+    bar_date TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    open REAL NOT NULL,
+    high REAL NOT NULL,
+    low REAL NOT NULL,
+    close REAL NOT NULL,
+    volume REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(symbol, granularity, bar_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_benchmark_bars_lookup ON benchmark_bars(symbol, granularity, ts ASC);
+
+CREATE TABLE IF NOT EXISTS research_cache (
+    symbol TEXT NOT NULL,
+    section TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(symbol, section)
+);

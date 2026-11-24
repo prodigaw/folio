@@ -1,0 +1,164 @@
+package domain_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"folio/internal/domain"
+	"github.com/shopspring/decimal"
+)
+
+func TestDecimalParsingAndFormatting(t *testing.T) {
+	cases := []struct {
+		raw  any
+		want string
+		ok   bool
+	}{
+		{"$1,234.56", "1234.56", true},
+		{"($1,200.00)", "-1200", true},
+		{"−42.50%", "-42.5", true},
+		{"--", "0", false},
+		{"NaN", "0", false},
+		{"Infinity", "0", false},
+		{12.3456, "12.3456", true},
+	}
+	for _, tc := range cases {
+		got, ok := domain.ParseDecimal(tc.raw)
+		if ok != tc.ok {
+			t.Errorf("ParseDecimal(%v) ok=%v want %v", tc.raw, ok, tc.ok)
+		}
+		if ok && !got.Equal(decimal.RequireFromString(tc.want)) {
+			t.Errorf("ParseDecimal(%v)=%s want %s", tc.raw, got, tc.want)
+		}
+	}
+	if s := domain.FmtQty(decimal.RequireFromString("10.5000")); s != "10.5" {
+		t.Fatalf("FmtQty got %q want 10.5", s)
+	}
+	if s := domain.FmtQty(decimal.RequireFromString("-0.00001")); s != "0" {
+		t.Fatalf("FmtQty negative zero got %q want 0", s)
+	}
+}
+
+func TestGICSNoFalseUtilities(t *testing.T) {
+	// Fixes legacy bug where Electric Vehicles / Power Tools were misclassified as Utilities!
+	if sec := domain.ToGICS("Electric Vehicles"); sec != "Consumer Cyclical" {
+		t.Fatalf("Electric Vehicles got %q want Consumer Cyclical", sec)
+	}
+	if sec := domain.ToGICS("Power Tools & Hardware"); sec != "Consumer Cyclical" {
+		t.Fatalf("Power Tools got %q want Consumer Cyclical", sec)
+	}
+	if sec := domain.ToGICS("Regulated Electric Utilities"); sec != "Utilities" {
+		t.Fatalf("Regulated Electric Utilities got %q want Utilities", sec)
+	}
+	if sec := domain.ToGICS("Semiconductors"); sec != "Technology" {
+		t.Fatalf("Semiconductors got %q want Technology", sec)
+	}
+}
+
+func TestNYSEHolidaysBeyond2027(t *testing.T) {
+	// Verifies algorithmic holidays work past legacy 2027 cliff (e.g. 2030 & 2032)
+	if !domain.IsNYSEHoliday(2030, time.July, 4) {
+		t.Fatal("July 4, 2030 should be NYSE holiday")
+	}
+	if !domain.IsNYSEHoliday(2030, time.November, 28) { // 4th Thursday of Nov 2030
+		t.Fatal("Thanksgiving 2030 (Nov 28) should be NYSE holiday")
+	}
+	if !domain.IsNYSEHalfDay(2030, time.November, 29) { // Black Friday 2030
+		t.Fatal("Black Friday 2030 should be NYSE half-day")
+	}
+}
+
+func TestBuildPortfolioAndXRayAndCSVFormulaProtection(t *testing.T) {
+	now := time.Now().UTC()
+	positions := []domain.AccountPosition{
+		{AccountID: "a1", AccountLabel: "…4402", Symbol: "AAPL", AssetType: "EQUITY", Description: "=CMD|' /C calc'!A0", Quantity: decimal.NewFromInt(10), AvgCost: decimal.NewFromInt(150), Currency: "USD", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "a2", AccountLabel: "…8801", Symbol: "AAPL", AssetType: "EQUITY", Description: "=CMD|' /C calc'!A0", Quantity: decimal.NewFromInt(5), AvgCost: decimal.NewFromInt(180), Currency: "USD", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "a1", AccountLabel: "…4402", Symbol: "VOO", AssetType: "ETF", Description: "Vanguard S&P 500 ETF", Quantity: decimal.NewFromInt(4), AvgCost: decimal.NewFromInt(450), Currency: "USD", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "a1", AccountLabel: "…4402", Symbol: "UNPRICED", AssetType: "EQUITY", Description: "No Quote Yet", Quantity: decimal.NewFromInt(2), AvgCost: decimal.NewFromInt(50), Currency: "USD", PositionChangedAt: now, LastVerifiedAt: now},
+	}
+	pAAPL := decimal.NewFromFloat(200.0)
+	prevAAPL := decimal.NewFromFloat(190.0)
+	pVOO := decimal.NewFromFloat(500.0)
+	prevVOO := decimal.NewFromFloat(500.0)
+
+	quotes := map[string]domain.Quote{
+		"AAPL": {Symbol: "AAPL", LastPrice: &pAAPL, PrevClose: &prevAAPL, Source: "moomoo"},
+		"VOO":  {Symbol: "VOO", LastPrice: &pVOO, PrevClose: &prevVOO, Source: "moomoo"},
+	}
+	funds := map[string]domain.FundamentalData{
+		"AAPL": {Symbol: "AAPL", Sector: "Technology"},
+		"VOO": {
+			Symbol: "VOO",
+			Holdings: []domain.ETFHolding{
+				{Code: "US.AAPL", Name: "Apple", Pct: 40},
+				{Code: "US.MSFT", Name: "Microsoft", Pct: 35},
+			},
+			ETFDist: map[string][]domain.SectorDistItem{
+				"SECTORS": {{Name: "Technology", Pct: 70}, {Name: "Healthcare", Pct: 50}}, // sums to 120% -> must scale back to 100%!
+			},
+		},
+	}
+	cash := domain.CashSummary{Total: -500.0, ByAccount: map[string]float64{"…4402": -500.0}}
+
+	pf := domain.BuildPortfolioSummary(positions, quotes, funds, cash)
+	if pf.Count != 3 || pf.PricedCount != 2 {
+		t.Fatalf("counts got %d/%d want 3/2", pf.PricedCount, pf.Count)
+	}
+	// MarketValue = 15*200 + 4*500 = 5000; Cash = -500 -> TotalAssets = 4500
+	if pf.MarketValue != 5000 || pf.TotalAssets != 4500 {
+		t.Fatalf("mv=%v total=%v want 5000/4500", pf.MarketValue, pf.TotalAssets)
+	}
+	// Unpriced position must have nil Weight (NOT 0.0!)
+	for _, p := range pf.Positions {
+		if p.Symbol == "UNPRICED" && p.Weight != nil {
+			t.Fatalf("unpriced position weight should be nil, got %v", *p.Weight)
+		}
+		if p.Symbol == "AAPL" && len(p.Lots) != 2 {
+			t.Fatalf("AAPL should have 2 lots, got %d", len(p.Lots))
+		}
+	}
+
+	// X-Ray checks: AAPL should be mixed (3000 direct + 800 via VOO = 3800), VOO residual = 2000*(25%) = 500
+	xray := domain.ComputeXRay(pf, funds, "")
+	if xray.OverlapCount != 1 || xray.PenetratedCount != 1 {
+		t.Fatalf("xray overlap=%d penetrated=%d want 1/1", xray.OverlapCount, xray.PenetratedCount)
+	}
+	// Account filter on …8801 should recalculate AAPL as "direct" (not "mixed", because …8801 holds no VOO!)
+	xray8801 := domain.ComputeXRay(pf, funds, "…8801")
+	if len(xray8801.Stocks) != 1 || xray8801.Stocks[0].Kind != "direct" {
+		t.Fatalf("account-filtered xray should show AAPL as direct, got %+v", xray8801.Stocks)
+	}
+
+	// CSV formula injection protection + signed negative cash row export
+	csvOut := string(domain.ExportPositionsCSV(pf))
+	if !strings.Contains(csvOut, "'=CMD|") {
+		t.Fatalf("CSV did not neutralize formula injection: %s", csvOut)
+	}
+	if !strings.Contains(csvOut, "CASH,Cash & Cash Investments,CASH") || !strings.Contains(csvOut, "-500.00") {
+		t.Fatalf("CSV missing negative margin CASH row: %s", csvOut)
+	}
+}
+
+func TestOrderCrossFieldValidation(t *testing.T) {
+	p := 100.0
+	// Pre-market MARKET order must fail
+	if _, err := domain.ValidateOrderInput(domain.OrderInput{
+		Symbol: "AAPL", Side: "BUY", Quantity: 10, OrderType: "MARKET", Session: "AM", Duration: "DAY",
+	}); err == nil {
+		t.Fatal("expected AM MARKET order to fail")
+	}
+	// Fractional share must fail
+	if _, err := domain.ValidateOrderInput(domain.OrderInput{
+		Symbol: "AAPL", Side: "BUY", Quantity: 1.5, OrderType: "LIMIT", Session: "NORMAL", Duration: "DAY", Price: &p,
+	}); err == nil {
+		t.Fatal("expected fractional quantity to fail")
+	}
+	// Valid pre-market LIMIT DAY must pass
+	spec, err := domain.ValidateOrderInput(domain.OrderInput{
+		Symbol: "brk.b", Side: "buy", Quantity: 5, OrderType: "limit", Session: "am", Duration: "day", Price: &p,
+	})
+	if err != nil || spec.Symbol != "BRK.B" || spec.Quantity != 5 {
+		t.Fatalf("expected valid order, got spec=%+v err=%v", spec, err)
+	}
+}

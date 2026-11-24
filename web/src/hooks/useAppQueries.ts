@@ -1,0 +1,275 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
+import { usePreferences } from '../context/PreferencesContext';
+import { ACTIVE_ORDER_STATUSES, type CostBasisMethod, type CurveRange, type StateResponse } from '../types/api';
+
+const SNAPSHOT_STORAGE_KEY = 'folio.snapshot.v4';
+
+function readCachedState(isDemo: boolean): StateResponse | undefined {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { savedAt: number; isDemo: boolean; data: StateResponse };
+    if (parsed.isDemo !== isDemo) return undefined;
+    if (Date.now() - parsed.savedAt > 24 * 3600 * 1000) return undefined;
+    return parsed.data;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedState(isDemo: boolean, data: StateResponse) {
+  try {
+    localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify({ savedAt: Date.now(), isDemo, data }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function useSessionQuery() {
+  return useQuery({
+    queryKey: ['session'],
+    queryFn: () => api.session(),
+    staleTime: 30_000,
+    retry: 1,
+  });
+}
+
+export function useStateQuery(enabled = true, isDemo = false) {
+  const { refreshSec } = usePreferences();
+  return useQuery({
+    queryKey: ['state', isDemo ? 'demo' : 'live'],
+    enabled,
+    placeholderData: () => readCachedState(isDemo),
+    queryFn: async () => {
+      const data = await api.state(false);
+      writeCachedState(isDemo, data);
+      return data;
+    },
+    refetchInterval: (query) => {
+      if (query.state.errorUpdateCount > 0) {
+        return Math.min(refreshSec * 1000 * Math.pow(2, query.state.errorUpdateCount), 120_000);
+      }
+      return refreshSec * 1000;
+    },
+    refetchIntervalInBackground: false,
+    staleTime: 2500,
+  });
+}
+
+export function usePulseQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['pulse'],
+    enabled,
+    queryFn: () => api.pulse(),
+    staleTime: 30_000,
+  });
+}
+
+export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled = true) {
+  return useQuery({
+    queryKey: ['equity-curve', range, benchmark],
+    enabled,
+    queryFn: () => api.equityCurve(range, benchmark),
+    staleTime: 60_000,
+  });
+}
+
+export function useXRayQuery(account = '', enabled = true) {
+  return useQuery({
+    queryKey: ['xray', account],
+    enabled,
+    queryFn: () => api.xray(account),
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useCalendarQuery(days = 14, enabled = true) {
+  return useQuery({
+    queryKey: ['calendar', days],
+    enabled,
+    queryFn: () => api.calendar(days, false),
+    staleTime: 10 * 60_000,
+  });
+}
+
+export function useMoversQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['movers'],
+    enabled,
+    queryFn: () => api.movers(false),
+    staleTime: 2 * 60_000,
+  });
+}
+
+export function useKlinesQuery(symbol: string, ktype: number, enabled = true, extended = false) {
+  return useQuery({
+    queryKey: ['klines', symbol.toUpperCase(), ktype, extended ? 'ext' : 'reg'],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.klines(symbol, ktype, 160, extended),
+    staleTime: 20_000,
+  });
+}
+
+// Ledger Queries
+export function useLedgerTaxLotsQuery(method: CostBasisMethod, account = 'ALL', days = 0, enabled = true) {
+  return useQuery({
+    queryKey: ['ledger-tax-lots', method, account, days],
+    enabled,
+    queryFn: () => api.ledgerTaxLots(method, account, days),
+    staleTime: 60_000,
+  });
+}
+
+export function useLedgerTransactionsQuery(
+  params: { type?: string; symbol?: string; account?: string; days?: number } = {},
+  enabled = true
+) {
+  return useQuery({
+    queryKey: ['ledger-transactions', params.type ?? 'ALL', params.symbol ?? '', params.account ?? 'ALL', params.days ?? 0],
+    enabled,
+    queryFn: () => api.ledgerTransactions(params),
+    staleTime: 60_000,
+  });
+}
+
+export function useLedgerDividendsQuery(account = 'ALL', enabled = true) {
+  return useQuery({
+    queryKey: ['ledger-dividends', account],
+    enabled,
+    queryFn: () => api.ledgerDividends(account),
+    staleTime: 60_000,
+  });
+}
+
+// Research Workbench Queries (Zero Options)
+export function useResearchOverviewQuery(symbol: string, enabled = true) {
+  return useQuery({
+    queryKey: ['research-overview', symbol.toUpperCase()],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.researchOverview(symbol, false),
+    staleTime: 3 * 60_000,
+  });
+}
+
+export function useResearchFinancialsQuery(symbol: string, enabled = true) {
+  return useQuery({
+    queryKey: ['research-financials', symbol.toUpperCase()],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.researchFinancials(symbol, false),
+    staleTime: 10 * 60_000,
+  });
+}
+
+export function useResearchSmartMoneyQuery(symbol: string, enabled = true) {
+  return useQuery({
+    queryKey: ['research-smart-money', symbol.toUpperCase()],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.researchSmartMoney(symbol, false),
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useResearchSignalsQuery(symbol: string, enabled = true) {
+  return useQuery({
+    queryKey: ['research-signals', symbol.toUpperCase()],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.researchSignals(symbol, false),
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useResearchOrderBookQuery(symbol: string, enabled = true) {
+  return useQuery({
+    queryKey: ['research-order-book', symbol.toUpperCase()],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.researchOrderBook(symbol),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+    staleTime: 5_000,
+  });
+}
+
+export function useResearchNewsQuery(symbol: string, enabled = true) {
+  return useQuery({
+    queryKey: ['research-news', symbol.toUpperCase()],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.researchNews(symbol, false),
+    staleTime: 3 * 60_000,
+  });
+}
+
+export function useResearchExecutionsQuery(symbol: string, enabled = true) {
+  return useQuery({
+    queryKey: ['research-executions', symbol.toUpperCase()],
+    enabled: enabled && Boolean(symbol),
+    queryFn: () => api.researchExecutions(symbol),
+    staleTime: 60_000,
+  });
+}
+
+// Radar & US Watchlist
+export function useRadarFeedQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['radar-feed'],
+    enabled,
+    queryFn: () => api.radarFeed(false),
+    staleTime: 2 * 60_000,
+  });
+}
+
+export function useUSWatchlistQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['us-watchlist'],
+    enabled,
+    queryFn: () => api.usWatchlist(false),
+    staleTime: 60_000,
+  });
+}
+
+export function useSettingsQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['settings'],
+    enabled,
+    queryFn: () => api.settings(),
+    staleTime: 30_000,
+  });
+}
+
+export function useTradeAccountsQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: ['trade-accounts'],
+    enabled,
+    queryFn: () => api.tradeAccounts(false),
+    staleTime: 15_000,
+  });
+}
+
+export function useTradeOrdersQuery(days: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ['trade-orders', days],
+    enabled,
+    queryFn: () => api.tradeOrders(days),
+    staleTime: 8_000,
+    refetchInterval: (query) => {
+      const orders = query.state.data?.orders ?? [];
+      const hasActive = orders.some((o) => ACTIVE_ORDER_STATUSES.has(o.status));
+      return hasActive ? 8_000 : false;
+    },
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useInvalidatePortfolio() {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: ['state'] });
+    void qc.invalidateQueries({ queryKey: ['equity-curve'] });
+    void qc.invalidateQueries({ queryKey: ['pulse'] });
+    void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
+    void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
+    void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });
+    void qc.invalidateQueries({ queryKey: ['trade-accounts'] });
+    void qc.invalidateQueries({ queryKey: ['trade-orders'] });
+  };
+}

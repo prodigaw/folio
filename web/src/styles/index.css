@@ -1,0 +1,258 @@
+@import "tailwindcss";
+
+/*
+ * Folio 4.0 Meridian Workstation Semantic Token System
+ * CRITICAL ARCHITECTURE INVARIANT:
+ * Market directional colors (--market-up / --market-down) are 100% DECOUPLED
+ * from System Status colors (--status-success / --status-danger / --status-warning).
+ * Switching to CN Red-Up/Green-Down NEVER turns error alerts or delete buttons green!
+ */
+:root {
+  --bg: #f6f6f2;
+  --surface: #ffffff;
+  --surface-subtle: #f1f2ed;
+  --surface-hover: #e9ebe4;
+  --border: #e3e5de;
+  --border-strong: #cdd1c7;
+  --text: #0e131b;
+  --text-secondary: #485263;
+  --text-muted: #747f91;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.10);
+
+  /* System Status Tokens — INVARIANT across US/CN up-down modes */
+  --status-success: #059669;
+  --status-success-soft: rgba(5, 150, 105, 0.12);
+  --status-danger: #dc2626;
+  --status-danger-soft: rgba(220, 38, 38, 0.11);
+  --status-warning: #d97706;
+  --status-warning-soft: rgba(217, 119, 6, 0.12);
+  --status-info: #2563eb;
+  --status-info-soft: rgba(37, 99, 235, 0.10);
+
+  /* Market Direction Tokens — Default US (Green Up / Red Down) */
+  --market-up: #059669;
+  --market-up-soft: rgba(5, 150, 105, 0.12);
+  --market-down: #dc2626;
+  --market-down-soft: rgba(220, 38, 38, 0.12);
+
+  /* Modular Workspace Density & Sizing Tokens */
+  --ws-gap: 0.95rem;
+  --ws-card-pad: 1rem;
+  --ws-card-header-py: 0.675rem;
+  --ws-table-py: 0.5rem;
+  --ws-table-px: 0.7rem;
+
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.035), 0 1px 1px rgba(15, 23, 42, 0.02);
+  --shadow-card-hover: 0 8px 22px -8px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.03);
+  --shadow-popover: 0 20px 44px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(15, 23, 42, 0.08);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+html[data-density="compact"] {
+  --ws-gap: 0.625rem;
+  --ws-card-pad: 0.7rem;
+  --ws-card-header-py: 0.45rem;
+  --ws-table-py: 0.34rem;
+  --ws-table-px: 0.5rem;
+}
+
+html[data-density="spacious"] {
+  --ws-gap: 1.25rem;
+  --ws-card-pad: 1.25rem;
+  --ws-card-header-py: 0.8rem;
+  --ws-table-py: 0.62rem;
+  --ws-table-px: 0.8rem;
+}
+
+html[data-font-scale="sm"] {
+  font-size: 14.5px;
+}
+
+html[data-font-scale="md"] {
+  font-size: 16px;
+}
+
+html[data-font-scale="lg"] {
+  font-size: 17px;
+}
+
+html[data-theme="dark"] {
+  --bg: #080a0e;
+  --surface: #0f131a;
+  --surface-subtle: #151a24;
+  --surface-hover: #1c2330;
+  --border: #202736;
+  --border-strong: #2f3a4f;
+  --text: #f3f5f8;
+  --text-secondary: #a8b2c4;
+  --text-muted: #707b90;
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: rgba(96, 165, 250, 0.14);
+
+  --status-success: #10b981;
+  --status-success-soft: rgba(16, 185, 129, 0.15);
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.15);
+  --status-warning: #fbbf24;
+  --status-warning-soft: rgba(251, 191, 36, 0.14);
+  --status-info: #60a5fa;
+  --status-info-soft: rgba(96, 165, 250, 0.14);
+
+  --market-up: #10b981;
+  --market-up-soft: rgba(16, 185, 129, 0.16);
+  --market-down: #f87171;
+  --market-down-soft: rgba(248, 113, 113, 0.16);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.025);
+  --shadow-card-hover: 0 10px 24px -10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-popover: 0 24px 52px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+/* CN Market Scheme: ONLY swaps market directional tokens — System Status stays invariant! */
+html[data-updown="cn"] {
+  --market-up: #dc2626;
+  --market-up-soft: rgba(220, 38, 38, 0.12);
+  --market-down: #059669;
+  --market-down-soft: rgba(5, 150, 105, 0.12);
+}
+
+html[data-theme="dark"][data-updown="cn"] {
+  --market-up: #f87171;
+  --market-up-soft: rgba(248, 113, 113, 0.16);
+  --market-down: #10b981;
+  --market-down-soft: rgba(16, 185, 129, 0.16);
+}
+
+@layer base {
+  html, body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    min-height: 100%;
+  }
+
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.card-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.workstation-panel {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-card);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.workstation-panel:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.glass-topbar {
+  background-color: var(--surface);
+  background-color: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.popover-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+}
+
+.workspace-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--ws-gap);
+  align-items: stretch;
+}
+
+.workspace-widget-container {
+  container-type: inline-size;
+}
+
+.workspace-widget-editing {
+  outline: 1.5px dashed var(--accent);
+  outline-offset: 2px;
+  border-radius: 15px;
+}
+
+.workspace-widget-drop-target {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px var(--accent-soft);
+  border-radius: 15px;
+}
+
+.dense-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: var(--ws-table-py) var(--ws-table-px);
+  white-space: nowrap;
+}
+
+.dense-table thead.sticky th {
+  background-color: var(--surface);
+}
+
+.dense-table td {
+  padding: var(--ws-table-py) var(--ws-table-px);
+  font-size: 12.5px;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes pulseLive {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.pulse-dot {
+  animation: pulseLive 2s ease-in-out infinite;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
