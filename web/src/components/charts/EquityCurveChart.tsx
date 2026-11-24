@@ -3,13 +3,8 @@ import {
   Activity,
   ArrowDownRight,
   ArrowUpRight,
-  BarChart3,
   Layers,
   RotateCcw,
-  Shield,
-  TrendingDown,
-  TrendingUp,
-  Wallet,
 } from 'lucide-react';
 import type { BenchmarkSymbol } from '../../context/PreferencesContext';
 import type { CurveRange, EquityMetrics, EquitySnapshot } from '../../types/api';
@@ -245,15 +240,11 @@ export const EquityCurveChart: React.FC<{
 
   const isMobile = boxWidth < 560;
   const isTablet = boxWidth >= 560 && boxWidth < 900;
-  const isWideHero = boxWidth >= 880;
+  const isWideHero = boxWidth >= 820;
   const attrColsClass =
-    boxWidth >= 1060
-      ? 'grid-cols-6'
-      : boxWidth >= 660
-      ? 'grid-cols-3'
-      : boxWidth >= 420
-      ? 'grid-cols-2'
-      : 'grid-cols-1';
+    boxWidth >= 780
+      ? 'grid-cols-4'
+      : 'grid-cols-2';
   const width = Math.max(300, boxWidth);
   const height = chartHeight ? Math.max(180, Math.min(680, chartHeight)) : isMobile ? 225 : isTablet ? 265 : 300;
   const subHeight = isMobile ? 56 : 68;
@@ -574,272 +565,173 @@ export const EquityCurveChart: React.FC<{
   }, [liveSummary?.cashByAccount]);
 
   return (
-    <div ref={containerRef} className={compactHero ? 'space-y-3.5' : 'space-y-4'}>
-      {/* 1. Hero Dashboard Banner: Total Assets (including Cash) + Explicit Formula Breakdown Card */}
+    <div ref={containerRef} className="space-y-4">
+      {/* 1. Flat, Airy Hero Header: NAV + Period Delta (Left) & Compact Composition Bar (Right) */}
       <div
-        className={`rounded-2xl transition-colors ${compactHero ? 'p-3 sm:p-3.5' : 'p-4 sm:p-5'}`}
-        style={{
-          backgroundColor: 'var(--surface-subtle)',
-          border: isHovering ? '1px solid var(--accent)' : '1px solid var(--border)',
-        }}
+        className={`flex ${isWideHero ? 'flex-row items-end justify-between gap-6' : 'flex-col gap-3.5'} pb-3.5`}
+        style={{ borderBottom: '1px solid var(--border)' }}
       >
-        <div className={`grid ${isWideHero ? 'grid-cols-12' : 'grid-cols-1'} ${compactHero ? 'gap-3.5' : 'gap-4'} items-stretch`}>
-          {/* Left: Total Assets NAV + Period Delta + Start/Peak/Trough Strip */}
-          <div className={`${isWideHero ? 'col-span-7' : ''} flex flex-col justify-between ${compactHero ? 'space-y-2.5' : 'space-y-3'}`}>
-            <div className={compactHero ? 'space-y-1.5' : 'space-y-2'}>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 font-semibold"
-                  style={{
-                    backgroundColor: isHovering ? 'var(--accent-soft)' : 'var(--surface)',
-                    color: isHovering ? 'var(--accent)' : 'var(--text-secondary)',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${isHovering ? '' : 'pulse-dot'}`}
-                    style={{ backgroundColor: isHovering ? 'var(--accent)' : 'var(--status-success)' }}
-                  />
-                  {isHovering ? `历史快照点 · ${activePt?.label}` : '含现金总资产 (Total NAV)'}
-                </span>
+        {/* Left: Primary NAV & Period Return */}
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: isHovering ? 'var(--accent)' : 'var(--text-secondary)' }}>
+              <span
+                className={`h-2 w-2 rounded-full ${isHovering ? '' : 'pulse-dot'}`}
+                style={{ backgroundColor: isHovering ? 'var(--accent)' : 'var(--status-success)' }}
+              />
+              {isHovering ? `历史快照 · ${activePt?.label}` : '含现金总资产 (Total NAV)'}
+            </span>
 
-                {isSubAccountScoped && (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-semibold"
-                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                  >
-                    账户视图：{liveSummary?.accountScope}
-                  </span>
-                )}
-
-                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {isHovering
-                    ? `较${activeRangeMeta.label}期初 (${computed?.firstPt.shortLabel})`
-                    : `${activeRangeMeta.label}窗口 (${computed ? `${computed.firstPt.shortLabel} → ${computed.lastPt.shortLabel}` : activeRangeMeta.desc})`}
-                </span>
-
-                {isHovering && (
-                  <button
-                    type="button"
-                    onClick={() => setHoverIdx(null)}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-80"
-                    style={{ backgroundColor: 'var(--surface)', color: 'var(--accent)', border: '1px solid var(--border)' }}
-                  >
-                    <RotateCcw className="h-3 w-3" /> 复位最新
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
-                <div
-                  className={`num font-extrabold tracking-tight leading-none ${
-                    compactHero ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'
-                  }`}
-                  style={{ color: 'var(--text)' }}
-                >
-                  {activePt ? fmtMoney(activePt.total, privacy) : liveSummary ? fmtMoney(liveSummary.total, privacy) : '—'}
-                </div>
-
-                {activePt && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`num font-bold inline-flex items-center gap-0.5 ${compactHero ? 'text-sm sm:text-base' : 'text-base sm:text-lg'}`}
-                      style={{
-                        color:
-                          (isHovering ? activePt.periodDeltaAmt : periodReturnAmt) >= 0
-                            ? 'var(--market-up)'
-                            : 'var(--market-down)',
-                      }}
-                    >
-                      {(isHovering ? activePt.periodDeltaAmt : periodReturnAmt) >= 0 ? (
-                        <ArrowUpRight className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <ArrowDownRight className="h-4 w-4 shrink-0" />
-                      )}
-                      {fmtMoney(isHovering ? activePt.periodDeltaAmt : periodReturnAmt, privacy, true)}
-                    </span>
-
-                    <DeltaPill
-                      value={isHovering ? activePt.periodDeltaPct : periodReturnPct}
-                      text={fmtPct(isHovering ? activePt.periodDeltaPct : periodReturnPct)}
-                    />
-
-                    {!isHovering && Math.abs(twrPct - periodReturnPct) >= 0.05 && (
-                      <span
-                        className="num text-[11px] font-medium rounded-lg px-2 py-0.5"
-                        style={{ backgroundColor: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
-                      >
-                        TWR {fmtPct(twrPct)}
-                      </span>
-                    )}
-
-                    {alphaPct !== null && (
-                      <span
-                        className="num text-[11px] font-semibold rounded-lg px-2 py-0.5"
-                        style={{
-                          backgroundColor: 'var(--surface)',
-                          color: (isHovering ? activePt.alphaPct : alphaPct) >= 0 ? 'var(--market-up)' : 'var(--market-down)',
-                          border: '1px solid var(--border)',
-                        }}
-                      >
-                        Alpha vs {activeBenchSym} {fmtPct(isHovering ? activePt.alphaPct : alphaPct)}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Quick Trajectory Milestones Bar: Start -> Peak -> Trough */}
-            {computed && activePt && (
-              <div
-                className="grid grid-cols-3 gap-2 pt-2.5"
-                style={{ borderTop: '1px solid var(--border)' }}
+            {isSubAccountScoped && (
+              <span
+                className="rounded-md px-1.5 py-0.5 text-[11px] font-semibold"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
-                <div className="rounded-xl px-2.5 py-1.5" style={{ backgroundColor: 'var(--surface)' }}>
-                  <div className="text-[10.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                    {activeRangeMeta.label}期初 ({computed.firstPt.shortLabel})
-                  </div>
-                  <div className="num text-xs font-bold mt-0.5 truncate">
-                    {fmtMoney(computed.firstPt.total, privacy)}
-                  </div>
-                </div>
+                {liveSummary?.accountScope}
+              </span>
+            )}
 
-                <div className="rounded-xl px-2.5 py-1.5" style={{ backgroundColor: 'var(--surface)' }}>
-                  <div className="text-[10.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                    区间峰值 ({computed.peakPt.shortLabel})
-                  </div>
-                  <div className="num text-xs font-bold mt-0.5 truncate" style={{ color: 'var(--market-up)' }}>
-                    {fmtMoney(computed.peakPt.total, privacy)}
-                  </div>
-                </div>
+            <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {isHovering
+                ? `较${activeRangeMeta.label}期初 (${computed?.firstPt.shortLabel})`
+                : computed
+                ? `${computed.firstPt.shortLabel} → ${computed.lastPt.shortLabel}`
+                : activeRangeMeta.desc}
+            </span>
 
-                <div className="rounded-xl px-2.5 py-1.5" style={{ backgroundColor: 'var(--surface)' }}>
-                  <div className="text-[10.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                    区间谷值 ({computed.troughPt.shortLabel})
-                  </div>
-                  <div className="num text-xs font-bold mt-0.5 truncate" style={{ color: 'var(--market-down)' }}>
-                    {fmtMoney(computed.troughPt.total, privacy)}
-                  </div>
-                </div>
-              </div>
+            {isHovering && (
+              <button
+                type="button"
+                onClick={() => setHoverIdx(null)}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium cursor-pointer hover:opacity-80"
+                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--accent)' }}
+              >
+                <RotateCcw className="h-3 w-3" /> 复位
+              </button>
             )}
           </div>
 
-          {/* Right: Explicit Formula Breakdown Card (含现金总资产 = 持仓市值 + 账户现金) */}
-          {activePt && (
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <div
-              className={`${isWideHero ? 'col-span-5' : ''} rounded-2xl ${compactHero ? 'p-3 space-y-2.5' : 'p-4 space-y-3'} flex flex-col justify-between`}
-              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+              className={`num font-extrabold tracking-tight leading-none ${
+                compactHero ? 'text-2xl sm:text-[28px]' : 'text-[28px] sm:text-[34px]'
+              }`}
+              style={{ color: 'var(--text)' }}
             >
-              <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
-                <span className="font-bold flex items-center gap-1.5" style={{ color: 'var(--text)' }}>
-                  <Wallet className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span>总资产构成：持仓市值 + 账户现金</span>
+              {activePt ? fmtMoney(activePt.total, privacy) : liveSummary ? fmtMoney(liveSummary.total, privacy) : '—'}
+            </div>
+
+            {activePt && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className="num text-sm sm:text-[15px] font-bold inline-flex items-center gap-0.5"
+                  style={{
+                    color:
+                      (isHovering ? activePt.periodDeltaAmt : periodReturnAmt) >= 0
+                        ? 'var(--market-up)'
+                        : 'var(--market-down)',
+                  }}
+                >
+                  {(isHovering ? activePt.periodDeltaAmt : periodReturnAmt) >= 0 ? (
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ArrowDownRight className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  {fmtMoney(isHovering ? activePt.periodDeltaAmt : periodReturnAmt, privacy, true)}
                 </span>
-                <span className="num text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  浮盈{' '}
-                  <strong
+
+                <DeltaPill
+                  value={isHovering ? activePt.periodDeltaPct : periodReturnPct}
+                  text={fmtPct(isHovering ? activePt.periodDeltaPct : periodReturnPct)}
+                />
+
+                {!isHovering && Math.abs(twrPct - periodReturnPct) >= 0.05 && (
+                  <span className="num text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                    TWR {fmtPct(twrPct)}
+                  </span>
+                )}
+
+                {alphaPct !== null && (
+                  <span
+                    className="num text-[11px] font-semibold"
                     style={{
-                      color: activePt.unrealizedPL >= 0 ? 'var(--market-up)' : 'var(--market-down)',
+                      color: (isHovering ? activePt.alphaPct : alphaPct) >= 0 ? 'var(--market-up)' : 'var(--market-down)',
                     }}
                   >
-                    {fmtMoney(activePt.unrealizedPL, privacy, true)}
-                    {activePt.unrealizedPct !== null ? ` (${fmtPct(activePt.unrealizedPct)})` : ''}
-                  </strong>
+                    · α vs {activeBenchSym} {fmtPct(isHovering ? activePt.alphaPct : alphaPct)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Flat Asset Composition Bar (Holdings MV + Cash) */}
+        {activePt && (
+          <div className={`${isWideHero ? 'w-[340px] xl:w-[390px] shrink-0' : 'w-full'} space-y-2`}>
+            <div className="flex items-center justify-between gap-3 text-xs num">
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: strokeColor }} />
+                <span style={{ color: 'var(--text-muted)' }}>持仓</span>
+                <strong className="truncate">{fmtMoney(activePt.marketValue, privacy)}</strong>
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {activePt.mvRatioPct.toFixed(1)}%
                 </span>
-              </div>
+              </span>
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--accent)' }} />
+                <span style={{ color: 'var(--text-muted)' }}>现金</span>
+                <strong className="truncate" style={{ color: 'var(--accent)' }}>
+                  {fmtMoney(activePt.cash, privacy)}
+                </strong>
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {activePt.cashRatioPct.toFixed(1)}%
+                </span>
+              </span>
+            </div>
 
-              {/* Dual-Segment Visual Progress Bar: Holdings vs Cash */}
-              <div className="space-y-1">
-                <div
-                  className="h-2.5 w-full rounded-full overflow-hidden flex gap-0.5 p-0.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)' }}
-                >
-                  <div
-                    className="h-full rounded-l-full transition-all duration-150"
-                    style={{
-                      width: `${Math.max(4, Math.min(96, activePt.mvRatioPct))}%`,
-                      backgroundColor: strokeColor,
-                    }}
-                    title={`证券持仓市值占比 ${activePt.mvRatioPct.toFixed(1)}%`}
-                  />
-                  <div
-                    className="h-full rounded-r-full flex-1 transition-all duration-150"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                    title={`账户现金占比 ${activePt.cashRatioPct.toFixed(1)}%`}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[10.5px] num" style={{ color: 'var(--text-muted)' }}>
-                  <span>证券仓位 {activePt.mvRatioPct.toFixed(1)}%</span>
-                  <span>现金安全垫 {activePt.cashRatioPct.toFixed(1)}%</span>
-                </div>
-              </div>
+            <div
+              className="h-1.5 w-full rounded-full overflow-hidden flex gap-0.5"
+              style={{ backgroundColor: 'var(--surface-subtle)' }}
+            >
+              <div
+                className="h-full rounded-l-full transition-all duration-150"
+                style={{
+                  width: `${Math.max(3, Math.min(97, activePt.mvRatioPct))}%`,
+                  backgroundColor: strokeColor,
+                }}
+                title={`证券持仓市值占比 ${activePt.mvRatioPct.toFixed(1)}%`}
+              />
+              <div
+                className="h-full rounded-r-full flex-1 transition-all duration-150"
+                style={{ backgroundColor: 'var(--accent)' }}
+                title={`账户现金占比 ${activePt.cashRatioPct.toFixed(1)}%`}
+              />
+            </div>
 
-              {/* 3-Column Formula Numbers */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-xl px-2.5 py-2 min-w-0" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div className="flex items-center gap-1 text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: strokeColor }} />
-                    <span className="truncate">持仓市值</span>
-                  </div>
-                  <div className="num font-extrabold text-xs sm:text-[13px] mt-0.5 truncate">{fmtMoney(activePt.marketValue, privacy)}</div>
-                  <div className="num text-[10px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                    成本 {fmtCompactMoney(activePt.costBasis, privacy)}
-                  </div>
-                </div>
-
-                <div className="rounded-xl px-2.5 py-2 min-w-0" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div className="flex items-center gap-1 text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--accent)' }} />
-                    <span className="truncate">账户现金</span>
-                  </div>
-                  <div className="num font-extrabold text-xs sm:text-[13px] mt-0.5 truncate" style={{ color: 'var(--accent)' }}>
-                    {fmtMoney(activePt.cash, privacy)}
-                  </div>
-                  <div className="num text-[10px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                    {!isSubAccountScoped && cashAccountEntries.length > 1
-                      ? `${cashAccountEntries.length} 户汇总`
-                      : `占比 ${activePt.cashRatioPct.toFixed(1)}%`}
-                  </div>
-                </div>
-
-                <div className="rounded-xl px-2.5 py-2 min-w-0" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div className="flex items-center gap-1 text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: '#f59e0b' }} />
-                    <span className="truncate">含现总成本</span>
-                  </div>
-                  <div className="num font-bold text-xs sm:text-[13px] mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
-                    {fmtMoney(activePt.totalCostWithCash, privacy)}
-                  </div>
-                  <div className="num text-[10px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                    成本+现金
-                  </div>
-                </div>
-              </div>
-
-              {/* Multi-Broker Cash Breakdown Footnote */}
-              {!isSubAccountScoped && cashAccountEntries.length > 0 && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] pt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  <span className="font-medium">现金分户：</span>
-                  {cashAccountEntries.map(([acctName, cashVal]) => (
-                    <span key={acctName} className="num">
-                      {acctName} <strong style={{ color: 'var(--text-secondary)' }}>{fmtMoney(cashVal, privacy)}</strong>
-                    </span>
-                  ))}
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] num" style={{ color: 'var(--text-muted)' }}>
+              <span>
+                成本 {fmtCompactMoney(activePt.costBasis, privacy)} · 浮盈{' '}
+                <strong style={{ color: activePt.unrealizedPL >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                  {fmtMoney(activePt.unrealizedPL, privacy, true)}
+                </strong>
+              </span>
+              {!isSubAccountScoped && cashAccountEntries.length > 1 && (
+                <span className="truncate" title={cashAccountEntries.map(([k, v]) => `${k}: ${fmtMoney(v, privacy)}`).join(' | ')}>
+                  {cashAccountEntries.length} 户现金汇总
+                </span>
               )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
-      {/* 2. Control Toolbar: Time Ranges + View Mode ($ vs Benchmark %) + Visual Layer Toggles */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* 2. Streamlined Single-Row Control Bar: Ranges | View Mode + Subtle Layer Toggles */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         {/* Time Range Selector */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+        <div className="flex items-center overflow-x-auto no-scrollbar">
           <div
-            className="inline-flex items-center gap-1 rounded-xl p-1 shrink-0"
+            className="inline-flex items-center gap-0.5 rounded-lg p-0.5 shrink-0"
             style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
           >
             {RANGES.map((r) => {
@@ -854,11 +746,11 @@ export const EquityCurveChart: React.FC<{
                       ? {
                           backgroundColor: 'var(--surface)',
                           color: 'var(--text)',
-                          boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
+                          boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
                         }
                       : { color: 'var(--text-muted)' }
                   }
-                  className="rounded-lg px-3 sm:px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap"
+                  className="rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                 >
                   {r.label}
                 </button>
@@ -871,7 +763,7 @@ export const EquityCurveChart: React.FC<{
         <div className="flex flex-wrap items-center gap-2">
           {onBenchmarkChange && (
             <div
-              className="inline-flex items-center gap-1 rounded-xl p-1"
+              className="inline-flex items-center gap-0.5 rounded-lg p-0.5"
               style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
             >
               {VIEW_MODES.map((m) => {
@@ -886,36 +778,35 @@ export const EquityCurveChart: React.FC<{
                         ? {
                             backgroundColor: 'var(--surface)',
                             color: m.key ? 'var(--accent)' : 'var(--text)',
-                            boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
+                            boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
                           }
                         : { color: 'var(--text-muted)' }
                     }
-                    className="rounded-lg px-3 py-1.5 text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap"
+                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
                   >
-                    <span className="hidden sm:inline">{m.label}</span>
-                    <span className="sm:hidden">{m.shortLabel}</span>
+                    {m.shortLabel}
                   </button>
                 );
               })}
             </div>
           )}
 
-          {/* Layer Toggles (Available in Dollar NAV Mode) */}
+          {/* Subtle Layer Toggles (Dollar NAV Mode) */}
           {!compareMode && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setShowComposition(!showComposition)}
                 style={
                   showComposition
-                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                    : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                    : { color: 'var(--text-muted)' }
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-                title="在总资产曲线下方叠加展示持仓市值曲线与现金安全垫分层"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer hover:bg-[var(--surface-subtle)]"
+                title="叠加展示持仓市值曲线与现金安全垫分层"
               >
-                <Layers className="h-3.5 w-3.5" />
-                <span>持仓/现金层</span>
+                <Layers className="h-3 w-3" />
+                <span>持仓/现金</span>
               </button>
 
               <button
@@ -923,13 +814,13 @@ export const EquityCurveChart: React.FC<{
                 onClick={() => setShowCostLine(!showCostLine)}
                 style={
                   showCostLine
-                    ? { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)', border: '1px solid var(--status-warning)' }
-                    : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                    ? { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }
+                    : { color: 'var(--text-muted)' }
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-                title="叠加展示含现金总成本基准线（持仓总成本 + 账户现金）"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer hover:bg-[var(--surface-subtle)]"
+                title="叠加展示含现金总成本基准线"
               >
-                <span>成本基准线</span>
+                <span>成本线</span>
               </button>
 
               <button
@@ -937,76 +828,68 @@ export const EquityCurveChart: React.FC<{
                 onClick={() => setShowExtrema(!showExtrema)}
                 style={
                   showExtrema
-                    ? { backgroundColor: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border-strong)' }
-                    : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                    ? { backgroundColor: 'var(--surface-subtle)', color: 'var(--text)' }
+                    : { color: 'var(--text-muted)' }
                 }
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer hover:bg-[var(--surface-subtle)]"
                 title="显示区间最高与最低净值标记"
               >
-                <span>极值标注</span>
+                <span>极值</span>
               </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* 3. Main Interactive SVG Curve Canvas */}
+      {/* 3. Clean Frameless Interactive SVG Curve Canvas */}
       {loading && !computed ? (
         <div
-          className="animate-pulse rounded-2xl"
+          className="animate-pulse rounded-xl"
           style={{ height: `${height}px`, backgroundColor: 'var(--surface-subtle)' }}
         />
       ) : !computed ? (
         <div
-          className="flex flex-col items-center justify-center rounded-2xl text-xs sm:text-sm gap-2"
+          className="flex flex-col items-center justify-center rounded-xl text-xs gap-2"
           style={{ height: `${height}px`, backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
         >
-          <Activity className="h-6 w-6 opacity-60" />
-          <span>净值快照累积中（需要至少 2 个时间采样点绘制含现金总资产曲线）</span>
+          <Activity className="h-5 w-5 opacity-60" />
+          <span>净值快照累积中（需要至少 2 个采样点绘制曲线）</span>
         </div>
       ) : (
-        <div
-          className="relative rounded-2xl p-3 sm:p-4"
-          style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-        >
-          {/* In-Chart Legend Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pb-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-            <div className="flex flex-wrap items-center gap-3.5">
-              {compareMode ? (
-                <>
-                  <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text)' }}>
-                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: strokeColor }} />
-                    组合累计收益率 (TWR)
+        <div className="relative">
+          {/* Minimal Inline Legend */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            {compareMode ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: strokeColor }} />
+                  组合收益 (TWR)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: '#94a3b8' }} />
+                  {benchmark} 基准
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: strokeColor }} />
+                  总资产
+                </span>
+                {showComposition && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: 'var(--accent)' }} />
+                    持仓市值（阴影为现金）
                   </span>
-                  <span className="inline-flex items-center gap-1.5 font-medium">
-                    <span className="inline-block w-4 border-t-2 border-dashed" style={{ borderColor: '#94a3b8' }} />
-                    {benchmark} 基准收益率
+                )}
+                {showCostLine && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: '#f59e0b' }} />
+                    含现总成本
                   </span>
-                </>
-              ) : (
-                <>
-                  <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text)' }}>
-                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: strokeColor }} />
-                    含现金总资产 (持仓市值 + 现金)
-                  </span>
-                  {showComposition && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="inline-block w-4 border-t-2 border-dashed" style={{ borderColor: 'var(--accent)' }} />
-                      <span>持仓市值线（蓝色阴影带为账户现金安全垫）</span>
-                    </span>
-                  )}
-                  {showCostLine && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="inline-block w-4 border-t-2 border-dashed" style={{ borderColor: '#f59e0b' }} />
-                      <span>含现金总成本线</span>
-                    </span>
-                  )}
-                </>
-              )}
-            </div>
-            <span className="hidden md:inline text-xs">
-              移动鼠标或触屏滑动检视任意时点资产构成与回撤归因
-            </span>
+                )}
+              </>
+            )}
           </div>
 
           {/* Mobile Touch Scrubbing Live Pill Bar (visible on mobile when scrubbing) */}
@@ -1397,17 +1280,17 @@ export const EquityCurveChart: React.FC<{
             </div>
           )}
 
-          {/* 4. Synchronized Sub-Chart Strip: Underwater Drawdown / Period Delta $ / Cash Ratio % / Monthly Attribution */}
+          {/* 4. Synchronized Sub-Chart Strip */}
           {showSubChart && (
-          <div className="mt-3 pt-3 px-1.5" style={{ borderTop: '1px solid var(--border)' }}>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <div className="inline-flex flex-wrap items-center gap-1 rounded-xl p-1" style={{ backgroundColor: 'var(--surface)' }}>
+          <div className="mt-2.5 pt-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
                 {(
                   [
-                    ['underwater', '回撤深度 (Underwater)'],
-                    ['delta', '单期净值变动 (Δ$)'],
-                    ['cash', '现金仓位水位 (%)'],
-                    ...(monthlyList.length > 0 ? ([['monthly', '月度收益归因 (%)']] as Array<[SubChartMode, string]>) : []),
+                    ['underwater', '回撤深度'],
+                    ['delta', '单期变动'],
+                    ['cash', '现金水位'],
+                    ...(monthlyList.length > 0 ? ([['monthly', '月度归因']] as Array<[SubChartMode, string]>) : []),
                   ] as Array<[SubChartMode, string]>
                 ).map(([key, lbl]) => (
                   <button
@@ -1416,27 +1299,27 @@ export const EquityCurveChart: React.FC<{
                     onClick={() => setSubMode(key)}
                     style={
                       subMode === key
-                        ? { backgroundColor: 'var(--surface-subtle)', color: 'var(--text)', fontWeight: 600 }
+                        ? { backgroundColor: 'var(--surface)', color: 'var(--text)', fontWeight: 600, boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }
                         : { color: 'var(--text-muted)' }
                     }
-                    className="rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer"
+                    className="rounded-md px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer"
                   >
                     {lbl}
                   </button>
                 ))}
               </div>
 
-              <div className="num text-xs" style={{ color: 'var(--text-muted)' }}>
+              <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                 {subMode === 'underwater' && (
                   <span>
-                    {isHovering && activePt ? `该点回撤 ${fmtPct(activePt.drawdownPct)} · ` : ''}
-                    当前回撤 <strong style={{ color: 'var(--text-secondary)' }}>{fmtPct(metrics?.current_drawdown_pct ?? computed.lastPt.drawdownPct)}</strong>
+                    {isHovering && activePt ? `该点 ${fmtPct(activePt.drawdownPct)} · ` : ''}
+                    当前 <strong style={{ color: 'var(--text-secondary)' }}>{fmtPct(metrics?.current_drawdown_pct ?? computed.lastPt.drawdownPct)}</strong>
                     {' · '}最大回撤 <strong style={{ color: 'var(--market-down)' }}>{fmtPct(metrics?.max_drawdown_pct ?? computed.minDD)}</strong>
                   </span>
                 )}
                 {subMode === 'delta' && activePt && (
                   <span>
-                    {isHovering ? `${activePt.shortLabel} 单期变动 ` : '最新单期变动 '}
+                    {isHovering ? `${activePt.shortLabel} ` : '最新 '}
                     <strong style={{ color: activePt.stepDeltaAmt >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
                       {fmtMoney(activePt.stepDeltaAmt, privacy, true)} ({fmtPct(activePt.stepDeltaPct)})
                     </strong>
@@ -1444,14 +1327,13 @@ export const EquityCurveChart: React.FC<{
                 )}
                 {subMode === 'cash' && activePt && (
                   <span>
-                    现金占总资产{' '}
-                    <strong style={{ color: 'var(--accent)' }}>{activePt.cashRatioPct.toFixed(2)}%</strong>
-                    {' · '}区间均值 <strong style={{ color: 'var(--text)' }}>{computed.avgCashPct.toFixed(2)}%</strong>
+                    现金占比 <strong style={{ color: 'var(--accent)' }}>{activePt.cashRatioPct.toFixed(1)}%</strong>
+                    {' · '}均值 <strong style={{ color: 'var(--text-secondary)' }}>{computed.avgCashPct.toFixed(1)}%</strong>
                   </span>
                 )}
                 {subMode === 'monthly' && monthlyList.length > 0 && (
                   <span>
-                    共统计 <strong style={{ color: 'var(--text)' }}>{monthlyList.length}</strong> 个月份净值收益
+                    近 <strong style={{ color: 'var(--text-secondary)' }}>{Math.min(12, monthlyList.length)}</strong> 个月收益
                   </span>
                 )}
               </div>
@@ -1586,144 +1468,80 @@ export const EquityCurveChart: React.FC<{
         </div>
       )}
 
-      {/* 5. Container-Aware 6-Card Attribution Matrix */}
+      {/* 5. Compact 4-Column Analytical Attribution Strip (Zero Duplication, Hairline Dividers) */}
       {computed && showAttribution && (
-        <div className={`grid ${attrColsClass} gap-2.5 sm:gap-3`}>
-          {/* Card 1: Period Total NAV Change */}
-          <div
-            className="rounded-xl p-3 flex flex-col justify-between space-y-1.5"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center justify-between text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              <span className="truncate">{activeRangeMeta.label}含现金盈亏</span>
-              {periodReturnAmt >= 0 ? (
-                <TrendingUp className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--market-up)' }} />
-              ) : (
-                <TrendingDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--market-down)' }} />
+        <div
+          className={`grid ${attrColsClass} pt-3 gap-x-4 gap-y-3`}
+          style={{ borderTop: '1px solid var(--border)' }}
+        >
+          {/* 1. TWR & Benchmark Alpha */}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+              {activeRangeMeta.label} TWR / 超额 α
+            </div>
+            <div className="num text-sm sm:text-[15px] font-bold flex items-baseline gap-1.5 truncate">
+              <span style={{ color: twrPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>{fmtPct(twrPct)}</span>
+              {alphaPct !== null && (
+                <span className="text-xs font-semibold" style={{ color: alphaPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                  (α {fmtPct(alphaPct)})
+                </span>
               )}
             </div>
-            <div
-              className="num text-base sm:text-[17px] font-extrabold tracking-tight truncate"
-              style={{ color: periodReturnAmt >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
-            >
-              {fmtMoney(periodReturnAmt, privacy, true)}
-            </div>
-            <div className="num text-[11px] truncate pt-1" style={{ color: 'var(--text-muted)', borderTop: '1px solid var(--border)' }}>
-              {fmtCompactMoney(computed.firstPt.total, privacy)} → {fmtCompactMoney(computed.lastPt.total, privacy)}
+            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+              {benchRetPct !== null ? `${activeBenchSym} ${fmtPct(benchRetPct)}` : `${fmtCompactMoney(computed.firstPt.total, privacy)} → ${fmtCompactMoney(computed.lastPt.total, privacy)}`}
             </div>
           </div>
 
-          {/* Card 2: Time-Weighted Return & Alpha vs Benchmark */}
-          <div
-            className="rounded-xl p-3 flex flex-col justify-between space-y-1.5"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center justify-between gap-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              <span className="truncate">TWR 与超额 α</span>
-              <span className="num font-bold px-1.5 py-0.5 rounded text-[10px] shrink-0" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                vs {activeBenchSym}
-              </span>
+          {/* 2. Period High / Low Corridor */}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+              区间高 / 低净值
             </div>
-            <div
-              className="num text-base sm:text-[17px] font-extrabold tracking-tight"
-              style={{ color: twrPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
-            >
-              {fmtPct(twrPct)}
+            <div className="num text-sm sm:text-[15px] font-bold truncate">
+              <span style={{ color: 'var(--market-up)' }}>{fmtCompactMoney(computed.peakPt.total, privacy)}</span>
+              <span className="mx-1 font-normal" style={{ color: 'var(--text-muted)' }}>/</span>
+              <span style={{ color: 'var(--market-down)' }}>{fmtCompactMoney(computed.troughPt.total, privacy)}</span>
             </div>
-            <div className="num text-[11px] truncate pt-1" style={{ color: 'var(--text-muted)', borderTop: '1px solid var(--border)' }}>
-              {benchRetPct !== null ? (
-                <>
-                  {activeBenchSym} {fmtPct(benchRetPct)} ·{' '}
-                  <strong style={{ color: (alphaPct ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
-                    α {fmtPct(alphaPct)}
-                  </strong>
-                </>
-              ) : (
-                '已剔除出入金扭曲'
-              )}
-            </div>
-          </div>
-
-          {/* Card 3: Cash Cushion & Allocation Ratio */}
-          <div
-            className="rounded-xl p-3 flex flex-col justify-between space-y-1.5"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center justify-between text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              <span className="truncate">现金安全垫与仓位</span>
-              <Wallet className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-            </div>
-            <div className="num text-base sm:text-[17px] font-extrabold tracking-tight truncate" style={{ color: 'var(--accent)' }}>
-              {computed.lastPt.cashRatioPct.toFixed(1)}%
-              <span className="text-[11px] font-semibold ml-1" style={{ color: 'var(--text-secondary)' }}>
-                ({fmtCompactMoney(computed.lastPt.cash, privacy)})
-              </span>
-            </div>
-            <div className="num text-[11px] truncate pt-1" style={{ color: 'var(--text-muted)', borderTop: '1px solid var(--border)' }}>
-              仓位 {computed.lastPt.mvRatioPct.toFixed(1)}% · 均现 {computed.avgCashPct.toFixed(1)}%
-            </div>
-          </div>
-
-          {/* Card 4: Period High / Low Corridor */}
-          <div
-            className="rounded-xl p-3 flex flex-col justify-between space-y-1.5"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center justify-between text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              <span className="truncate">区间最高 / 最低</span>
-              <BarChart3 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-            </div>
-            <div className="num text-xs sm:text-sm font-extrabold flex items-center justify-between gap-1">
-              <span className="truncate" style={{ color: 'var(--market-up)' }}>{fmtCompactMoney(computed.peakPt.total, privacy)}</span>
-              <span style={{ color: 'var(--text-muted)' }}>/</span>
-              <span className="truncate" style={{ color: 'var(--market-down)' }}>{fmtCompactMoney(computed.troughPt.total, privacy)}</span>
-            </div>
-            <div className="num text-[11px] truncate pt-1" style={{ color: 'var(--text-muted)', borderTop: '1px solid var(--border)' }}>
+            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
               振幅{' '}
               {computed.troughPt.total > 0
                 ? `${(((computed.peakPt.total - computed.troughPt.total) / computed.troughPt.total) * 100).toFixed(2)}%`
-                : '—'}
+                : '—'}{' '}
+              · 均现 {computed.avgCashPct.toFixed(1)}%
             </div>
           </div>
 
-          {/* Card 5: Max Drawdown & Recovery */}
-          <div
-            className="rounded-xl p-3 flex flex-col justify-between space-y-1.5"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center justify-between text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              <span className="truncate">最大回撤与修复</span>
-              <Shield className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+          {/* 3. Max Drawdown & Recovery */}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+              最大回撤
             </div>
-            <div className="num text-base sm:text-[17px] font-extrabold tracking-tight" style={{ color: 'var(--market-down)' }}>
+            <div className="num text-sm sm:text-[15px] font-bold truncate" style={{ color: 'var(--market-down)' }}>
               {fmtPct(isSubAccountScoped ? computed.minDD : (metrics?.max_drawdown_pct ?? computed.minDD))}
             </div>
-            <div className="num text-[11px] truncate pt-1" style={{ color: 'var(--text-muted)', borderTop: '1px solid var(--border)' }}>
+            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
               当前 {fmtPct(isSubAccountScoped ? computed.lastPt.drawdownPct : (metrics?.current_drawdown_pct ?? computed.lastPt.drawdownPct))}
-              {metrics?.recovered_day ? ` · 已创新高` : ''}
+              {metrics?.recovered_day ? ' · 已创新高' : ''}
             </div>
           </div>
 
-          {/* Card 6: Volatility, Win Rate & Best/Worst Day */}
-          <div
-            className="rounded-xl p-3 flex flex-col justify-between space-y-1.5"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center justify-between text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              <span className="truncate">波动率 / 胜率</span>
+          {/* 4. Annualized Volatility / Win Rate */}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+              年化波动 / 胜率
             </div>
-            <div className="num text-base sm:text-[17px] font-extrabold tracking-tight truncate">
+            <div className="num text-sm sm:text-[15px] font-bold truncate">
               {metrics?.annualized_volatility !== null && metrics?.annualized_volatility !== undefined
                 ? `${metrics.annualized_volatility.toFixed(1)}%`
                 : '—'}
-              <span className="mx-1 text-xs font-normal" style={{ color: 'var(--text-muted)' }}>/</span>
+              <span className="mx-1 font-normal" style={{ color: 'var(--text-muted)' }}>/</span>
               <span style={{ color: 'var(--accent)' }}>
                 {metrics?.win_rate_pct !== null && metrics?.win_rate_pct !== undefined
                   ? `${metrics.win_rate_pct.toFixed(1)}%`
                   : '—'}
               </span>
             </div>
-            <div className="num text-[11px] truncate pt-1" style={{ color: 'var(--text-muted)', borderTop: '1px solid var(--border)' }}>
+            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
               {metrics?.best_day ? `佳 ${fmtPct(metrics.best_day.pct)}` : `涨 ${metrics?.winning_days ?? 0}`}
               {metrics?.worst_day ? ` · 差 ${fmtPct(metrics.worst_day.pct)}` : ` · 跌 ${metrics?.losing_days ?? 0}`}
             </div>

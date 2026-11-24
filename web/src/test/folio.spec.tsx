@@ -246,8 +246,8 @@ describe('UI Primitives regression fixes', () => {
     expect(screen.getAllByText('$173,620.50').length).toBeGreaterThan(0);
     expect(screen.getAllByText('$158,200.00').length).toBeGreaterThan(0);
     expect(screen.getAllByText('$15,420.50').length).toBeGreaterThan(0);
-    expect(screen.getByText('总资产构成：持仓市值 + 账户现金')).toBeInTheDocument();
-    expect(screen.getByText('现金安全垫与仓位')).toBeInTheDocument();
+    expect(screen.getByText('区间高 / 低净值')).toBeInTheDocument();
+    expect(screen.getByText('最大回撤')).toBeInTheDocument();
   });
 });
 

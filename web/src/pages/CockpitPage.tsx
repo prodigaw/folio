@@ -195,167 +195,173 @@ export const CockpitPage: React.FC<{
             : 'grid-cols-2 @[520px]:grid-cols-3 @[960px]:grid-cols-6';
 
         return (
-          <div className={`grid ${colsClass} gap-2.5 sm:gap-3`}>
-            {activeKpis.map((kpi) => {
-              if (kpi.key === 'total_assets') {
-                return (
-                  <div
-                    key={kpi.key}
-                    className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between"
-                    style={{ borderLeft: '3px solid var(--accent)' }}
-                  >
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      {kpi.label} {accountScope !== 'ALL' ? `(${accountScope})` : ''}
+          <div className="card-surface overflow-hidden">
+            <div
+              className={`grid ${colsClass}`}
+              style={{ gap: '1px', backgroundColor: 'var(--border)' }}
+            >
+              {activeKpis.map((kpi) => {
+                const cellBase = 'px-3.5 py-3 flex flex-col justify-between min-w-0';
+                const cellBg = { backgroundColor: 'var(--surface)' };
+
+                if (kpi.key === 'total_assets') {
+                  return (
+                    <div key={kpi.key} className={cellBase} style={cellBg}>
+                      <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                        {kpi.label} {accountScope !== 'ALL' ? `(${accountScope})` : ''}
+                      </div>
+                      <div className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1 truncate">
+                        {fmtMoney(scoped.total, privacy)}
+                      </div>
+                      <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
+                        持仓 {fmtMoney(scoped.mv, privacy)}
+                      </div>
                     </div>
-                    <div className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1 truncate">
-                      {fmtMoney(scoped.total, privacy)}
+                  );
+                }
+                if (kpi.key === 'day_pl') {
+                  return (
+                    <div key={kpi.key} className={cellBase} style={cellBg}>
+                      <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                        {kpi.label}
+                      </div>
+                      <div
+                        className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1 truncate"
+                        style={{ color: scoped.dayChg >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                      >
+                        {fmtMoney(scoped.dayChg, privacy, true)}
+                      </div>
+                      <div className="mt-1">
+                        <DeltaPill value={scoped.dayPct} text={fmtPct(scoped.dayPct)} />
+                      </div>
                     </div>
-                    <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                      持仓 {fmtMoney(scoped.mv, privacy)}
+                  );
+                }
+                if (kpi.key === 'unrealized_pl') {
+                  return (
+                    <div key={kpi.key} className={cellBase} style={cellBg}>
+                      <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                        {kpi.label}
+                      </div>
+                      <div
+                        className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1 truncate"
+                        style={{ color: (scoped.unPl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                      >
+                        {fmtMoney(scoped.unPl, privacy, true)}
+                      </div>
+                      <div className="mt-1">
+                        <DeltaPill value={scoped.unPct} text={fmtPct(scoped.unPct)} />
+                      </div>
                     </div>
-                  </div>
-                );
-              }
-              if (kpi.key === 'day_pl') {
-                return (
-                  <div key={kpi.key} className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between">
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      {kpi.label}
-                    </div>
+                  );
+                }
+                if (kpi.key === 'realized_pl') {
+                  return (
                     <div
-                      className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1 truncate"
-                      style={{ color: scoped.dayChg >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                      key={kpi.key}
+                      className={`${cellBase} cursor-pointer transition-colors hover:bg-[var(--surface-subtle)]`}
+                      style={cellBg}
+                      onClick={() => navigate('/ledger')}
                     >
-                      {fmtMoney(scoped.dayChg, privacy, true)}
+                      <div className="text-[11px] font-medium flex items-center justify-between gap-1" style={{ color: 'var(--text-muted)' }}>
+                        <span className="truncate">
+                          {kpi.label} ({ledgerMethod.toUpperCase()})
+                        </span>
+                        <ArrowUpRight className="h-3 w-3 shrink-0" />
+                      </div>
+                      <div
+                        className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1 truncate"
+                        style={{
+                          color: (ledgerData?.summary?.total_realized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)',
+                        }}
+                      >
+                        {fmtMoney(ledgerData?.summary?.total_realized_pl ?? 0, privacy, true)}
+                      </div>
+                      <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
+                        胜率{' '}
+                        {ledgerData?.summary?.win_rate_pct !== null && ledgerData?.summary?.win_rate_pct !== undefined
+                          ? `${ledgerData.summary.win_rate_pct.toFixed(1)}%`
+                          : '—'}{' '}
+                        · {ledgerData?.summary?.total_trades ?? 0} 笔
+                      </div>
                     </div>
-                    <div className="mt-1">
-                      <DeltaPill value={scoped.dayPct} text={fmtPct(scoped.dayPct)} />
+                  );
+                }
+                if (kpi.key === 'cash_bp') {
+                  return (
+                    <div key={kpi.key} className={cellBase} style={cellBg}>
+                      <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                        {kpi.label}
+                      </div>
+                      <div className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1 truncate">
+                        {fmtMoney(scoped.cash, privacy)}
+                      </div>
+                      <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
+                        BP {fmtMoney(totalBP > 0 ? totalBP : scoped.cash, privacy)}
+                      </div>
                     </div>
-                  </div>
-                );
-              }
-              if (kpi.key === 'unrealized_pl') {
-                return (
-                  <div key={kpi.key} className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between">
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      {kpi.label}
+                  );
+                }
+                if (kpi.key === 'beta_yield') {
+                  return (
+                    <div key={kpi.key} className={cellBase} style={cellBg}>
+                      <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                        {kpi.label}
+                      </div>
+                      <div className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1">
+                        {portfolio?.portfolio_beta ? portfolio.portfolio_beta.toFixed(2) : '1.08'}
+                      </div>
+                      <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
+                        股息 {portfolio?.portfolio_yield ? `${portfolio.portfolio_yield.toFixed(2)}%` : '0.00%'} · 年{' '}
+                        {fmtMoney(portfolio?.annual_dividend ?? 0, privacy)}
+                      </div>
                     </div>
+                  );
+                }
+                if (kpi.key === 'holding_count') {
+                  return (
                     <div
-                      className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1 truncate"
-                      style={{ color: (scoped.unPl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                      key={kpi.key}
+                      className={`${cellBase} cursor-pointer transition-colors hover:bg-[var(--surface-subtle)]`}
+                      style={cellBg}
+                      onClick={() => navigate('/portfolio')}
                     >
-                      {fmtMoney(scoped.unPl, privacy, true)}
+                      <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                        {kpi.label}
+                      </div>
+                      <div className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1">{scoped.positions.length} 只</div>
+                      <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
+                        账户 {portfolio?.account_details?.length || portfolio?.accounts?.length || 1} 个
+                      </div>
                     </div>
-                    <div className="mt-1">
-                      <DeltaPill value={scoped.unPct} text={fmtPct(scoped.unPct)} />
-                    </div>
-                  </div>
-                );
-              }
-              if (kpi.key === 'realized_pl') {
+                  );
+                }
                 return (
-                  <div
-                    key={kpi.key}
-                    className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between cursor-pointer hover:border-[var(--border-strong)]"
-                    onClick={() => navigate('/ledger')}
-                  >
-                    <div className="text-[11px] font-medium flex items-center justify-between gap-1" style={{ color: 'var(--text-muted)' }}>
-                      <span className="truncate">
-                        {kpi.label} ({ledgerMethod.toUpperCase()})
-                      </span>
-                      <ArrowUpRight className="h-3 w-3 shrink-0" />
-                    </div>
-                    <div
-                      className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1 truncate"
-                      style={{
-                        color: (ledgerData?.summary?.total_realized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)',
-                      }}
-                    >
-                      {fmtMoney(ledgerData?.summary?.total_realized_pl ?? 0, privacy, true)}
-                    </div>
-                    <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                      胜率{' '}
-                      {ledgerData?.summary?.win_rate_pct !== null && ledgerData?.summary?.win_rate_pct !== undefined
-                        ? `${ledgerData.summary.win_rate_pct.toFixed(1)}%`
-                        : '—'}{' '}
-                      · {ledgerData?.summary?.total_trades ?? 0} 笔
-                    </div>
-                  </div>
-                );
-              }
-              if (kpi.key === 'cash_bp') {
-                return (
-                  <div key={kpi.key} className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between">
+                  <div key={kpi.key} className={cellBase} style={cellBg}>
                     <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
                       {kpi.label}
                     </div>
-                    <div className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1 truncate">
-                      {fmtMoney(scoped.cash, privacy)}
+                    <div className="num text-[17px] sm:text-[18px] font-extrabold tracking-tight mt-1" style={{ color: 'var(--accent)' }}>
+                      {cashRatioPct.toFixed(1)}%
                     </div>
                     <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                      BP {fmtMoney(totalBP > 0 ? totalBP : scoped.cash, privacy)}
+                      持仓仓位 {(100 - cashRatioPct).toFixed(1)}%
                     </div>
                   </div>
                 );
-              }
-              if (kpi.key === 'beta_yield') {
-                return (
-                  <div key={kpi.key} className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between">
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      {kpi.label}
-                    </div>
-                    <div className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1">
-                      {portfolio?.portfolio_beta ? portfolio.portfolio_beta.toFixed(2) : '1.08'}
-                    </div>
-                    <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                      股息 {portfolio?.portfolio_yield ? `${portfolio.portfolio_yield.toFixed(2)}%` : '0.00%'} · 年{' '}
-                      {fmtMoney(portfolio?.annual_dividend ?? 0, privacy)}
-                    </div>
-                  </div>
-                );
-              }
-              if (kpi.key === 'holding_count') {
-                return (
-                  <div
-                    key={kpi.key}
-                    className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between cursor-pointer hover:border-[var(--border-strong)]"
-                    onClick={() => navigate('/portfolio')}
-                  >
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      {kpi.label}
-                    </div>
-                    <div className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1">{scoped.positions.length} 只</div>
-                    <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                      账户 {portfolio?.account_details?.length || portfolio?.accounts?.length || 1} 个
-                    </div>
-                  </div>
-                );
-              }
-              return (
-                <div key={kpi.key} className="workstation-panel p-3 sm:p-3.5 flex flex-col justify-between">
-                  <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                    {kpi.label}
-                  </div>
-                  <div className="num text-lg sm:text-[19px] font-extrabold tracking-tight mt-1" style={{ color: 'var(--accent)' }}>
-                    {cashRatioPct.toFixed(1)}%
-                  </div>
-                  <div className="num text-[11px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                    持仓仓位 {(100 - cashRatioPct).toFixed(1)}%
-                  </div>
-                </div>
-              );
-            })}
+              })}
+            </div>
           </div>
         );
       }
 
       case 'equity_curve': {
         const chartHeight = resolveWidgetChartHeight(widget, {
-          sm: 210,
-          md: 265,
-          lg: 325,
-          xl: 400,
-          auto: 275,
+          sm: 220,
+          md: 275,
+          lg: 335,
+          xl: 410,
+          auto: 285,
         });
         const compactHero = widget.config?.compactHero !== undefined ? Boolean(widget.config.compactHero) : widget.span < 12;
         const showSubChart = widget.config?.showSubChart !== false;
@@ -363,17 +369,7 @@ export const CockpitPage: React.FC<{
         return (
           <Card
             title={widget.title || '含现金总资产曲线与净值归因'}
-            subtitle={
-              widget.subtitle || '总资产 (Total NAV) = 证券持仓市值 + 账户现金余额 · 支持持仓/现金分层与 SPY / QQQ 基准对比'
-            }
-            action={
-              metrics?.alpha_pct !== undefined &&
-              metrics?.alpha_pct !== null && (
-                <Badge tone={metrics.alpha_pct >= 0 ? 'up' : 'down'}>
-                  Alpha vs {metrics.benchmark_symbol || 'SPY'}: {fmtPct(metrics.alpha_pct)}
-                </Badge>
-              )
-            }
+            subtitle={widget.subtitle}
           >
             <EquityCurveChart
               rows={curveData?.rows ?? []}
@@ -820,20 +816,24 @@ export const CockpitPage: React.FC<{
               <Badge tone="neutral">{scoped.positions.length} 只持仓</Badge>
             )
           }
-          metrics={[
-            { label: '含现金总资产', value: fmtMoney(scoped.total, privacy) },
-            {
-              label: '今日盈亏',
-              value: `${fmtMoney(scoped.dayChg, privacy, true)}${scoped.dayPct !== null ? ` (${fmtPct(scoped.dayPct)})` : ''}`,
-              tone: scoped.dayChg >= 0 ? 'up' : 'down',
-            },
-            {
-              label: '浮动盈亏',
-              value: fmtMoney(scoped.unPl, privacy, true),
-              tone: (scoped.unPl ?? 0) >= 0 ? 'up' : 'down',
-            },
-            { label: '现金安全垫', value: `${cashRatioPct.toFixed(1)}%`, tone: 'accent' },
-          ]}
+          metrics={
+            tab === 'overview'
+              ? undefined
+              : [
+                  { label: '含现金总资产', value: fmtMoney(scoped.total, privacy) },
+                  {
+                    label: '今日盈亏',
+                    value: `${fmtMoney(scoped.dayChg, privacy, true)}${scoped.dayPct !== null ? ` (${fmtPct(scoped.dayPct)})` : ''}`,
+                    tone: scoped.dayChg >= 0 ? 'up' : 'down',
+                  },
+                  {
+                    label: '浮动盈亏',
+                    value: fmtMoney(scoped.unPl, privacy, true),
+                    tone: (scoped.unPl ?? 0) >= 0 ? 'up' : 'down',
+                  },
+                  { label: '现金安全垫', value: `${cashRatioPct.toFixed(1)}%`, tone: 'accent' },
+                ]
+          }
           action={
             canTrade ? (
               <Button variant="primary" size="sm" onClick={() => onOpenTrade()}>

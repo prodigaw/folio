@@ -111,8 +111,9 @@ python scripts/deploy.py rollback-prev
 
 ---
 
-## 工程文档
+## 工程文档与项目规范
 
+- 项目开发与自动上线规范：[AGENTS.md](AGENTS.md)（**规则：修改网站在测试与构建通过后立即执行 `python scripts/deploy.py deploy` 上线，无需等待确认**）
 - 架构与数据库设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 版本演进与验收记录：[docs/PROGRESS.md](docs/PROGRESS.md)
 - 历史旧版逆向分析归档：[docs/archive/rebuild-analysis/README.md](docs/archive/rebuild-analysis/README.md)
