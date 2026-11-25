@@ -1,8 +1,9 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler } from './api/client';
 import { usePreferences } from './context/PreferencesContext';
+import { clearOwnerWorkspaceCache, useWorkspaceLayout } from './context/WorkspaceLayoutContext';
 import { clearCachedState, useInvalidatePortfolio, useSessionQuery, useStateQuery } from './hooks/useAppQueries';
 import { useLiveStream } from './hooks/useLiveStream';
 import { useGlobalHotkeys } from './hooks/useHotkeys';
@@ -10,6 +11,7 @@ import { WorkstationShell } from './components/layout/WorkstationShell';
 import type { TradeDraft } from './components/drawers/OrderTicketDrawer';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { safeDecodeURIComponent } from './utils/url';
 
 // Route-level & heavy modal/drawer code splitting (P2: dramatic initial bundle reduction)
 const CockpitPage = lazy(() => import('./pages/CockpitPage').then((m) => ({ default: m.CockpitPage })));
@@ -35,8 +37,16 @@ const WorkspaceStudioModals = lazy(() =>
 );
 
 const PageFallback: React.FC = () => (
-  <div className="py-16 flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
-    正在加载工作台模块…
+  <div className="space-y-4 py-2" aria-busy="true">
+    <div className="h-8 w-48 rounded-xl animate-pulse" style={{ backgroundColor: 'var(--surface-subtle)' }} />
+    <div className="h-36 rounded-[var(--radius-card)] animate-pulse" style={{ backgroundColor: 'var(--surface)' }} />
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="h-48 rounded-[var(--radius-card)] animate-pulse" style={{ backgroundColor: 'var(--surface)' }} />
+      <div className="h-48 rounded-[var(--radius-card)] animate-pulse" style={{ backgroundColor: 'var(--surface)' }} />
+    </div>
+    <p className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+      正在加载工作台模块…
+    </p>
   </div>
 );
 
@@ -45,7 +55,9 @@ export const App: React.FC = () => {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = usePreferences();
+  const { syncSessionMode } = useWorkspaceLayout();
   const invalidate = useInvalidatePortfolio();
+  const prevModeRef = useRef<string | null>(null);
 
   const { data: session, isLoading: sessionLoading } = useSessionQuery();
   const canLoadPortfolio = Boolean(
@@ -66,17 +78,27 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!session) return;
+    // Isolate Demo vs Owner workspace layouts & wipe cross-mode React Query cache on any identity transition
+    syncSessionMode(session.mode);
+    if (prevModeRef.current && prevModeRef.current !== session.mode) {
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+    }
+    prevModeRef.current = session.mode;
+
     if (location.pathname !== '/login' && (session.mode === 'expired' || session.mode === 'anonymous')) {
       if (session.mode === 'expired') {
         clearCachedState();
+        clearOwnerWorkspaceCache();
       }
       navigate('/login', { replace: true });
     }
-  }, [session, location.pathname, navigate]);
+  }, [session, location.pathname, navigate, qc, syncSessionMode]);
 
   useEffect(() => {
     registerSessionExpiredHandler((_code, msg) => {
       clearCachedState();
+      clearOwnerWorkspaceCache();
+      qc.clear();
       toast(msg || '登录会话已过期，请重新登录', 'warning');
       void qc.invalidateQueries({ queryKey: ['session'] });
       navigate('/login', { replace: true });
@@ -86,7 +108,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const p = location.pathname;
     if (p.startsWith('/research/')) {
-      document.title = `${decodeURIComponent(p.slice(10)).toUpperCase()} 投研 · Folio`;
+      document.title = `${safeDecodeURIComponent(p.slice(10), 'US').toUpperCase()} 投研 · Folio`;
     } else if (p.startsWith('/research')) {
       document.title = '个股投研 · Folio';
     } else if (p.startsWith('/portfolio')) {
@@ -111,8 +133,14 @@ export const App: React.FC = () => {
     paletteOpen || importOpen || tradeOpen
   );
 
+  const isDemoMode = Boolean(session?.is_demo || state?.is_demo);
+
   const handleSync = useCallback(
     async (what: 'full' | 'positions' | 'quotes' | 'watchlist' | 'transactions' | 'benchmarks' = 'full') => {
+      if (isDemoMode) {
+        toast('访客演示模式为只读沙盒，不支持同步或修改持仓数据', 'info');
+        return;
+      }
       setSyncing(true);
       try {
         await api.sync(what);
@@ -124,7 +152,7 @@ export const App: React.FC = () => {
         setSyncing(false);
       }
     },
-    [invalidate, toast]
+    [invalidate, isDemoMode, toast]
   );
 
   const handleExportCsv = useCallback(() => {
@@ -139,16 +167,32 @@ export const App: React.FC = () => {
       await api.logout();
     } finally {
       clearCachedState();
+      clearOwnerWorkspaceCache();
       qc.clear();
       toast('已安全退出并吊销本次会话', 'info');
       navigate('/login', { replace: true });
     }
   }, [qc, toast, navigate]);
 
-  const handleOpenTrade = useCallback((draft?: TradeDraft) => {
-    setTradeDraft(draft ?? {});
-    setTradeOpen(true);
-  }, []);
+  const handleOpenTrade = useCallback(
+    (draft?: TradeDraft) => {
+      if (isDemoMode || !state?.status?.trading?.can_trade) {
+        toast('访客演示模式或当前交易通道关闭，不开放委托下单', 'info');
+        return;
+      }
+      setTradeDraft(draft ?? {});
+      setTradeOpen(true);
+    },
+    [isDemoMode, state?.status?.trading?.can_trade, toast]
+  );
+
+  const handleOpenImportCsv = useCallback(() => {
+    if (isDemoMode) {
+      toast('访客演示模式为只读沙盒，不支持导入持仓 CSV', 'info');
+      return;
+    }
+    setImportOpen(true);
+  }, [isDemoMode, toast]);
 
   const handleOpenResearch = useCallback(
     (sym: string) => {
@@ -172,8 +216,17 @@ export const App: React.FC = () => {
 
   if (sessionLoading || (canLoadPortfolio && stateLoading && !state)) {
     return (
-      <div className="min-h-dvh flex items-center justify-center text-xs" style={{ backgroundColor: 'var(--bg)', color: 'var(--text-muted)' }}>
-        正在初始化 Folio Workstation v4…
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-4" style={{ color: 'var(--text-muted)' }}>
+        <span
+          className="inline-flex h-12 w-12 items-center justify-center rounded-2xl text-xl font-black text-white animate-pulse"
+          style={{
+            background: 'linear-gradient(135deg, var(--accent) 0%, #c26bff 100%)',
+            boxShadow: '0 12px 32px -10px var(--accent)',
+          }}
+        >
+          F
+        </span>
+        <span className="text-[13px] font-medium">正在初始化 Folio Workstation v4…</span>
       </div>
     );
   }
@@ -298,7 +351,7 @@ export const App: React.FC = () => {
                   sseConnected={sseConnected}
                   onSync={handleSync}
                   onExportCsv={handleExportCsv}
-                  onOpenImportCsv={() => setImportOpen(true)}
+                  onOpenImportCsv={handleOpenImportCsv}
                   onLogout={() => void handleLogout()}
                 />
               }
@@ -319,14 +372,14 @@ export const App: React.FC = () => {
             isCsvMode={isCsvMode}
             onSync={() => void handleSync('full')}
             onExportCsv={handleExportCsv}
-            onOpenImportCsv={() => setImportOpen(true)}
+            onOpenImportCsv={handleOpenImportCsv}
             onOpenTrade={handleOpenTrade}
           />
         )}
 
-        {importOpen && <ImportCsvModal open={importOpen} onClose={() => setImportOpen(false)} />}
+        {!isDemo && importOpen && <ImportCsvModal open={importOpen} onClose={() => setImportOpen(false)} />}
 
-        {tradeOpen && (
+        {!isDemo && canTrade && tradeOpen && (
           <OrderTicketDrawer
             open={tradeOpen}
             draft={tradeDraft}
@@ -346,6 +399,7 @@ export const App: React.FC = () => {
 
 const LegacySymbolRedirect: React.FC = () => {
   const loc = useLocation();
-  const sym = loc.pathname.replace(/^\/s\//, '');
-  return <Navigate to={`/research/${sym}`} replace />;
+  const raw = safeDecodeURIComponent(loc.pathname.replace(/^\/s\//, ''), '').trim().toUpperCase();
+  const clean = /^[A-Z0-9][A-Z0-9.-]{0,11}$/.test(raw) ? raw : 'NVDA';
+  return <Navigate to={`/research/${encodeURIComponent(clean)}`} replace />;
 };

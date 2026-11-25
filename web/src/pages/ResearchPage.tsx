@@ -20,6 +20,7 @@ import {
 } from '../hooks/useAppQueries';
 import type { StateResponse } from '../types/api';
 import { fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { safeExternalUrl } from '../utils/url';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
@@ -227,7 +228,7 @@ export const ResearchPage: React.FC<{
 
     switch (widget.type) {
       case 'research_chart': {
-        const klineH = resolveWidgetChartHeight(widget, { sm: 240, md: 310, lg: 375, xl: 480, auto: 360 });
+        const klineH = resolveWidgetChartHeight(widget, { sm: 250, md: 320, lg: 385, xl: 490, auto: 372 });
         const mcapVal = isETF ? fund?.aum : fund?.mv || fund?.mcap;
         const peVal = overview?.valuation?.current ?? (fund?.pe ? Number(fund.pe) : null);
         const divyVal = fund?.divy ? Number(fund.divy) : heldPos?.dividend_yield ?? null;
@@ -249,16 +250,16 @@ export const ResearchPage: React.FC<{
           ...(!isETF && peVal && Number.isFinite(peVal) && peVal > 0
             ? [{ label: 'PE (TTM)', value: `${peVal.toFixed(1)}x` }]
             : isETF && (fund?.style || fund?.style_size)
-              ? [
-                  {
-                    label: '投资风格',
-                    value:
-                      fund?.style_size && fund?.style_tone
-                        ? `${fund.style_size}·${fund.style_tone}`
-                        : String(fund?.style || ''),
-                  },
-                ]
-              : []),
+            ? [
+                {
+                  label: '投资风格',
+                  value:
+                    fund?.style_size && fund?.style_tone
+                      ? `${fund.style_size}·${fund.style_tone}`
+                      : String(fund?.style || ''),
+                },
+              ]
+            : []),
           ...(divyVal !== null && Number.isFinite(divyVal) && divyVal > 0
             ? [{ label: '股息率', value: `${divyVal.toFixed(2)}%` }]
             : []),
@@ -282,46 +283,56 @@ export const ResearchPage: React.FC<{
               mainHeight={klineH}
             />
 
-            {/* Cleanly organized quote details & momentum BELOW the chart */}
+            {/* Cleanly organized Robinhood-style Key Stats & Momentum BELOW the chart */}
             {hasQuoteSummary && (
-              <div className="mt-3 pt-3 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+              <div className="mt-4 pt-4 space-y-3.5" style={{ borderTop: '1px solid var(--border)' }}>
                 {momentumItems.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                    <span className="eyebrow shrink-0 pr-1">区间涨幅</span>
                     {momentumItems.map((m) => (
                       <span
                         key={m.label}
-                        className="num shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
+                        className="num shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold"
                         style={{
                           backgroundColor: m.val >= 0 ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
                           color: m.val >= 0 ? 'var(--market-up)' : 'var(--market-down)',
                         }}
                       >
-                        {m.label} {fmtPct(m.val)}
+                        <span className="opacity-80">{m.label}</span>
+                        <span>{fmtPct(m.val)}</span>
                       </span>
                     ))}
                   </div>
                 )}
 
                 {coreQuoteStats.length > 0 && (
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px] num">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 num">
                     {coreQuoteStats.map((st) => (
-                      <div key={st.label} className="rounded-lg px-2.5 py-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                        <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      <div
+                        key={st.label}
+                        className="rounded-2xl px-3.5 py-2.5"
+                        style={{ backgroundColor: 'var(--surface-subtle)' }}
+                      >
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                           {st.label}
                         </div>
-                        <div className="font-semibold mt-0.5 truncate">{st.value}</div>
+                        <div className="text-[15px] font-semibold tracking-tight mt-0.5 truncate">{st.value}</div>
                       </div>
                     ))}
                   </div>
                 )}
 
                 {(extraQuoteStats.length > 0 || w52Pct !== null) && (
-                  <div>
+                  <div className="space-y-3">
                     <button
                       type="button"
                       onClick={() => setQuoteDetailsOpen((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer hover:underline"
-                      style={{ color: 'var(--text-muted)' }}
+                      className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        color: 'var(--text-secondary)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
                     >
                       {quoteDetailsOpen ? (
                         <>
@@ -335,33 +346,46 @@ export const ResearchPage: React.FC<{
                     </button>
 
                     {quoteDetailsOpen && (
-                      <div className="mt-2 space-y-2">
+                      <div className="space-y-2.5 anim-fade">
                         {extraQuoteStats.length > 0 && (
-                          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px] num">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 num">
                             {extraQuoteStats.map((st) => (
-                              <div key={st.label} className="rounded-lg px-2.5 py-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              <div
+                                key={st.label}
+                                className="rounded-2xl px-3.5 py-2.5"
+                                style={{ backgroundColor: 'var(--surface-subtle)' }}
+                              >
+                                <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                                   {st.label}
                                 </div>
-                                <div className="font-semibold mt-0.5 truncate">{st.value}</div>
+                                <div className="text-[15px] font-semibold tracking-tight mt-0.5 truncate">
+                                  {st.value}
+                                </div>
                               </div>
                             ))}
                           </div>
                         )}
                         {w52Pct !== null && (
-                          <div className="sm:hidden rounded-lg px-3 py-2 text-[11px]" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                            <div className="flex justify-between num mb-1" style={{ color: 'var(--text-muted)' }}>
+                          <div
+                            className="sm:hidden rounded-2xl px-4 py-3 text-xs"
+                            style={{ backgroundColor: 'var(--surface-subtle)' }}
+                          >
+                            <div className="flex justify-between num mb-2" style={{ color: 'var(--text-muted)' }}>
                               <span>52W 最低 {fmtPrice(w52L)}</span>
                               <span>最高 {fmtPrice(w52H)}</span>
                             </div>
-                            <div className="h-1.5 rounded-full relative" style={{ backgroundColor: 'var(--border)' }}>
+                            <div className="h-2 rounded-full relative" style={{ backgroundColor: 'var(--surface-inset)' }}>
                               <div
                                 className="h-full rounded-full"
                                 style={{ width: `${w52Pct}%`, backgroundColor: 'var(--accent)' }}
                               />
                               <span
-                                className="absolute top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white shadow-xs"
-                                style={{ left: `calc(${w52Pct}% - 5px)`, backgroundColor: 'var(--accent)' }}
+                                className="absolute top-1/2 -translate-y-1/2 h-3 w-3 rounded-full shadow-sm"
+                                style={{
+                                  left: `calc(${w52Pct}% - 6px)`,
+                                  backgroundColor: 'var(--text)',
+                                  border: '2px solid var(--surface-raised)',
+                                }}
                               />
                             </div>
                           </div>
@@ -383,25 +407,32 @@ export const ResearchPage: React.FC<{
             subtitle={widget.subtitle || '点击任意买/卖档位价格自动带入限价单'}
           >
             {!bookMetrics ? (
-              <div className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              <div
+                className="rounded-2xl py-10 px-4 text-center text-[13px]"
+                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+              >
                 当前暂无盘口报价
               </div>
             ) : (
-              <div className="space-y-2.5 text-xs">
-                <div className="rounded-xl p-2.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div className="flex items-center justify-between num text-[11px]">
-                    <span>
+              <div className="space-y-3.5 text-xs">
+                {/* Imbalance & Spread Header Box */}
+                <div
+                  className="rounded-2xl p-3.5 space-y-2.5"
+                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  <div className="flex items-center justify-between gap-2 num text-xs">
+                    <span style={{ color: 'var(--text-secondary)' }}>
                       价差 Spread：
-                      <strong>{bookMetrics.spread !== null ? fmtPrice(bookMetrics.spread) : '—'}</strong>
+                      <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                        {bookMetrics.spread !== null ? fmtPrice(bookMetrics.spread) : '—'}
+                      </strong>
                       {bookMetrics.spreadBps !== null ? ` (${bookMetrics.spreadBps.toFixed(1)} bps)` : ''}
                     </span>
-                    <span className="uppercase text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      通道 {bookData?.source || 'NBBO'}
-                    </span>
+                    <Badge tone="neutral">通道 {bookData?.source || 'NBBO'}</Badge>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex justify-between num text-[10px] font-semibold">
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between num text-xs font-semibold">
                       <span style={{ color: 'var(--market-up)' }}>
                         买盘力道 {bookMetrics.bidRatioPct.toFixed(0)}% ({bookMetrics.totalBidVol.toLocaleString()})
                       </span>
@@ -409,22 +440,33 @@ export const ResearchPage: React.FC<{
                         卖盘力道 {bookMetrics.askRatioPct.toFixed(0)}% ({bookMetrics.totalAskVol.toLocaleString()})
                       </span>
                     </div>
-                    <div className="h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--market-down-soft)' }}>
+                    <div
+                      className="h-2.5 rounded-full overflow-hidden flex gap-0.5"
+                      style={{ backgroundColor: 'var(--surface-inset)' }}
+                    >
                       <div
-                        className="h-full"
+                        className="h-full rounded-l-full transition-all"
                         style={{ width: `${bookMetrics.bidRatioPct}%`, backgroundColor: 'var(--market-up)' }}
+                      />
+                      <div
+                        className="h-full flex-1 rounded-r-full transition-all"
+                        style={{ backgroundColor: 'var(--market-down)' }}
                       />
                     </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-[11px] font-semibold pb-1" style={{ borderBottom: '1px solid var(--border)' }}>
+                {/* Column Headers */}
+                <div className="grid grid-cols-2 gap-2.5 px-1 text-xs font-semibold">
                   <span style={{ color: 'var(--market-up)' }}>买盘 BID (价格 / 量)</span>
-                  <span className="text-right" style={{ color: 'var(--market-down)' }}>卖盘 ASK (价格 / 量)</span>
+                  <span className="text-right" style={{ color: 'var(--market-down)' }}>
+                    卖盘 ASK (价格 / 量)
+                  </span>
                 </div>
 
+                {/* Interactive Depth Ladder */}
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     {bookMetrics.bids.map((b, i) => {
                       const depthPct = Math.min(100, Math.max(8, (b.volume / bookMetrics.maxVol) * 100));
                       return (
@@ -433,15 +475,17 @@ export const ResearchPage: React.FC<{
                           type="button"
                           disabled={!canTrade}
                           onClick={() => onOpenTrade({ symbol, side: 'BUY', order_type: 'LIMIT', price: b.price })}
-                          className="relative overflow-hidden w-full flex items-center justify-between rounded px-2 py-1 num text-[11px] cursor-pointer hover:opacity-85"
-                          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--market-up)' }}
+                          className="press relative overflow-hidden w-full min-h-[36px] flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 num text-xs cursor-pointer hover:brightness-110 disabled:cursor-default"
+                          style={{ backgroundColor: 'var(--surface-subtle)' }}
                         >
                           <div
-                            className="absolute inset-y-0 right-0 pointer-events-none"
+                            className="absolute inset-y-0 right-0 pointer-events-none rounded-l-md"
                             style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-up-soft)' }}
                           />
-                          <span className="relative z-10 font-semibold">{fmtPrice(b.price)}</span>
-                          <span className="relative z-10 text-[10px]">
+                          <span className="relative z-10 font-semibold" style={{ color: 'var(--market-up)' }}>
+                            {fmtPrice(b.price)}
+                          </span>
+                          <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
                             {b.volume.toLocaleString()}
                             {b.orders > 0 ? ` · ${b.orders}笔` : ''}
                           </span>
@@ -449,7 +493,7 @@ export const ResearchPage: React.FC<{
                       );
                     })}
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     {bookMetrics.asks.map((a, i) => {
                       const depthPct = Math.min(100, Math.max(8, (a.volume / bookMetrics.maxVol) * 100));
                       return (
@@ -458,15 +502,17 @@ export const ResearchPage: React.FC<{
                           type="button"
                           disabled={!canTrade}
                           onClick={() => onOpenTrade({ symbol, side: 'SELL', order_type: 'LIMIT', price: a.price })}
-                          className="relative overflow-hidden w-full flex items-center justify-between rounded px-2 py-1 num text-[11px] cursor-pointer hover:opacity-85"
-                          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--market-down)' }}
+                          className="press relative overflow-hidden w-full min-h-[36px] flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 num text-xs cursor-pointer hover:brightness-110 disabled:cursor-default"
+                          style={{ backgroundColor: 'var(--surface-subtle)' }}
                         >
                           <div
-                            className="absolute inset-y-0 left-0 pointer-events-none"
+                            className="absolute inset-y-0 left-0 pointer-events-none rounded-r-md"
                             style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-down-soft)' }}
                           />
-                          <span className="relative z-10 font-semibold">{fmtPrice(a.price)}</span>
-                          <span className="relative z-10 text-[10px]">
+                          <span className="relative z-10 font-semibold" style={{ color: 'var(--market-down)' }}>
+                            {fmtPrice(a.price)}
+                          </span>
+                          <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
                             {a.volume.toLocaleString()}
                             {a.orders > 0 ? ` · ${a.orders}笔` : ''}
                           </span>
@@ -504,7 +550,8 @@ export const ResearchPage: React.FC<{
                   canTrade ? (
                     <Button
                       variant="market-buy"
-                      size="sm"
+                      size="md"
+                      className="rounded-full px-5"
                       onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
                     >
                       立即买入 {symbol}
@@ -513,68 +560,111 @@ export const ResearchPage: React.FC<{
                 }
               />
             ) : (
-              <div className="space-y-3.5 text-xs">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>持有数量</div>
-                    <div className="num font-bold mt-0.5 text-sm">{fmtQty(heldPos.quantity)} 股</div>
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      持有数量
+                    </div>
+                    <div className="num font-semibold tracking-tight mt-1 text-[18px]">
+                      {fmtQty(heldPos.quantity)} 股
+                    </div>
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>持仓市值</div>
-                    <div className="num font-bold mt-0.5 text-sm">{fmtMoney(heldPos.market_value, privacy)}</div>
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      持仓市值
+                    </div>
+                    <div className="num font-semibold tracking-tight mt-1 text-[18px]">
+                      {fmtMoney(heldPos.market_value, privacy)}
+                    </div>
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>组合权重</div>
-                    <div className="num font-bold mt-0.5 text-sm">
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      组合权重
+                    </div>
+                    <div className="num font-semibold tracking-tight mt-1 text-[18px]">
                       {heldPos.weight !== null ? `${heldPos.weight.toFixed(2)}%` : '—'}
                     </div>
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>综合持仓成本</div>
-                    <div className="num font-bold mt-0.5 text-sm">{fmtPrice(heldPos.avg_cost)}</div>
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      综合持仓成本
+                    </div>
+                    <div className="num font-semibold tracking-tight mt-1 text-[18px]">
+                      {fmtPrice(heldPos.avg_cost)}
+                    </div>
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>HIFO 首卖批次</div>
-                    <div className="num font-bold mt-0.5 text-sm" style={{ color: 'var(--status-warning)' }}>
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      HIFO 首卖批次
+                    </div>
+                    <div
+                      className="num font-semibold tracking-tight mt-1 text-[18px]"
+                      style={{ color: 'var(--status-warning)' }}
+                    >
                       {fmtPrice(execData?.hifo_next_cost ?? heldPos.hifo_next_cost ?? heldPos.avg_cost)}
                     </div>
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>浮动盈亏</div>
+                  <div
+                    className="rounded-2xl p-3.5"
+                    style={{
+                      backgroundColor:
+                        (heldPos.unrealized_pl ?? 0) >= 0 ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
+                    }}
+                  >
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      浮动盈亏
+                    </div>
                     <div
-                      className="num font-bold mt-0.5 text-sm truncate"
+                      className="num font-semibold tracking-tight mt-1 text-[17px] truncate"
                       style={{ color: (heldPos.unrealized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
                     >
                       {fmtMoney(heldPos.unrealized_pl, privacy, true)}
-                      {heldPos.unrealized_pct !== null && heldPos.unrealized_pct !== undefined
-                        ? ` (${fmtPct(heldPos.unrealized_pct)})`
-                        : ''}
                     </div>
+                    {heldPos.unrealized_pct !== null && heldPos.unrealized_pct !== undefined && (
+                      <div
+                        className="num text-xs font-semibold mt-0.5"
+                        style={{ color: (heldPos.unrealized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                      >
+                        {fmtPct(heldPos.unrealized_pct)}
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Multi-Broker Account Breakdown */}
                 {heldPos.lots && heldPos.lots.length > 0 && (
-                  <div className="space-y-1.5 pt-2" style={{ borderTop: '1px solid var(--border)' }}>
-                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                      分券商账户持仓分布
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  <div className="space-y-2.5 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
+                    <div className="eyebrow">分券商账户持仓分布</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {heldPos.lots.map((lot) => (
                         <div
                           key={lot.account_id}
-                          className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 num text-[11px]"
-                          style={{ backgroundColor: 'var(--surface-subtle)' }}
+                          className="rounded-2xl p-3.5 space-y-2 num"
+                          style={{
+                            backgroundColor: 'var(--surface-subtle)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
                         >
-                          <div className="min-w-0">
-                            <div className="font-semibold truncate">{lot.account}</div>
-                            <div style={{ color: 'var(--text-muted)' }}>
-                              占比 {lot.share_pct.toFixed(1)}% · 成本 {fmtPrice(lot.avg_cost)}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-semibold truncate">{lot.account}</div>
+                              <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                占比 {lot.share_pct.toFixed(1)}% · 成本 {fmtPrice(lot.avg_cost)}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-[13.5px] font-semibold">{lot.quantity_text} 股</div>
+                              <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                                {fmtMoney(lot.market_value, privacy)}
+                              </div>
                             </div>
                           </div>
-                          <div className="text-right shrink-0">
-                            <div className="font-bold">{lot.quantity_text} 股</div>
-                            <div style={{ color: 'var(--text-secondary)' }}>{fmtMoney(lot.market_value, privacy)}</div>
+                          <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
+                            <div
+                              className="h-full rounded-full"
+                              style={{ width: `${Math.min(100, lot.share_pct)}%`, backgroundColor: 'var(--accent)' }}
+                            />
                           </div>
                         </div>
                       ))}
@@ -589,92 +679,116 @@ export const ResearchPage: React.FC<{
       case 'research_profile': {
         const desc = overview?.profile?.description || '';
         const isLongDesc = desc.length > 280;
+        const safeWebsite = safeExternalUrl(overview?.profile?.website, true);
         return (
           <Card
             title={widget.title || (isETF ? '基金与证券基本档案' : '公司与证券基本档案')}
             subtitle={widget.subtitle}
             action={
-              overview?.profile?.website ? (
+              safeWebsite ? (
                 <a
-                  href={overview.profile.website}
+                  href={safeWebsite}
                   target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-medium hover:underline"
-                  style={{ color: 'var(--accent)' }}
+                  rel="noopener noreferrer"
+                  className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold"
+                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
-                  官网主页 <ExternalLink className="h-3 w-3" />
+                  官网主页 <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               ) : undefined
             }
           >
             {!overview?.profile ? (
-              <div className="py-5 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              <div
+                className="rounded-2xl py-8 px-4 text-center text-[13px]"
+                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+              >
                 暂无公司与证券档案信息
               </div>
             ) : (
-              <div className="space-y-3.5 text-xs">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>所属行业</div>
-                    <div className="font-semibold mt-0.5 truncate">{overview.profile.sector || fund?.sector || '—'}</div>
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      所属行业
+                    </div>
+                    <div className="text-[14px] font-semibold mt-1 truncate">
+                      {overview.profile.sector || fund?.sector || '—'}
+                    </div>
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>细分领域</div>
-                    <div className="font-semibold mt-0.5 truncate">{overview.profile.industry || fund?.industry || '—'}</div>
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      细分领域
+                    </div>
+                    <div className="text-[14px] font-semibold mt-1 truncate">
+                      {overview.profile.industry || fund?.industry || '—'}
+                    </div>
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>总市值 / 流通市值</div>
-                    <div className="num font-semibold mt-0.5 truncate">
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      总市值 / 流通市值
+                    </div>
+                    <div className="num text-[14px] font-semibold mt-1 truncate">
                       {fund?.mv || fund?.mcap ? fmtCompactMoney(Number(fund.mv || fund.mcap), false) : '—'}
                       {fund?.cmcap ? ` / ${fmtCompactMoney(Number(fund.cmcap), false)}` : ''}
                     </div>
                   </div>
                   {overview.profile.ceo ? (
-                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>首席执行官 (CEO)</div>
-                      <div className="font-semibold mt-0.5 truncate">{overview.profile.ceo}</div>
+                    <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        首席执行官 (CEO)
+                      </div>
+                      <div className="text-[14px] font-semibold mt-1 truncate">{overview.profile.ceo}</div>
                     </div>
                   ) : null}
-                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>员工规模</div>
-                    <div className="num font-semibold mt-0.5 truncate">{overview.profile.employees || '—'}</div>
+                  <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      员工规模
+                    </div>
+                    <div className="num text-[14px] font-semibold mt-1 truncate">{overview.profile.employees || '—'}</div>
                   </div>
                   {overview.profile.founded && (
-                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>成立时间</div>
-                      <div className="num font-semibold mt-0.5 truncate">{overview.profile.founded}</div>
+                    <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        成立时间
+                      </div>
+                      <div className="num text-[14px] font-semibold mt-1 truncate">{overview.profile.founded}</div>
                     </div>
                   )}
                   {overview.profile.listed && (
-                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>上市日期</div>
-                      <div className="num font-semibold mt-0.5 truncate">{overview.profile.listed}</div>
+                    <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        上市日期
+                      </div>
+                      <div className="num text-[14px] font-semibold mt-1 truncate">{overview.profile.listed}</div>
                     </div>
                   )}
                   {overview.profile.market && (
-                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>交易市场</div>
-                      <div className="font-semibold mt-0.5 truncate">{overview.profile.market}</div>
+                    <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        交易市场
+                      </div>
+                      <div className="text-[14px] font-semibold mt-1 truncate">{overview.profile.market}</div>
                     </div>
                   )}
                   {overview.profile.isin && (
-                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>ISIN 代码</div>
-                      <div className="num font-semibold mt-0.5 truncate">{overview.profile.isin}</div>
+                    <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        ISIN 代码
+                      </div>
+                      <div className="num text-[14px] font-semibold mt-1 truncate">{overview.profile.isin}</div>
                     </div>
                   )}
                 </div>
 
                 {desc && (
                   <div
-                    className="rounded-xl p-3 space-y-1.5"
-                    style={{ backgroundColor: 'var(--surface-subtle)' }}
+                    className="rounded-2xl p-4 space-y-2"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                   >
-                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                      {isETF ? '基金简介' : '公司主营业务简介'}
-                    </div>
+                    <div className="eyebrow">{isETF ? '基金简介' : '公司主营业务简介'}</div>
                     <p
-                      className={`text-xs leading-relaxed ${isLongDesc && !descExpanded ? 'line-clamp-4' : ''}`}
+                      className={`text-[13.5px] leading-relaxed ${isLongDesc && !descExpanded ? 'line-clamp-4' : ''}`}
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       {desc}
@@ -683,8 +797,8 @@ export const ResearchPage: React.FC<{
                       <button
                         type="button"
                         onClick={() => setDescExpanded((prev) => !prev)}
-                        className="text-[11px] font-medium cursor-pointer hover:underline"
-                        style={{ color: 'var(--accent)' }}
+                        className="press inline-flex items-center h-7 rounded-full px-3 text-xs font-semibold cursor-pointer"
+                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                       >
                         {descExpanded ? '收起简介' : '展开全文'}
                       </button>

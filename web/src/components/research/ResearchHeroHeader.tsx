@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   Activity,
+  ArrowDownRight,
+  ArrowUpRight,
   BarChart3,
   Briefcase,
   Building2,
@@ -91,6 +93,7 @@ export const ResearchHeroHeader: React.FC<{
   const fund = overview?.fund;
   const quickSymbols =
     positions.length > 0 ? positions.slice(0, 8).map((p) => p.symbol) : ['NVDA', 'AAPL', 'MSFT', 'VOO', 'SCHD'];
+  const heldTickerSet = new Set(positions.map((p) => p.symbol.toUpperCase()));
 
   const tabs: TabDef[] = [
     { value: 'market', label: '行情', icon: CandlestickChart },
@@ -118,13 +121,54 @@ export const ResearchHeroHeader: React.FC<{
   const divyVal = fund?.divy ? Number(fund.divy) : heldPos?.dividend_yield ?? null;
   const hasExtendedQuotes = Boolean(q?.pre || q?.post || q?.night);
 
+  const prevClose = q?.prev_close ?? heldPos?.prev_close ?? null;
+  const dayAmt =
+    lastPx !== null && prevClose !== null && prevClose > 0 ? lastPx - prevClose : null;
+  const signedDayAmtText =
+    dayAmt !== null && Number.isFinite(dayAmt)
+      ? `${dayAmt > 0 ? '+' : dayAmt < 0 ? '-' : ''}${fmtPrice(Math.abs(dayAmt))}`
+      : null;
+
+  const ambientGlow =
+    dayPct !== null && dayPct > 0
+      ? 'var(--market-up-soft)'
+      : dayPct !== null && dayPct < 0
+      ? 'var(--market-down-soft)'
+      : 'var(--accent-soft)';
+
+  const companyDisplayName = overview?.profile?.name || heldPos?.cn_name || heldPos?.description || '';
+  const sectorLabel = overview?.profile?.sector || fund?.sector || '';
+  const industryLabel = overview?.profile?.industry || fund?.industry || '';
+
+  const headlineStats: Array<{ label: string; value: string }> = [
+    ...(mcapVal ? [{ label: isETF ? '基金规模' : '总市值', value: fmtCompactMoney(Number(mcapVal), false) }] : []),
+    ...(!isETF && peVal !== null && Number.isFinite(peVal) && peVal > 0
+      ? [{ label: 'PE (TTM)', value: `${peVal.toFixed(1)}x` }]
+      : isETF && (fund?.style || fund?.style_size)
+      ? [
+          {
+            label: '风格',
+            value:
+              fund?.style_size && fund?.style_tone
+                ? `${fund.style_size}·${fund.style_tone}`
+                : String(fund?.style || ''),
+          },
+        ]
+      : []),
+    ...(divyVal !== null && Number.isFinite(divyVal) && divyVal > 0
+      ? [{ label: '股息率', value: `${divyVal.toFixed(2)}%` }]
+      : []),
+    ...(heldPos ? [{ label: '持仓市值', value: fmtMoney(heldPos.market_value, privacy) }] : []),
+  ];
+
   return (
-    <div className="space-y-2">
-      {/* Row 1: Quick Symbol Switcher & Full-Width Mobile Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+    <div className="space-y-3.5">
+      {/* Row 1: Quick Watch/Holding Ticker Strip + Instant Fuzzy Search */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1 py-0.5">
           {quickSymbols.map((sym) => {
             const active = sym === symbol;
+            const isHeld = heldTickerSet.has(sym.toUpperCase());
             return (
               <button
                 key={sym}
@@ -132,12 +176,25 @@ export const ResearchHeroHeader: React.FC<{
                 onClick={() => onSelectSymbol(sym)}
                 style={
                   active
-                    ? { backgroundColor: 'var(--accent)', color: '#fff', border: '1px solid transparent' }
-                    : { backgroundColor: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }
+                    ? {
+                        backgroundColor: 'var(--text)',
+                        color: 'var(--bg)',
+                      }
+                    : {
+                        backgroundColor: 'var(--surface)',
+                        color: 'var(--text-secondary)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }
                 }
-                className="num rounded-lg px-2.5 py-1 text-xs font-semibold shrink-0 cursor-pointer transition-colors hover:opacity-90"
+                className="press num inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors hover:text-[var(--text)]"
               >
-                {sym}
+                {isHeld && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: active ? 'var(--accent)' : 'var(--accent)' }}
+                  />
+                )}
+                <span>{sym}</span>
               </button>
             );
           })}
@@ -149,19 +206,26 @@ export const ResearchHeroHeader: React.FC<{
           onSelect={onSelectSymbol}
           positions={positions}
           alignRight
-          className="w-full sm:w-64 shrink-0"
+          className="w-full sm:w-72 shrink-0"
           placeholder="搜索代码 / 中文名 / 拼音（如 爱奇艺）…"
         />
       </div>
 
-      {/* Row 2: Compact, Non-Crushed Stock Hero Card + Primary Section Tabs */}
-      <section className="card-surface overflow-hidden">
-        <div className="px-3.5 py-3 sm:px-4 sm:py-3.5 space-y-2">
-          {/* Sub-row A: Symbol Identity (full breathing room) + Compact Trade Buttons */}
-          <div className="flex items-start justify-between gap-2.5">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h1 className="num text-xl sm:text-2xl font-bold tracking-tight leading-none">{symbol}</h1>
+      {/* Row 2: Robinhood-Inspired Directional Stock Hero */}
+      <section
+        className="hero-surface"
+        style={{
+          background: `radial-gradient(110% 145% at 0% 0%, ${ambientGlow}, transparent 58%), linear-gradient(180deg, var(--surface-raised), var(--surface))`,
+        }}
+      >
+        <div className="px-4 py-4 sm:px-6 sm:py-5 space-y-4">
+          {/* Sub-row A: Ticker Identity, Badges & Trade Action Cluster */}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="num text-[24px] sm:text-[28px] font-extrabold tracking-[-0.03em] leading-none">
+                  {symbol}
+                </h1>
                 <Badge tone={isETF ? 'info' : 'neutral'}>{isETF ? 'US ETF' : 'US EQUITY'}</Badge>
                 {fund?.is_htb ? (
                   <Badge tone="warning">HTB {fund.htb_rate || 0}%</Badge>
@@ -175,10 +239,10 @@ export const ResearchHeroHeader: React.FC<{
                     type="button"
                     onClick={() => onChangeSection('position')}
                     title="查看我的持仓与 HIFO 税批明细"
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-85"
+                    className="press inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                     style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
-                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="num">
                       持仓 {fmtQty(heldPos.quantity)} 股
                       {heldPos.unrealized_pct !== null && heldPos.unrealized_pct !== undefined
@@ -188,27 +252,34 @@ export const ResearchHeroHeader: React.FC<{
                   </button>
                 )}
               </div>
-              {(overview?.profile?.name || heldPos?.cn_name || heldPos?.description) && (
-                <p className="text-xs truncate mt-1" style={{ color: 'var(--text-muted)' }}>
-                  {overview?.profile?.name || heldPos?.cn_name || heldPos?.description}
-                </p>
+
+              {(companyDisplayName || sectorLabel) && (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
+                  {companyDisplayName && <span className="font-medium truncate max-w-full sm:max-w-md">{companyDisplayName}</span>}
+                  {sectorLabel && (
+                    <span className="hidden sm:inline text-xs" style={{ color: 'var(--text-muted)' }}>
+                      · {sectorLabel}
+                      {industryLabel && industryLabel !== sectorLabel ? ` / ${industryLabel}` : ''}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 
             {canTrade && (
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 <Button
                   variant="market-buy"
-                  size="xs"
-                  className="sm:h-8 sm:px-3"
+                  size="sm"
+                  className="h-9 sm:h-10 px-4 sm:px-5 rounded-full text-[13px] sm:text-sm shadow-sm"
                   onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
                 >
                   买入
                 </Button>
                 <Button
                   variant="market-sell"
-                  size="xs"
-                  className="sm:h-8 sm:px-3"
+                  size="sm"
+                  className="h-9 sm:h-10 px-4 sm:px-5 rounded-full text-[13px] sm:text-sm shadow-sm"
                   onClick={() => onOpenTrade({ symbol, side: 'SELL', price: lastPx ?? undefined })}
                 >
                   卖出
@@ -217,164 +288,205 @@ export const ResearchHeroHeader: React.FC<{
             )}
           </div>
 
-          {/* Sub-row B: Full-Width Live Price + Delta + Desktop 52W Range */}
-          <div className="flex items-end justify-between gap-3">
-            <div className="flex items-baseline gap-2.5 flex-wrap">
-              <span className="num text-2xl sm:text-[28px] font-bold tracking-tight leading-none">
-                {fmtPrice(lastPx)}
-              </span>
-              <DeltaPill value={dayPct} text={fmtPct(dayPct)} />
-            </div>
+          {/* Sub-row B: Robinhood Giant Live Price + Colored Delta + Desktop 52W Range */}
+          <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-baseline gap-3 flex-wrap">
+                <span className="num text-[36px] sm:text-[44px] font-bold tracking-[-0.03em] leading-none">
+                  {fmtPrice(lastPx)}
+                </span>
 
-            {w52Pct !== null && (
-              <div className="hidden sm:block w-48 shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                <div className="flex justify-between num mb-1">
-                  <span>52W 低 {fmtPrice(w52L)}</span>
-                  <span>高 {fmtPrice(w52H)}</span>
-                </div>
-                <div className="h-1.5 rounded-full relative" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div
-                    className="h-full rounded-full"
-                    style={{ width: `${w52Pct}%`, backgroundColor: 'var(--accent)' }}
-                  />
-                  <span
-                    className="absolute top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white shadow-xs"
-                    style={{ left: `calc(${w52Pct}% - 5px)`, backgroundColor: 'var(--accent)' }}
+                <div className="inline-flex items-center gap-2 flex-wrap">
+                  {signedDayAmtText && (
+                    <span
+                      className="num inline-flex items-center gap-0.5 text-[15px] sm:text-[17px] font-semibold leading-none"
+                      style={{ color: directionColor(dayPct) }}
+                    >
+                      {dayPct !== null && dayPct > 0 ? (
+                        <ArrowUpRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      ) : dayPct !== null && dayPct < 0 ? (
+                        <ArrowDownRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      ) : null}
+                      {signedDayAmtText}
+                    </span>
+                  )}
+                  <DeltaPill
+                    value={dayPct}
+                    text={fmtPct(dayPct)}
+                    className="px-2.5 py-1 text-[12.5px] sm:text-[13px]"
                   />
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* Sub-row C: Single Horizontal Extended Hours Strip (never wraps into 6 vertical lines) */}
-          {hasExtendedQuotes && (
-            <div
-              className="flex items-center gap-3 overflow-x-auto no-scrollbar text-[11px] num whitespace-nowrap pt-0.5"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {q?.pre && (
-                <span className="inline-flex items-center gap-1 shrink-0">
-                  <span>盘前</span>
-                  <strong style={{ color: 'var(--text-secondary)' }}>{fmtPrice(q.pre)}</strong>
-                  {fund?.pre_chg !== undefined && (
-                    <span style={{ color: directionColor(Number(fund.pre_chg)) }}>
-                      {fmtPct(Number(fund.pre_chg))}
+              {/* Extended Hours Strip (Pre / Post / Overnight) */}
+              {hasExtendedQuotes && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-0.5">
+                  {q?.pre && (
+                    <span
+                      className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <span>盘前</span>
+                      <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                        {fmtPrice(q.pre)}
+                      </strong>
+                      {fund?.pre_chg !== undefined && (
+                        <span className="font-semibold" style={{ color: directionColor(Number(fund.pre_chg)) }}>
+                          {fmtPct(Number(fund.pre_chg))}
+                        </span>
+                      )}
                     </span>
                   )}
-                </span>
-              )}
-              {q?.post && (
-                <span className="inline-flex items-center gap-1 shrink-0">
-                  <span>盘后</span>
-                  <strong style={{ color: 'var(--text-secondary)' }}>{fmtPrice(q.post)}</strong>
-                  {fund?.post_chg !== undefined && (
-                    <span style={{ color: directionColor(Number(fund.post_chg)) }}>
-                      {fmtPct(Number(fund.post_chg))}
+                  {q?.post && (
+                    <span
+                      className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <span>盘后</span>
+                      <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                        {fmtPrice(q.post)}
+                      </strong>
+                      {fund?.post_chg !== undefined && (
+                        <span className="font-semibold" style={{ color: directionColor(Number(fund.post_chg)) }}>
+                          {fmtPct(Number(fund.post_chg))}
+                        </span>
+                      )}
                     </span>
                   )}
-                </span>
-              )}
-              {q?.night && (
-                <span className="inline-flex items-center gap-1 shrink-0">
-                  <span>夜盘</span>
-                  <strong style={{ color: 'var(--text-secondary)' }}>{fmtPrice(q.night)}</strong>
-                  {fund?.night_chg !== undefined && (
-                    <span style={{ color: directionColor(Number(fund.night_chg)) }}>
-                      {fmtPct(Number(fund.night_chg))}
+                  {q?.night && (
+                    <span
+                      className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <span>夜盘</span>
+                      <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                        {fmtPrice(q.night)}
+                      </strong>
+                      {fund?.night_chg !== undefined && (
+                        <span className="font-semibold" style={{ color: directionColor(Number(fund.night_chg)) }}>
+                          {fmtPct(Number(fund.night_chg))}
+                        </span>
+                      )}
                     </span>
                   )}
-                </span>
+                </div>
               )}
             </div>
-          )}
 
-          {/* Sub-row D: Desktop-only single-line headline metrics (keeps mobile above-the-fold for K-line!) */}
-          <div
-            className="hidden sm:flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] num"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            {mcapVal ? (
-              <span>
-                <span style={{ color: 'var(--text-muted)' }}>{isETF ? '基金规模 ' : '总市值 '}</span>
-                <strong>{fmtCompactMoney(Number(mcapVal), false)}</strong>
-              </span>
-            ) : null}
-            {!isETF && peVal !== null && Number.isFinite(peVal) && peVal > 0 ? (
-              <span>
-                <span style={{ color: 'var(--text-muted)' }}>PE(TTM) </span>
-                <strong>{peVal.toFixed(1)}x</strong>
-              </span>
-            ) : isETF && (fund?.style || fund?.style_size) ? (
-              <span>
-                <span style={{ color: 'var(--text-muted)' }}>风格 </span>
-                <strong>
-                  {fund?.style_size && fund?.style_tone ? `${fund.style_size}·${fund.style_tone}` : fund?.style}
-                </strong>
-              </span>
-            ) : null}
-            {divyVal !== null && Number.isFinite(divyVal) && divyVal > 0 ? (
-              <span>
-                <span style={{ color: 'var(--text-muted)' }}>股息率 </span>
-                <strong>{divyVal.toFixed(2)}%</strong>
-              </span>
-            ) : null}
-            {heldPos && (
-              <span>
-                <span style={{ color: 'var(--text-muted)' }}>持仓市值 </span>
-                <strong>{fmtMoney(heldPos.market_value, privacy)}</strong>
-              </span>
-            )}
+            {/* Right cluster on desktop: Key Stats + 52W Range Gauge */}
+            <div className="hidden sm:flex flex-wrap items-center gap-3 md:justify-end">
+              {headlineStats.map((st) => (
+                <div
+                  key={st.label}
+                  className="rounded-2xl px-3.5 py-2 min-w-[104px]"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 80%, transparent)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
+                >
+                  <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                    {st.label}
+                  </div>
+                  <div className="num text-[14px] font-semibold mt-0.5 truncate">{st.value}</div>
+                </div>
+              ))}
+
+              {w52Pct !== null && (
+                <div
+                  className="w-52 rounded-2xl px-3.5 py-2 shrink-0"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 80%, transparent)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
+                >
+                  <div className="flex justify-between num text-[11px] mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                    <span>52W 低 {fmtPrice(w52L)}</span>
+                    <span>高 {fmtPrice(w52H)}</span>
+                  </div>
+                  <div className="h-1.5 rounded-full relative" style={{ backgroundColor: 'var(--surface-inset)' }}>
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${w52Pct}%`, backgroundColor: 'var(--accent)' }}
+                    />
+                    <span
+                      className="absolute top-1/2 -translate-y-1/2 h-3 w-3 rounded-full shadow-sm"
+                      style={{
+                        left: `calc(${w52Pct}% - 6px)`,
+                        backgroundColor: 'var(--text)',
+                        border: '2px solid var(--surface-raised)',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
-
-        {/* Integrated Primary Section Tabs */}
-        <div
-          role="tablist"
-          aria-label="个股视图切换"
-          className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar px-2.5 sm:px-4"
-          style={{ borderTop: '1px solid var(--border)', backgroundColor: 'var(--surface)' }}
-        >
-          {tabs.map((t) => {
-            const Icon = t.icon;
-            const active = section === t.value;
-            return (
-              <button
-                key={t.value}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-research-tab={t.value}
-                onClick={() => onChangeSection(t.value)}
-                className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors hover:text-[var(--text)]"
-                style={{
-                  color: active ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span>{t.label}</span>
-                {t.badge !== undefined && (
-                  <span
-                    className="num rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
-                    style={
-                      t.badgeTone === 'accent'
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }
-                    }
-                  >
-                    {t.badge}
-                  </span>
-                )}
-                {active && (
-                  <span
-                    className="absolute bottom-0 left-2 right-2 h-[2px] rounded-t-full"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
       </section>
+
+      {/* Row 3: Responsive Sticky Pill Section Tabs */}
+      <div
+        role="tablist"
+        aria-label="个股视图切换"
+        className="lg:sticky lg:top-[var(--topbar-h)] z-10 -mx-3 sm:mx-0 px-3 sm:px-0 py-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar lg:glass-topbar"
+      >
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = section === t.value;
+          return (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-research-tab={t.value}
+              onClick={() => onChangeSection(t.value)}
+              className="press relative inline-flex items-center gap-1.5 h-9 sm:h-10 px-3.5 sm:px-4 rounded-full text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+              style={
+                active
+                  ? {
+                      backgroundColor: 'var(--text)',
+                      color: 'var(--bg)',
+                    }
+                  : {
+                      color: 'var(--text-secondary)',
+                      backgroundColor: 'var(--surface)',
+                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                    }
+              }
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t.label}</span>
+              {t.badge !== undefined && (
+                <span
+                  className="num rounded-full px-1.5 text-[10.5px] font-bold leading-[17px]"
+                  style={
+                    active
+                      ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
+                      : t.badgeTone === 'accent'
+                      ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }
+                  }
+                >
+                  {t.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 };

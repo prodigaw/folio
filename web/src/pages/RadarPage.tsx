@@ -1,18 +1,49 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Calendar, CandlestickChart, Eye, Flame, Globe, Newspaper } from 'lucide-react';
+import {
+  Activity,
+  ArrowUpRight,
+  Calendar,
+  CandlestickChart,
+  ChevronRight,
+  Eye,
+  Flame,
+  Globe,
+  Newspaper,
+  Plus,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
 import { useCalendarQuery, useMoversQuery, useRadarFeedQuery, useUSWatchlistQuery } from '../hooks/useAppQueries';
 import type { StateResponse } from '../types/api';
-import { fmtCompactMoney, fmtPct, fmtPrice } from '../utils/format';
+import { directionColor, fmtCompactMoney, fmtPct, fmtPrice } from '../utils/format';
+import { safeExternalUrl } from '../utils/url';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Card, DeltaPill, EmptyState, PageHeaderCard, SegmentedControl, Skeleton } from '../components/ui/Primitives';
+import {
+  Badge,
+  Button,
+  Card,
+  DeltaPill,
+  EmptyState,
+  IconButton,
+  PageHeaderCard,
+  SegmentedControl,
+  Skeleton,
+} from '../components/ui/Primitives';
 
 type SessionTab = 'pre' | 'regular' | 'post' | 'overnight';
 type RadarTab = 'movers' | 'watchlist' | 'news' | 'calendar';
 const RADAR_TABS: RadarTab[] = ['movers', 'watchlist', 'news', 'calendar'];
+
+const EVENT_KIND_LABEL: Record<string, string> = {
+  earnings: '财报',
+  exdiv: '除息',
+  split: '拆股',
+  buyback: '回购',
+};
 
 export const RadarPage: React.FC<{
   state?: StateResponse;
@@ -54,6 +85,38 @@ export const RadarPage: React.FC<{
 
   const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
 
+  const topPortfolioMover = useMemo(() => {
+    if (!positions.length) return null;
+    const sorted = [...positions].sort(
+      (a, b) => Math.abs(b.day_change_pct ?? 0) - Math.abs(a.day_change_pct ?? 0)
+    );
+    return sorted[0] ?? null;
+  }, [positions]);
+
+  const headerMetrics = useMemo(() => {
+    const moverPct = topPortfolioMover?.day_change_pct ?? null;
+    return [
+      {
+        label: '扫描标的',
+        value: `${movers?.checked || positions.length || 0} 只`,
+      },
+      {
+        label: '头号异动',
+        value: topPortfolioMover ? `${topPortfolioMover.symbol} ${fmtPct(moverPct)}` : '—',
+        tone: (moverPct != null ? (moverPct >= 0 ? 'up' : 'down') : 'default') as 'default' | 'up' | 'down',
+      },
+      {
+        label: '自选覆盖',
+        value: watchlist?.count ? `${watchlist.count} 只` : `${positions.length} 只`,
+        tone: 'accent' as const,
+      },
+      {
+        label: '情报与日历',
+        value: `${(radar?.news?.length ?? 0) + (calendar?.count ?? 0)} 项`,
+      },
+    ];
+  }, [movers?.checked, positions.length, topPortfolioMover, watchlist?.count, radar?.news?.length, calendar?.count]);
+
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
@@ -74,83 +137,152 @@ export const RadarPage: React.FC<{
         const limit = Number(widget.config?.itemLimit ?? 6);
         return (
           <Card
+            icon={<Newspaper className="h-4 w-4" />}
             title={widget.title || '持仓要闻与主力动向流'}
             subtitle={widget.subtitle || '实时聚合持仓公司新闻、Form 4 高管内幕披露与美股宏观焦点'}
           >
             {radarLoading ? (
-              <Skeleton className="h-64" />
+              <div className="space-y-3">
+                <Skeleton className="h-24" />
+                <Skeleton className="h-40" />
+              </div>
             ) : (
-              <div className="space-y-4 text-xs">
+              <div className="space-y-5">
                 {(radar?.macro_focus ?? []).length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                  <div className="space-y-2.5">
+                    <div className="eyebrow flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
                       <Globe className="h-3.5 w-3.5" /> 美国宏观市场焦点
                     </div>
-                    {radar!.macro_focus.slice(0, 3).map((m, i) => (
-                      <div
-                        key={i}
-                        className="rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
-                        style={{ backgroundColor: 'var(--accent-soft)' }}
-                      >
-                        <span className="font-medium">{m.title}</span>
-                        {m.tag && <Badge tone="info">{m.tag}</Badge>}
-                      </div>
-                    ))}
+                    <div className="grid grid-cols-1 @[640px]:grid-cols-3 gap-2.5">
+                      {radar!.macro_focus.slice(0, 3).map((m, i) => (
+                        <div
+                          key={i}
+                          className="rounded-2xl p-3.5 flex flex-col justify-between gap-2"
+                          style={{
+                            background: 'linear-gradient(180deg, var(--accent-soft), var(--surface-subtle))',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            {m.tag ? <Badge tone="accent">{m.tag}</Badge> : <Badge tone="info">MACRO</Badge>}
+                            {m.time && (
+                              <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                                {m.time}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[13px] font-semibold leading-snug">{m.title}</div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 
                 {(radar?.smart_money ?? []).length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--status-warning)' }}>
+                  <div className="space-y-2.5">
+                    <div className="eyebrow flex items-center gap-1.5" style={{ color: 'var(--status-warning)' }}>
                       <Flame className="h-3.5 w-3.5" /> Form 4 高管内幕交易提醒
                     </div>
-                    {radar!.smart_money.slice(0, 4).map((s, i) => (
-                      <div
-                        key={i}
-                        onClick={() => onQuickPeek(s.symbol)}
-                        className="rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--surface-hover)]"
-                        style={{ backgroundColor: 'var(--surface-subtle)' }}
-                      >
-                        <div className="min-w-0">
-                          <span className="num font-bold mr-1.5">{s.symbol}</span>
-                          <span className="truncate">{s.name}</span>
-                        </div>
-                        <Badge tone={s.action === 'BUY' ? 'up' : 'down'}>
-                          {s.action} {s.shares.toLocaleString()} @ {fmtPrice(s.price)}
-                        </Badge>
-                      </div>
-                    ))}
+                    <div className="grid grid-cols-1 @[640px]:grid-cols-2 gap-2.5">
+                      {radar!.smart_money.slice(0, 4).map((s, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => onQuickPeek(s.symbol)}
+                          className="press row-hover text-left rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer min-h-[54px]"
+                          style={{
+                            backgroundColor: 'var(--surface-subtle)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="num text-[14px] font-bold tracking-tight">{s.symbol}</span>
+                              {s.date && (
+                                <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                  {s.date}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                              {s.name}
+                            </div>
+                          </div>
+                          <Badge tone={s.action === 'BUY' ? 'up' : 'down'} className="shrink-0 num">
+                            {s.action} {s.shares.toLocaleString()} @ {fmtPrice(s.price)}
+                          </Badge>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <div className="font-semibold flex items-center gap-1.5">
-                    <Newspaper className="h-3.5 w-3.5" /> 持仓相关快讯
+                <div className="space-y-2.5">
+                  <div className="eyebrow flex items-center gap-1.5">
+                    <Newspaper className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} /> 持仓相关快讯
                   </div>
                   {(radar?.news ?? []).length === 0 ? (
-                    <div className="py-4 text-center" style={{ color: 'var(--text-muted)' }}>
-                      暂无最新快讯
-                    </div>
+                    <EmptyState title="暂无最新快讯" description="后台行情与舆情流持续监控持仓公司公告与媒体报道" />
                   ) : (
-                    <div className="grid grid-cols-1 @[560px]:grid-cols-2 gap-2">
-                      {radar!.news.slice(0, limit).map((n, i) => (
-                        <a
-                          key={n.id || i}
-                          href={n.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="block rounded-xl p-2.5 hover:bg-[var(--surface-hover)]"
-                          style={{ backgroundColor: 'var(--surface-subtle)' }}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <Badge tone="neutral">{n.symbol}</Badge>
-                            <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              {n.source} · {n.time}
-                            </span>
+                    <div className="grid grid-cols-1 @[600px]:grid-cols-2 gap-3">
+                      {radar!.news.slice(0, limit).map((n, i) => {
+                        const safeHref = safeExternalUrl(n.url);
+                        const cardInner = (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Badge tone="accent" className="num">
+                                  {n.symbol}
+                                </Badge>
+                                <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                  {n.source} · {n.time}
+                                </span>
+                              </div>
+                              {safeHref && (
+                                <ArrowUpRight
+                                  className="h-3.5 w-3.5 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity"
+                                  style={{ color: 'var(--text-muted)' }}
+                                />
+                              )}
+                            </div>
+                            <div className="text-[13.5px] font-semibold mt-2 leading-relaxed">{n.title}</div>
+                            {n.summary && (
+                              <p
+                                className="text-[12px] mt-1.5 line-clamp-2 leading-relaxed"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                {n.summary}
+                              </p>
+                            )}
+                          </>
+                        );
+                        return safeHref ? (
+                          <a
+                            key={n.id || i}
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="group press row-hover block rounded-2xl p-4"
+                            style={{
+                              backgroundColor: 'var(--surface-subtle)',
+                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                            }}
+                          >
+                            {cardInner}
+                          </a>
+                        ) : (
+                          <div
+                            key={n.id || i}
+                            className="block rounded-2xl p-4"
+                            style={{
+                              backgroundColor: 'var(--surface-subtle)',
+                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                            }}
+                          >
+                            {cardInner}
                           </div>
-                          <div className="font-medium mt-1 leading-snug">{n.title}</div>
-                        </a>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -164,6 +296,7 @@ export const RadarPage: React.FC<{
         const limit = Number(widget.config?.itemLimit ?? 8);
         return (
           <Card
+            icon={<Flame className="h-4 w-4" />}
             title={widget.title || '四盘别实时异动 (Pre / Regular / Post / Overnight)'}
             subtitle={widget.subtitle || `当前活跃时段：${movers?.label || state?.status?.market_label || '美股'}`}
             action={
@@ -181,31 +314,47 @@ export const RadarPage: React.FC<{
             }
           >
             {moversLoading ? (
-              <Skeleton className="h-44" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Skeleton className="h-16" />
+                <Skeleton className="h-16" />
+                <Skeleton className="h-16" />
+                <Skeleton className="h-16" />
+              </div>
             ) : sessionList.length === 0 ? (
-              <EmptyState title="该时段暂无持仓报价异动" />
+              <EmptyState title="该时段暂无持仓报价异动" description="可切换盘前、盘中、盘后或夜盘查看对应时段活跃报价" />
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                {sessionList.slice(0, limit).map((item) => (
-                  <button
-                    key={item.symbol}
-                    type="button"
-                    onClick={() => onQuickPeek(item.symbol)}
-                    className="flex items-center justify-between rounded-xl px-3 py-2 cursor-pointer hover:bg-[var(--surface-hover)]"
-                    style={{ backgroundColor: 'var(--surface-subtle)' }}
-                  >
-                    <div className="text-left min-w-0">
-                      <div className="num font-bold">{item.symbol}</div>
-                      <div className="text-[10px] truncate max-w-[120px]" style={{ color: 'var(--text-muted)' }}>
-                        {item.name}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {sessionList.slice(0, limit).map((item) => {
+                  const isUp = item.pct >= 0;
+                  return (
+                    <button
+                      key={item.symbol}
+                      type="button"
+                      onClick={() => onQuickPeek(item.symbol)}
+                      className="press row-hover relative flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 cursor-pointer min-h-[60px] overflow-hidden"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-3 bottom-3 w-[3px] rounded-r-full"
+                        style={{ backgroundColor: isUp ? 'var(--market-up)' : 'var(--market-down)' }}
+                      />
+                      <div className="text-left min-w-0 pl-1.5">
+                        <div className="num text-[15px] font-bold tracking-tight">{item.symbol}</div>
+                        <div className="text-[12px] truncate max-w-[150px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {item.name || 'US Equity'}
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="num font-semibold">{fmtPrice(item.price)}</div>
-                      <DeltaPill value={item.pct} text={fmtPct(item.pct)} />
-                    </div>
-                  </button>
-                ))}
+                      <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                        <div className="num text-[15px] font-semibold tracking-tight">{fmtPrice(item.price)}</div>
+                        <DeltaPill value={item.pct} text={fmtPct(item.pct)} />
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -214,52 +363,123 @@ export const RadarPage: React.FC<{
 
       case 'radar_spx': {
         const limit = Number(widget.config?.itemLimit ?? 5);
+        const gainers = spx?.gainers?.slice(0, limit) ?? [];
+        const losers = spx?.losers?.slice(0, limit) ?? [];
+        const avgGain = gainers.length
+          ? gainers.reduce((sum, g) => sum + Math.abs(g.pct), 0) / gainers.length
+          : 1;
+        const avgLoss = losers.length
+          ? losers.reduce((sum, l) => sum + Math.abs(l.pct), 0) / losers.length
+          : 1;
+        const gainRatio = Math.min(85, Math.max(15, Math.round((avgGain / (avgGain + avgLoss)) * 100)));
+
         return (
           <Card
+            icon={<Activity className="h-4 w-4" />}
             title={widget.title || 'S&P 500 成分股当日领涨 / 领跌广度'}
             subtitle={widget.subtitle || spx?.note || 'Schwab Market Data API 实时筛选'}
           >
             {!spx ? (
-              <EmptyState title="暂无 S&P 500 广度数据" />
+              <EmptyState title="暂无 S&P 500 广度数据" description="开盘或数据同步后自动呈现标普 500 领涨与领跌成分股" />
             ) : (
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold" style={{ color: 'var(--market-up)' }}>
-                    SPX Gainers
-                  </div>
-                  {spx.gainers.slice(0, limit).map((g) => (
-                    <button
-                      key={g.symbol}
-                      type="button"
-                      onClick={() => navigate(`/research/${encodeURIComponent(g.symbol)}`)}
-                      className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 cursor-pointer hover:bg-[var(--surface-hover)]"
-                      style={{ backgroundColor: 'var(--surface-subtle)' }}
-                    >
-                      <span className="num font-bold">{g.symbol}</span>
-                      <span className="num font-semibold" style={{ color: 'var(--market-up)' }}>
-                        {fmtPct(g.pct)}
+              <div className="space-y-3.5">
+                {(gainers.length > 0 || losers.length > 0) && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11.5px] font-semibold">
+                      <span className="inline-flex items-center gap-1" style={{ color: 'var(--market-up)' }}>
+                        <TrendingUp className="h-3.5 w-3.5" /> SPX Gainers
                       </span>
-                    </button>
-                  ))}
-                </div>
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold" style={{ color: 'var(--market-down)' }}>
-                    SPX Losers
-                  </div>
-                  {spx.losers.slice(0, limit).map((l) => (
-                    <button
-                      key={l.symbol}
-                      type="button"
-                      onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
-                      className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 cursor-pointer hover:bg-[var(--surface-hover)]"
-                      style={{ backgroundColor: 'var(--surface-subtle)' }}
-                    >
-                      <span className="num font-bold">{l.symbol}</span>
-                      <span className="num font-semibold" style={{ color: 'var(--market-down)' }}>
-                        {fmtPct(l.pct)}
+                      <span className="inline-flex items-center gap-1" style={{ color: 'var(--market-down)' }}>
+                        SPX Losers <TrendingDown className="h-3.5 w-3.5" />
                       </span>
-                    </button>
-                  ))}
+                    </div>
+                    <div className="h-2 w-full rounded-full overflow-hidden flex gap-0.5" style={{ backgroundColor: 'var(--surface-inset)' }}>
+                      <div
+                        className="h-full rounded-l-full transition-all duration-300"
+                        style={{ width: `${gainRatio}%`, backgroundColor: 'var(--market-up)' }}
+                      />
+                      <div
+                        className="h-full flex-1 rounded-r-full transition-all duration-300"
+                        style={{ backgroundColor: 'var(--market-down)' }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    {gainers.map((g, idx) => (
+                      <button
+                        key={g.symbol}
+                        type="button"
+                        onClick={() => navigate(`/research/${encodeURIComponent(g.symbol)}`)}
+                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
+                            {idx + 1}
+                          </span>
+                          <div className="text-left min-w-0">
+                            <div className="num text-[13.5px] font-bold tracking-tight">{g.symbol}</div>
+                            {g.description && (
+                              <div className="text-[11.5px] truncate max-w-[110px]" style={{ color: 'var(--text-muted)' }}>
+                                {g.description}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 flex items-center gap-2">
+                          {g.last > 0 && (
+                            <span className="num text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtPrice(g.last)}
+                            </span>
+                          )}
+                          <DeltaPill value={g.pct} text={fmtPct(g.pct)} />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2">
+                    {losers.map((l, idx) => (
+                      <button
+                        key={l.symbol}
+                        type="button"
+                        onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
+                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
+                            {idx + 1}
+                          </span>
+                          <div className="text-left min-w-0">
+                            <div className="num text-[13.5px] font-bold tracking-tight">{l.symbol}</div>
+                            {l.description && (
+                              <div className="text-[11.5px] truncate max-w-[110px]" style={{ color: 'var(--text-muted)' }}>
+                                {l.description}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 flex items-center gap-2">
+                          {l.last > 0 && (
+                            <span className="num text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtPrice(l.last)}
+                            </span>
+                          )}
+                          <DeltaPill value={l.pct} text={fmtPct(l.pct)} />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -270,11 +490,12 @@ export const RadarPage: React.FC<{
       case 'radar_watchlist':
         return (
           <Card
+            icon={<Eye className="h-4 w-4" />}
             title={widget.title || '美股与 ETF 专精自选池 (US-Only)'}
             subtitle={widget.subtitle || '已过滤港股与非美股代码，叠加多周期动量 (5D/20D/YTD) 与 Schwab 融券标签'}
             action={
               <SegmentedControl<'all' | 'held'>
-                size="xs"
+                size="sm"
                 value={watchFilter}
                 onChange={setWatchFilter}
                 options={[
@@ -285,88 +506,177 @@ export const RadarPage: React.FC<{
             }
           >
             {watchLoading ? (
-              <Skeleton className="h-56" />
+              <div className="space-y-2.5">
+                <Skeleton className="h-14" />
+                <Skeleton className="h-14" />
+                <Skeleton className="h-14" />
+              </div>
             ) : filteredWatch.length === 0 ? (
-              <EmptyState title="美股自选池暂无标的" />
+              <EmptyState title="美股自选池暂无标的" description="可通过搜索面板添加关注的美股或 ETF 标的" />
             ) : (
-              <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
-                <table className="w-full dense-table text-left">
-                  <thead className="sticky top-0 z-10">
-                    <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                      <th>标的</th>
-                      <th className="text-right">最新价</th>
-                      <th className="text-right">今日</th>
-                      <th className="text-right">5D</th>
-                      <th className="text-right">20D</th>
-                      <th className="text-right">YTD</th>
-                      <th className="text-right">PE / 市值</th>
-                      <th className="text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredWatch.map((it) => (
-                      <tr
-                        key={it.symbol}
-                        onClick={() => onQuickPeek(it.symbol)}
-                        className="cursor-pointer hover:bg-[var(--surface-hover)]"
-                        style={{ borderBottom: '1px solid var(--border)' }}
-                      >
-                        <td>
-                          <div className="flex items-center gap-1.5">
-                            <span className="num font-bold">{it.symbol}</span>
-                            {it.in_portfolio && <Badge tone="info">持仓</Badge>}
+              <>
+                {/* Mobile stacked cards — zero horizontal page overflow */}
+                <div className="md:hidden space-y-2.5">
+                  {filteredWatch.map((it) => (
+                    <div
+                      key={it.symbol}
+                      onClick={() => onQuickPeek(it.symbol)}
+                      className="press row-hover rounded-2xl p-3.5 space-y-3 cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="num text-[16px] font-bold tracking-tight">{it.symbol}</span>
+                            {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
                             {it.is_htb && <Badge tone="warning">HTB</Badge>}
                           </div>
                           {it.name && (
-                            <div className="text-[10px] truncate max-w-[140px]" style={{ color: 'var(--text-muted)' }}>
+                            <div className="text-[12px] truncate max-w-[190px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                               {it.name}
                             </div>
                           )}
-                        </td>
-                        <td className="num text-right font-semibold">{fmtPrice(it.last_price)}</td>
-                        <td className="num text-right">
+                        </div>
+                        <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                          <span className="num text-[16px] font-semibold tracking-tight">{fmtPrice(it.last_price)}</span>
                           <DeltaPill value={it.day_chg_pct} text={fmtPct(it.day_chg_pct)} />
-                        </td>
-                        <td className="num text-right">
-                          <DeltaPill value={it.chg_5d} text={fmtPct(it.chg_5d)} pill={false} />
-                        </td>
-                        <td className="num text-right">
-                          <DeltaPill value={it.chg_20d} text={fmtPct(it.chg_20d)} pill={false} />
-                        </td>
-                        <td className="num text-right">
-                          <DeltaPill value={it.chg_ytd} text={fmtPct(it.chg_ytd)} pill={false} />
-                        </td>
-                        <td className="num text-right text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          {it.pe ? it.pe.toFixed(1) : '—'} · {it.mv ? fmtCompactMoney(it.mv, false) : '—'}
-                        </td>
-                        <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
-                              title="深度投研"
-                              className="rounded-lg p-1.5 hover:bg-[var(--surface-subtle)] cursor-pointer"
-                              style={{ color: 'var(--accent)' }}
-                            >
-                              <CandlestickChart className="h-3.5 w-3.5" />
-                            </button>
-                            {canTrade && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenTrade({ symbol: it.symbol, side: 'BUY', price: it.last_price || undefined })}
-                                className="rounded-lg px-2 py-1 text-[10px] font-medium cursor-pointer"
-                                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                              >
-                                下单
-                              </button>
-                            )}
+                        </div>
+                      </div>
+
+                      <div
+                        className="grid grid-cols-4 gap-1.5 rounded-xl px-2.5 py-2 text-[11.5px]"
+                        style={{ backgroundColor: 'var(--surface-inset)' }}
+                      >
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>5D</div>
+                          <div className="num font-semibold mt-0.5" style={{ color: directionColor(it.chg_5d) }}>
+                            {fmtPct(it.chg_5d)}
                           </div>
-                        </td>
+                        </div>
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>20D</div>
+                          <div className="num font-semibold mt-0.5" style={{ color: directionColor(it.chg_20d) }}>
+                            {fmtPct(it.chg_20d)}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>YTD</div>
+                          <div className="num font-semibold mt-0.5" style={{ color: directionColor(it.chg_ytd) }}>
+                            {fmtPct(it.chg_ytd)}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div style={{ color: 'var(--text-muted)' }}>PE / 市值</div>
+                          <div className="num font-medium mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+                            {it.pe ? it.pe.toFixed(1) : '—'} · {it.mv ? fmtCompactMoney(it.mv, false) : '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
+                        >
+                          <CandlestickChart className="h-3.5 w-3.5" /> 深度投研
+                        </Button>
+                        {canTrade && (
+                          <Button
+                            size="sm"
+                            variant="soft"
+                            onClick={() => onOpenTrade({ symbol: it.symbol, side: 'BUY', price: it.last_price || undefined })}
+                          >
+                            <Plus className="h-3.5 w-3.5" /> 下单
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop dense table */}
+                <div className="hidden md:block overflow-x-auto max-h-[520px] overflow-y-auto">
+                  <table className="w-full dense-table text-left">
+                    <thead className="sticky top-0 z-10">
+                      <tr>
+                        <th>标的</th>
+                        <th className="text-right">最新价</th>
+                        <th className="text-right">今日</th>
+                        <th className="text-right">5D</th>
+                        <th className="text-right">20D</th>
+                        <th className="text-right">YTD</th>
+                        <th className="text-right">PE / 市值</th>
+                        <th className="text-right">操作</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {filteredWatch.map((it) => (
+                        <tr
+                          key={it.symbol}
+                          onClick={() => onQuickPeek(it.symbol)}
+                          className="cursor-pointer"
+                        >
+                          <td>
+                            <div className="flex items-center gap-2">
+                              <span className="num text-[14px] font-bold tracking-tight">{it.symbol}</span>
+                              {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
+                              {it.is_htb && <Badge tone="warning">HTB</Badge>}
+                            </div>
+                            {it.name && (
+                              <div className="text-[12px] truncate max-w-[180px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                {it.name}
+                              </div>
+                            )}
+                          </td>
+                          <td className="num text-right text-[14px] font-semibold">{fmtPrice(it.last_price)}</td>
+                          <td className="num text-right">
+                            <DeltaPill value={it.day_chg_pct} text={fmtPct(it.day_chg_pct)} />
+                          </td>
+                          <td className="num text-right">
+                            <DeltaPill value={it.chg_5d} text={fmtPct(it.chg_5d)} pill={false} />
+                          </td>
+                          <td className="num text-right">
+                            <DeltaPill value={it.chg_20d} text={fmtPct(it.chg_20d)} pill={false} />
+                          </td>
+                          <td className="num text-right">
+                            <DeltaPill value={it.chg_ytd} text={fmtPct(it.chg_ytd)} pill={false} />
+                          </td>
+                          <td className="num text-right text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+                            {it.pe ? it.pe.toFixed(1) : '—'} · {it.mv ? fmtCompactMoney(it.mv, false) : '—'}
+                          </td>
+                          <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <IconButton
+                                size="sm"
+                                label="深度投研"
+                                onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                <CandlestickChart className="h-4 w-4" />
+                              </IconButton>
+                              {canTrade && (
+                                <Button
+                                  size="sm"
+                                  variant="soft"
+                                  onClick={() =>
+                                    onOpenTrade({ symbol: it.symbol, side: 'BUY', price: it.last_price || undefined })
+                                  }
+                                >
+                                  下单
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
         );
@@ -374,11 +684,12 @@ export const RadarPage: React.FC<{
       case 'radar_calendar':
         return (
           <Card
+            icon={<Calendar className="h-4 w-4" />}
             title={widget.title || '财报、除息与美联储宏观日历'}
-            subtitle={widget.subtitle}
+            subtitle={widget.subtitle || `未来 ${calDays} 天持仓公司事件与美国重磅宏观数据时间轴`}
             action={
               <SegmentedControl<'14' | '30' | '60'>
-                size="xs"
+                size="sm"
                 value={String(calDays) as '14' | '30' | '60'}
                 onChange={(v) => setCalDays(Number(v) as 14 | 30 | 60)}
                 options={[
@@ -390,65 +701,99 @@ export const RadarPage: React.FC<{
             }
           >
             {calLoading ? (
-              <Skeleton className="h-56" />
+              <div className="space-y-3">
+                <Skeleton className="h-24" />
+                <Skeleton className="h-36" />
+              </div>
             ) : (
-              <div className="space-y-4 text-xs">
+              <div className="space-y-5">
                 {(calendar?.macro ?? []).length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="font-semibold flex items-center gap-1.5">
-                      <Calendar className="h-3.5 w-3.5" /> 重点宏观事件
+                  <div className="space-y-2.5">
+                    <div className="eyebrow flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                      <Globe className="h-3.5 w-3.5" /> 重点宏观事件
                     </div>
-                    {calendar!.macro.map((m, i) => (
-                      <div
-                        key={i}
-                        className="rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
-                        style={{ backgroundColor: 'var(--surface-subtle)' }}
-                      >
-                        <div className="min-w-0">
-                          <span className="font-medium">{m.title}</span>
-                          <span className="ml-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                            前值 {m.previous || '—'} · 预期 {m.forecast || '—'}
-                          </span>
+                    <div className="grid grid-cols-1 @[640px]:grid-cols-2 gap-2.5">
+                      {calendar!.macro.map((m, i) => (
+                        <div
+                          key={i}
+                          className="rounded-2xl p-3.5 space-y-2"
+                          style={{
+                            backgroundColor: 'var(--surface-subtle)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-[13.5px] font-semibold leading-snug">{m.title}</span>
+                            <Badge tone="neutral" className="num shrink-0">
+                              {m.when || m.date}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-[12px] num" style={{ color: 'var(--text-secondary)' }}>
+                            <span>
+                              <span style={{ color: 'var(--text-muted)' }}>前值 </span>
+                              {m.previous || '—'}
+                            </span>
+                            <span>
+                              <span style={{ color: 'var(--text-muted)' }}>预期 </span>
+                              {m.forecast || '—'}
+                            </span>
+                            {m.actual && (
+                              <span style={{ color: 'var(--accent)' }}>
+                                公布 {m.actual}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <span className="num text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>
-                          {m.when || m.date}
-                        </span>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <div className="font-semibold">持仓公司日历</div>
+                <div className="space-y-3">
+                  <div className="eyebrow">持仓公司日历</div>
                   {(calendar?.days ?? []).length === 0 ? (
-                    <div className="py-4 text-center" style={{ color: 'var(--text-muted)' }}>
-                      窗口期内暂无公司日历事件
-                    </div>
+                    <EmptyState title="窗口期内暂无公司日历事件" description="可切换至 30 天或 60 天窗口查看更多财报与除息安排" />
                   ) : (
-                    calendar!.days.map((d) => (
-                      <div key={d.date} className="space-y-1">
-                        <div className="num text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                          {d.date}
-                        </div>
-                        {d.items.map((it, j) => (
-                          <div
-                            key={`${d.date}-${j}`}
-                            onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
-                            className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer hover:bg-[var(--surface-hover)]"
-                            style={{ backgroundColor: 'var(--surface-subtle)' }}
-                          >
-                            <div className="flex items-center gap-2">
-                              <Badge tone={it.kind === 'earnings' ? 'warning' : 'success'}>{it.kind}</Badge>
-                              <span className="num font-bold">{it.symbol}</span>
-                              <span>{it.title}</span>
-                            </div>
-                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                              {it.detail}
-                            </span>
+                    <div className="space-y-4">
+                      {calendar!.days.map((d) => (
+                        <div key={d.date} className="space-y-2">
+                          <div className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11.5px] font-semibold num" style={{ backgroundColor: 'var(--surface-inset)', color: 'var(--text-secondary)' }}>
+                            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
+                            {d.date}
                           </div>
-                        ))}
-                      </div>
-                    ))
+                          <div className="grid grid-cols-1 @[680px]:grid-cols-2 gap-2">
+                            {d.items.map((it, j) => (
+                              <button
+                                key={`${d.date}-${j}`}
+                                type="button"
+                                onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
+                                className="press row-hover w-full text-left flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 cursor-pointer min-h-[52px]"
+                                style={{
+                                  backgroundColor: 'var(--surface-subtle)',
+                                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                                }}
+                              >
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <Badge tone={it.kind === 'earnings' ? 'warning' : 'success'}>
+                                    {EVENT_KIND_LABEL[it.kind] ? `${EVENT_KIND_LABEL[it.kind]} · ${it.kind}` : it.kind}
+                                  </Badge>
+                                  <span className="num text-[14px] font-bold tracking-tight">{it.symbol}</span>
+                                  <span className="text-[13px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                                    {it.title}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="num text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                                    {it.detail}
+                                  </span>
+                                  <ChevronRight className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               </div>
@@ -467,41 +812,94 @@ export const RadarPage: React.FC<{
           .sort((a, b) => (a.day_change_pct ?? 0) - (b.day_change_pct ?? 0))
           .slice(0, limit);
         return (
-          <Card title={widget.title || '持仓领涨 / 领跌'} subtitle={widget.subtitle}>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="space-y-1.5">
-                {gainers.map((p) => (
-                  <button
-                    key={p.symbol}
-                    type="button"
-                    onClick={() => onQuickPeek(p.symbol)}
-                    className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 cursor-pointer hover:bg-[var(--surface-hover)]"
-                    style={{ backgroundColor: 'var(--surface-subtle)' }}
-                  >
-                    <span className="num font-bold">{p.symbol}</span>
-                    <span className="num font-semibold" style={{ color: 'var(--market-up)' }}>
-                      {fmtPct(p.day_change_pct)}
-                    </span>
-                  </button>
-                ))}
+          <Card
+            icon={<TrendingUp className="h-4 w-4" />}
+            title={widget.title || '持仓领涨 / 领跌'}
+            subtitle={widget.subtitle || '当前组合持仓标的内日内涨跌幅排行'}
+          >
+            {gainers.length === 0 && losers.length === 0 ? (
+              <EmptyState title="暂无持仓日内涨跌分化" description="待行情推送更新后展示组合内部领涨与回调标的" />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--market-up)' }}>
+                    <TrendingUp className="h-3.5 w-3.5" /> 领涨先锋 ({gainers.length})
+                  </div>
+                  {gainers.length === 0 ? (
+                    <div className="rounded-xl px-3 py-4 text-center text-xs" style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
+                      今日暂无上涨持仓
+                    </div>
+                  ) : (
+                    gainers.map((p) => (
+                      <button
+                        key={p.symbol}
+                        type="button"
+                        onClick={() => onQuickPeek(p.symbol)}
+                        className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 cursor-pointer min-h-[46px]"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="text-left min-w-0">
+                          <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
+                          {p.cn_name || p.description ? (
+                            <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {p.cn_name || p.description}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="num text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            {fmtPrice(p.last_price)}
+                          </span>
+                          <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--market-down)' }}>
+                    <TrendingDown className="h-3.5 w-3.5" /> 回调拖累 ({losers.length})
+                  </div>
+                  {losers.length === 0 ? (
+                    <div className="rounded-xl px-3 py-4 text-center text-xs" style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
+                      今日暂无下跌持仓
+                    </div>
+                  ) : (
+                    losers.map((p) => (
+                      <button
+                        key={p.symbol}
+                        type="button"
+                        onClick={() => onQuickPeek(p.symbol)}
+                        className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 cursor-pointer min-h-[46px]"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="text-left min-w-0">
+                          <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
+                          {p.cn_name || p.description ? (
+                            <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {p.cn_name || p.description}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="num text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            {fmtPrice(p.last_price)}
+                          </span>
+                          <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
               </div>
-              <div className="space-y-1.5">
-                {losers.map((p) => (
-                  <button
-                    key={p.symbol}
-                    type="button"
-                    onClick={() => onQuickPeek(p.symbol)}
-                    className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 cursor-pointer hover:bg-[var(--surface-hover)]"
-                    style={{ backgroundColor: 'var(--surface-subtle)' }}
-                  >
-                    <span className="num font-bold">{p.symbol}</span>
-                    <span className="num font-semibold" style={{ color: 'var(--market-down)' }}>
-                      {fmtPct(p.day_change_pct)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            )}
           </Card>
         );
       }
@@ -546,8 +944,13 @@ export const RadarPage: React.FC<{
       headerSlot={
         <PageHeaderCard<RadarTab>
           title="市场雷达"
-          badge={<Badge tone="info">{movers?.label || state?.status?.market_label || '美股全时段'}</Badge>}
+          badge={
+            <Badge tone="accent" dot>
+              {movers?.label || state?.status?.market_label || '美股全时段'}
+            </Badge>
+          }
           subtitle="按维度聚焦四盘别异动、美股自选池、持仓要闻内幕与宏观财报日历"
+          metrics={headerMetrics}
           activeTab={tab}
           onTabChange={changeTab}
           tabAriaLabel="市场雷达视图切换"
@@ -558,18 +961,21 @@ export const RadarPage: React.FC<{
               label: '自选监控',
               icon: <Eye className="h-3.5 w-3.5" />,
               badge: watchlist?.count || undefined,
+              badgeTone: 'accent',
             },
             {
               value: 'news',
               label: '要闻内幕',
               icon: <Newspaper className="h-3.5 w-3.5" />,
               badge: radar?.news?.length || undefined,
+              badgeTone: 'accent',
             },
             {
               value: 'calendar',
               label: '财报宏观',
               icon: <Calendar className="h-3.5 w-3.5" />,
               badge: calendar?.count || undefined,
+              badgeTone: 'accent',
             },
           ]}
         />

@@ -1,12 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, AlertTriangle, Calculator, CheckCircle2, Layers } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  Calculator,
+  CheckCircle2,
+  Layers,
+  ShieldCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useInvalidatePortfolio, useResearchOrderBookQuery, useTradeAccountsQuery } from '../../hooks/useAppQueries';
 import type { OrderInput, StateResponse, TradePreviewResponse } from '../../types/api';
-import { fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
+import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { isValidTickerSyntax } from '../../utils/fuzzySearch';
-import { Badge, Button } from '../ui/Primitives';
+import { Badge, Button, DeltaPill, IconButton } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
 
 export interface TradeDraft {
@@ -88,7 +98,12 @@ export const OrderTicketDrawer: React.FC<{
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [open, onClose]);
 
   const cleanSym = symbol.trim().toUpperCase();
@@ -107,10 +122,14 @@ export const OrderTicketDrawer: React.FC<{
     }
   }, [allowDollars, orderMode]);
 
+  const matchedPos = useMemo(
+    () => state?.portfolio?.positions?.find((p) => p.symbol === cleanSym),
+    [state?.portfolio?.positions, cleanSym]
+  );
+
   const quotePrice = useMemo(() => {
-    const posMatch = state?.portfolio?.positions?.find((p) => p.symbol === cleanSym);
-    return posMatch?.last_price ?? bookData?.bids?.[0]?.price ?? 0;
-  }, [state?.portfolio?.positions, cleanSym, bookData]);
+    return matchedPos?.last_price ?? bookData?.bids?.[0]?.price ?? 0;
+  }, [matchedPos, bookData]);
 
   // Autofill limit price from quote if empty on open
   useEffect(() => {
@@ -126,6 +145,9 @@ export const OrderTicketDrawer: React.FC<{
 
   const estSharesFromCash =
     refEstPrice > 0 && Number(cashAmount) > 0 ? Math.round((Number(cashAmount) / refEstPrice) * 10000) / 10000 : 0;
+
+  const estNotionalFromShares =
+    refEstPrice > 0 && Number(quantity) > 0 ? Number(quantity) * refEstPrice : 0;
 
   const schwabCalcWholeShares =
     refEstPrice > 0 && Number(usdCalcInput) > 0 ? Math.floor(Number(usdCalcInput) / refEstPrice) : 0;
@@ -195,7 +217,7 @@ export const OrderTicketDrawer: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
+      className="anim-fade fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-black/60 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -203,170 +225,280 @@ export const OrderTicketDrawer: React.FC<{
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-lg h-full overflow-y-auto popover-surface flex flex-col"
-        style={{ backgroundColor: 'var(--surface)', borderLeft: '1px solid var(--border-strong)' }}
+        className="anim-sheet popover-surface w-full h-[96dvh] sm:h-dvh sm:max-w-[488px] rounded-t-[28px] sm:rounded-none sm:rounded-l-[24px] flex flex-col overflow-hidden"
+        style={{ backgroundColor: 'var(--surface)' }}
       >
-        {/* Header */}
+        {/* Mobile grabber */}
+        <div className="flex justify-center pt-2.5 pb-0.5 sm:hidden shrink-0">
+          <span className="h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
+        </div>
+
+        {/* Sticky Header */}
         <div
-          className="sticky top-0 z-10 px-5 py-3.5 flex items-center justify-between"
-          style={{ backgroundColor: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+          className="shrink-0 px-5 py-3.5 flex items-center justify-between gap-3"
+          style={{ borderBottom: '1px solid var(--border)' }}
         >
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-bold">{replaceId ? `改单 ${replaceId}` : '智能交易工单'}</h2>
-            <Badge tone={state?.status?.trading?.live ? 'danger' : 'info'}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-[16px] font-bold tracking-tight truncate">
+              {replaceId ? `改单 ${replaceId}` : '智能交易工单'}
+            </h2>
+            <Badge dot tone={state?.status?.trading?.live ? 'danger' : 'info'}>
               {state?.status?.trading?.live ? '实盘 LIVE' : state?.status?.trading?.dry_run ? '演练 DRY-RUN' : '沙盒 MOCK'}
             </Badge>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭交易面板"
-            className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer"
-            style={{ color: 'var(--text-muted)' }}
-          >
+          <IconButton label="关闭交易面板" size="sm" onClick={onClose}>
             <X className="h-4 w-4" />
-          </button>
+          </IconButton>
         </div>
 
-        <form onSubmit={handlePreview} className="p-5 space-y-4 flex-1 text-xs">
-          {/* Account selector & capability banner */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="font-semibold">交易账户</label>
-              {selectedAcct && (
-                <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  购买力 {fmtMoney(selectedAcct.buying_power)} · 可卖 {fmtQty(heldInAcct)} 股
-                </span>
+        <form onSubmit={handlePreview} className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4 text-[13px]">
+            {/* Big Buy / Sell Toggle using market-buy / market-sell */}
+            <div
+              className="grid grid-cols-2 gap-1.5 rounded-2xl p-1.5"
+              style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <Button
+                type="button"
+                size="lg"
+                variant={side === 'BUY' ? 'market-buy' : 'ghost'}
+                disabled={Boolean(replaceId)}
+                onClick={() => {
+                  setSide('BUY');
+                  invalidatePrev();
+                }}
+                className="h-11 rounded-xl text-[14px] font-bold"
+              >
+                <ArrowUpRight className="h-4 w-4" />
+                买入 BUY
+              </Button>
+              <Button
+                type="button"
+                size="lg"
+                variant={side === 'SELL' ? 'market-sell' : 'ghost'}
+                disabled={Boolean(replaceId)}
+                onClick={() => {
+                  setSide('SELL');
+                  invalidatePrev();
+                }}
+                className="h-11 rounded-xl text-[14px] font-bold"
+              >
+                <ArrowDownRight className="h-4 w-4" />
+                卖出 SELL
+              </Button>
+            </div>
+
+            {/* Symbol Search + Live Quote Hero Strip */}
+            <div
+              className="rounded-2xl p-3.5 sm:p-4 space-y-3"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  美股/ETF（支持中文搜索）
+                </label>
+                {matchedPos?.cn_name || matchedPos?.description ? (
+                  <span className="text-xs truncate max-w-[180px]" style={{ color: 'var(--text-muted)' }}>
+                    {matchedPos.cn_name || matchedPos.description}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <SymbolSearchInput
+                    size="md"
+                    showSearchIcon={true}
+                    disabled={Boolean(replaceId)}
+                    value={symbol}
+                    onChange={(v) => {
+                      setSymbol(v);
+                      invalidatePrev();
+                    }}
+                    onSelect={(sym) => {
+                      setSymbol(sym);
+                      setPrice('');
+                      invalidatePrev();
+                    }}
+                    positions={state?.portfolio?.positions ?? []}
+                    placeholder="NVDA / 爱奇艺 / 拼音"
+                    inputClassName="num font-bold tracking-tight"
+                  />
+                </div>
+
+                <div className="flex items-baseline justify-between sm:justify-end gap-2.5 shrink-0 px-0.5 sm:px-0">
+                  <div className="num text-[24px] font-semibold tracking-tight leading-none">
+                    {quotePrice > 0 ? fmtPrice(quotePrice) : '—'}
+                  </div>
+                  {matchedPos?.day_change_pct !== undefined && (
+                    <DeltaPill value={matchedPos.day_change_pct} text={fmtPct(matchedPos.day_change_pct)} />
+                  )}
+                </div>
+              </div>
+
+              {(bestBid > 0 || bestAsk > 0 || heldInAcct > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+                  <div className="flex items-center gap-2 num">
+                    {bestBid > 0 && (
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        买一 <strong style={{ color: 'var(--market-up)' }}>{fmtPrice(bestBid)}</strong>
+                      </span>
+                    )}
+                    {bestAsk > 0 && (
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        卖一 <strong style={{ color: 'var(--market-down)' }}>{fmtPrice(bestAsk)}</strong>
+                      </span>
+                    )}
+                  </div>
+                  <span className="num" style={{ color: 'var(--text-muted)' }}>
+                    当前账户持仓 <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct)} 股</strong>
+                  </span>
+                </div>
               )}
             </div>
-            <select
-              disabled={acctsLoading || Boolean(replaceId)}
-              value={selectedAcct?.account_hash || accountHash}
-              onChange={(e) => {
-                setAccountHash(e.target.value);
-                invalidatePrev();
-              }}
-              className="h-9 w-full rounded-xl px-3 outline-none text-xs"
-              style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
+
+            {/* Account Selector & Broker Capability Card */}
+            <div
+              className="rounded-2xl p-3.5 sm:p-4 space-y-2.5"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
-              {accounts.map((a) => (
-                <option key={a.account_hash} value={a.account_hash}>
-                  {a.account} · {a.broker_label} ({a.capabilities?.fractional_shares ? '支持碎股 / 按金额' : '仅整股'})
-                </option>
-              ))}
-            </select>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  <Wallet className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                  交易账户
+                </label>
+                {selectedAcct && (
+                  <span className="num text-xs" style={{ color: 'var(--text-muted)' }}>
+                    购买力 <strong style={{ color: 'var(--text)' }}>{fmtMoney(selectedAcct.buying_power)}</strong> · 可卖{' '}
+                    <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct)}</strong> 股
+                  </span>
+                )}
+              </div>
 
-            {selectedAcct?.capabilities && (
-              <div
-                className="mt-1.5 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                style={{
-                  backgroundColor: allowFractional ? 'var(--status-success-soft)' : 'var(--status-warning-soft)',
-                  color: allowFractional ? 'var(--status-success)' : 'var(--status-warning)',
+              <select
+                disabled={acctsLoading || Boolean(replaceId)}
+                value={selectedAcct?.account_hash || accountHash}
+                onChange={(e) => {
+                  setAccountHash(e.target.value);
+                  invalidatePrev();
                 }}
+                className="field text-[13px] font-medium cursor-pointer disabled:opacity-50"
               >
-                <span>{selectedAcct.capabilities.note}</span>
-              </div>
-            )}
-          </div>
+                {accounts.map((a) => (
+                  <option key={a.account_hash} value={a.account_hash}>
+                    {a.account} · {a.broker_label} ({a.capabilities?.fractional_shares ? '支持碎股 / 按金额' : '仅整股'})
+                  </option>
+                ))}
+              </select>
 
-          {/* Symbol + Side */}
-          <div className="grid grid-cols-12 gap-2.5">
-            <div className="col-span-6">
-              <label className="block font-semibold mb-1">美股/ETF（支持中文搜索）</label>
-              <SymbolSearchInput
-                size="md"
-                showSearchIcon={false}
-                disabled={Boolean(replaceId)}
-                value={symbol}
-                onChange={(v) => {
-                  setSymbol(v);
-                  invalidatePrev();
-                }}
-                onSelect={(sym) => {
-                  setSymbol(sym);
-                  setPrice('');
-                  invalidatePrev();
-                }}
-                positions={state?.portfolio?.positions ?? []}
-                placeholder="NVDA / 爱奇艺 / 拼音"
-                inputClassName="num font-bold"
-              />
+              {selectedAcct?.capabilities && (
+                <div
+                  className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs font-medium"
+                  style={{
+                    backgroundColor: allowFractional ? 'var(--status-success-soft)' : 'var(--status-warning-soft)',
+                    color: allowFractional ? 'var(--status-success)' : 'var(--status-warning)',
+                  }}
+                >
+                  <span>{selectedAcct.capabilities.note}</span>
+                </div>
+              )}
             </div>
 
-            <div className="col-span-6">
-              <label className="block font-semibold mb-1">交易方向</label>
-              <div className="grid grid-cols-2 gap-1.5 h-9">
-                <button
-                  type="button"
-                  disabled={Boolean(replaceId)}
-                  onClick={() => { setSide('BUY'); invalidatePrev(); }}
-                  style={
-                    side === 'BUY'
-                      ? { backgroundColor: 'var(--market-up)', color: '#fff' }
-                      : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }
-                  }
-                  className="rounded-xl font-semibold cursor-pointer transition-opacity"
+            {/* Order Mode Toggle: SHARES vs DOLLARS (Schwab whole-share vs IBKR fractional+notional) */}
+            <div
+              className="rounded-2xl p-3.5 sm:p-4 space-y-3"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  数量计量方式
+                </span>
+                <div
+                  className="inline-flex rounded-full p-[3px] gap-0.5"
+                  style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                 >
-                  买入 BUY
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(replaceId)}
-                  onClick={() => { setSide('SELL'); invalidatePrev(); }}
-                  style={
-                    side === 'SELL'
-                      ? { backgroundColor: 'var(--market-down)', color: '#fff' }
-                      : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }
-                  }
-                  className="rounded-xl font-semibold cursor-pointer transition-opacity"
-                >
-                  卖出 SELL
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderMode('SHARES');
+                      invalidatePrev();
+                    }}
+                    style={
+                      orderMode === 'SHARES'
+                        ? {
+                            backgroundColor: 'var(--surface-raised)',
+                            color: 'var(--text)',
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
+                          }
+                        : { color: 'var(--text-muted)' }
+                    }
+                    className="rounded-full px-3 py-1 text-xs font-semibold cursor-pointer transition-all"
+                  >
+                    按股数 ({allowFractional ? '支持碎股' : '整股'})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!allowDollars}
+                    title={
+                      allowDollars
+                        ? '盈透直接按美元金额委托'
+                        : '当前券商（Schwab API）仅支持整股，请使用下方整股换算器或切换 IBKR 账户'
+                    }
+                    onClick={() => {
+                      setOrderMode('DOLLARS');
+                      invalidatePrev();
+                    }}
+                    style={
+                      orderMode === 'DOLLARS'
+                        ? {
+                            backgroundColor: 'var(--surface-raised)',
+                            color: 'var(--text)',
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
+                          }
+                        : { color: 'var(--text-muted)' }
+                    }
+                    className="rounded-full px-3 py-1 text-xs font-semibold cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    按金额 USD
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
 
-          {/* Order Mode Toggle: SHARES vs DOLLARS */}
-          <div className="rounded-xl p-3 space-y-2.5" style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold">数量计量方式</span>
-              <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}>
-                <button
-                  type="button"
-                  onClick={() => { setOrderMode('SHARES'); invalidatePrev(); }}
-                  style={orderMode === 'SHARES' ? { backgroundColor: 'var(--accent)', color: '#fff' } : { color: 'var(--text-muted)' }}
-                  className="rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                >
-                  按股数 ({allowFractional ? '支持碎股' : '整股'})
-                </button>
-                <button
-                  type="button"
-                  disabled={!allowDollars}
-                  title={allowDollars ? '盈透直接按美元金额委托' : '当前券商（Schwab API）仅支持整股，请使用下方整股换算器或切换 IBKR 账户'}
-                  onClick={() => { setOrderMode('DOLLARS'); invalidatePrev(); }}
-                  style={orderMode === 'DOLLARS' ? { backgroundColor: 'var(--accent)', color: '#fff' } : { color: 'var(--text-muted)' }}
-                  className="rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  按金额 USD
-                </button>
-              </div>
-            </div>
+              {orderMode === 'SHARES' ? (
+                <div className="space-y-3">
+                  <div
+                    className="flex items-center justify-between gap-3 rounded-2xl px-4 h-14"
+                    style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <input
+                      type="number"
+                      required
+                      min={allowFractional ? 0.0001 : 1}
+                      step={allowFractional ? '0.0001' : '1'}
+                      value={quantity}
+                      onChange={(e) => {
+                        setQuantity(e.target.value);
+                        invalidatePrev();
+                      }}
+                      className="num w-full bg-transparent text-[26px] font-semibold tracking-tight outline-none"
+                    />
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        股
+                      </div>
+                      {estNotionalFromShares > 0 && (
+                        <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          ≈ {fmtMoney(estNotionalFromShares)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
 
-            {orderMode === 'SHARES' ? (
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <input
-                    type="number"
-                    required
-                    min={allowFractional ? 0.0001 : 1}
-                    step={allowFractional ? '0.0001' : '1'}
-                    value={quantity}
-                    onChange={(e) => { setQuantity(e.target.value); invalidatePrev(); }}
-                    className="num h-9 flex-1 rounded-xl px-3 font-semibold outline-none"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
-                  />
                   {side === 'SELL' && heldInAcct > 0 && (
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs mr-1" style={{ color: 'var(--text-muted)' }}>
+                        快捷比例：
+                      </span>
                       {[0.25, 0.5, 1].map((ratio) => {
                         const qVal = allowFractional
                           ? Math.round(heldInAcct * ratio * 10000) / 10000
@@ -376,9 +508,15 @@ export const OrderTicketDrawer: React.FC<{
                             key={ratio}
                             type="button"
                             disabled={qVal <= 0}
-                            onClick={() => { setQuantity(String(qVal)); invalidatePrev(); }}
-                            className="rounded-lg px-2 py-1.5 text-[11px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40"
-                            style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+                            onClick={() => {
+                              setQuantity(String(qVal));
+                              invalidatePrev();
+                            }}
+                            className="press rounded-full h-8 px-3.5 text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                            style={{
+                              backgroundColor: 'var(--surface)',
+                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                            }}
                           >
                             {ratio === 1 ? '全仓' : `${ratio * 100}%`}
                           </button>
@@ -386,271 +524,377 @@ export const OrderTicketDrawer: React.FC<{
                       })}
                     </div>
                   )}
-                </div>
 
-                {/* Inline USD -> Whole Share Calculator for Schwab */}
-                {!allowDollars && (
-                  <div className="mt-2 pt-2 flex flex-wrap items-center gap-2 text-[11px]" style={{ borderTop: '1px dashed var(--border)' }}>
-                    <Calculator className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                    <span style={{ color: 'var(--text-muted)' }}>预算换算：</span>
-                    <input
-                      type="number"
-                      min="1"
-                      value={usdCalcInput}
-                      onChange={(e) => setUsdCalcInput(e.target.value)}
-                      className="num h-6 w-20 rounded px-1.5 outline-none"
-                      style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
-                    />
-                    <span className="num">USD ≈ <strong>{schwabCalcWholeShares}</strong> 整股</span>
-                    {schwabCalcWholeShares > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => { setQuantity(String(schwabCalcWholeShares)); invalidatePrev(); }}
-                        className="rounded px-2 py-0.5 font-semibold cursor-pointer"
-                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                      >
-                        填入
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="num font-bold text-sm">$</span>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    step="0.01"
-                    value={cashAmount}
-                    onChange={(e) => { setCashAmount(e.target.value); invalidatePrev(); }}
-                    className="num h-9 flex-1 rounded-xl px-3 font-semibold outline-none"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
-                  />
-                  <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    ≈ {fmtQty(estSharesFromCash)} 股
-                  </span>
-                </div>
-                <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                  {[100, 500, 1000, 2500].map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => { setCashAmount(String(amt)); invalidatePrev(); }}
-                      className="num rounded-lg px-2 py-1 text-[11px] cursor-pointer hover:bg-[var(--surface-hover)]"
-                      style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+                  {/* Inline USD -> Whole Share Calculator for Schwab */}
+                  {!allowDollars && (
+                    <div
+                      className="rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                     >
-                      ${amt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Order Type / Session / Duration / Limit Price */}
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label className="block font-semibold mb-1">委托类型</label>
-              <select
-                value={orderType}
-                onChange={(e) => { setOrderType(e.target.value as typeof orderType); invalidatePrev(); }}
-                className="h-9 w-full rounded-xl px-2 outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
-              >
-                <option value="MARKET">市价 MARKET</option>
-                <option value="LIMIT">限价 LIMIT</option>
-                <option value="STOP">止损 STOP</option>
-                <option value="STOP_LIMIT">止损限价</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">交易时段</label>
-              <select
-                value={session}
-                onChange={(e) => { setSession(e.target.value as typeof session); invalidatePrev(); }}
-                className="h-9 w-full rounded-xl px-2 outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
-              >
-                <option value="NORMAL">盘中 NORMAL</option>
-                <option value="AM">盘前 AM</option>
-                <option value="PM">盘后 PM</option>
-                <option value="SEAMLESS">全时段 SEAMLESS</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">有效期</label>
-              <select
-                value={duration}
-                onChange={(e) => { setDuration(e.target.value as typeof duration); invalidatePrev(); }}
-                className="h-9 w-full rounded-xl px-2 outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
-              >
-                <option value="DAY">当日有效 DAY</option>
-                <option value="GOOD_TILL_CANCEL">撤前有效 GTC</option>
-              </select>
-            </div>
-          </div>
-
-          {(orderType === 'LIMIT' || orderType === 'STOP_LIMIT') && (
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-semibold">限价 (USD)</label>
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  {bestBid > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => { setPrice(bestBid.toFixed(2)); invalidatePrev(); }}
-                      className="num rounded px-1.5 py-0.5 cursor-pointer hover:opacity-80"
-                      style={{ backgroundColor: 'var(--market-up-soft)', color: 'var(--market-up)' }}
-                    >
-                      买一 {fmtPrice(bestBid)}
-                    </button>
-                  )}
-                  {midPx > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => { setPrice(midPx.toFixed(2)); invalidatePrev(); }}
-                      className="num rounded px-1.5 py-0.5 cursor-pointer hover:opacity-80"
-                      style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
-                    >
-                      中间 {fmtPrice(midPx)}
-                    </button>
-                  )}
-                  {bestAsk > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => { setPrice(bestAsk.toFixed(2)); invalidatePrev(); }}
-                      className="num rounded px-1.5 py-0.5 cursor-pointer hover:opacity-80"
-                      style={{ backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' }}
-                    >
-                      卖一 {fmtPrice(bestAsk)}
-                    </button>
-                  )}
-                </div>
-              </div>
-              <input
-                type="number"
-                required
-                step="0.01"
-                min="0.01"
-                value={price}
-                onChange={(e) => { setPrice(e.target.value); invalidatePrev(); }}
-                className="num h-9 w-full rounded-xl px-3 font-semibold outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
-              />
-            </div>
-          )}
-
-          {(orderType === 'STOP' || orderType === 'STOP_LIMIT') && (
-            <div>
-              <label className="block font-semibold mb-1">止损触发价 (Stop Price)</label>
-              <input
-                type="number"
-                required
-                step="0.01"
-                min="0.01"
-                value={stopPrice}
-                onChange={(e) => { setStopPrice(e.target.value); invalidatePrev(); }}
-                className="num h-9 w-full rounded-xl px-3 font-semibold outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
-              />
-            </div>
-          )}
-
-          {errMsg && (
-            <div
-              className="rounded-xl p-3 flex items-start gap-2"
-              style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{errMsg}</span>
-            </div>
-          )}
-
-          {/* Step 2 Preview Card (Buying Power + HIFO Sell Impact) */}
-          {preview && (
-            <div
-              className="rounded-xl p-3.5 space-y-2.5"
-              style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--accent)' }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
-                  <CheckCircle2 className="h-4 w-4" /> 预检确认单（180s 有效）
-                </span>
-                <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {preview.broker_label}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div>
-                  <span style={{ color: 'var(--text-muted)' }}>预估成交股数：</span>
-                  <strong className="num">{fmtQty(preview.estimated_shares)} 股</strong>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--text-muted)' }}>预估委托金额：</span>
-                  <strong className="num">{fmtMoney(preview.estimated_notional)}</strong>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--text-muted)' }}>购买力变化：</span>
-                  <span className="num">{fmtMoney(preview.buying_power_before)} → {fmtMoney(preview.buying_power_after)}</span>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--text-muted)' }}>预估佣金/费率：</span>
-                  <span className="num">{fmtMoney(preview.estimated_commission + preview.estimated_fees)}</span>
-                </div>
-              </div>
-
-              {/* HIFO Tax-Lot Matching Impact on SELL */}
-              {preview.hifo_preview && preview.hifo_preview.lots.length > 0 && (
-                <div className="pt-2 space-y-1.5" style={{ borderTop: '1px solid var(--border)' }}>
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold flex items-center gap-1">
-                      <Layers className="h-3.5 w-3.5" style={{ color: 'var(--status-warning)' }} />
-                      HIFO 税务批次抵扣预演
-                    </span>
-                    <span
-                      className="num font-bold"
-                      style={{
-                        color: preview.hifo_preview.est_realized_pl >= 0 ? 'var(--market-up)' : 'var(--market-down)',
-                      }}
-                    >
-                      预计已实现 {fmtMoney(preview.hifo_preview.est_realized_pl, false, true)} ({fmtPct(preview.hifo_preview.est_realized_pct)})
-                    </span>
-                  </div>
-                  <div className="space-y-1 max-h-28 overflow-y-auto">
-                    {preview.hifo_preview.lots.map((l) => (
-                      <div key={l.lot_id} className="flex items-center justify-between text-[10px] num px-2 py-1 rounded" style={{ backgroundColor: 'var(--surface)' }}>
-                        <span>{l.open_date} · {l.term === 'LONG' ? '长期' : '短期'}</span>
-                        <span>{fmtQty(l.quantity)}股 @ {fmtPrice(l.unit_cost)}</span>
-                        <span style={{ color: l.realized_pl >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
-                          {fmtMoney(l.realized_pl, false, true)}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Calculator className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                        <span style={{ color: 'var(--text-muted)' }}>预算换算：</span>
+                        <input
+                          type="number"
+                          min="1"
+                          value={usdCalcInput}
+                          onChange={(e) => setUsdCalcInput(e.target.value)}
+                          className="num h-8 w-24 rounded-lg px-2.5 text-xs font-semibold outline-none"
+                          style={{ backgroundColor: 'var(--surface-inset)', border: '1px solid var(--border)' }}
+                        />
+                        <span className="num">
+                          USD ≈ <strong>{schwabCalcWholeShares}</strong> 整股
                         </span>
                       </div>
+                      {schwabCalcWholeShares > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuantity(String(schwabCalcWholeShares));
+                            invalidatePrev();
+                          }}
+                          className="press rounded-full h-7 px-3 text-xs font-semibold cursor-pointer"
+                          style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          填入
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div
+                    className="flex items-center justify-between gap-2 rounded-2xl px-4 h-14"
+                    style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <span className="num text-[22px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                      $
+                    </span>
+                    <input
+                      type="number"
+                      required
+                      min="1"
+                      step="0.01"
+                      value={cashAmount}
+                      onChange={(e) => {
+                        setCashAmount(e.target.value);
+                        invalidatePrev();
+                      }}
+                      className="num flex-1 bg-transparent text-[26px] font-semibold tracking-tight outline-none"
+                    />
+                    <span className="num text-xs font-medium shrink-0" style={{ color: 'var(--text-muted)' }}>
+                      ≈ {fmtQty(estSharesFromCash)} 股
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {[100, 500, 1000, 2500].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => {
+                          setCashAmount(String(amt));
+                          invalidatePrev();
+                        }}
+                        className="press num rounded-full h-8 px-3.5 text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                        style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        ${amt.toLocaleString('en-US')}
+                      </button>
                     ))}
                   </div>
                 </div>
               )}
+            </div>
 
-              {preview.warnings.length > 0 && (
-                <p className="text-[11px]" style={{ color: 'var(--status-warning)' }}>
-                  {preview.warnings.join('；')}
-                </p>
+            {/* Order Type / Session / Duration / Limit & Stop Prices */}
+            <div
+              className="rounded-2xl p-3.5 sm:p-4 space-y-3"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    委托类型
+                  </label>
+                  <select
+                    value={orderType}
+                    onChange={(e) => {
+                      setOrderType(e.target.value as typeof orderType);
+                      invalidatePrev();
+                    }}
+                    className="field text-[13px] font-medium cursor-pointer"
+                  >
+                    <option value="MARKET">市价 MARKET</option>
+                    <option value="LIMIT">限价 LIMIT</option>
+                    <option value="STOP">止损 STOP</option>
+                    <option value="STOP_LIMIT">止损限价</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    交易时段
+                  </label>
+                  <select
+                    value={session}
+                    onChange={(e) => {
+                      setSession(e.target.value as typeof session);
+                      invalidatePrev();
+                    }}
+                    className="field text-[13px] font-medium cursor-pointer"
+                  >
+                    <option value="NORMAL">盘中 NORMAL</option>
+                    <option value="AM">盘前 AM</option>
+                    <option value="PM">盘后 PM</option>
+                    <option value="SEAMLESS">全时段 SEAMLESS</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    有效期
+                  </label>
+                  <select
+                    value={duration}
+                    onChange={(e) => {
+                      setDuration(e.target.value as typeof duration);
+                      invalidatePrev();
+                    }}
+                    className="field text-[13px] font-medium cursor-pointer"
+                  >
+                    <option value="DAY">当日有效 DAY</option>
+                    <option value="GOOD_TILL_CANCEL">撤前有效 GTC</option>
+                  </select>
+                </div>
+              </div>
+
+              {(orderType === 'LIMIT' || orderType === 'STOP_LIMIT') && (
+                <div className="pt-1 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      限价 (USD)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      {bestBid > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPrice(bestBid.toFixed(2));
+                            invalidatePrev();
+                          }}
+                          className="press num rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
+                          style={{ backgroundColor: 'var(--market-up-soft)', color: 'var(--market-up)' }}
+                        >
+                          买一 {fmtPrice(bestBid)}
+                        </button>
+                      )}
+                      {midPx > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPrice(midPx.toFixed(2));
+                            invalidatePrev();
+                          }}
+                          className="press num rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--surface)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          中间 {fmtPrice(midPx)}
+                        </button>
+                      )}
+                      {bestAsk > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPrice(bestAsk.toFixed(2));
+                            invalidatePrev();
+                          }}
+                          className="press num rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
+                          style={{ backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' }}
+                        >
+                          卖一 {fmtPrice(bestAsk)}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    required
+                    step="0.01"
+                    min="0.01"
+                    value={price}
+                    onChange={(e) => {
+                      setPrice(e.target.value);
+                      invalidatePrev();
+                    }}
+                    className="field num h-11 text-[16px] font-semibold"
+                  />
+                </div>
+              )}
+
+              {(orderType === 'STOP' || orderType === 'STOP_LIMIT') && (
+                <div className="pt-1 space-y-1.5">
+                  <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    止损触发价 (Stop Price)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    step="0.01"
+                    min="0.01"
+                    value={stopPrice}
+                    onChange={(e) => {
+                      setStopPrice(e.target.value);
+                      invalidatePrev();
+                    }}
+                    className="field num h-11 text-[16px] font-semibold"
+                  />
+                </div>
               )}
             </div>
-          )}
 
-          {/* Action Buttons */}
-          <div className="pt-2 flex items-center gap-2">
-            <Button type="submit" variant="secondary" className="flex-1" loading={busy === 'preview'} disabled={accounts.length === 0}>
+            {errMsg && (
+              <div
+                role="alert"
+                className="rounded-2xl px-4 py-3 flex items-start gap-2.5 text-[12.5px] font-medium"
+                style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{errMsg}</span>
+              </div>
+            )}
+
+            {/* Step 2 Preview Card (Buying Power + HIFO Sell Impact) */}
+            {preview && (
+              <div
+                className="hero-surface rounded-2xl p-4 space-y-3.5"
+                style={{ boxShadow: 'inset 0 0 0 1px var(--accent), var(--shadow-card)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13.5px] font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                    <CheckCircle2 className="h-4 w-4" /> 预检确认单（180s 有效）
+                  </span>
+                  <Badge tone="accent">{preview.broker_label}</Badge>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div
+                    className="rounded-xl p-2.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      预估成交股数
+                    </div>
+                    <div className="num text-[15px] font-semibold mt-0.5">{fmtQty(preview.estimated_shares)} 股</div>
+                  </div>
+                  <div
+                    className="rounded-xl p-2.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      预估委托金额
+                    </div>
+                    <div className="num text-[15px] font-semibold mt-0.5">{fmtMoney(preview.estimated_notional)}</div>
+                  </div>
+                  <div
+                    className="rounded-xl p-2.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      购买力变化
+                    </div>
+                    <div className="num text-[12.5px] font-semibold mt-0.5 truncate">
+                      {fmtMoney(preview.buying_power_before)} → {fmtMoney(preview.buying_power_after)}
+                    </div>
+                  </div>
+                  <div
+                    className="rounded-xl p-2.5"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      预估佣金/费率
+                    </div>
+                    <div className="num text-[14px] font-semibold mt-0.5">
+                      {fmtMoney(preview.estimated_commission + preview.estimated_fees)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* HIFO Tax-Lot Matching Impact on SELL */}
+                {preview.hifo_preview && preview.hifo_preview.lots.length > 0 && (
+                  <div className="pt-2.5 space-y-2" style={{ borderTop: '1px solid var(--border)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold flex items-center gap-1.5">
+                        <Layers className="h-3.5 w-3.5" style={{ color: 'var(--status-warning)' }} />
+                        HIFO 税务批次抵扣预演
+                      </span>
+                      <span
+                        className="num font-bold"
+                        style={{ color: directionColor(preview.hifo_preview.est_realized_pl) }}
+                      >
+                        预计已实现 {fmtMoney(preview.hifo_preview.est_realized_pl, false, true)} (
+                        {fmtPct(preview.hifo_preview.est_realized_pct)})
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                      {preview.hifo_preview.lots.map((l) => (
+                        <div
+                          key={l.lot_id}
+                          className="flex items-center justify-between gap-2 text-xs num px-3 py-2 rounded-xl"
+                          style={{ backgroundColor: 'var(--surface-subtle)' }}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span>{l.open_date}</span>
+                            <Badge tone={l.term === 'LONG' ? 'info' : 'neutral'}>
+                              {l.term === 'LONG' ? '长期' : '短期'}
+                            </Badge>
+                          </span>
+                          <span>
+                            {fmtQty(l.quantity)}股 @ {fmtPrice(l.unit_cost)}
+                          </span>
+                          <span className="font-semibold" style={{ color: directionColor(l.realized_pl) }}>
+                            {fmtMoney(l.realized_pl, false, true)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {preview.warnings.length > 0 && (
+                  <div
+                    className="rounded-xl px-3 py-2 text-xs flex items-start gap-2"
+                    style={{ backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }}
+                  >
+                    <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{preview.warnings.join('；')}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Sticky Footer Action Buttons */}
+          <div
+            className="shrink-0 px-4 sm:px-5 pt-3 pb-[calc(env(safe-area-inset-bottom)+14px)] sm:pb-4 flex items-center gap-2.5"
+            style={{ backgroundColor: 'var(--surface)', borderTop: '1px solid var(--border)' }}
+          >
+            <Button
+              type="submit"
+              size="lg"
+              variant={preview ? 'secondary' : 'primary'}
+              className="flex-1"
+              loading={busy === 'preview'}
+              disabled={accounts.length === 0}
+            >
               {preview ? '重新预检' : '1. 执行预检 Preview'}
             </Button>
             {preview && (
               <Button
                 type="button"
+                size="lg"
                 variant={side === 'BUY' ? 'market-buy' : 'market-sell'}
                 className="flex-1"
                 loading={busy === 'submit'}

@@ -1,21 +1,24 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { AggregatedPosition } from '../../types/api';
-import { fmtMoney } from '../../utils/format';
+import { fmtCompactMoney, fmtMoney } from '../../utils/format';
 
 export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; privacy: boolean; height?: number }> = ({
   positions,
   privacy,
   height,
 }) => {
-  const { months, maxVal, avgVal } = useMemo(() => {
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+
+  const { months, maxVal, avgVal, sumVal, peakMonth } = useMemo(() => {
     const now = new Date();
-    const list: Array<{ key: string; label: string; total: number }> = [];
+    const list: Array<{ key: string; label: string; shortLabel: string; total: number }> = [];
     const map = new Map<string, number>();
 
     for (let i = 11; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      list.push({ key, label: `${d.getMonth() + 1}月`, total: 0 });
+      const mNum = d.getMonth() + 1;
+      const key = `${d.getFullYear()}-${String(mNum).padStart(2, '0')}`;
+      list.push({ key, label: `${mNum}月`, shortLabel: `${mNum}`, total: 0 });
       map.set(key, 0);
     }
 
@@ -29,55 +32,129 @@ export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; priva
       }
     }
 
+    let peak: { key: string; label: string; total: number } | null = null;
     for (const item of list) {
       item.total = Number((map.get(item.key) ?? 0).toFixed(2));
+      if (!peak || item.total > peak.total) {
+        peak = item;
+      }
     }
     const mx = Math.max(...list.map((m) => m.total), 1);
     const sum = list.reduce((a, b) => a + b.total, 0);
-    return { months: list, maxVal: mx, avgVal: sum / 12 };
+    return { months: list, maxVal: mx, avgVal: sum / 12, sumVal: sum, peakMonth: peak };
   }, [positions]);
 
   const avgPct = Math.min(100, (avgVal / maxVal) * 100);
+  const inspected = months.find((m) => m.key === activeKey) ?? null;
+  const barAreaH = height ? Math.max(148, Math.min(440, height)) : 192;
 
   return (
-    <div>
-      <div className="mb-2 flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
-        <span>过去 12 个月派息现金流回溯（按当前股数估算）</span>
-        <span className="num">月均：{fmtMoney(avgVal, privacy)}</span>
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-1">
+          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            过去 12 个月派息现金流回溯（按当前股数估算）
+          </div>
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <span className="num text-[22px] font-semibold tracking-tight leading-none">
+              {fmtMoney(inspected ? inspected.total : sumVal, privacy)}
+            </span>
+            <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {inspected ? `${inspected.key} 单月派息` : '近 12 月累计派息'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs num">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold"
+            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-current" />
+            月均：{fmtMoney(avgVal, privacy)}
+          </span>
+          {peakMonth && peakMonth.total > 0 && (
+            <span
+              className="rounded-full px-3 py-1 font-medium"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                color: 'var(--text-secondary)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
+            >
+              峰值 {peakMonth.label} {fmtCompactMoney(peakMonth.total, privacy)}
+            </span>
+          )}
+        </div>
       </div>
+
       <div
-        className="relative pt-6 pb-2 flex items-end gap-1.5 sm:gap-2.5"
-        style={{ height: `${height ? Math.max(140, Math.min(440, height)) : 176}px` }}
+        className="rounded-2xl px-3 sm:px-4 pt-5 pb-3"
+        style={{
+          backgroundColor: 'var(--surface-subtle)',
+          boxShadow: 'inset 0 0 0 1px var(--border)',
+        }}
       >
-        {avgVal > 0 && (
-          <div
-            className="pointer-events-none absolute left-0 right-0 border-t border-dashed"
-            style={{ bottom: `calc(${avgPct * 0.72}% + 24px)`, borderColor: 'var(--accent)' }}
-          />
-        )}
-        {months.map((m) => {
-          const pct = m.total > 0 ? Math.max(6, (m.total / maxVal) * 100) : 2;
-          return (
-            <div key={m.key} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
-              <span className="hidden sm:block num text-[10px] truncate max-w-full" style={{ color: 'var(--text-muted)' }}>
-                {m.total > 0 ? (privacy ? '••' : `$${Math.round(m.total)}`) : ''}
-              </span>
-              <div className="w-full flex-1 flex items-end">
+        <div className="relative flex items-end gap-1.5 sm:gap-2.5" style={{ height: `${barAreaH}px` }}>
+          {avgVal > 0 && (
+            <div
+              className="pointer-events-none absolute left-0 right-0 border-t border-dashed z-10"
+              style={{
+                bottom: `calc(${avgPct * 0.76}% + 24px)`,
+                borderColor: 'color-mix(in srgb, var(--accent) 65%, transparent)',
+              }}
+            />
+          )}
+
+          {months.map((m) => {
+            const pct = m.total > 0 ? Math.max(8, (m.total / maxVal) * 100) : 0;
+            const isSelected = activeKey === m.key;
+            const isDimmed = activeKey !== null && !isSelected;
+            return (
+              <button
+                key={m.key}
+                type="button"
+                onMouseEnter={() => setActiveKey(m.key)}
+                onMouseLeave={() => setActiveKey(null)}
+                onClick={() => setActiveKey((prev) => (prev === m.key ? null : m.key))}
+                title={`${m.key}: ${fmtMoney(m.total, privacy)}`}
+                className="group flex-1 flex flex-col items-center gap-1.5 h-full justify-end cursor-pointer focus:outline-none min-w-0"
+                style={{ opacity: isDimmed ? 0.52 : 1 }}
+              >
+                <span
+                  className="hidden sm:block num text-[11px] font-medium truncate max-w-full"
+                  style={{ color: isSelected ? 'var(--accent)' : 'var(--text-muted)' }}
+                >
+                  {m.total > 0 ? (privacy ? '••' : `$${Math.round(m.total)}`) : ''}
+                </span>
                 <div
-                  title={`${m.key}: ${fmtMoney(m.total, privacy)}`}
-                  style={{
-                    height: `${pct}%`,
-                    backgroundColor: m.total > 0 ? 'var(--accent)' : 'var(--surface-subtle)',
-                  }}
-                  className="w-full rounded-t-md transition-all hover:opacity-85"
-                />
-              </div>
-              <span className="num text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                {m.label}
-              </span>
-            </div>
-          );
-        })}
+                  className="w-full flex-1 flex items-end rounded-xl overflow-hidden p-[1px]"
+                  style={{ backgroundColor: 'var(--surface-inset)' }}
+                >
+                  {pct > 0 && (
+                    <div
+                      style={{
+                        height: `${pct}%`,
+                        background: isSelected
+                          ? 'var(--accent)'
+                          : 'linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 52%, transparent) 100%)',
+                        boxShadow: isSelected ? '0 4px 14px -4px var(--accent)' : undefined,
+                      }}
+                      className="w-full rounded-[10px] transition-all duration-150 group-hover:brightness-110"
+                    />
+                  )}
+                </div>
+                <span
+                  className="num text-[11px] font-medium leading-none"
+                  style={{ color: isSelected ? 'var(--text)' : 'var(--text-muted)' }}
+                >
+                  <span className="hidden sm:inline">{m.label}</span>
+                  <span className="sm:hidden">{m.shortLabel}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

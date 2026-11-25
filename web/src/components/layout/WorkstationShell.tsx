@@ -1,12 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
   Briefcase,
   CandlestickChart,
   Check,
-  ChevronLeft,
-  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -14,15 +14,18 @@ import {
   LayoutGrid,
   LogIn,
   LogOut,
+  Moon,
+  MoreHorizontal,
   Plus,
   Radar,
   RefreshCw,
   Search,
   Settings,
   SlidersHorizontal,
-  SunMoon,
+  Sun,
   Wifi,
   WifiOff,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
@@ -37,6 +40,23 @@ const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
   ledger: FileSpreadsheet,
   radar: Radar,
 };
+
+const MOBILE_DOCK_MAX = 4;
+
+const BrandMark: React.FC<{ size?: number }> = ({ size = 28 }) => (
+  <span
+    className="inline-flex items-center justify-center rounded-[9px] font-black text-white shrink-0"
+    style={{
+      width: size,
+      height: size,
+      fontSize: size * 0.46,
+      background: 'linear-gradient(135deg, var(--accent) 0%, #c26bff 100%)',
+      boxShadow: '0 6px 16px -6px var(--accent), inset 0 1px 0 rgba(255,255,255,0.25)',
+    }}
+  >
+    F
+  </span>
+);
 
 export const WorkstationShell: React.FC<{
   session?: SessionInfo;
@@ -77,6 +97,20 @@ export const WorkstationShell: React.FC<{
   } = usePreferences();
   const { layout, editMode, toggleEditMode, openFeatureManager, updateAppearance } = useWorkspaceLayout();
   const [liveSidebarW, setLiveSidebarW] = useState<number | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [moreOpen]);
 
   const pulseItems = livePulse ?? state?.pulse ?? [];
   const marketLabel = state?.status?.market_label || 'US Markets';
@@ -87,8 +121,11 @@ export const WorkstationShell: React.FC<{
   const acctOptions = state?.portfolio?.account_details ?? [];
   const fallbackAccounts = state?.portfolio?.accounts ?? [];
   const activeNavItems = layout.features.navItems.filter((n) => n.enabled);
+  const dockItems = activeNavItems.slice(0, MOBILE_DOCK_MAX);
+  const overflowItems = activeNavItems.slice(MOBILE_DOCK_MAX);
   const topBar = layout.features.topBar;
-  const sidebarW = liveSidebarW ?? layout.appearance.sidebarWidth;
+  const sidebarW = liveSidebarW ?? Math.max(208, layout.appearance.sidebarWidth);
+  const showTrade = topBar.showQuickTrade && !isDemo && canTrade;
 
   const isCustomizableRoute =
     !location.pathname.startsWith('/settings') &&
@@ -99,7 +136,7 @@ export const WorkstationShell: React.FC<{
     layout.appearance.canvasWidth === 'full'
       ? 'max-w-none'
       : layout.appearance.canvasWidth === 'standard'
-      ? 'max-w-[1380px]'
+      ? 'max-w-[1360px]'
       : 'max-w-[1680px]';
 
   const sessionTone =
@@ -109,14 +146,23 @@ export const WorkstationShell: React.FC<{
       ? { bg: 'var(--status-info-soft)', color: 'var(--status-info)' }
       : { bg: 'var(--surface-subtle)', color: 'var(--text-muted)' };
 
+  const navTarget = (id: PageKey, to: string) =>
+    id === 'research' ? `/research/${encodeURIComponent(topHoldingSym)}` : to;
+  const navActive = (id: PageKey, to: string) =>
+    id === 'research' ? location.pathname.startsWith('/research') : location.pathname.startsWith(to);
+  const overflowActive =
+    overflowItems.some((i) => navActive(i.id, i.to)) ||
+    location.pathname.startsWith('/lab') ||
+    location.pathname.startsWith('/settings');
+
   const startSidebarResize = (e: React.PointerEvent) => {
     if (sidebarCollapsed) return;
     e.preventDefault();
     const startX = e.clientX;
-    const startW = layout.appearance.sidebarWidth;
+    const startW = sidebarW;
     let latestW = startW;
     const onMove = (ev: PointerEvent) => {
-      latestW = Math.max(180, Math.min(280, Math.round(startW + (ev.clientX - startX))));
+      latestW = Math.max(200, Math.min(300, Math.round(startW + (ev.clientX - startX))));
       setLiveSidebarW(latestW);
     };
     const onUp = () => {
@@ -129,453 +175,601 @@ export const WorkstationShell: React.FC<{
     window.addEventListener('pointerup', onUp);
   };
 
+  const sideItemCls = (active: boolean) =>
+    `group relative flex items-center gap-3 rounded-xl h-10 text-[13px] font-medium transition-colors ${
+      sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+    } ${active ? '' : 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'}`;
+  const sideItemStyle = (active: boolean): React.CSSProperties =>
+    active
+      ? {
+          backgroundColor: 'var(--surface-raised)',
+          color: 'var(--text)',
+          boxShadow: 'inset 0 0 0 1px var(--border-strong), 0 4px 12px -6px rgba(0,0,0,0.35)',
+        }
+      : { color: 'var(--text-secondary)' };
+
+  const SideLink: React.FC<{ to: string; active: boolean; icon: LucideIcon; label: string }> = ({
+    to,
+    active,
+    icon: Icon,
+    label,
+  }) => (
+    <NavLink to={to} title={sidebarCollapsed ? label : undefined} style={sideItemStyle(active)} className={sideItemCls(active)}>
+      <Icon className="h-[18px] w-[18px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
+      {!sidebarCollapsed && <span className="truncate">{label}</span>}
+    </NavLink>
+  );
+
+  const ToolIcon: React.FC<{
+    label: string;
+    onClick: () => void;
+    children: React.ReactNode;
+    color?: string;
+    disabled?: boolean;
+  }> = ({ label, onClick, children, color, disabled }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      className="press inline-flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40"
+      style={{ color: color ?? 'var(--text-secondary)' }}
+    >
+      {children}
+    </button>
+  );
+
+  const accountSelect = (cls: string) => (
+    <select
+      aria-label="全局账户范围"
+      value={accountScope}
+      onChange={(e) => setAccountScope(e.target.value)}
+      className={`rounded-xl px-3 text-[12.5px] font-medium outline-none cursor-pointer ${cls}`}
+      style={{
+        backgroundColor: 'var(--surface-subtle)',
+        border: '1px solid var(--border)',
+        color: 'var(--text)',
+      }}
+    >
+      <option value="ALL">全部账户 ({acctOptions.length || fallbackAccounts.length || 1})</option>
+      {acctOptions.length > 0
+        ? acctOptions.map((a) => (
+            <option key={a.account_id} value={a.account_label}>
+              {a.account_label}
+            </option>
+          ))
+        : fallbackAccounts.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+    </select>
+  );
+
   return (
-    <div className="min-h-dvh flex flex-col md:flex-row" style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}>
-      {/* Desktop Collapsible & Resizable Left Rail */}
+    <div className="min-h-dvh flex flex-col md:flex-row" style={{ color: 'var(--text)' }}>
+      {/* ================= Desktop Sidebar ================= */}
       <aside
         className={`hidden md:flex flex-col shrink-0 sticky top-0 h-dvh z-30 relative ${
           liveSidebarW === null ? 'transition-[width] duration-200' : ''
         }`}
         style={{
-          width: sidebarCollapsed ? '60px' : `${sidebarW}px`,
-          backgroundColor: 'var(--surface)',
+          width: sidebarCollapsed ? '72px' : `${sidebarW}px`,
+          backgroundColor: 'color-mix(in srgb, var(--surface) 55%, transparent)',
           borderRight: '1px solid var(--border)',
         }}
       >
-        <div
-          className={`h-12 flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between px-3.5'}`}
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          {!sidebarCollapsed && (
+        <div className={`h-[var(--topbar-h)] flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between pl-4 pr-2.5'}`}>
+          {!sidebarCollapsed ? (
             <button
               type="button"
               onClick={() => navigate('/cockpit')}
-              className="flex items-center gap-2 font-bold tracking-tight text-sm cursor-pointer"
+              className="flex items-center gap-2.5 cursor-pointer min-w-0"
             >
+              <BrandMark />
+              <span className="text-[15px] font-bold tracking-tight">Folio</span>
               <span
-                className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-extrabold text-white shadow-xs"
-                style={{ backgroundColor: 'var(--accent)' }}
-              >
-                F
-              </span>
-              <span>FOLIO</span>
-              <span
-                className="rounded-md px-1.5 py-0.5 text-[9px] font-semibold uppercase"
-                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                className="rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 v4
               </span>
             </button>
+          ) : (
+            <button type="button" onClick={() => navigate('/cockpit')} className="cursor-pointer" aria-label="Folio 首页">
+              <BrandMark />
+            </button>
           )}
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-            title={sidebarCollapsed ? '展开导航栏' : '收起导航栏'}
-            className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            {sidebarCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-          </button>
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              title="收起导航栏"
+              aria-label="收起导航栏"
+              className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <ChevronsLeft className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
-          {!sidebarCollapsed && (
-            <div className="px-2.5 pt-0.5 pb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              工作台
-            </div>
-          )}
-          {activeNavItems.map((item) => {
-            const Icon = NAV_ICON_MAP[item.id] ?? Activity;
-            const target = item.id === 'research' ? `/research/${encodeURIComponent(topHoldingSym)}` : item.to;
-            const isActive =
-              item.id === 'research'
-                ? location.pathname.startsWith('/research')
-                : location.pathname.startsWith(item.to);
-            return (
-              <NavLink
-                key={item.id}
-                to={target}
-                title={sidebarCollapsed ? item.label : undefined}
-                style={
-                  isActive
-                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                    : { color: 'var(--text-secondary)' }
-                }
-                className={`relative flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--surface-hover)] ${
-                  sidebarCollapsed ? 'justify-center' : ''
-                }`}
-              >
-                {isActive && (
-                  <span
-                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                  />
-                )}
-                <Icon className="h-4 w-4 shrink-0" />
-                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-              </NavLink>
-            );
-          })}
-
-          <NavLink
-            to="/lab"
-            title={sidebarCollapsed ? '策略实验室' : undefined}
-            style={
-              location.pathname.startsWith('/lab')
-                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                : { color: 'var(--text-secondary)' }
-            }
-            className={`relative flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--surface-hover)] ${
-              sidebarCollapsed ? 'justify-center' : ''
-            }`}
-          >
-            {location.pathname.startsWith('/lab') && (
-              <span
-                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
-                style={{ backgroundColor: 'var(--accent)' }}
-              />
-            )}
-            <FlaskConical className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span className="truncate">策略实验室</span>}
-          </NavLink>
-        </nav>
-
-        <div className="p-2.5 space-y-1" style={{ borderTop: '1px solid var(--border)' }}>
-          {!sidebarCollapsed && (
-            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              工作区与系统
-            </div>
-          )}
+        <nav className="flex-1 px-3 pt-2 pb-3 space-y-1 overflow-y-auto no-scrollbar">
+          {!sidebarCollapsed && <div className="eyebrow px-3 pt-1 pb-2">工作台</div>}
+          {activeNavItems.map((item) => (
+            <SideLink
+              key={item.id}
+              to={navTarget(item.id, item.to)}
+              active={navActive(item.id, item.to)}
+              icon={NAV_ICON_MAP[item.id] ?? Activity}
+              label={item.label}
+            />
+          ))}
+          {!sidebarCollapsed && <div className="eyebrow px-3 pt-5 pb-2">工具</div>}
+          {sidebarCollapsed && <div className="h-3" />}
+          <SideLink to="/lab" active={location.pathname.startsWith('/lab')} icon={FlaskConical} label="策略实验室" />
           <button
             type="button"
             onClick={openFeatureManager}
             title="工作台尺寸与功能管理"
-            style={{ color: 'var(--text-secondary)' }}
-            className={`w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[12.5px] font-medium hover:bg-[var(--surface-hover)] cursor-pointer ${
-              sidebarCollapsed ? 'justify-center' : ''
-            }`}
+            style={sideItemStyle(false)}
+            className={`${sideItemCls(false)} w-full cursor-pointer`}
           >
-            <SlidersHorizontal className="h-4 w-4 shrink-0" />
+            <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" />
             {!sidebarCollapsed && <span className="truncate">布局与功能</span>}
           </button>
+          <SideLink to="/settings" active={location.pathname.startsWith('/settings')} icon={Settings} label="系统设置" />
+        </nav>
 
-          <NavLink
-            to="/settings"
-            title="系统设置"
-            style={
-              location.pathname.startsWith('/settings')
-                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                : { color: 'var(--text-secondary)' }
-            }
-            className={`relative flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[12.5px] font-medium hover:bg-[var(--surface-hover)] ${
-              sidebarCollapsed ? 'justify-center' : ''
-            }`}
-          >
-            {location.pathname.startsWith('/settings') && (
-              <span
-                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
-                style={{ backgroundColor: 'var(--accent)' }}
-              />
-            )}
-            <Settings className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span>系统设置</span>}
-          </NavLink>
-
+        <div className="p-3">
           <div
-            className={`flex items-center gap-1 pt-2 mt-1 ${sidebarCollapsed ? 'flex-col' : 'justify-between px-1'}`}
-            style={{ borderTop: '1px solid var(--border)' }}
+            className={`rounded-2xl p-1.5 flex items-center gap-0.5 ${sidebarCollapsed ? 'flex-col' : 'justify-between'}`}
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
-            <button
-              type="button"
-              onClick={togglePrivacy}
-              title={privacy ? '显示金额' : '隐藏金额'}
-              className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer"
-              style={{ color: privacy ? 'var(--accent)' : 'var(--text-muted)' }}
-            >
+            <ToolIcon label={privacy ? '显示金额' : '隐藏金额'} onClick={togglePrivacy} color={privacy ? 'var(--accent)' : undefined}>
               {privacy ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={cycleTheme}
-              title={`切换主题（当前 ${resolvedTheme === 'dark' ? '深色' : '浅色'}）`}
-              className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              <SunMoon className="h-4 w-4" />
-            </button>
+            </ToolIcon>
+            <ToolIcon label={`切换主题（当前 ${resolvedTheme === 'dark' ? '深色' : '浅色'}）`} onClick={cycleTheme}>
+              {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </ToolIcon>
             {!isDemo && (
-              <button
-                type="button"
-                onClick={onSync}
-                disabled={syncing}
-                title="全量同步"
-                className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer disabled:opacity-45"
-                style={{ color: 'var(--text-muted)' }}
-              >
+              <ToolIcon label="全量同步" onClick={onSync} disabled={syncing}>
                 <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-              </button>
+              </ToolIcon>
             )}
             {isDemo ? (
-              <button
-                type="button"
-                onClick={() => navigate('/login')}
-                title="登录管理员账号"
-                className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer"
-                style={{ color: 'var(--accent)' }}
-              >
+              <ToolIcon label="登录管理员账号" onClick={() => navigate('/login')} color="var(--accent)">
                 <LogIn className="h-4 w-4" />
-              </button>
+              </ToolIcon>
             ) : session?.auth_enabled ? (
-              <button
-                type="button"
-                onClick={onLogout}
-                title="退出登录"
-                className="rounded-lg p-1.5 hover:bg-[var(--surface-hover)] cursor-pointer"
-                style={{ color: 'var(--status-danger)' }}
-              >
+              <ToolIcon label="退出登录" onClick={onLogout} color="var(--status-danger)">
                 <LogOut className="h-4 w-4" />
-              </button>
+              </ToolIcon>
             ) : null}
+            {sidebarCollapsed && (
+              <ToolIcon label="展开导航栏" onClick={() => setSidebarCollapsed(false)}>
+                <ChevronsRight className="h-4 w-4" />
+              </ToolIcon>
+            )}
           </div>
         </div>
 
-        {/* Desktop Sidebar Drag-Resize Handle */}
         {!sidebarCollapsed && (
           <div
             onPointerDown={startSidebarResize}
-            onDoubleClick={() => updateAppearance({ sidebarWidth: 208 })}
+            onDoubleClick={() => updateAppearance({ sidebarWidth: 232 })}
             title="拖拽调整侧边栏宽度（双击恢复默认）"
             className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize hover:bg-[var(--accent-soft)] transition-colors z-40"
           />
         )}
       </aside>
 
-      {/* Main Content Area */}
+      {/* ================= Main column ================= */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Global Pulse Bar (48px height aligned cleanly with Sidebar Header) */}
         <header
-          className="glass-topbar sticky top-0 z-20 min-h-12 px-3 sm:px-5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 py-1.5 md:py-0"
+          className="glass-topbar sticky top-0 z-20 safe-top"
           style={{ borderBottom: '1px solid var(--border)' }}
         >
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 overflow-x-auto no-scrollbar">
-            <span className="md:hidden font-bold text-xs tracking-tight shrink-0" style={{ color: 'var(--accent)' }}>
-              FOLIO v4
-            </span>
-            <span
-              className="shrink-0 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-semibold"
-              style={{ backgroundColor: sessionTone.bg, color: sessionTone.color }}
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-current" />
-              {marketLabel}
-            </span>
+          <div className="h-[var(--topbar-h)] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-3">
+            {/* Left: brand (mobile) + market status + ticker */}
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => navigate('/cockpit')}
+                className="md:hidden flex items-center gap-2 shrink-0 cursor-pointer"
+                aria-label="Folio 首页"
+              >
+                <BrandMark size={30} />
+              </button>
+              <span
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-2.5 h-7 text-[11.5px] font-semibold"
+                style={{ backgroundColor: sessionTone.bg, color: sessionTone.color }}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full bg-current ${sessionKey === 'regular' ? 'pulse-dot' : ''}`} />
+                <span className="truncate max-w-[120px] sm:max-w-none">{marketLabel}</span>
+              </span>
 
-            {topBar.showMarketIndices && pulseItems.length > 0 && (
-              <div className="hidden sm:flex items-center divide-x shrink-0" style={{ borderColor: 'var(--border)' }}>
-                {pulseItems.map((pt) => {
-                  const up = pt.change_pct >= 0;
-                  return (
-                    <div
-                      key={pt.symbol}
-                      className="flex items-center gap-1.5 px-2.5 first:pl-1 text-[11px] shrink-0"
-                      style={{ borderColor: 'var(--border)' }}
-                    >
-                      <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                        {pt.label || pt.symbol}
-                      </span>
-                      <span className="num font-medium">
-                        {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </span>
-                      <span
-                        className="num font-semibold"
-                        style={{ color: up ? 'var(--market-up)' : 'var(--market-down)' }}
+              {topBar.showMarketIndices && pulseItems.length > 0 && (
+                <div className="hidden lg:flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+                  {pulseItems.map((pt) => {
+                    const up = pt.change_pct >= 0;
+                    return (
+                      <div
+                        key={pt.symbol}
+                        className="flex items-center gap-1.5 rounded-full px-2.5 h-7 text-[11.5px] shrink-0"
+                        style={{ backgroundColor: 'var(--surface-subtle)' }}
                       >
-                        {fmtPct(pt.change_pct)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                        <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          {pt.label || pt.symbol}
+                        </span>
+                        <span className="num font-medium">
+                          {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                        <span className="num font-semibold" style={{ color: up ? 'var(--market-up)' : 'var(--market-down)' }}>
+                          {fmtPct(pt.change_pct)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Global Account Scope Selector */}
-            {topBar.showAccountScope && (
-              <select
-                aria-label="全局账户范围"
-                value={accountScope}
-                onChange={(e) => setAccountScope(e.target.value)}
-                className="h-8 rounded-lg px-2.5 text-xs outline-none cursor-pointer max-w-[140px] sm:max-w-[190px]"
+            {/* Right cluster */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Search: full pill on desktop, icon on mobile */}
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                title="命令面板 (⌘K)"
+                aria-label="搜索与命令面板"
+                className="press inline-flex items-center gap-2 rounded-xl h-9 cursor-pointer hover:bg-[var(--surface-hover)] w-9 justify-center md:w-auto md:justify-start md:px-3 lg:min-w-[220px]"
                 style={{
                   backgroundColor: 'var(--surface-subtle)',
                   border: '1px solid var(--border)',
-                  color: 'var(--text)',
+                  color: 'var(--text-muted)',
                 }}
               >
-                <option value="ALL">全部账户 ({acctOptions.length || fallbackAccounts.length || 1})</option>
-                {acctOptions.length > 0
-                  ? acctOptions.map((a) => (
-                      <option key={a.account_id} value={a.account_label}>
-                        {a.account_label}
-                      </option>
-                    ))
-                  : fallbackAccounts.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-              </select>
-            )}
+                <Search className="h-4 w-4 shrink-0" />
+                <span className="hidden md:inline text-[12.5px] flex-1 text-left">搜索股票或命令…</span>
+                <kbd
+                  className="hidden md:inline num text-[10.5px] rounded-md px-1.5 py-0.5"
+                  style={{ backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }}
+                >
+                  ⌘K
+                </kbd>
+              </button>
 
-            {/* Live SSE indicator */}
-            {topBar.showSseBadge && (
-              <span
-                title={sseConnected ? 'SSE 实时推送已连接' : '使用定时轮询刷新'}
-                className="hidden sm:inline-flex items-center gap-1 rounded-lg px-2 h-8 text-[11px] font-medium"
+              {topBar.showAccountScope && accountSelect('hidden md:block h-9 max-w-[190px]')}
+
+              {topBar.showSseBadge && (
+                <span
+                  title={sseConnected ? 'SSE 实时推送已连接' : '使用定时轮询刷新'}
+                  className="hidden xl:inline-flex items-center gap-1.5 rounded-xl px-2.5 h-9 text-[12px] font-medium"
+                  style={{
+                    backgroundColor: sseConnected ? 'var(--status-success-soft)' : 'var(--surface-subtle)',
+                    color: sseConnected ? 'var(--status-success)' : 'var(--text-muted)',
+                  }}
+                >
+                  {sseConnected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+                  <span>{sseConnected ? '实时' : '轮询'}</span>
+                </span>
+              )}
+
+              {isCustomizableRoute && (
+                <button
+                  type="button"
+                  onClick={toggleEditMode}
+                  title={editMode ? '完成工作台布局编辑' : '自定义布局、尺寸与增删组件'}
+                  aria-label={editMode ? '完成布局' : '自定义布局'}
+                  className={`press items-center gap-1.5 rounded-xl px-3 h-9 text-[12.5px] font-semibold cursor-pointer transition-colors ${
+                    editMode ? 'inline-flex' : 'hidden md:inline-flex hover:bg-[var(--surface-hover)]'
+                  }`}
+                  style={
+                    editMode
+                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                      : {
+                          backgroundColor: 'var(--surface-subtle)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
+                >
+                  {editMode ? <Check className="h-4 w-4" /> : <LayoutGrid className="h-4 w-4" />}
+                  <span className="hidden sm:inline">{editMode ? '完成布局' : '自定义布局'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={togglePrivacy}
+                aria-label={privacy ? '显示金额' : '隐藏金额'}
+                className="md:hidden press inline-flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer"
                 style={{
-                  backgroundColor: sseConnected ? 'var(--status-success-soft)' : 'var(--surface-subtle)',
-                  color: sseConnected ? 'var(--status-success)' : 'var(--text-muted)',
+                  backgroundColor: 'var(--surface-subtle)',
+                  border: '1px solid var(--border)',
+                  color: privacy ? 'var(--accent)' : 'var(--text-muted)',
                 }}
               >
-                {sseConnected ? (
-                  <>
-                    <span className="h-1.5 w-1.5 rounded-full bg-current pulse-dot" />
-                    <Wifi className="h-3 w-3" />
-                    <span>实时</span>
-                  </>
-                ) : (
-                  <>
-                    <WifiOff className="h-3 w-3" />
-                    <span>轮询</span>
-                  </>
-                )}
-              </span>
-            )}
-
-            {/* Layout & Component Studio Toggle */}
-            {isCustomizableRoute && (
-              <button
-                type="button"
-                onClick={toggleEditMode}
-                title={editMode ? '完成工作台布局编辑' : '自定义布局、尺寸与增删组件'}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 h-8 text-xs font-medium cursor-pointer transition-colors"
-                style={
-                  editMode
-                    ? { backgroundColor: 'var(--accent)', color: '#ffffff', border: '1px solid var(--accent)' }
-                    : {
-                        backgroundColor: 'var(--surface-subtle)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-secondary)',
-                      }
-                }
-              >
-                {editMode ? <Check className="h-3.5 w-3.5" /> : <LayoutGrid className="h-3.5 w-3.5" />}
-                <span className="hidden sm:inline">{editMode ? '完成布局' : '自定义布局'}</span>
+                {privacy ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
-            )}
 
-            {/* Command Palette button */}
-            <button
-              type="button"
-              onClick={onOpenPalette}
-              title="命令面板 (⌘K)"
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 h-8 text-xs cursor-pointer hover:bg-[var(--surface-hover)]"
-              style={{
-                backgroundColor: 'var(--surface-subtle)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <Search className="h-3.5 w-3.5" />
-              <kbd className="hidden sm:inline text-[10px] num" style={{ color: 'var(--text-muted)' }}>
-                ⌘K
-              </kbd>
-            </button>
-
-            {/* Primary Order Ticket Button */}
-            {topBar.showQuickTrade && !isDemo && canTrade && (
-              <button
-                type="button"
-                onClick={onOpenTrade}
-                className="inline-flex items-center gap-1 rounded-lg px-3 h-8 text-xs font-semibold text-white cursor-pointer hover:opacity-90"
-                style={{ backgroundColor: 'var(--accent)' }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>下单</span>
-              </button>
-            )}
-
-            {/* Mobile lab & settings quick icons */}
-            <NavLink
-              to="/lab"
-              aria-label="策略实验室"
-              className="md:hidden rounded-lg p-1.5 hover:bg-[var(--surface-hover)]"
-              style={{ color: location.pathname.startsWith('/lab') ? 'var(--accent)' : 'var(--text-secondary)' }}
-            >
-              <FlaskConical className="h-4 w-4" />
-            </NavLink>
-            <NavLink
-              to="/settings"
-              aria-label="系统设置"
-              className="md:hidden rounded-lg p-1.5 hover:bg-[var(--surface-hover)]"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <Settings className="h-4 w-4" />
-            </NavLink>
+              {showTrade && (
+                <button
+                  type="button"
+                  onClick={onOpenTrade}
+                  aria-label="下单"
+                  className="press inline-flex items-center justify-center gap-1.5 rounded-xl h-9 w-9 sm:w-auto sm:px-3.5 text-[13px] font-semibold cursor-pointer hover:brightness-110"
+                  style={{
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--accent-contrast)',
+                    boxShadow: '0 6px 18px -8px var(--accent)',
+                  }}
+                >
+                  <Plus className="h-4 w-4" />
+                  <span className="hidden sm:inline">下单</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* Mobile ticker strip */}
+          {topBar.showMarketIndices && pulseItems.length > 0 && (
+            <div className="lg:hidden flex items-center gap-4 overflow-x-auto no-scrollbar px-4 pb-2 -mt-0.5">
+              {pulseItems.map((pt) => {
+                const up = pt.change_pct >= 0;
+                return (
+                  <div key={pt.symbol} className="flex items-center gap-1.5 text-[11.5px] shrink-0">
+                    <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
+                      {pt.label || pt.symbol}
+                    </span>
+                    <span className="num font-medium">
+                      {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <span className="num font-semibold" style={{ color: up ? 'var(--market-up)' : 'var(--market-down)' }}>
+                      {fmtPct(pt.change_pct)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </header>
 
         {/* Visitor Demo Strip */}
         {isDemo && (
-          <div
-            className="px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-            style={{ backgroundColor: 'var(--status-info-soft)', borderBottom: '1px solid var(--border)' }}
-          >
-            <span style={{ color: 'var(--text-secondary)' }}>
-              当前正在浏览 <strong>Folio v4 双券商公开演示工作台</strong>（Schwab 整股 + IBKR 碎股 · HIFO 税批 · 支持自定义布局与组件）
-            </span>
-            <button
-              type="button"
-              onClick={() => navigate('/login')}
-              className="font-semibold underline cursor-pointer"
-              style={{ color: 'var(--accent)' }}
+          <div className="px-3 sm:px-5 lg:px-6 pt-3">
+            <div
+              className="mx-auto flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-[12.5px]"
+              style={{
+                background: 'linear-gradient(90deg, var(--accent-soft), transparent)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
             >
-              登录管理员账号 →
-            </button>
+              <span style={{ color: 'var(--text-secondary)' }}>
+                正在浏览 <strong style={{ color: 'var(--text)' }}>Folio v4 公开演示工作台</strong>
+                <span className="hidden sm:inline">（Schwab 整股 + IBKR 碎股 · HIFO 税批 · 支持自定义布局与组件）</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="font-semibold cursor-pointer hover:underline"
+                style={{ color: 'var(--accent)' }}
+              >
+                登录管理员账号 →
+              </button>
+            </div>
           </div>
         )}
 
         {/* Workspace Canvas */}
-        <main className={`flex-1 p-3 sm:p-4 lg:p-5 pb-20 md:pb-6 ${canvasMaxWClass} w-full mx-auto`}>
+        <main
+          className={`anim-page flex-1 px-3 sm:px-5 lg:px-6 pt-4 sm:pt-5 pb-[calc(var(--dock-h)+env(safe-area-inset-bottom)+28px)] md:pb-10 ${canvasMaxWClass} w-full mx-auto`}
+        >
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Dynamic Tab Dock */}
+      {/* ================= Mobile floating dock ================= */}
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around h-14 px-1"
-        style={{ backgroundColor: 'var(--surface)', borderTop: '1px solid var(--border)' }}
+        aria-label="主导航"
+        className="md:hidden fixed z-30 left-3 right-3 bottom-[calc(env(safe-area-inset-bottom)+10px)] glass-dock rounded-[22px] h-[var(--dock-h)] px-1.5 flex items-center justify-around"
       >
-        {activeNavItems.map((item) => {
+        {dockItems.map((item) => {
           const Icon = NAV_ICON_MAP[item.id] ?? Activity;
-          const target = item.id === 'research' ? `/research/${encodeURIComponent(topHoldingSym)}` : item.to;
-          const isActive =
-            item.id === 'research'
-              ? location.pathname.startsWith('/research')
-              : location.pathname.startsWith(item.to);
+          const isActive = navActive(item.id, item.to);
           return (
             <NavLink
               key={item.id}
-              to={target}
-              style={{ color: isActive ? 'var(--accent)' : 'var(--text-muted)' }}
-              className="flex flex-col items-center justify-center gap-0.5 py-1 px-2 text-[10px] font-medium"
+              to={navTarget(item.id, item.to)}
+              className="press relative flex-1 flex flex-col items-center justify-center gap-1 h-full text-[10.5px] font-semibold"
+              style={{ color: isActive ? 'var(--text)' : 'var(--text-muted)' }}
             >
-              <Icon className="h-4 w-4" />
-              <span>{item.shortLabel}</span>
+              <span
+                className="inline-flex items-center justify-center h-7 w-12 rounded-full transition-colors"
+                style={isActive ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' } : undefined}
+              >
+                <Icon className="h-[19px] w-[19px]" />
+              </span>
+              <span className="leading-none">{item.shortLabel}</span>
             </NavLink>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMoreOpen(true)}
+          aria-label="更多功能"
+          aria-expanded={moreOpen}
+          className="press flex-1 flex flex-col items-center justify-center gap-1 h-full text-[10.5px] font-semibold cursor-pointer"
+          style={{ color: overflowActive ? 'var(--text)' : 'var(--text-muted)' }}
+        >
+          <span
+            className="inline-flex items-center justify-center h-7 w-12 rounded-full"
+            style={overflowActive ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' } : undefined}
+          >
+            <MoreHorizontal className="h-[19px] w-[19px]" />
+          </span>
+          <span className="leading-none">更多</span>
+        </button>
       </nav>
+
+      {/* ================= Mobile "More" sheet ================= */}
+      {moreOpen && (
+        <div
+          className="md:hidden anim-fade fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setMoreOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="更多功能"
+            className="anim-sheet popover-surface w-full rounded-t-[28px] max-h-[86dvh] overflow-y-auto"
+            style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}
+          >
+            <div className="flex justify-center pt-2.5">
+              <span className="h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
+            </div>
+            <div className="flex items-center justify-between px-5 pt-3 pb-2">
+              <div className="flex items-center gap-2.5">
+                <BrandMark size={32} />
+                <div>
+                  <div className="text-[15px] font-bold tracking-tight">Folio Workstation</div>
+                  <div className="text-[11.5px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                    {sseConnected ? (
+                      <>
+                        <span className="h-1.5 w-1.5 rounded-full pulse-dot" style={{ backgroundColor: 'var(--status-success)' }} />
+                        实时推送已连接
+                      </>
+                    ) : (
+                      <>
+                        <WifiOff className="h-3 w-3" /> 定时轮询刷新
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(false)}
+                aria-label="关闭"
+                className="press inline-flex h-9 w-9 items-center justify-center rounded-full cursor-pointer"
+                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="px-4 pt-2 grid grid-cols-4 gap-2">
+              {[
+                ...overflowItems.map((i) => ({
+                  key: i.id,
+                  label: i.shortLabel || i.label,
+                  icon: NAV_ICON_MAP[i.id] ?? Activity,
+                  to: navTarget(i.id, i.to),
+                  active: navActive(i.id, i.to),
+                })),
+                { key: 'lab', label: '实验室', icon: FlaskConical, to: '/lab', active: location.pathname.startsWith('/lab') },
+                {
+                  key: 'settings',
+                  label: '设置',
+                  icon: Settings,
+                  to: '/settings',
+                  active: location.pathname.startsWith('/settings'),
+                },
+              ].map((it) => {
+                const Icon = it.icon;
+                return (
+                  <NavLink
+                    key={it.key}
+                    to={it.to}
+                    className="press flex flex-col items-center gap-1.5 rounded-2xl py-3 text-[11.5px] font-semibold"
+                    style={{
+                      backgroundColor: it.active ? 'var(--accent-soft)' : 'var(--surface-subtle)',
+                      color: it.active ? 'var(--accent)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <Icon className="h-5 w-5" />
+                    {it.label}
+                  </NavLink>
+                );
+              })}
+            </div>
+
+            {topBar.showAccountScope && (
+              <div className="px-4 pt-4">
+                <div className="eyebrow px-1 pb-2">账户范围</div>
+                {accountSelect('w-full h-11 text-[14px]')}
+              </div>
+            )}
+
+            <div className="px-4 pt-4">
+              <div className="eyebrow px-1 pb-2">快捷操作</div>
+              <div className="rounded-2xl overflow-hidden" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                {[
+                  isCustomizableRoute && {
+                    key: 'edit',
+                    icon: editMode ? Check : LayoutGrid,
+                    label: editMode ? '完成布局编辑' : '自定义本页布局',
+                    onClick: () => {
+                      toggleEditMode();
+                      setMoreOpen(false);
+                    },
+                  },
+                  {
+                    key: 'features',
+                    icon: SlidersHorizontal,
+                    label: '布局与功能管理',
+                    onClick: () => {
+                      openFeatureManager();
+                      setMoreOpen(false);
+                    },
+                  },
+                  {
+                    key: 'theme',
+                    icon: resolvedTheme === 'dark' ? Sun : Moon,
+                    label: resolvedTheme === 'dark' ? '切换为浅色主题' : '切换为深色主题',
+                    onClick: cycleTheme,
+                  },
+                  !isDemo && {
+                    key: 'sync',
+                    icon: RefreshCw,
+                    label: syncing ? '正在同步…' : '全量同步数据',
+                    onClick: onSync,
+                  },
+                  isDemo
+                    ? { key: 'login', icon: LogIn, label: '登录管理员账号', onClick: () => navigate('/login'), tone: 'var(--accent)' }
+                    : session?.auth_enabled
+                    ? { key: 'logout', icon: LogOut, label: '退出登录', onClick: onLogout, tone: 'var(--status-danger)' }
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .map((raw, idx) => {
+                    const a = raw as { key: string; icon: LucideIcon; label: string; onClick: () => void; tone?: string };
+                    const Icon = a.icon;
+                    return (
+                      <button
+                        key={a.key}
+                        type="button"
+                        onClick={a.onClick}
+                        className="row-hover w-full flex items-center gap-3 px-4 h-[52px] text-[14px] font-medium cursor-pointer text-left"
+                        style={{
+                          color: a.tone ?? 'var(--text)',
+                          borderTop: idx === 0 ? undefined : '1px solid var(--border)',
+                        }}
+                      >
+                        <Icon className={`h-[18px] w-[18px] ${a.key === 'sync' && syncing ? 'animate-spin' : ''}`} />
+                        {a.label}
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

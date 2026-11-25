@@ -27,7 +27,7 @@ import {
   type WidgetSpan,
 } from '../../context/WorkspaceLayoutContext';
 import { usePreferences } from '../../context/PreferencesContext';
-import { Button, EmptyState } from '../ui/Primitives';
+import { Badge, Button, EmptyState } from '../ui/Primitives';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 
 const SPAN_CHOICES: WidgetSpan[] = [3, 4, 6, 8, 9, 12];
@@ -76,13 +76,13 @@ function getSpanClass(span: WidgetSpan): string {
 function getAccentStyle(accent?: WidgetAccent): React.CSSProperties | undefined {
   switch (accent) {
     case 'blue':
-      return { borderTop: '3px solid var(--accent)' };
+      return { boxShadow: 'inset 0 3px 0 0 var(--accent)' };
     case 'emerald':
-      return { borderTop: '3px solid var(--status-success)' };
+      return { boxShadow: 'inset 0 3px 0 0 var(--status-success)' };
     case 'amber':
-      return { borderTop: '3px solid var(--status-warning)' };
+      return { boxShadow: 'inset 0 3px 0 0 var(--status-warning)' };
     case 'rose':
-      return { borderTop: '3px solid var(--status-danger)' };
+      return { boxShadow: 'inset 0 3px 0 0 var(--status-danger)' };
     default:
       return undefined;
   }
@@ -127,38 +127,40 @@ export const WorkspaceGrid: React.FC<{
   const [overId, setOverId] = useState<string | null>(null);
 
   return (
-    <div className="space-y-3.5">
-      {/* Studio Toolbar — Appears cleanly when Layout Edit Mode is ON */}
+    <div className="space-y-4">
+      {/* Studio Toolbar — Floating glass studio bar pinned below var(--topbar-h)=56px */}
       {editMode && (
         <div
           data-testid="layout-studio-toolbar"
-          className="sticky top-[52px] z-20 rounded-2xl p-3 sm:p-3.5 space-y-2.5 popover-surface"
-          style={{ borderColor: 'var(--accent)' }}
+          className="anim-pop sticky top-[calc(var(--topbar-h)+8px)] z-20 rounded-[22px] p-3.5 sm:p-4 space-y-3 glass-dock"
+          style={{
+            boxShadow: 'inset 0 0 0 1px var(--accent), var(--shadow-popover)',
+          }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
               <span
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold"
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
-                布局与组件工作室 · {PAGE_LABELS[page]}
+                <span>布局与组件工作室 · {PAGE_LABELS[page]}</span>
               </span>
-              <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
-                拖拽组件排序 · 拉动右/下边缘调整宽高 · 点击齿轮修改组件与功能
+              <span className="text-xs hidden lg:inline" style={{ color: 'var(--text-muted)' }}>
+                拖拽组件排序 · 拉动右/下边缘调整宽高 · 点击调节按钮修改组件与功能
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button variant="primary" size="xs" onClick={() => openCatalog(page)}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="soft" size="sm" onClick={() => openCatalog(page)}>
                 <Plus className="h-3.5 w-3.5" /> 添加组件
               </Button>
-              <Button variant="secondary" size="xs" onClick={openFeatureManager}>
+              <Button variant="secondary" size="sm" onClick={openFeatureManager}>
                 <SlidersHorizontal className="h-3.5 w-3.5" /> 功能与导航
               </Button>
               <Button
                 variant="secondary"
-                size="xs"
+                size="sm"
                 onClick={() => {
                   resetPageLayout(page);
                   toast(`已恢复「${PAGE_LABELS[page]}」默认布局`, 'info');
@@ -166,7 +168,7 @@ export const WorkspaceGrid: React.FC<{
               >
                 <RotateCcw className="h-3.5 w-3.5" /> 重置本页
               </Button>
-              <Button variant="primary" size="xs" onClick={() => setEditMode(false)}>
+              <Button variant="primary" size="sm" onClick={() => setEditMode(false)}>
                 <Check className="h-3.5 w-3.5" /> 完成布局
               </Button>
             </div>
@@ -174,12 +176,12 @@ export const WorkspaceGrid: React.FC<{
 
           {/* Quick Presets, Density & Canvas Width Row */}
           <div
-            className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px]"
+            className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2.5 text-xs"
             style={{ borderTop: '1px solid var(--border)' }}
           >
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--text-muted)' }}>
-                <Sparkles className="h-3 w-3" /> 预设:
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
+              <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold shrink-0 pr-1" style={{ color: 'var(--text-muted)' }}>
+                <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> 预设
               </span>
               {LAYOUT_PRESETS.map((pr) => {
                 const active = layout.activePreset === pr.id;
@@ -192,11 +194,15 @@ export const WorkspaceGrid: React.FC<{
                       toast(`已切换至「${pr.label}」布局预设`, 'success');
                     }}
                     title={pr.desc}
-                    className="rounded-lg px-2 py-1 font-medium cursor-pointer transition-colors"
+                    className="press rounded-full px-3 h-7 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                     style={
                       active
                         ? { backgroundColor: 'var(--accent)', color: '#fff' }
-                        : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
                     }
                   >
                     {pr.label}
@@ -205,55 +211,79 @@ export const WorkspaceGrid: React.FC<{
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1 rounded-lg p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                <span className="px-1.5" style={{ color: 'var(--text-muted)' }}>密度</span>
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+              <div
+                className="inline-flex items-center rounded-full p-[3px] gap-0.5 shrink-0"
+                style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+              >
+                <span className="px-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  密度
+                </span>
                 {(
                   [
                     ['compact', '紧凑'],
                     ['comfortable', '均衡'],
                     ['spacious', '宽松'],
                   ] as Array<[DensityMode, string]>
-                ).map(([d, lbl]) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => updateAppearance({ density: d })}
-                    className="rounded-md px-2 py-0.5 font-medium cursor-pointer"
-                    style={
-                      layout.appearance.density === d
-                        ? { backgroundColor: 'var(--surface)', color: 'var(--text)' }
-                        : { color: 'var(--text-muted)' }
-                    }
-                  >
-                    {lbl}
-                  </button>
-                ))}
+                ).map(([d, lbl]) => {
+                  const active = layout.appearance.density === d;
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => updateAppearance({ density: d })}
+                      className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer transition-all"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: 'var(--surface-raised)',
+                              color: 'var(--text)',
+                              boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                            }
+                          : { color: 'var(--text-muted)' }
+                      }
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="inline-flex items-center gap-1 rounded-lg p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                <span className="px-1.5" style={{ color: 'var(--text-muted)' }}>画布</span>
+              <div
+                className="hidden md:inline-flex items-center rounded-full p-[3px] gap-0.5 shrink-0"
+                style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+              >
+                <span className="px-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  画布
+                </span>
                 {(
                   [
                     ['standard', '标准'],
                     ['wide', '宽屏'],
                     ['full', '全宽'],
                   ] as Array<[CanvasWidthMode, string]>
-                ).map(([cw, lbl]) => (
-                  <button
-                    key={cw}
-                    type="button"
-                    onClick={() => updateAppearance({ canvasWidth: cw })}
-                    className="rounded-md px-2 py-0.5 font-medium cursor-pointer"
-                    style={
-                      layout.appearance.canvasWidth === cw
-                        ? { backgroundColor: 'var(--surface)', color: 'var(--text)' }
-                        : { color: 'var(--text-muted)' }
-                    }
-                  >
-                    {lbl}
-                  </button>
-                ))}
+                ).map(([cw, lbl]) => {
+                  const active = layout.appearance.canvasWidth === cw;
+                  return (
+                    <button
+                      key={cw}
+                      type="button"
+                      onClick={() => updateAppearance({ canvasWidth: cw })}
+                      className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer transition-all"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: 'var(--surface-raised)',
+                              color: 'var(--text)',
+                              boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                            }
+                          : { color: 'var(--text-muted)' }
+                      }
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -409,7 +439,6 @@ const WidgetFrame: React.FC<{
     const onMoveEvt = (ev: PointerEvent) => {
       const deltaCols = Math.round((ev.clientX - startX) / Math.max(40, colW));
       const raw = startSpan + deltaCols;
-      // Snap to nearest supported span
       let best: WidgetSpan = startSpan;
       let minDist = Infinity;
       for (const s of ALL_SPANS) {
@@ -460,57 +489,74 @@ const WidgetFrame: React.FC<{
       }}
       onDragEnd={onDragEnd}
       className={`workspace-widget-container relative min-w-0 flex flex-col transition-all ${getSpanClass(activeSpan)} ${
-        editMode ? 'workspace-widget-editing' : ''
+        editMode ? 'workspace-widget-editing p-1.5' : ''
       } ${isDropTarget ? 'workspace-widget-drop-target' : ''} ${isDragging ? 'opacity-50 scale-[0.99]' : ''}`}
     >
-      {/* Edit Mode Control Chrome */}
+      {/* Edit Mode Floating Control Chrome */}
       {editMode && (
         <div
-          className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px]"
-          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2 text-xs"
+          style={{
+            backgroundColor: 'var(--surface-raised)',
+            boxShadow: 'inset 0 0 0 1px var(--border-strong), var(--shadow-card)',
+          }}
         >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="cursor-grab active:cursor-grabbing p-0.5" title="拖拽移动顺序" style={{ color: 'var(--accent)' }}>
-              <GripVertical className="h-3.5 w-3.5" />
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-grab active:cursor-grabbing"
+              title="拖拽移动顺序"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <GripVertical className="h-4 w-4" />
             </span>
-            <span className="font-semibold truncate max-w-[150px]">{displayName}</span>
-            <span className="num text-[10px] rounded px-1 py-0.5" style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
+            <span className="font-semibold text-[13px] truncate max-w-[160px] sm:max-w-[200px]">{displayName}</span>
+            <Badge tone="neutral" className="num">
               {activeSpan}/12列{activeHeight ? ` · ${activeHeight}px` : ''}
-            </span>
+            </Badge>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5 max-w-full">
             {/* Reorder Left/Right */}
-            <button
-              type="button"
-              disabled={index === 0}
-              onClick={() => onMove(-1)}
-              title="前移组件"
-              className="rounded p-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+            <div
+              className="inline-flex items-center rounded-full p-0.5"
+              style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
-              <ArrowLeft className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              disabled={index === total - 1}
-              onClick={() => onMove(1)}
-              title="后移组件"
-              className="rounded p-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <ArrowRight className="h-3 w-3" />
-            </button>
+              <button
+                type="button"
+                disabled={index === 0}
+                onClick={() => onMove(-1)}
+                title="前移组件"
+                aria-label="前移组件"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={index === total - 1}
+                onClick={() => onMove(1)}
+                title="后移组件"
+                aria-label="后移组件"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
-            {/* Width Span Picker */}
-            <div className="inline-flex rounded-md p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+            {/* Width Span Picker (Desktop & Tablet) */}
+            <div
+              className="hidden sm:inline-flex items-center rounded-full p-0.5 gap-0.5"
+              style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
               {SPAN_CHOICES.map((sp) => (
                 <button
                   key={sp}
                   type="button"
                   onClick={() => onUpdate({ span: sp })}
                   title={`宽度 ${sp}/12 列`}
-                  className="num rounded px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer"
+                  className="num rounded-full px-2 h-6 text-[11px] font-semibold cursor-pointer transition-colors"
                   style={
                     activeSpan === sp
                       ? { backgroundColor: 'var(--accent)', color: '#fff' }
@@ -523,66 +569,77 @@ const WidgetFrame: React.FC<{
             </div>
 
             {/* Height Preset Picker */}
-            <div className="hidden sm:inline-flex rounded-md p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-              {SIZE_CHOICES.map((sz) => (
-                <button
-                  key={sz.key}
-                  type="button"
-                  onClick={() => onUpdate({ size: sz.key, customHeight: null })}
-                  title={`尺寸 ${sz.label}`}
-                  className="rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer"
-                  style={
-                    !widget.customHeight && widget.size === sz.key
-                      ? { backgroundColor: 'var(--surface)', color: 'var(--text)' }
-                      : { color: 'var(--text-muted)' }
-                  }
-                >
-                  {sz.label}
-                </button>
-              ))}
+            <div
+              className="hidden xl:inline-flex items-center rounded-full p-0.5 gap-0.5"
+              style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              {SIZE_CHOICES.map((sz) => {
+                const active = !widget.customHeight && widget.size === sz.key;
+                return (
+                  <button
+                    key={sz.key}
+                    type="button"
+                    onClick={() => onUpdate({ size: sz.key, customHeight: null })}
+                    title={`尺寸 ${sz.label}`}
+                    className="rounded-full px-2 h-6 text-[11px] font-semibold cursor-pointer transition-colors"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--surface-raised)',
+                            color: 'var(--text)',
+                            boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                          }
+                        : { color: 'var(--text-muted)' }
+                    }
+                  >
+                    {sz.label}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Edit / Configure Button */}
+            {/* Widget Action Buttons (touch-friendly >= 32px) */}
             <button
               type="button"
               onClick={onEdit}
               title="修改组件标题、尺寸与功能参数"
-              className="rounded p-1 hover:bg-[var(--surface-hover)] cursor-pointer"
-              style={{ color: 'var(--accent)' }}
+              aria-label="修改组件标题、尺寸与功能参数"
+              className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:brightness-110 cursor-pointer"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
 
-            {/* Duplicate (if multi-allowed or custom) */}
             {meta?.allowMultiple && (
               <button
                 type="button"
                 onClick={onDuplicate}
                 title="复制组件"
-                className="rounded p-1 hover:bg-[var(--surface-hover)] cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
+                aria-label="复制组件"
+                className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:bg-[var(--surface-hover)] cursor-pointer"
+                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
               >
                 <Copy className="h-3.5 w-3.5" />
               </button>
             )}
 
-            {/* Collapse */}
             <button
               type="button"
               onClick={() => onUpdate({ collapsed: !widget.collapsed })}
               title={widget.collapsed ? '展开组件' : '折叠组件'}
-              className="rounded p-1 hover:bg-[var(--surface-hover)] cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              aria-label={widget.collapsed ? '展开组件' : '折叠组件'}
+              className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:bg-[var(--surface-hover)] cursor-pointer"
+              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
             >
-              {widget.collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+              {widget.collapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
             </button>
 
-            {/* Delete */}
             <button
               type="button"
               onClick={onRemove}
               title="删除此组件"
-              className="rounded p-1 hover:bg-[var(--status-danger-soft)] cursor-pointer"
+              aria-label="删除此组件"
+              className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:bg-[var(--status-danger-soft)] cursor-pointer"
               style={{ color: 'var(--status-danger)' }}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -594,25 +651,23 @@ const WidgetFrame: React.FC<{
       {/* Collapsed Strip vs Full Widget Body */}
       {widget.collapsed ? (
         <div
-          className="card-surface px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+          className="card-surface px-4 py-3 flex items-center justify-between gap-3 text-[13px]"
           style={accentStyle}
         >
-          <span className="font-semibold">{displayName}（已折叠）</span>
-          <button
-            type="button"
-            onClick={() => onUpdate({ collapsed: false })}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer hover:bg-[var(--surface-hover)]"
-            style={{ color: 'var(--accent)' }}
-          >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold truncate">{displayName}</span>
+            <Badge tone="neutral">已折叠</Badge>
+          </div>
+          <Button variant="soft" size="xs" onClick={() => onUpdate({ collapsed: false })}>
             <ChevronDown className="h-3.5 w-3.5" /> 展开
-          </button>
+          </Button>
         </div>
       ) : (
         <div
-          className={`flex-1 min-h-0 flex flex-col ${activeHeight ? 'overflow-hidden rounded-[14px]' : ''}`}
+          className={`flex-1 min-h-0 flex flex-col ${activeHeight ? 'overflow-hidden rounded-[var(--radius-card)]' : ''}`}
           style={{
             ...(activeHeight ? { height: `${activeHeight}px` } : undefined),
-            ...(accentStyle ? { borderRadius: '14px', ...accentStyle } : undefined),
+            ...(accentStyle ? { borderRadius: 'var(--radius-card)', ...accentStyle } : undefined),
           }}
         >
           <ErrorBoundary compact title={displayName}>
@@ -624,35 +679,33 @@ const WidgetFrame: React.FC<{
       {/* Live Drag-to-Resize Handles (Edit Mode Only) */}
       {editMode && !widget.collapsed && (
         <>
-          {/* Right Edge Horizontal Width Resize Handle */}
           <div
             onPointerDown={startHorizontalResize}
             title="左右拖拽调整组件列宽"
-            className="hidden lg:flex absolute top-10 bottom-3 -right-1.5 w-3 items-center justify-center cursor-ew-resize group z-10"
+            className="hidden lg:flex absolute top-14 bottom-4 -right-2 w-4 items-center justify-center cursor-ew-resize group z-10"
           >
             <span
-              className="h-10 w-1 rounded-full opacity-40 group-hover:opacity-100 transition-opacity"
+              className="h-12 w-1.5 rounded-full opacity-45 group-hover:opacity-100 transition-opacity"
               style={{ backgroundColor: 'var(--accent)' }}
             />
           </div>
 
-          {/* Bottom Edge Vertical Height Resize Handle */}
           <div
             onPointerDown={startVerticalResize}
             onDoubleClick={() => onUpdate({ customHeight: null })}
             title="上下拖拽调整组件高度（双击恢复自动高度）"
-            className="mt-0.5 flex h-2.5 w-full items-center justify-center cursor-ns-resize group"
+            className="mt-1 flex h-3.5 w-full items-center justify-center cursor-ns-resize group"
           >
             <span
-              className="h-1 w-14 rounded-full opacity-40 group-hover:opacity-100 transition-opacity"
+              className="h-1.5 w-16 rounded-full opacity-45 group-hover:opacity-100 transition-opacity"
               style={{ backgroundColor: 'var(--accent)' }}
             />
           </div>
 
           {(liveHeight !== null || liveSpan !== null) && (
             <div
-              className="pointer-events-none absolute bottom-3 right-3 z-20 rounded-lg px-2 py-1 text-[11px] font-bold num text-white shadow"
-              style={{ backgroundColor: 'var(--accent)' }}
+              className="pointer-events-none absolute bottom-4 right-4 z-20 rounded-full px-3 py-1 text-xs font-bold num shadow-lg"
+              style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
             >
               {activeSpan}/12 列{activeHeight ? ` × ${activeHeight}px` : ''}
             </div>

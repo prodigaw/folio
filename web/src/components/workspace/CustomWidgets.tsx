@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  ArrowUpRight,
   CandlestickChart,
   Check,
+  CheckCircle2,
   CheckSquare,
   ExternalLink,
   Plus,
   RotateCcw,
-  Square,
   StickyNote,
   Target,
   Trash2,
@@ -17,8 +18,9 @@ import type { StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey, type WidgetInstance } from '../../context/WorkspaceLayoutContext';
 import { fmtMoney, fmtPct, fmtPrice } from '../../utils/format';
+import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
-import { Badge, Button, Card, DeltaPill } from '../ui/Primitives';
+import { Badge, Button, Card, DeltaPill, IconButton } from '../ui/Primitives';
 
 interface ChecklistItem {
   id: string;
@@ -74,6 +76,7 @@ export const CustomWidgetRenderer: React.FC<{
   }
 };
 
+/* ==================== 1. Custom Watchlist Widget ==================== */
 const CustomWatchlistWidget: React.FC<{
   page: PageKey;
   widget: WidgetInstance;
@@ -100,13 +103,13 @@ const CustomWatchlistWidget: React.FC<{
     return map;
   }, [state?.portfolio?.positions]);
 
-  const addSymbol = () => {
-    const sym = input.trim().toUpperCase().replace(/[^A-Z0-9.-]/g, '');
+  const addSymbol = (rawVal?: string) => {
+    const sym = (rawVal ?? input).trim().toUpperCase().replace(/[^A-Z0-9.-]/g, '');
     if (!sym) return;
     if (!symbols.includes(sym)) {
       updateWidget(page, widget.id, { config: { symbols: [...symbols, sym] } });
     }
-    setInput('');
+    if (rawVal === undefined) setInput('');
   };
 
   const removeSymbol = (sym: string) => {
@@ -117,8 +120,9 @@ const CustomWatchlistWidget: React.FC<{
     <Card
       title={widget.title || '自定义标的监控板'}
       subtitle={widget.subtitle || `已关注 ${symbols.length} 只标的 · 支持快速增删与直达投研`}
+      icon={<CandlestickChart className="h-4 w-4" />}
       action={
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <input
             type="text"
             value={input}
@@ -127,79 +131,108 @@ const CustomWatchlistWidget: React.FC<{
               if (e.key === 'Enter') addSymbol();
             }}
             placeholder="添加代码…"
-            className="h-7 w-24 rounded-lg px-2 text-xs num uppercase outline-none"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+            className="field h-8 w-28 px-2.5 text-xs num uppercase"
           />
-          <Button variant="secondary" size="xs" onClick={addSymbol} aria-label="添加监控代码">
+          <Button variant="soft" size="sm" onClick={() => addSymbol()} aria-label="添加监控代码">
             <Plus className="h-3.5 w-3.5" />
           </Button>
         </div>
       }
     >
       {symbols.length === 0 ? (
-        <div className="py-5 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-          输入美股代码（如 NVDA、QQQ）添加到你的专属监控板
+        <div
+          className="rounded-2xl py-6 px-4 text-center space-y-3"
+          style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+        >
+          <p className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+            输入美股代码（如 NVDA、QQQ）添加到你的专属监控板
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {['NVDA', 'AAPL', 'VOO', 'QQQ'].map((quick) => (
+              <button
+                key={quick}
+                type="button"
+                onClick={() => addSymbol(quick)}
+                className="press num rounded-full px-3 py-1 text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                + {quick}
+              </button>
+            ))}
+          </div>
         </div>
       ) : (
-        <div className="space-y-1.5 text-xs">
+        <div className="space-y-2">
           {symbols.map((sym) => {
             const pos = posMap.get(sym);
             return (
               <div
                 key={sym}
                 onClick={() => (onQuickPeek ? onQuickPeek(sym) : navigate(`/research/${encodeURIComponent(sym)}`))}
-                className="group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer hover:bg-[var(--surface-hover)]"
-                style={{ backgroundColor: 'var(--surface-subtle)' }}
+                className="row-hover group flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--surface-subtle)',
+                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                }}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="num font-bold">{sym}</span>
-                  {pos ? (
-                    <Badge tone="info">持仓</Badge>
-                  ) : (
-                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      关注
-                    </span>
-                  )}
-                  {pos?.cn_name && (
-                    <span className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {pos.cn_name}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                  {pos && (
-                    <>
-                      <span className="num font-semibold">{fmtPrice(pos.last_price)}</span>
-                      <DeltaPill value={pos.day_change_pct} text={fmtPct(pos.day_change_pct)} />
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    title="深度投研"
-                    onClick={() => navigate(`/research/${encodeURIComponent(sym)}`)}
-                    className="rounded p-1 hover:bg-[var(--surface)] cursor-pointer"
-                    style={{ color: 'var(--accent)' }}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="num inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[11px] font-bold"
+                    style={
+                      pos
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : { backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }
+                    }
                   >
-                    <CandlestickChart className="h-3.5 w-3.5" />
-                  </button>
+                    {sym.slice(0, 3)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="num text-[13.5px] font-bold tracking-tight">{sym}</span>
+                      {pos ? <Badge tone="accent">持仓</Badge> : <Badge tone="neutral">关注</Badge>}
+                    </div>
+                    {pos?.cn_name && (
+                      <div className="truncate text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        {pos.cn_name}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  {pos && (
+                    <div className="text-right mr-0.5">
+                      <div className="num text-[13.5px] font-semibold">{fmtPrice(pos.last_price)}</div>
+                      <div className="mt-0.5 flex justify-end">
+                        <DeltaPill value={pos.day_change_pct} text={fmtPct(pos.day_change_pct)} />
+                      </div>
+                    </div>
+                  )}
+                  <IconButton
+                    size="sm"
+                    label={`深度投研 ${sym}`}
+                    onClick={() => navigate(`/research/${encodeURIComponent(sym)}`)}
+                  >
+                    <CandlestickChart className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                  </IconButton>
                   {canTrade && onOpenTrade && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="soft"
+                      size="xs"
                       onClick={() => onOpenTrade({ symbol: sym, side: 'BUY', price: pos?.last_price ?? undefined })}
-                      className="rounded px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer"
-                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                     >
                       买
-                    </button>
+                    </Button>
                   )}
                   <button
                     type="button"
                     title={`移除 ${sym}`}
+                    aria-label={`移除 ${sym}`}
                     onClick={() => removeSymbol(sym)}
-                    className="rounded p-1 opacity-60 hover:opacity-100 cursor-pointer"
+                    className="press inline-flex h-8 w-8 items-center justify-center rounded-xl opacity-65 hover:opacity-100 hover:bg-[var(--status-danger-soft)] cursor-pointer"
                     style={{ color: 'var(--status-danger)' }}
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
@@ -211,6 +244,7 @@ const CustomWatchlistWidget: React.FC<{
   );
 };
 
+/* ==================== 2. Custom Checklist Widget ==================== */
 const CustomChecklistWidget: React.FC<{
   page: PageKey;
   widget: WidgetInstance;
@@ -261,47 +295,74 @@ const CustomChecklistWidget: React.FC<{
     <Card
       title={widget.title || '交易纪律 / 每日检查清单'}
       subtitle={widget.subtitle || `完成进度 ${doneCount}/${items.length} (${pct}%)`}
+      icon={<CheckSquare className="h-4 w-4" />}
       action={
         items.some((i) => i.done) ? (
-          <button
-            type="button"
-            onClick={resetAll}
-            title="重置全部勾选"
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer hover:bg-[var(--surface-hover)]"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <RotateCcw className="h-3 w-3" /> 重置
-          </button>
+          <Button variant="ghost" size="xs" onClick={resetAll} title="重置全部勾选">
+            <RotateCcw className="h-3.5 w-3.5" /> 重置
+          </Button>
         ) : undefined
       }
     >
-      <div className="space-y-3 text-xs">
-        <div className="h-1.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-          <div
-            className="h-full rounded-full transition-all duration-200"
-            style={{ width: `${pct}%`, backgroundColor: pct === 100 ? 'var(--status-success)' : 'var(--accent)' }}
-          />
+      <div className="space-y-3.5">
+        {/* Progress Header */}
+        <div
+          className="rounded-2xl p-3.5 space-y-2"
+          style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <span
+                className="num text-[22px] font-semibold tracking-tight leading-none"
+                style={{ color: pct === 100 ? 'var(--status-success)' : 'var(--text)' }}
+              >
+                {pct}%
+              </span>
+              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                已完成 {doneCount} / {items.length} 项纪律
+              </span>
+            </div>
+            {pct === 100 && items.length > 0 && <Badge tone="success">今日达标</Badge>}
+          </div>
+          <div className="h-2 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{ width: `${pct}%`, backgroundColor: pct === 100 ? 'var(--status-success)' : 'var(--accent)' }}
+            />
+          </div>
         </div>
 
-        <div className="space-y-1.5">
+        {/* Checklist Items */}
+        <div className="space-y-2">
           {items.map((it) => (
             <div
               key={it.id}
-              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
-              style={{ backgroundColor: 'var(--surface-subtle)' }}
+              className="row-hover flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
             >
               <button
                 type="button"
                 onClick={() => toggleItem(it.id)}
-                className="flex items-center gap-2 text-left flex-1 min-w-0 cursor-pointer"
+                className="flex items-center gap-3 text-left flex-1 min-w-0 min-h-[28px] cursor-pointer"
               >
-                {it.done ? (
-                  <CheckSquare className="h-4 w-4 shrink-0" style={{ color: 'var(--status-success)' }} />
-                ) : (
-                  <Square className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                )}
                 <span
-                  className={it.done ? 'line-through opacity-60' : ''}
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors"
+                  style={
+                    it.done
+                      ? { backgroundColor: 'var(--status-success)', color: '#fff' }
+                      : {
+                          backgroundColor: 'var(--surface-inset)',
+                          boxShadow: 'inset 0 0 0 1.5px var(--border-strong)',
+                        }
+                  }
+                >
+                  {it.done && <Check className="h-3.5 w-3.5" />}
+                </span>
+                <span
+                  className={`text-[13px] leading-snug ${it.done ? 'line-through opacity-60' : 'font-medium'}`}
                   style={{ color: it.done ? 'var(--text-muted)' : 'var(--text)' }}
                 >
                   {it.text}
@@ -311,16 +372,17 @@ const CustomChecklistWidget: React.FC<{
                 type="button"
                 aria-label="删除检查项"
                 onClick={() => removeItem(it.id)}
-                className="rounded p-1 opacity-55 hover:opacity-100 cursor-pointer"
+                className="press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl opacity-60 hover:opacity-100 hover:bg-[var(--status-danger-soft)] cursor-pointer"
                 style={{ color: 'var(--status-danger)' }}
               >
-                <Trash2 className="h-3 w-3" />
+                <Trash2 className="h-3.5 w-3.5" />
               </button>
             </div>
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 pt-1">
+        {/* Add Item Row */}
+        <div className="flex items-center gap-2 pt-0.5">
           <input
             type="text"
             value={newText}
@@ -329,10 +391,9 @@ const CustomChecklistWidget: React.FC<{
               if (e.key === 'Enter') addItem();
             }}
             placeholder="新增交易纪律或每日检查项…"
-            className="h-8 flex-1 rounded-lg px-2.5 text-xs outline-none"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+            className="field h-9 flex-1 text-xs"
           />
-          <Button variant="secondary" size="xs" onClick={addItem}>
+          <Button variant="secondary" size="sm" onClick={addItem}>
             <Plus className="h-3.5 w-3.5" /> 添加
           </Button>
         </div>
@@ -341,6 +402,7 @@ const CustomChecklistWidget: React.FC<{
   );
 };
 
+/* ==================== 3. Custom Memo Widget ==================== */
 const CustomMemoWidget: React.FC<{
   page: PageKey;
   widget: WidgetInstance;
@@ -359,14 +421,20 @@ const CustomMemoWidget: React.FC<{
     <Card
       title={widget.title || '投研备忘录 / 策略笔记'}
       subtitle={widget.subtitle || '记录目标价位、仓位纪律与复盘要点'}
+      icon={<StickyNote className="h-4 w-4" />}
       action={
         editing ? (
-          <Button variant="primary" size="xs" onClick={save}>
-            <Check className="h-3.5 w-3.5" /> 保存
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button variant="ghost" size="xs" onClick={() => setEditing(false)}>
+              取消
+            </Button>
+            <Button variant="primary" size="xs" onClick={save}>
+              <Check className="h-3.5 w-3.5" /> 保存
+            </Button>
+          </div>
         ) : (
           <Button
-            variant="secondary"
+            variant="soft"
             size="xs"
             onClick={() => {
               setDraft(stored);
@@ -379,26 +447,42 @@ const CustomMemoWidget: React.FC<{
       }
     >
       {editing ? (
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          rows={5}
-          placeholder="写下你的策略规划、加减仓条件或复盘笔记…"
-          className="w-full rounded-xl p-3 text-xs leading-relaxed outline-none resize-y"
-          style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)', color: 'var(--text)' }}
-        />
+        <div className="space-y-2">
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={5}
+            placeholder="写下你的策略规划、加减仓条件或复盘笔记…"
+            className="field min-h-[132px] py-3 text-[13px] leading-relaxed resize-y"
+          />
+          <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            <span>自动持久化至当前工作台布局配置</span>
+            <span className="num">{draft.length} 字</span>
+          </div>
+        </div>
       ) : (
         <div
-          className="rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap min-h-[84px]"
-          style={{ backgroundColor: 'var(--surface-subtle)', color: stored ? 'var(--text-secondary)' : 'var(--text-muted)' }}
+          onClick={() => {
+            setDraft(stored);
+            setEditing(true);
+          }}
+          className="row-hover rounded-2xl p-4 text-[13px] leading-relaxed whitespace-pre-wrap min-h-[104px] cursor-pointer"
+          style={{
+            backgroundColor: 'var(--surface-subtle)',
+            boxShadow: stored
+              ? 'inset 3px 0 0 0 var(--accent), inset 0 0 0 1px var(--border)'
+              : 'inset 0 0 0 1px var(--border)',
+            color: stored ? 'var(--text-secondary)' : 'var(--text-muted)',
+          }}
         >
-          {stored || '点击右上角「编辑笔记」记录你的投研观察与交易计划。'}
+          {stored || '点击此处或右上角「编辑笔记」记录你的投研观察与交易计划。'}
         </div>
       )}
     </Card>
   );
 };
 
+/* ==================== 4. Custom Goal Widget ==================== */
 const CustomGoalWidget: React.FC<{
   widget: WidgetInstance;
   state?: StateResponse;
@@ -420,52 +504,72 @@ const CustomGoalWidget: React.FC<{
 
   const pct = Math.min(100, Math.max(0, (currentVal / target) * 100));
   const remaining = Math.max(0, target - currentVal);
+  const reached = remaining <= 0;
 
   return (
     <Card
       title={widget.title || '资产 / 股息目标进度器'}
       subtitle={widget.subtitle || note}
+      icon={<Target className="h-4 w-4" />}
       action={
-        <Badge tone={pct >= 100 ? 'success' : 'info'}>
-          <Target className="h-3 w-3" /> {pct.toFixed(1)}%
+        <Badge tone={reached ? 'success' : 'accent'} className="num">
+          {reached ? <CheckCircle2 className="h-3 w-3" /> : <Target className="h-3 w-3" />}
+          {pct.toFixed(1)}%
         </Badge>
       }
     >
-      <div className="space-y-3 text-xs">
-        <div className="flex items-baseline justify-between gap-2">
-          <div>
-            <div style={{ color: 'var(--text-muted)' }}>当前 {metricLabel}</div>
-            <div className="num text-xl font-bold mt-0.5">{fmtMoney(currentVal, privacy)}</div>
+      <div
+        className="rounded-2xl p-4 space-y-4"
+        style={{
+          background:
+            'radial-gradient(120% 140% at 0% 0%, var(--accent-soft), transparent 62%), var(--surface-subtle)',
+          boxShadow: 'inset 0 0 0 1px var(--border)',
+        }}
+      >
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+              当前 {metricLabel}
+            </div>
+            <div className="num text-[26px] sm:text-[30px] font-semibold tracking-tight leading-tight mt-1 truncate">
+              {fmtMoney(currentVal, privacy)}
+            </div>
           </div>
+
           <div className="text-right">
-            <div style={{ color: 'var(--text-muted)' }}>设定目标</div>
-            <div className="num text-sm font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
+            <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+              设定目标
+            </div>
+            <div className="num text-[16px] font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
               {fmtMoney(target, privacy)}
             </div>
           </div>
         </div>
 
-        <div className="h-2.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-          <div
-            className="h-full rounded-full transition-all duration-300"
-            style={{
-              width: `${pct}%`,
-              backgroundColor: pct >= 100 ? 'var(--status-success)' : 'var(--accent)',
-            }}
-          />
-        </div>
+        <div className="space-y-2">
+          <div className="h-2.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: reached ? 'var(--status-success)' : 'var(--accent)',
+              }}
+            />
+          </div>
 
-        <div className="flex items-center justify-between num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          <span>已完成 {pct.toFixed(1)}%</span>
-          <span>
-            {remaining <= 0 ? '已达成目标！' : `距目标还差 ${fmtMoney(remaining, privacy)}`}
-          </span>
+          <div className="flex items-center justify-between gap-2 num text-xs" style={{ color: 'var(--text-secondary)' }}>
+            <span>已完成 {pct.toFixed(1)}%</span>
+            <span style={{ color: reached ? 'var(--status-success)' : 'var(--text-muted)' }}>
+              {reached ? '已达成目标！' : `距目标还差 ${fmtMoney(remaining, privacy)}`}
+            </span>
+          </div>
         </div>
       </div>
     </Card>
   );
 };
 
+/* ==================== 5. Custom Shortcuts Widget ==================== */
 const CustomShortcutsWidget: React.FC<{
   widget: WidgetInstance;
   canTrade: boolean;
@@ -473,24 +577,30 @@ const CustomShortcutsWidget: React.FC<{
   onSync?: () => void;
 }> = ({ widget, canTrade, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
-  const { togglePrivacy, cycleTheme } = usePreferences();
+  const { togglePrivacy, cycleTheme, toast } = usePreferences();
 
   const links = useMemo<ShortcutLink[]>(() => {
     const raw = widget.config?.links;
     if (!Array.isArray(raw)) return [];
     return raw
       .filter((x) => x && typeof x === 'object')
+      .slice(0, 24)
       .map((x, idx) => ({
         id: String((x as ShortcutLink).id || `lnk-${idx}`),
-        label: String((x as ShortcutLink).label || '快捷入口'),
-        target: String((x as ShortcutLink).target || '/cockpit'),
+        label: String((x as ShortcutLink).label || '快捷入口').slice(0, 48),
+        target: String((x as ShortcutLink).target || '/cockpit').slice(0, 512),
         kind: ((x as ShortcutLink).kind || 'route') as ShortcutLink['kind'],
       }));
   }, [widget.config?.links]);
 
   const handleClick = (link: ShortcutLink) => {
     if (link.kind === 'external') {
-      window.open(link.target, '_blank', 'noopener,noreferrer');
+      const safe = safeExternalUrl(link.target);
+      if (!safe) {
+        toast('已拦截不安全的外部链接（仅允许 http/https 协议）', 'danger');
+        return;
+      }
+      window.open(safe, '_blank', 'noopener,noreferrer');
       return;
     }
     if (link.kind === 'action') {
@@ -500,34 +610,57 @@ const CustomShortcutsWidget: React.FC<{
       else if (link.target === 'action:theme') cycleTheme();
       return;
     }
-    navigate(link.target);
+    navigate(safeInternalRoute(link.target));
   };
 
   return (
     <Card
       title={widget.title || '自定义快捷功能入口'}
       subtitle={widget.subtitle || '点击即可跳转常用页面、个股、外部工具或执行系统操作'}
+      icon={<Zap className="h-4 w-4" />}
     >
       {links.length === 0 ? (
-        <div className="py-5 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-          可在布局编辑模式下点击齿轮按钮添加快捷入口
+        <div
+          className="rounded-2xl py-6 px-4 text-center text-[12.5px]"
+          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+        >
+          可在布局编辑模式下点击调节按钮添加快捷入口
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {links.map((lnk) => (
             <button
               key={lnk.id}
               type="button"
               onClick={() => handleClick(lnk)}
-              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
-              style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+              className="press row-hover flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-3 text-left cursor-pointer"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
             >
-              <span className="truncate flex items-center gap-1.5">
-                <Zap className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                <span className="truncate">{lnk.label}</span>
-              </span>
-              {lnk.kind === 'external' && (
-                <ExternalLink className="h-3 w-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                  style={
+                    lnk.kind === 'action'
+                      ? { backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }
+                      : { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                  }
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold truncate">{lnk.label}</div>
+                  <div className="mono text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                    {lnk.target}
+                  </div>
+                </div>
+              </div>
+              {lnk.kind === 'external' ? (
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              ) : (
+                <ArrowUpRight className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
               )}
             </button>
           ))}

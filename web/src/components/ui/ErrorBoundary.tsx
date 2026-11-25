@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
+import { Button } from './Primitives';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -40,61 +41,99 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       return this.props.children;
     }
 
+    // System status colors ONLY (--status-danger) — strictly decoupled from market up/down scheme
     if (this.props.compact) {
       return (
         <div
-          className="card-surface p-4 flex flex-col items-start justify-between gap-2 text-xs"
-          style={{ borderColor: 'var(--status-danger)' }}
+          role="alert"
+          className="card-surface p-4 sm:p-5 flex flex-col items-start justify-between gap-3 text-xs"
+          style={{
+            background:
+              'radial-gradient(120% 140% at 0% 0%, var(--status-danger-soft), transparent 60%), var(--surface)',
+            boxShadow: 'inset 0 0 0 1px var(--status-danger-soft), var(--shadow-card)',
+          }}
         >
-          <div className="flex items-center gap-2 font-semibold" style={{ color: 'var(--status-danger)' }}>
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{this.props.title ? `${this.props.title} 渲染异常` : '组件渲染异常'}</span>
+          <div className="flex items-center gap-2.5 min-w-0 w-full">
+            <span
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+              style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+            >
+              <AlertTriangle className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold tracking-tight truncate" style={{ color: 'var(--status-danger)' }}>
+                {this.props.title ? `${this.props.title} 渲染异常` : '组件渲染异常'}
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                已隔离单个模块故障，不影响工作台其余功能
+              </div>
+            </div>
           </div>
-          <p className="text-[11px] break-all" style={{ color: 'var(--text-muted)' }}>
-            {this.state.message}
-          </p>
-          <button
-            type="button"
-            onClick={this.handleRetry}
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text)' }}
+
+          <div
+            className="mono w-full rounded-xl px-3 py-2 text-[11.5px] leading-relaxed break-all"
+            style={{
+              backgroundColor: 'var(--surface-inset)',
+              color: 'var(--text-secondary)',
+              boxShadow: 'inset 0 0 0 1px var(--border)',
+            }}
           >
-            <RotateCcw className="h-3 w-3" /> 重新渲染
-          </button>
+            {this.state.message}
+          </div>
+
+          <Button type="button" variant="secondary" size="sm" onClick={this.handleRetry}>
+            <RotateCcw className="h-3.5 w-3.5" /> 重新渲染
+          </Button>
         </div>
       );
     }
 
     return (
       <div
-        className="min-h-dvh flex items-center justify-center p-6"
+        role="alert"
+        className="min-h-dvh flex items-center justify-center p-4 sm:p-6"
         style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
       >
-        <div className="card-surface max-w-md w-full p-6 space-y-4">
-          <div className="flex items-center gap-2.5 font-bold text-base" style={{ color: 'var(--status-danger)' }}>
-            <AlertTriangle className="h-5 w-5" />
-            <span>工作台页面遇到意外错误</span>
+        <div
+          className="anim-pop card-surface max-w-md w-full p-6 sm:p-7 space-y-5"
+          style={{
+            background:
+              'radial-gradient(130% 120% at 0% 0%, var(--status-danger-soft), transparent 58%), var(--surface)',
+          }}
+        >
+          <div className="flex items-start gap-3.5">
+            <span
+              className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
+              style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+            >
+              <AlertTriangle className="h-6 w-6" />
+            </span>
+            <div className="min-w-0 pt-0.5">
+              <div className="eyebrow">SYSTEM RECOVERY</div>
+              <h2 className="mt-1 text-[18px] font-bold tracking-tight" style={{ color: 'var(--text)' }}>
+                工作台页面遇到意外错误
+              </h2>
+            </div>
           </div>
-          <p className="text-xs leading-relaxed break-all" style={{ color: 'var(--text-secondary)' }}>
+
+          <div
+            className="mono rounded-2xl p-3.5 text-xs leading-relaxed break-all"
+            style={{
+              backgroundColor: 'var(--surface-inset)',
+              color: 'var(--text-secondary)',
+              boxShadow: 'inset 0 0 0 1px var(--border)',
+            }}
+          >
             {this.state.message}
-          </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={this.handleRetry}
-              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)' }}
-            >
-              <RotateCcw className="h-3.5 w-3.5" /> 重试恢复
-            </button>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text)' }}
-            >
-              刷新整个页面
-            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            <Button type="button" variant="primary" size="md" onClick={this.handleRetry}>
+              <RotateCcw className="h-4 w-4" /> 重试恢复
+            </Button>
+            <Button type="button" variant="secondary" size="md" onClick={() => window.location.reload()}>
+              <RefreshCw className="h-4 w-4" /> 刷新整个页面
+            </Button>
           </div>
         </div>
       </div>

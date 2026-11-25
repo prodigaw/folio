@@ -4,6 +4,7 @@ import {
   Activity,
   Briefcase,
   CandlestickChart,
+  CornerDownLeft,
   Download,
   EyeOff,
   FileSpreadsheet,
@@ -17,6 +18,7 @@ import {
   SlidersHorizontal,
   SunMoon,
   Upload,
+  X,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import type { AggregatedPosition, SymbolSearchItem } from '../../types/api';
@@ -25,15 +27,18 @@ import { useWorkspaceLayout } from '../../context/WorkspaceLayoutContext';
 import { fmtPct, fmtPrice } from '../../utils/format';
 import { isValidTickerSyntax, localPositionSearch } from '../../utils/fuzzySearch';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
-import { Modal } from '../ui/Primitives';
+import { Badge, DeltaPill } from '../ui/Primitives';
 
 interface PaletteItem {
   id: string;
   group: '持仓与全市场美股检索' | '工作台导航' | '快捷操作';
   label: string;
   sub?: string;
-  badge?: string;
-  right?: string;
+  shortcut?: string;
+  badge?: '持仓' | 'ETF';
+  priceText?: string;
+  changePct?: number | null;
+  rightText?: string;
   tradeSymbol?: string;
   icon: React.ReactNode;
   run: () => void;
@@ -66,6 +71,7 @@ export const CommandPalette: React.FC<{
   const { togglePrivacy, cycleTheme } = usePreferences();
   const { editMode, toggleEditMode, openFeatureManager } = useWorkspaceLayout();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -73,13 +79,23 @@ export const CommandPalette: React.FC<{
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIdx(0);
-      setRemoteHits([]);
-      window.setTimeout(() => inputRef.current?.focus(), 20);
-    }
-  }, [open]);
+    if (!open) return;
+    setQuery('');
+    setActiveIdx(0);
+    setRemoteHits([]);
+    const t = window.setTimeout(() => inputRef.current?.focus(), 20);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, onClose]);
 
   // Debounced server-side Chinese + fuzzy US symbol search
   useEffect(() => {
@@ -148,22 +164,17 @@ export const CommandPalette: React.FC<{
 
     const posItems: PaletteItem[] = sortedSymbols.map((s) => {
       const subParts = [s.cn_name, s.name && s.name !== s.cn_name ? s.name : ''].filter(Boolean);
-      const rightParts: string[] = [];
-      if (s.last_price != null) {
-        rightParts.push(fmtPrice(s.last_price));
-        if (s.day_change_pct != null) rightParts.push(fmtPct(s.day_change_pct));
-      } else if (s.exchange) {
-        rightParts.push(s.exchange);
-      }
       return {
         id: `sym:${s.symbol}`,
         group: '持仓与全市场美股检索',
         label: s.symbol,
         sub: subParts.join(' · ') || '美股 / ETF',
         badge: s.in_portfolio ? '持仓' : s.asset_type === 'ETF' ? 'ETF' : undefined,
-        right: rightParts.join(' · ') || undefined,
+        priceText: s.last_price != null ? fmtPrice(s.last_price) : undefined,
+        changePct: s.last_price != null ? s.day_change_pct : null,
+        rightText: s.last_price == null && s.exchange ? s.exchange : undefined,
         tradeSymbol: canTrade && !isDemo ? s.symbol : undefined,
-        icon: <span className="num text-[11px] font-bold w-5 text-center">$</span>,
+        icon: <span className="num text-[11px] font-bold tracking-tight">{s.symbol.slice(0, 4)}</span>,
         run: () => {
           navigate(`/research/${encodeURIComponent(s.symbol)}`);
           onClose();
@@ -188,12 +199,12 @@ export const CommandPalette: React.FC<{
 
     const topSym = positions[0]?.symbol || 'NVDA';
     const navAll: PaletteItem[] = [
-      { id: 'nav:cockpit', group: '工作台导航', label: '驾驶舱总览 Cockpit', sub: 'g c', icon: <Activity className="h-4 w-4" />, run: () => { navigate('/cockpit'); onClose(); } },
-      { id: 'nav:portfolio', group: '工作台导航', label: '持仓组合、ETF 穿透与委托', sub: 'g p', icon: <Briefcase className="h-4 w-4" />, run: () => { navigate('/portfolio'); onClose(); } },
-      { id: 'nav:research', group: '工作台导航', label: '个股深度投研工作台', sub: 'g r', icon: <CandlestickChart className="h-4 w-4" />, run: () => { navigate(`/research/${encodeURIComponent(topSym)}`); onClose(); } },
-      { id: 'nav:ledger', group: '工作台导航', label: '账本、HIFO 税批与股息', sub: 'g l', icon: <FileSpreadsheet className="h-4 w-4" />, run: () => { navigate('/ledger'); onClose(); } },
-      { id: 'nav:radar', group: '工作台导航', label: '市场雷达、美股自选与日历', sub: 'g d', icon: <Radar className="h-4 w-4" />, run: () => { navigate('/radar'); onClose(); } },
-      { id: 'nav:settings', group: '工作台导航', label: '系统设置与热配置', sub: 'g s', icon: <Settings className="h-4 w-4" />, run: () => { navigate('/settings'); onClose(); } },
+      { id: 'nav:cockpit', group: '工作台导航', label: '驾驶舱总览 Cockpit', shortcut: 'g c', icon: <Activity className="h-4 w-4" />, run: () => { navigate('/cockpit'); onClose(); } },
+      { id: 'nav:portfolio', group: '工作台导航', label: '持仓组合、ETF 穿透与委托', shortcut: 'g p', icon: <Briefcase className="h-4 w-4" />, run: () => { navigate('/portfolio'); onClose(); } },
+      { id: 'nav:research', group: '工作台导航', label: '个股深度投研工作台', shortcut: 'g r', icon: <CandlestickChart className="h-4 w-4" />, run: () => { navigate(`/research/${encodeURIComponent(topSym)}`); onClose(); } },
+      { id: 'nav:ledger', group: '工作台导航', label: '账本、HIFO 税批与股息', shortcut: 'g l', icon: <FileSpreadsheet className="h-4 w-4" />, run: () => { navigate('/ledger'); onClose(); } },
+      { id: 'nav:radar', group: '工作台导航', label: '市场雷达、美股自选与日历', shortcut: 'g d', icon: <Radar className="h-4 w-4" />, run: () => { navigate('/radar'); onClose(); } },
+      { id: 'nav:settings', group: '工作台导航', label: '系统设置与热配置', shortcut: 'g s', icon: <Settings className="h-4 w-4" />, run: () => { navigate('/settings'); onClose(); } },
     ];
 
     const actAll: PaletteItem[] = [
@@ -215,14 +226,47 @@ export const CommandPalette: React.FC<{
     }
 
     const filterList = (list: PaletteItem[]) =>
-      qLower ? list.filter((it) => it.label.toLowerCase().includes(qLower) || (it.sub || '').toLowerCase().includes(qLower)) : list;
+      qLower
+        ? list.filter(
+            (it) =>
+              it.label.toLowerCase().includes(qLower) ||
+              (it.sub || '').toLowerCase().includes(qLower) ||
+              (it.shortcut || '').toLowerCase().includes(qLower)
+          )
+        : list;
 
     return [...posItems, ...filterList(navAll), ...filterList(actAll)];
-  }, [query, positions, remoteHits, navigate, onClose, togglePrivacy, cycleTheme, editMode, toggleEditMode, openFeatureManager, isDemo, canTrade, isCsvMode, onSync, onExportCsv, onOpenImportCsv, onOpenTrade]);
+  }, [
+    query,
+    positions,
+    remoteHits,
+    navigate,
+    onClose,
+    togglePrivacy,
+    cycleTheme,
+    editMode,
+    toggleEditMode,
+    openFeatureManager,
+    isDemo,
+    canTrade,
+    isCsvMode,
+    onSync,
+    onExportCsv,
+    onOpenImportCsv,
+    onOpenTrade,
+  ]);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(`[data-palette-idx="${activeIdx}"]`);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIdx, open]);
+
+  if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (composingRef.current || e.nativeEvent.isComposing) return;
@@ -245,13 +289,27 @@ export const CommandPalette: React.FC<{
   ];
 
   return (
-    <Modal open={open} onClose={onClose} alignTop maxWidth="max-w-xl">
-      <div className="-m-5">
-        <div className="flex items-center gap-2.5 px-4 py-3" style={{ borderBottom: '1px solid var(--border)' }}>
+    <div
+      className="anim-fade fixed inset-0 z-50 flex items-stretch sm:items-start justify-center bg-black/60 backdrop-blur-sm sm:pt-[11vh] sm:px-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="命令面板"
+        className="anim-pop popover-surface w-full h-dvh sm:h-auto sm:max-h-[76dvh] sm:max-w-[640px] sm:rounded-[22px] flex flex-col overflow-hidden safe-top safe-bottom"
+      >
+        {/* Raycast / Linear Top Command Input */}
+        <div
+          className="shrink-0 flex items-center gap-3 px-4 sm:px-5 h-14 sm:h-[58px]"
+          style={{ borderBottom: '1px solid var(--border)' }}
+        >
           {searching ? (
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: 'var(--accent)' }} />
+            <Loader2 className="h-5 w-5 shrink-0 animate-spin" style={{ color: 'var(--accent)' }} />
           ) : (
-            <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+            <Search className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
           )}
           <input
             ref={inputRef}
@@ -266,19 +324,46 @@ export const CommandPalette: React.FC<{
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="搜索代码 / 中文名 / 拼音（如 爱奇艺、英伟达、aqy、NVDA）或快捷命令…"
-            className="w-full bg-transparent text-sm outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[15px] outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              className="press inline-flex h-7 w-7 items-center justify-center rounded-full cursor-pointer"
+              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
           <kbd
-            className="hidden sm:inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] num"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}
+            className="hidden sm:inline-flex items-center rounded-lg px-2 py-1 text-[11px] num font-semibold"
+            style={{
+              backgroundColor: 'var(--surface-subtle)',
+              color: 'var(--text-muted)',
+              boxShadow: 'inset 0 0 0 1px var(--border)',
+            }}
           >
             ESC
           </kbd>
+          <button
+            type="button"
+            onClick={onClose}
+            className="sm:hidden press rounded-full px-3 h-8 text-[13px] font-semibold cursor-pointer shrink-0"
+            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+          >
+            取消
+          </button>
         </div>
 
-        <div className="max-h-[60vh] overflow-y-auto p-2">
+        {/* Results List */}
+        <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto p-2 sm:p-2.5 space-y-3">
           {items.length === 0 ? (
-            <div className="py-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+            <div className="py-14 px-4 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
               {searching ? '正在全市场检索中文与美股标的…' : '没有匹配的标的或操作'}
             </div>
           ) : (
@@ -288,50 +373,88 @@ export const CommandPalette: React.FC<{
                 .filter((x) => x.it.group === grp);
               if (subset.length === 0) return null;
               return (
-                <div key={grp} className="mb-2 last:mb-0">
-                  <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    {grp}
-                  </div>
+                <div key={grp} className="space-y-0.5">
+                  <div className="eyebrow px-3 pt-1.5 pb-1">{grp}</div>
                   {subset.map(({ it, globalIdx }) => {
                     const active = globalIdx === activeIdx;
                     return (
                       <div
                         key={it.id}
+                        data-palette-idx={globalIdx}
                         onMouseEnter={() => setActiveIdx(globalIdx)}
-                        style={active ? { backgroundColor: 'var(--surface-hover)' } : undefined}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: 'var(--surface-hover)',
+                                boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                              }
+                            : undefined
+                        }
+                        className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 min-h-[46px] text-left transition-colors"
                       >
                         <button
                           type="button"
                           onClick={it.run}
                           className="flex flex-1 items-center justify-between gap-3 min-w-0 cursor-pointer text-left"
                         >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <span style={{ color: 'var(--text-muted)' }}>{it.icon}</span>
-                            <span className="font-semibold num shrink-0">{it.label}</span>
-                            {it.badge && (
-                              <span
-                                className="rounded px-1.5 py-0.5 text-[10px] font-semibold shrink-0"
-                                style={{
-                                  backgroundColor: it.badge === '持仓' ? 'var(--accent-soft)' : 'var(--status-info-soft)',
-                                  color: it.badge === '持仓' ? 'var(--accent)' : 'var(--status-info)',
-                                }}
-                              >
-                                {it.badge}
+                          <span className="flex items-center gap-3 min-w-0">
+                            <span
+                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors"
+                              style={
+                                active
+                                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                                  : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }
+                              }
+                            >
+                              {it.icon}
+                            </span>
+                            <span className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="text-[13.5px] font-semibold tracking-tight num shrink-0">
+                                {it.label}
+                              </span>
+                              {it.badge && (
+                                <Badge tone={it.badge === '持仓' ? 'accent' : 'info'}>{it.badge}</Badge>
+                              )}
+                              {it.sub && (
+                                <span className="text-xs truncate max-w-[220px] sm:max-w-[280px]" style={{ color: 'var(--text-muted)' }}>
+                                  {it.sub}
+                                </span>
+                              )}
+                            </span>
+                          </span>
+
+                          <span className="flex items-center gap-2 shrink-0">
+                            {it.priceText && (
+                              <span className="num text-[13px] font-semibold">{it.priceText}</span>
+                            )}
+                            {it.changePct != null && (
+                              <DeltaPill value={it.changePct} text={fmtPct(it.changePct)} />
+                            )}
+                            {it.rightText && (
+                              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                {it.rightText}
                               </span>
                             )}
-                            {it.sub && (
-                              <span className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                                {it.sub}
+                            {it.shortcut && (
+                              <span className="hidden sm:inline-flex items-center gap-1">
+                                {it.shortcut.split(' ').map((k) => (
+                                  <kbd
+                                    key={k}
+                                    className="mono rounded-md px-1.5 py-0.5 text-[11px] uppercase"
+                                    style={{
+                                      backgroundColor: 'var(--surface-subtle)',
+                                      color: 'var(--text-muted)',
+                                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                                    }}
+                                  >
+                                    {k}
+                                  </kbd>
+                                ))}
                               </span>
                             )}
                           </span>
-                          {it.right && (
-                            <span className="num text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                              {it.right}
-                            </span>
-                          )}
                         </button>
+
                         {it.tradeSymbol && (
                           <button
                             type="button"
@@ -340,7 +463,7 @@ export const CommandPalette: React.FC<{
                               onClose();
                               onOpenTrade({ symbol: it.tradeSymbol, side: 'BUY' });
                             }}
-                            className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                            className="press shrink-0 rounded-full h-7 px-3 text-xs font-semibold cursor-pointer"
                             style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                           >
                             下单
@@ -354,7 +477,29 @@ export const CommandPalette: React.FC<{
             })
           )}
         </div>
+
+        {/* Raycast Footer Strip (Desktop) */}
+        <div
+          className="hidden sm:flex shrink-0 items-center justify-between px-4 py-2.5 text-[11.5px]"
+          style={{ borderTop: '1px solid var(--border)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+        >
+          <span>支持美股代码、中文简称、全拼 / 首字母与错别字容错</span>
+          <div className="flex items-center gap-3 num">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded px-1.5 py-0.5 text-[10.5px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
+                ↑↓
+              </kbd>
+              切换
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded px-1.5 py-0.5 text-[10.5px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
+                <CornerDownLeft className="h-3 w-3 inline" />
+              </kbd>
+              执行
+            </span>
+          </div>
+        </div>
       </div>
-    </Modal>
+    </div>
   );
 };

@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Search } from 'lucide-react';
+import { Loader2, Search, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { AggregatedPosition, SymbolSearchItem } from '../../types/api';
-import { fmtPct, fmtPrice } from '../../utils/format';
+import { directionColor, fmtPct, fmtPrice } from '../../utils/format';
 import { isValidTickerSyntax, localPositionSearch } from '../../utils/fuzzySearch';
+import { Badge } from './Primitives';
 
 export interface SymbolSearchInputProps {
   /** Current text value (controlled) or leave empty for action-jump mode */
@@ -36,8 +37,10 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
   alignRight = false,
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
   const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const [remoteItems, setRemoteItems] = useState<SymbolSearchItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -107,6 +110,12 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
     setActiveIdx(0);
   }, [value, items.length]);
 
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(`[data-idx="${activeIdx}"]`);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIdx, open]);
+
   const commitPick = (sym: string, item?: SymbolSearchItem) => {
     setOpen(false);
     onSelect(sym.toUpperCase(), item);
@@ -139,22 +148,26 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
     }
   };
 
-  const hClass = size === 'md' ? 'h-9 rounded-xl' : 'h-8 rounded-lg';
+  const sizeCls = size === 'md' ? 'h-10 rounded-xl text-[13.5px]' : 'h-9 rounded-xl text-[13px]';
 
   return (
     <div ref={wrapRef} className={`relative ${className}`}>
       <div className="relative">
         {showSearchIcon && (
           <Search
-            className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            style={{ color: 'var(--text-muted)' }}
+            className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none transition-colors"
+            style={{ color: focused ? 'var(--accent)' : 'var(--text-muted)' }}
           />
         )}
         <input
           type="text"
           disabled={disabled}
           value={value}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            setFocused(true);
+            setOpen(true);
+          }}
+          onBlur={() => setFocused(false)}
           onCompositionStart={() => {
             composingRef.current = true;
           }}
@@ -168,33 +181,45 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           autoComplete="off"
-          className={`w-full ${hClass} ${showSearchIcon ? 'pl-8' : 'px-3'} pr-7 text-xs outline-none ${inputClassName}`}
+          className={`w-full ${sizeCls} ${showSearchIcon ? 'pl-9' : 'px-3.5'} pr-8 outline-none transition-[border-color,box-shadow,background-color] disabled:opacity-50 disabled:cursor-not-allowed ${inputClassName}`}
           style={{
-            backgroundColor: size === 'md' ? 'var(--surface-subtle)' : 'var(--surface)',
-            border: '1px solid var(--border-strong)',
+            backgroundColor: 'var(--surface-inset)',
+            border: `1px solid ${focused ? 'var(--accent)' : 'var(--border)'}`,
+            boxShadow: focused ? '0 0 0 3px var(--accent-soft)' : 'none',
+            color: 'var(--text)',
           }}
         />
-        {loading && open && (
+        {loading && open ? (
           <Loader2
-            className="h-3.5 w-3.5 animate-spin absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none"
-            style={{ color: 'var(--text-muted)' }}
+            className="h-3.5 w-3.5 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ color: 'var(--accent)' }}
           />
-        )}
+        ) : value && !disabled && open ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="清空输入"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onChange('');
+            }}
+            className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        ) : null}
       </div>
 
       {open && !disabled && (
         <div
-          className={`absolute z-40 mt-1 w-72 sm:w-80 max-w-[90vw] rounded-xl shadow-xl overflow-hidden ${
+          className={`anim-pop popover-surface absolute z-50 mt-1.5 w-80 sm:w-[348px] max-w-[calc(100vw-1.5rem)] rounded-2xl overflow-hidden ${
             alignRight ? 'right-0' : 'left-0'
           }`}
-          style={{
-            backgroundColor: 'var(--surface)',
-            border: '1px solid var(--border-strong)',
-          }}
         >
-          <div className="max-h-72 overflow-y-auto p-1">
+          <div ref={listRef} className="max-h-76 overflow-y-auto p-1.5 space-y-0.5">
             {items.length === 0 ? (
-              <div className="px-3 py-4 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <div className="px-4 py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 {loading ? '正在检索美股与中文名称…' : value.trim() ? '未找到匹配的美股或 ETF' : '输入代码、中文名或拼音搜索'}
               </div>
             ) : (
@@ -204,52 +229,58 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
                   <button
                     key={it.symbol}
                     type="button"
+                    data-idx={idx}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       commitPick(it.symbol, it);
                     }}
-                    style={active ? { backgroundColor: 'var(--surface-hover)' } : undefined}
-                    className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left cursor-pointer transition-colors"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--surface-hover)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                        : undefined
+                    }
+                    className="w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 min-h-[44px] text-left cursor-pointer transition-colors"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="num text-xs font-bold">{it.symbol}</span>
-                        {it.cn_name && (
-                          <span className="text-xs font-medium truncate">{it.cn_name}</span>
-                        )}
-                        {it.asset_type === 'ETF' && (
-                          <span
-                            className="rounded px-1 py-0.5 text-[9px] font-semibold"
-                            style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
-                          >
-                            ETF
-                          </span>
-                        )}
-                        {it.in_portfolio && (
-                          <span
-                            className="rounded px-1 py-0.5 text-[9px] font-semibold"
-                            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                          >
-                            持仓
-                          </span>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="num inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold tracking-tight"
+                        style={{
+                          backgroundColor: it.in_portfolio ? 'var(--accent-soft)' : 'var(--surface-subtle)',
+                          color: it.in_portfolio ? 'var(--accent)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {it.symbol.slice(0, 4)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="num text-[13px] font-bold tracking-tight">{it.symbol}</span>
+                          {it.cn_name && (
+                            <span className="text-[12.5px] font-medium truncate" style={{ color: 'var(--text)' }}>
+                              {it.cn_name}
+                            </span>
+                          )}
+                          {it.asset_type === 'ETF' && <Badge tone="info">ETF</Badge>}
+                          {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
+                        </div>
+                        {it.name && it.name !== it.cn_name && (
+                          <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {it.name}
+                            {it.exchange ? ` · ${it.exchange}` : ''}
+                          </div>
                         )}
                       </div>
-                      {it.name && it.name !== it.cn_name && (
-                        <div className="text-[10px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          {it.name}
-                          {it.exchange ? ` · ${it.exchange}` : ''}
-                        </div>
-                      )}
                     </div>
                     {it.last_price != null && (
-                      <div className="text-right shrink-0 num text-[11px]">
-                        <div className="font-semibold">{fmtPrice(it.last_price)}</div>
+                      <div className="text-right shrink-0 num">
+                        <div className="text-[13px] font-semibold leading-tight">{fmtPrice(it.last_price)}</div>
                         {it.day_change_pct != null && (
                           <div
-                            style={{
-                              color: it.day_change_pct >= 0 ? 'var(--market-up)' : 'var(--market-down)',
-                            }}
+                            className="text-[11.5px] font-semibold mt-0.5 leading-tight"
+                            style={{ color: directionColor(it.day_change_pct) }}
                           >
                             {fmtPct(it.day_change_pct)}
                           </div>
@@ -262,11 +293,18 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
             )}
           </div>
           <div
-            className="px-2.5 py-1 text-[10px] flex items-center justify-between"
+            className="px-3 py-1.5 text-[11px] flex items-center justify-between"
             style={{ borderTop: '1px solid var(--border)', color: 'var(--text-muted)', backgroundColor: 'var(--surface-subtle)' }}
           >
             <span>支持中文 / 拼音 / 容错模糊匹配</span>
-            <span className="num">↑↓ Enter</span>
+            <span className="num inline-flex items-center gap-1">
+              <kbd className="rounded px-1 py-0.5 text-[10px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
+                ↑↓
+              </kbd>
+              <kbd className="rounded px-1 py-0.5 text-[10px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
+                ↵
+              </kbd>
+            </span>
           </div>
         </div>
       )}

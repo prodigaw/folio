@@ -1,10 +1,22 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, AlertTriangle, Eye } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Layers,
+  Lock,
+  ShieldCheck,
+  Sparkles,
+  User,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
-import { Button } from '../components/ui/Primitives';
+import { clearOwnerWorkspaceCache } from '../context/WorkspaceLayoutContext';
+import { clearCachedState } from '../hooks/useAppQueries';
+import { Badge, Button } from '../components/ui/Primitives';
 
 export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = true }) => {
   const navigate = useNavigate();
@@ -13,6 +25,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -22,10 +35,13 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
     setLoading(true);
     try {
       await api.login(username, password);
-      await qc.invalidateQueries();
+      setPassword('');
+      clearCachedState();
+      qc.clear();
       toast('登录成功，欢迎回到 Folio', 'success');
-      navigate('/overview', { replace: true });
+      navigate('/cockpit', { replace: true });
     } catch (err) {
+      setPassword('');
       setError(err instanceof ApiError ? err.message : '登录失败，请重试');
     } finally {
       setLoading(false);
@@ -33,118 +49,246 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-12 card-surface overflow-hidden">
-        {/* Left Editorial Brand Column */}
-        <div
-          className="md:col-span-6 p-8 flex flex-col justify-between gap-6"
-          style={{ backgroundColor: 'var(--surface-subtle)', borderRight: '1px solid var(--border)' }}
-        >
-          <div>
-            <div className="flex items-center gap-2.5 mb-6">
-              <span
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-sm font-bold text-white"
-                style={{ backgroundColor: 'var(--accent)' }}
-              >
-                FL
-              </span>
-              <div>
-                <div className="text-base font-bold tracking-tight">Folio · Meridian Ledger</div>
-                <div className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                  Personal Cross-Border Cockpit
+    <div className="relative min-h-dvh flex items-center justify-center overflow-hidden px-4 py-8 sm:px-6 sm:py-12 safe-top safe-bottom">
+      {/* Ambient Brand Glow Orbs */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-36 left-1/2 -translate-x-1/2 h-[420px] w-[760px] rounded-full blur-3xl opacity-70"
+        style={{
+          background: 'radial-gradient(circle, var(--accent-soft) 0%, transparent 70%)',
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-40 -right-24 h-[360px] w-[520px] rounded-full blur-3xl opacity-60"
+        style={{
+          background: 'radial-gradient(circle, var(--status-info-soft) 0%, transparent 72%)',
+        }}
+      />
+
+      <div className="anim-page relative z-10 w-full max-w-[980px] grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-stretch">
+        {/* ==================== Left Brand & Architecture Showcase ==================== */}
+        <section className="hero-surface lg:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-between gap-6">
+          <div className="space-y-5">
+            {/* Brand Gradient Mark */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-lg font-black select-none"
+                  style={{
+                    color: '#fff',
+                    background:
+                      'linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 52%, color-mix(in srgb, var(--accent) 55%, var(--status-info)) 100%)',
+                    boxShadow: '0 10px 28px -8px var(--accent), inset 0 1px 0 rgba(255,255,255,0.28)',
+                  }}
+                >
+                  F
+                </span>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[17px] font-bold tracking-tight">Folio · Meridian Ledger</span>
+                    <Badge tone="accent">v4</Badge>
+                  </div>
+                  <div className="eyebrow mt-0.5">Personal Cross-Border Cockpit</div>
                 </div>
               </div>
             </div>
 
-            <h1 className="text-2xl font-bold tracking-tight leading-snug">
-              个人跨境美股资产账本与风控执行终端
-            </h1>
-            <p className="mt-3 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              以 Charles Schwab 多账户持仓与现金为权威账本，结合 moomoo 全时段行情、ETF X-Ray 底层穿透、风险回撤归因以及默认关闭的多层风控现货委托护栏。
-            </p>
+            <div className="space-y-3 pt-1">
+              <h1 className="text-[24px] sm:text-[30px] lg:text-[32px] font-bold tracking-[-0.025em] leading-[1.2]">
+                个人跨境美股资产账本与风控执行终端
+              </h1>
+              <p className="text-[13px] sm:text-[14px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                聚合 Charles Schwab 整股与 IBKR 碎股双券商权威账本，融合全时段实时行情、ETF X-Ray 底层穿透、HIFO 税务批次归因以及默认关闭的多层风控现货委托护栏。
+              </p>
+            </div>
+
+            {/* Key Capability Metric Strip */}
+            <div className="grid grid-cols-3 gap-2.5 pt-1">
+              {[
+                { label: '多券商协同', value: 'Schwab + IBKR', sub: '整股与碎股兼容' },
+                { label: '税务批次引擎', value: 'HIFO 默认', sub: 'TWR 净值归因' },
+                { label: '会话安全护盾', value: 'Argon2id', sub: 'HttpOnly 可吊销' },
+              ].map((m) => (
+                <div
+                  key={m.label}
+                  className="rounded-2xl px-3.5 py-3 min-w-0"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--surface) 75%, transparent)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
+                >
+                  <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                    {m.label}
+                  </div>
+                  <div className="num text-[14px] sm:text-[15px] font-semibold tracking-tight mt-0.5 truncate">
+                    {m.value}
+                  </div>
+                  <div className="hidden sm:block text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                    {m.sub}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
 
-          <ul className="space-y-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-            <li>• Argon2id 密码验证 + 可吊销 HttpOnly Cookie 会话</li>
-            <li>• 规范化分账户账本、报价覆盖率护盾与 TWR 绩效分析</li>
-            <li>• 支持访客免登录只读演示沙盒，不暴露个人真实持仓</li>
-          </ul>
-        </div>
+          {/* Security & Sandbox Highlights (hidden on ultra-compact mobile to keep sign-in above fold, visible sm+) */}
+          <div className="hidden sm:grid grid-cols-1 gap-2.5 pt-2">
+            {[
+              {
+                icon: <Lock className="h-4 w-4" />,
+                text: 'Argon2id 密码验证 + 可吊销 HttpOnly Cookie 会话',
+              },
+              {
+                icon: <Layers className="h-4 w-4" />,
+                text: '规范化分账户账本、报价覆盖率护盾与 TWR 绩效分析',
+              },
+              {
+                icon: <ShieldCheck className="h-4 w-4" />,
+                text: '支持访客免登录只读演示沙盒，不暴露个人真实持仓',
+              },
+            ].map((item) => (
+              <div
+                key={item.text}
+                className="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[12.5px]"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--surface) 60%, transparent)',
+                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <span style={{ color: 'var(--accent)' }}>{item.icon}</span>
+                <span>{item.text}</span>
+              </div>
+            ))}
+          </div>
+        </section>
 
-        {/* Right Unified Sign-In Form */}
-        <div className="md:col-span-6 p-8 flex flex-col justify-center">
-          <div className="mb-6">
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold mb-1" style={{ color: 'var(--accent)' }}>
-              <Lock className="h-3.5 w-3.5" /> 管理员身份认证
-            </div>
-            <h2 className="text-xl font-bold">登录个人账本</h2>
+        {/* ==================== Right Sign-In Card ==================== */}
+        <section className="card-surface lg:col-span-5 p-6 sm:p-8 flex flex-col justify-center">
+          <div className="mb-6 space-y-1.5">
+            <Badge tone="accent" dot>
+              管理员身份认证
+            </Badge>
+            <h2 className="text-[22px] sm:text-[24px] font-bold tracking-tight pt-1">登录个人账本</h2>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              输入管理员凭据以解锁真实持仓账本、实时同步与委托通道
+            </p>
           </div>
 
           {error && (
             <div
-              className="mb-4 flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs"
-              style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+              role="alert"
+              className="anim-pop mb-4 flex items-start gap-2.5 rounded-2xl px-4 py-3 text-[12.5px]"
+              style={{
+                backgroundColor: 'var(--status-danger-soft)',
+                color: 'var(--status-danger)',
+                boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-danger) 28%, transparent)',
+              }}
             >
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span className="font-medium leading-snug">{error}</span>
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="login-user" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="login-user"
+                className="block text-xs font-semibold"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 用户名
               </label>
-              <input
-                id="login-user"
-                type="text"
-                autoComplete="username"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="h-10 w-full rounded-xl px-3.5 text-sm outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
-              />
+              <div className="relative">
+                <User
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+                <input
+                  id="login-user"
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={128}
+                  required
+                  placeholder="输入管理员账号"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="field h-11 pl-10 pr-3.5 text-sm"
+                />
+              </div>
             </div>
 
-            <div>
-              <label htmlFor="login-pass" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="login-pass"
+                className="block text-xs font-semibold"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 密码
               </label>
-              <input
-                id="login-pass"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="h-10 w-full rounded-xl px-3.5 text-sm outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
-              />
+              <div className="relative">
+                <Lock
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+                <input
+                  id="login-pass"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  maxLength={256}
+                  required
+                  placeholder="••••••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="field h-11 pl-10 pr-11 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                  className="press absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer hover:bg-[var(--surface-hover)]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
 
-            <Button type="submit" variant="primary" loading={loading} className="w-full h-10">
-              登录进入驾驶舱
-            </Button>
+            <div className="pt-1">
+              <Button type="submit" variant="primary" size="lg" block loading={loading}>
+                <span>登录进入驾驶舱</span>
+                {!loading && <ArrowRight className="h-4 w-4" />}
+              </Button>
+            </div>
           </form>
 
           {publicDemo && (
-            <div className="mt-5 pt-5 text-center" style={{ borderTop: '1px solid var(--border)' }}>
+            <div className="mt-6 pt-5 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>
+              <div className="flex items-center justify-center gap-1.5 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                <span>无需账号也可完整体验双券商演示数据与自定义布局</span>
+              </div>
               <Button
                 type="button"
                 variant="secondary"
-                className="w-full"
+                size="md"
+                block
                 onClick={async () => {
                   await api.logout().catch(() => {});
-                  await qc.invalidateQueries();
-                  navigate('/overview', { replace: true });
+                  clearCachedState();
+                  clearOwnerWorkspaceCache();
+                  qc.clear();
+                  navigate('/cockpit', { replace: true });
                 }}
               >
                 <Eye className="h-4 w-4" /> 以访客演示模式浏览
               </Button>
             </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

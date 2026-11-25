@@ -241,13 +241,10 @@ export const EquityCurveChart: React.FC<{
   const isMobile = boxWidth < 560;
   const isTablet = boxWidth >= 560 && boxWidth < 900;
   const isWideHero = boxWidth >= 820;
-  const attrColsClass =
-    boxWidth >= 780
-      ? 'grid-cols-4'
-      : 'grid-cols-2';
+  const attrColsClass = boxWidth >= 780 ? 'grid-cols-4' : 'grid-cols-2';
   const width = Math.max(300, boxWidth);
-  const height = chartHeight ? Math.max(180, Math.min(680, chartHeight)) : isMobile ? 225 : isTablet ? 265 : 300;
-  const subHeight = isMobile ? 56 : 68;
+  const height = chartHeight ? Math.max(180, Math.min(680, chartHeight)) : isMobile ? 232 : isTablet ? 275 : 310;
+  const subHeight = isMobile ? 58 : 70;
   const padL = isMobile ? 10 : 18;
   const padR = isMobile ? 62 : 82;
   const padT = isMobile ? 26 : 32;
@@ -272,10 +269,6 @@ export const EquityCurveChart: React.FC<{
 
     if (valid.length < 2) return null;
 
-    // Build series:
-    // - When viewing ALL accounts: anchor final point to liveSummary (Total = MV + Cash)
-    // - When filtering a specific sub-account: proportionally project historical MV & cash to that sub-account
-    //   so the Total Assets curve is 100% unified with the top KPI ribbon!
     const series = valid.map((r) => ({ ...r }));
     if (liveSummary && liveSummary.total > 0) {
       const last = series[series.length - 1];
@@ -306,7 +299,6 @@ export const EquityCurveChart: React.FC<{
       }
     }
 
-    // Build benchmark lookup by day and index
     const benchByDay = new Map<string, { portPct: number; benchPct: number }>();
     for (const b of benchSeries) {
       benchByDay.set(b.day, { portPct: b.portfolio_pct, benchPct: b.benchmark_pct });
@@ -322,7 +314,6 @@ export const EquityCurveChart: React.FC<{
       if (series[i].total < series[troughIdx].total) troughIdx = i;
     }
 
-    // Determine Y-axis bounds for Dollar mode
     const dollarCandidates: number[] = [];
     for (const r of series) {
       dollarCandidates.push(r.total);
@@ -346,7 +337,6 @@ export const EquityCurveChart: React.FC<{
     }
     const dollarSpan = Math.max(1, maxDollar - minDollar);
 
-    // Determine Y-axis bounds for Benchmark Compare (%) mode
     const pctCandidates: number[] = [0];
     const pointBenchPcts: Array<{ portPct: number; benchPct: number }> = [];
     let twrRunning = 1.0;
@@ -462,7 +452,6 @@ export const EquityCurveChart: React.FC<{
     const mvLinePath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yMV })));
     const mvAreaPath = `${mvLinePath} L${pts[pts.length - 1].x.toFixed(1)},${bottomY.toFixed(1)} L${pts[0].x.toFixed(1)},${bottomY.toFixed(1)} Z`;
 
-    // Cash cushion band polygon between Total Assets and Holdings Market Value
     const mvReversePts = [...pts].reverse().map((p) => `L${p.x.toFixed(1)},${p.yMV.toFixed(1)}`).join(' ');
     const cashBandPath = `${totalLinePath} ${mvReversePts} Z`;
 
@@ -478,7 +467,6 @@ export const EquityCurveChart: React.FC<{
     const isUp = compareMode ? lastPt.portPct >= 0 : lastPt.total >= firstPt.total;
     const startBaselineY = compareMode ? zeroPctY : toYDollar(firstPt.total);
 
-    // 5 evenly distributed X-axis ticks (3 on mobile)
     const tickCount = isMobile ? 3 : 5;
     const xTicks: ChartPoint[] = [];
     for (let t = 0; t < tickCount; t++) {
@@ -546,7 +534,6 @@ export const EquityCurveChart: React.FC<{
   const strokeColor = computed?.isUp ? 'var(--market-up)' : 'var(--market-down)';
   const softFillColor = computed?.isUp ? 'var(--market-up-soft)' : 'var(--market-down-soft)';
 
-  // Guaranteed consistent period return metrics (always aligned with displayed curve start -> end)
   const periodReturnAmt = computed ? computed.lastPt.periodDeltaAmt : (metrics?.total_return_amt ?? 0);
   const periodReturnPct = computed ? computed.lastPt.periodDeltaPct : (metrics?.total_return_pct ?? 0);
   const twrPct = isSubAccountScoped
@@ -566,15 +553,15 @@ export const EquityCurveChart: React.FC<{
 
   return (
     <div ref={containerRef} className="space-y-4">
-      {/* 1. Flat, Airy Hero Header: NAV + Period Delta (Left) & Compact Composition Bar (Right) */}
-      <div
-        className={`flex ${isWideHero ? 'flex-row items-end justify-between gap-6' : 'flex-col gap-3.5'} pb-3.5`}
-        style={{ borderBottom: '1px solid var(--border)' }}
-      >
+      {/* 1. Nova Hero Header: Big Confident NAV + Soft Composition Card */}
+      <div className={`flex ${isWideHero ? 'flex-row items-stretch justify-between gap-6' : 'flex-col gap-4'}`}>
         {/* Left: Primary NAV & Period Return */}
-        <div className="min-w-0 space-y-1.5">
+        <div className="min-w-0 flex flex-col justify-center space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: isHovering ? 'var(--accent)' : 'var(--text-secondary)' }}>
+            <span
+              className="inline-flex items-center gap-1.5 font-medium"
+              style={{ color: isHovering ? 'var(--accent)' : 'var(--text-secondary)' }}
+            >
               <span
                 className={`h-2 w-2 rounded-full ${isHovering ? '' : 'pulse-dot'}`}
                 style={{ backgroundColor: isHovering ? 'var(--accent)' : 'var(--status-success)' }}
@@ -584,14 +571,14 @@ export const EquityCurveChart: React.FC<{
 
             {isSubAccountScoped && (
               <span
-                className="rounded-md px-1.5 py-0.5 text-[11px] font-semibold"
+                className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 {liveSummary?.accountScope}
               </span>
             )}
 
-            <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="num text-xs" style={{ color: 'var(--text-muted)' }}>
               {isHovering
                 ? `较${activeRangeMeta.label}期初 (${computed?.firstPt.shortLabel})`
                 : computed
@@ -603,18 +590,18 @@ export const EquityCurveChart: React.FC<{
               <button
                 type="button"
                 onClick={() => setHoverIdx(null)}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium cursor-pointer hover:opacity-80"
-                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--accent)' }}
+                className="press inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-85"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 <RotateCcw className="h-3 w-3" /> 复位
               </button>
             )}
           </div>
 
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
             <div
-              className={`num font-extrabold tracking-tight leading-none ${
-                compactHero ? 'text-2xl sm:text-[28px]' : 'text-[28px] sm:text-[34px]'
+              className={`num font-bold tracking-[-0.025em] leading-none ${
+                compactHero ? 'text-[28px] sm:text-[32px]' : 'text-[32px] sm:text-[40px]'
               }`}
               style={{ color: 'var(--text)' }}
             >
@@ -622,9 +609,9 @@ export const EquityCurveChart: React.FC<{
             </div>
 
             {activePt && (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className="num text-sm sm:text-[15px] font-bold inline-flex items-center gap-0.5"
+                  className="num text-[15px] font-semibold inline-flex items-center gap-0.5"
                   style={{
                     color:
                       (isHovering ? activePt.periodDeltaAmt : periodReturnAmt) >= 0
@@ -633,9 +620,9 @@ export const EquityCurveChart: React.FC<{
                   }}
                 >
                   {(isHovering ? activePt.periodDeltaAmt : periodReturnAmt) >= 0 ? (
-                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                    <ArrowUpRight className="h-4 w-4 shrink-0" />
                   ) : (
-                    <ArrowDownRight className="h-3.5 w-3.5 shrink-0" />
+                    <ArrowDownRight className="h-4 w-4 shrink-0" />
                   )}
                   {fmtMoney(isHovering ? activePt.periodDeltaAmt : periodReturnAmt, privacy, true)}
                 </span>
@@ -646,19 +633,24 @@ export const EquityCurveChart: React.FC<{
                 />
 
                 {!isHovering && Math.abs(twrPct - periodReturnPct) >= 0.05 && (
-                  <span className="num text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <span
+                    className="num rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+                  >
                     TWR {fmtPct(twrPct)}
                   </span>
                 )}
 
                 {alphaPct !== null && (
                   <span
-                    className="num text-[11px] font-semibold"
+                    className="num rounded-full px-2 py-0.5 text-[11px] font-semibold"
                     style={{
+                      backgroundColor:
+                        (isHovering ? activePt.alphaPct : alphaPct) >= 0 ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
                       color: (isHovering ? activePt.alphaPct : alphaPct) >= 0 ? 'var(--market-up)' : 'var(--market-down)',
                     }}
                   >
-                    · α vs {activeBenchSym} {fmtPct(isHovering ? activePt.alphaPct : alphaPct)}
+                    α vs {activeBenchSym} {fmtPct(isHovering ? activePt.alphaPct : alphaPct)}
                   </span>
                 )}
               </div>
@@ -666,14 +658,20 @@ export const EquityCurveChart: React.FC<{
           </div>
         </div>
 
-        {/* Right: Flat Asset Composition Bar (Holdings MV + Cash) */}
+        {/* Right: Soft Inset Asset Composition Card (Holdings MV + Cash) */}
         {activePt && (
-          <div className={`${isWideHero ? 'w-[340px] xl:w-[390px] shrink-0' : 'w-full'} space-y-2`}>
+          <div
+            className={`${isWideHero ? 'w-[360px] xl:w-[410px] shrink-0' : 'w-full'} rounded-2xl p-3.5 space-y-2.5`}
+            style={{
+              backgroundColor: 'var(--surface-subtle)',
+              boxShadow: 'inset 0 0 0 1px var(--border)',
+            }}
+          >
             <div className="flex items-center justify-between gap-3 text-xs num">
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: strokeColor }} />
                 <span style={{ color: 'var(--text-muted)' }}>持仓</span>
-                <strong className="truncate">{fmtMoney(activePt.marketValue, privacy)}</strong>
+                <strong className="truncate font-semibold">{fmtMoney(activePt.marketValue, privacy)}</strong>
                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   {activePt.mvRatioPct.toFixed(1)}%
                 </span>
@@ -681,7 +679,7 @@ export const EquityCurveChart: React.FC<{
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--accent)' }} />
                 <span style={{ color: 'var(--text-muted)' }}>现金</span>
-                <strong className="truncate" style={{ color: 'var(--accent)' }}>
+                <strong className="truncate font-semibold" style={{ color: 'var(--accent)' }}>
                   {fmtMoney(activePt.cash, privacy)}
                 </strong>
                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -691,8 +689,8 @@ export const EquityCurveChart: React.FC<{
             </div>
 
             <div
-              className="h-1.5 w-full rounded-full overflow-hidden flex gap-0.5"
-              style={{ backgroundColor: 'var(--surface-subtle)' }}
+              className="h-2 w-full rounded-full overflow-hidden flex gap-0.5 p-[1px]"
+              style={{ backgroundColor: 'var(--surface-inset)' }}
             >
               <div
                 className="h-full rounded-l-full transition-all duration-150"
@@ -709,7 +707,10 @@ export const EquityCurveChart: React.FC<{
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] num" style={{ color: 'var(--text-muted)' }}>
+            <div
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs num"
+              style={{ color: 'var(--text-muted)' }}
+            >
               <span>
                 成本 {fmtCompactMoney(activePt.costBasis, privacy)} · 浮盈{' '}
                 <strong style={{ color: activePt.unrealizedPL >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
@@ -717,7 +718,10 @@ export const EquityCurveChart: React.FC<{
                 </strong>
               </span>
               {!isSubAccountScoped && cashAccountEntries.length > 1 && (
-                <span className="truncate" title={cashAccountEntries.map(([k, v]) => `${k}: ${fmtMoney(v, privacy)}`).join(' | ')}>
+                <span
+                  className="truncate text-[11px]"
+                  title={cashAccountEntries.map(([k, v]) => `${k}: ${fmtMoney(v, privacy)}`).join(' | ')}
+                >
                   {cashAccountEntries.length} 户现金汇总
                 </span>
               )}
@@ -726,13 +730,12 @@ export const EquityCurveChart: React.FC<{
         )}
       </div>
 
-      {/* 2. Streamlined Single-Row Control Bar: Ranges | View Mode + Subtle Layer Toggles */}
+      {/* 2. Pill Control Bar: Ranges | View Mode + Filter Chips */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-        {/* Time Range Selector */}
-        <div className="flex items-center overflow-x-auto no-scrollbar">
+        <div className="flex items-center overflow-x-auto no-scrollbar -mx-1 px-1">
           <div
-            className="inline-flex items-center gap-0.5 rounded-lg p-0.5 shrink-0"
-            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+            className="inline-flex items-center gap-[2px] rounded-full p-[3px] shrink-0"
+            style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
             {RANGES.map((r) => {
               const active = r.key === range;
@@ -744,13 +747,13 @@ export const EquityCurveChart: React.FC<{
                   style={
                     active
                       ? {
-                          backgroundColor: 'var(--surface)',
+                          backgroundColor: 'var(--surface-raised)',
                           color: 'var(--text)',
-                          boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
                         }
                       : { color: 'var(--text-muted)' }
                   }
-                  className="rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                  className="press rounded-full px-3 h-7 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
                 >
                   {r.label}
                 </button>
@@ -759,12 +762,11 @@ export const EquityCurveChart: React.FC<{
           </div>
         </div>
 
-        {/* View Mode & Layer Switches */}
         <div className="flex flex-wrap items-center gap-2">
           {onBenchmarkChange && (
             <div
-              className="inline-flex items-center gap-0.5 rounded-lg p-0.5"
-              style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+              className="inline-flex items-center gap-[2px] rounded-full p-[3px]"
+              style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
               {VIEW_MODES.map((m) => {
                 const active = m.key === benchmark;
@@ -776,13 +778,13 @@ export const EquityCurveChart: React.FC<{
                     style={
                       active
                         ? {
-                            backgroundColor: 'var(--surface)',
+                            backgroundColor: 'var(--surface-raised)',
                             color: m.key ? 'var(--accent)' : 'var(--text)',
-                            boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
                           }
                         : { color: 'var(--text-muted)' }
                     }
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                    className="press rounded-full px-3 h-7 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
                   >
                     {m.shortLabel}
                   </button>
@@ -791,21 +793,24 @@ export const EquityCurveChart: React.FC<{
             </div>
           )}
 
-          {/* Subtle Layer Toggles (Dollar NAV Mode) */}
           {!compareMode && (
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowComposition(!showComposition)}
                 style={
                   showComposition
                     ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                    : { color: 'var(--text-muted)' }
+                    : {
+                        backgroundColor: 'var(--surface-subtle)',
+                        color: 'var(--text-muted)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }
                 }
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer hover:bg-[var(--surface-subtle)]"
+                className="press inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
                 title="叠加展示持仓市值曲线与现金安全垫分层"
               >
-                <Layers className="h-3 w-3" />
+                <Layers className="h-3.5 w-3.5" />
                 <span>持仓/现金</span>
               </button>
 
@@ -815,9 +820,13 @@ export const EquityCurveChart: React.FC<{
                 style={
                   showCostLine
                     ? { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }
-                    : { color: 'var(--text-muted)' }
+                    : {
+                        backgroundColor: 'var(--surface-subtle)',
+                        color: 'var(--text-muted)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }
                 }
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer hover:bg-[var(--surface-subtle)]"
+                className="press inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
                 title="叠加展示含现金总成本基准线"
               >
                 <span>成本线</span>
@@ -828,10 +837,18 @@ export const EquityCurveChart: React.FC<{
                 onClick={() => setShowExtrema(!showExtrema)}
                 style={
                   showExtrema
-                    ? { backgroundColor: 'var(--surface-subtle)', color: 'var(--text)' }
-                    : { color: 'var(--text-muted)' }
+                    ? {
+                        backgroundColor: 'var(--surface-raised)',
+                        color: 'var(--text)',
+                        boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                      }
+                    : {
+                        backgroundColor: 'var(--surface-subtle)',
+                        color: 'var(--text-muted)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }
                 }
-                className="hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer hover:bg-[var(--surface-subtle)]"
+                className="press hidden sm:inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
                 title="显示区间最高与最低净值标记"
               >
                 <span>极值</span>
@@ -841,24 +858,29 @@ export const EquityCurveChart: React.FC<{
         </div>
       </div>
 
-      {/* 3. Clean Frameless Interactive SVG Curve Canvas */}
+      {/* 3. Interactive SVG Curve Canvas */}
       {loading && !computed ? (
         <div
-          className="animate-pulse rounded-xl"
+          className="animate-pulse rounded-2xl"
           style={{ height: `${height}px`, backgroundColor: 'var(--surface-subtle)' }}
         />
       ) : !computed ? (
         <div
-          className="flex flex-col items-center justify-center rounded-xl text-xs gap-2"
-          style={{ height: `${height}px`, backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+          className="flex flex-col items-center justify-center rounded-2xl text-xs gap-2"
+          style={{
+            height: `${height}px`,
+            backgroundColor: 'var(--surface-subtle)',
+            color: 'var(--text-muted)',
+            boxShadow: 'inset 0 0 0 1px var(--border)',
+          }}
         >
           <Activity className="h-5 w-5 opacity-60" />
           <span>净值快照累积中（需要至少 2 个采样点绘制曲线）</span>
         </div>
       ) : (
-        <div className="relative">
+        <div className="relative space-y-3">
           {/* Minimal Inline Legend */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--text-muted)' }}>
             {compareMode ? (
               <>
                 <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -866,7 +888,7 @@ export const EquityCurveChart: React.FC<{
                   组合收益 (TWR)
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: '#94a3b8' }} />
+                  <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: 'var(--text-muted)' }} />
                   {benchmark} 基准
                 </span>
               </>
@@ -884,7 +906,7 @@ export const EquityCurveChart: React.FC<{
                 )}
                 {showCostLine && (
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: '#f59e0b' }} />
+                    <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: 'var(--status-warning)' }} />
                     含现总成本
                   </span>
                 )}
@@ -892,26 +914,20 @@ export const EquityCurveChart: React.FC<{
             )}
           </div>
 
-          {/* Mobile Touch Scrubbing Live Pill Bar (visible on mobile when scrubbing) */}
+          {/* Mobile Touch Scrubbing Live Pill Bar */}
           {isMobile && isHovering && activePt && (
-            <div
-              className="mb-2 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs num"
-              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--accent)' }}
-            >
-              <div>
-                <span className="font-bold">{activePt.shortLabel}</span>
-                <span className="ml-2 font-extrabold">{fmtMoney(activePt.total, privacy)}</span>
+            <div className="popover-surface rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs num">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  {activePt.shortLabel}
+                </span>
+                <span className="font-bold text-sm">{fmtMoney(activePt.total, privacy)}</span>
               </div>
               <div className="flex items-center gap-2">
                 <span style={{ color: 'var(--text-muted)' }}>
                   持仓 {fmtCompactMoney(activePt.marketValue, privacy)} + 现金 {fmtCompactMoney(activePt.cash, privacy)}
                 </span>
-                <span
-                  className="font-bold"
-                  style={{ color: activePt.periodDeltaPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
-                >
-                  {fmtPct(activePt.periodDeltaPct)}
-                </span>
+                <DeltaPill value={activePt.periodDeltaPct} text={fmtPct(activePt.periodDeltaPct)} />
               </div>
             </div>
           )}
@@ -932,17 +948,17 @@ export const EquityCurveChart: React.FC<{
           >
             <defs>
               <linearGradient id="folioTotalAssetGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={strokeColor} stopOpacity="0.28" />
-                <stop offset="65%" stopColor={strokeColor} stopOpacity="0.08" />
+                <stop offset="0%" stopColor={strokeColor} stopOpacity="0.26" />
+                <stop offset="68%" stopColor={strokeColor} stopOpacity="0.06" />
                 <stop offset="100%" stopColor={strokeColor} stopOpacity="0.00" />
               </linearGradient>
               <linearGradient id="folioCashBandGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
-                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.06" />
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.05" />
               </linearGradient>
             </defs>
 
-            {/* Horizontal Grid Lines & Right Y-Axis Labels (4 levels) */}
+            {/* Horizontal Grid Lines & Right Y-Axis Labels */}
             {[0, 0.3333, 0.6667, 1].map((t, idx) => {
               const y = padT + t * plotH;
               const val = compareMode
@@ -956,13 +972,13 @@ export const EquityCurveChart: React.FC<{
                     y1={y}
                     y2={y}
                     stroke="var(--border)"
-                    strokeDasharray={idx === 3 ? undefined : '3 4'}
+                    strokeDasharray={idx === 3 ? undefined : '3 5'}
                     strokeWidth="1"
                   />
                   <text
                     x={padL + plotW + 8}
                     y={y + 4}
-                    fontSize={isMobile ? '10.5' : '11.5'}
+                    fontSize={isMobile ? '11' : '11.5'}
                     fill="var(--text-muted)"
                     className="num"
                   >
@@ -974,8 +990,7 @@ export const EquityCurveChart: React.FC<{
 
             {/* Vertical Time Ticks & Bottom X-Axis Labels */}
             {computed.xTicks.map((tk, i) => {
-              const anchor =
-                i === 0 ? 'start' : i === computed.xTicks.length - 1 ? 'end' : 'middle';
+              const anchor = i === 0 ? 'start' : i === computed.xTicks.length - 1 ? 'end' : 'middle';
               return (
                 <g key={`xtick-${tk.idx}-${i}`}>
                   <line
@@ -984,15 +999,15 @@ export const EquityCurveChart: React.FC<{
                     y1={padT}
                     y2={padT + plotH}
                     stroke="var(--border)"
-                    strokeDasharray="2 5"
+                    strokeDasharray="2 6"
                     strokeWidth="0.75"
-                    opacity="0.65"
+                    opacity="0.55"
                   />
                   <text
                     x={tk.x}
-                    y={height - 7}
+                    y={height - 6}
                     textAnchor={anchor}
-                    fontSize={isMobile ? '10.5' : '11.5'}
+                    fontSize={isMobile ? '11' : '11.5'}
                     fill="var(--text-muted)"
                     className="num"
                   >
@@ -1022,7 +1037,7 @@ export const EquityCurveChart: React.FC<{
                 <path
                   d={computed.benchPctPath}
                   fill="none"
-                  stroke="#94a3b8"
+                  stroke="var(--text-muted)"
                   strokeWidth="2"
                   strokeDasharray="5 4"
                   strokeLinecap="round"
@@ -1039,10 +1054,8 @@ export const EquityCurveChart: React.FC<{
               </>
             ) : (
               <>
-                {/* Area under Total Assets */}
                 <path d={computed.totalAreaPath} fill="url(#folioTotalAssetGrad)" />
 
-                {/* Optional Cash Cushion Layer & Holdings Market Value Curve */}
                 {showComposition && (
                   <>
                     <path d={computed.cashBandPath} fill="url(#folioCashBandGrad)" />
@@ -1059,12 +1072,11 @@ export const EquityCurveChart: React.FC<{
                   </>
                 )}
 
-                {/* Optional Cost Basis + Cash Break-Even Line */}
                 {showCostLine && (
                   <path
                     d={computed.costLinePath}
                     fill="none"
-                    stroke="#f59e0b"
+                    stroke="var(--status-warning)"
                     strokeWidth="1.8"
                     strokeDasharray="6 4"
                     strokeLinecap="round"
@@ -1072,32 +1084,29 @@ export const EquityCurveChart: React.FC<{
                   />
                 )}
 
-                {/* Primary Hero Line: Total Assets Including Cash */}
                 <path
                   d={computed.totalLinePath}
                   fill="none"
                   stroke={strokeColor}
-                  strokeWidth={isMobile ? '2.5' : '3'}
+                  strokeWidth={isMobile ? '2.6' : '3'}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
 
-                {/* Peak & Trough Extrema Markers */}
                 {showExtrema && !privacy && computed.peakPt.idx !== computed.troughPt.idx && (
                   <>
-                    {/* Peak Marker */}
                     {(() => {
                       const p = computed.peakPt;
                       const clampX = Math.max(padL + 48, Math.min(padL + plotW - 48, p.x));
                       const badgeY = Math.max(padT + 12, p.yTotal - 12);
                       return (
                         <g>
-                          <circle cx={p.x} cy={p.yTotal} r="4" fill="var(--market-up)" stroke="var(--surface)" strokeWidth="1.5" />
+                          <circle cx={p.x} cy={p.yTotal} r="4" fill="var(--market-up)" stroke="var(--surface)" strokeWidth="1.8" />
                           <text
                             x={clampX}
                             y={badgeY}
                             textAnchor="middle"
-                            fontSize="10.5"
+                            fontSize="11"
                             fontWeight="600"
                             fill="var(--market-up)"
                             className="num"
@@ -1108,19 +1117,18 @@ export const EquityCurveChart: React.FC<{
                       );
                     })()}
 
-                    {/* Trough Marker */}
                     {(() => {
                       const p = computed.troughPt;
                       const clampX = Math.max(padL + 48, Math.min(padL + plotW - 48, p.x));
                       const badgeY = Math.min(padT + plotH - 4, p.yTotal + 17);
                       return (
                         <g>
-                          <circle cx={p.x} cy={p.yTotal} r="4" fill="var(--market-down)" stroke="var(--surface)" strokeWidth="1.5" />
+                          <circle cx={p.x} cy={p.yTotal} r="4" fill="var(--market-down)" stroke="var(--surface)" strokeWidth="1.8" />
                           <text
                             x={clampX}
                             y={badgeY}
                             textAnchor="middle"
-                            fontSize="10.5"
+                            fontSize="11"
                             fontWeight="600"
                             fill="var(--market-down)"
                             className="num"
@@ -1135,13 +1143,13 @@ export const EquityCurveChart: React.FC<{
               </>
             )}
 
-            {/* Latest Live Point Pulse Anchor (when not hovering) */}
+            {/* Latest Live Point Anchor */}
             {!isHovering && (
               <g>
                 <circle
                   cx={computed.lastPt.x}
                   cy={compareMode ? computed.lastPt.yPortPct : computed.lastPt.yTotal}
-                  r="8"
+                  r="9"
                   fill={softFillColor}
                 />
                 <circle
@@ -1158,7 +1166,6 @@ export const EquityCurveChart: React.FC<{
             {/* Interactive Crosshair & Active Point Dots */}
             {isHovering && activePt && (
               <g>
-                {/* Vertical Crosshair */}
                 <line
                   x1={activePt.x}
                   x2={activePt.x}
@@ -1168,7 +1175,6 @@ export const EquityCurveChart: React.FC<{
                   strokeDasharray="3 3"
                   strokeWidth="1.2"
                 />
-                {/* Horizontal Crosshair */}
                 <line
                   x1={padL}
                   x2={padL + plotW}
@@ -1180,13 +1186,12 @@ export const EquityCurveChart: React.FC<{
                   opacity="0.7"
                 />
 
-                {/* Secondary Curve Dot (Holdings MV or Benchmark) */}
                 {compareMode ? (
                   <circle
                     cx={activePt.x}
                     cy={activePt.yBenchPct}
                     r="4"
-                    fill="#94a3b8"
+                    fill="var(--text-muted)"
                     stroke="var(--surface)"
                     strokeWidth="1.8"
                   />
@@ -1203,11 +1208,10 @@ export const EquityCurveChart: React.FC<{
                   )
                 )}
 
-                {/* Primary Curve Active Dot with Halo */}
                 <circle
                   cx={activePt.x}
                   cy={compareMode ? activePt.yPortPct : activePt.yTotal}
-                  r="10"
+                  r="11"
                   fill={softFillColor}
                 />
                 <circle
@@ -1225,35 +1229,30 @@ export const EquityCurveChart: React.FC<{
           {/* Desktop/Tablet Floating HUD Inspector Card */}
           {isHovering && activePt && !isMobile && (
             <div
-              className="pointer-events-none absolute top-11 z-10 rounded-2xl px-4 py-3 text-xs space-y-2 backdrop-blur-md transition-all"
+              className="popover-surface pointer-events-none absolute top-10 z-10 rounded-2xl px-4 py-3.5 text-xs space-y-2 backdrop-blur-md transition-all"
               style={{
-                left: activePt.x > width * 0.54 ? `${Math.max(16, activePt.x - 266)}px` : `${Math.min(width - 274, activePt.x + 18)}px`,
-                width: '250px',
-                backgroundColor: 'var(--surface)',
-                border: '1px solid var(--border-strong)',
-                boxShadow: 'var(--shadow-popover)',
+                left:
+                  activePt.x > width * 0.54
+                    ? `${Math.max(16, activePt.x - 270)}px`
+                    : `${Math.min(width - 278, activePt.x + 18)}px`,
+                width: '256px',
               }}
             >
-              <div className="flex items-center justify-between font-bold pb-1.5" style={{ borderBottom: '1px solid var(--border)' }}>
+              <div className="flex items-center justify-between font-semibold pb-1.5" style={{ borderBottom: '1px solid var(--border)' }}>
                 <span className="num">{activePt.label}</span>
-                <span
-                  className="num text-xs"
-                  style={{ color: activePt.periodDeltaPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
-                >
-                  {fmtPct(activePt.periodDeltaPct)}
-                </span>
+                <DeltaPill value={activePt.periodDeltaPct} text={fmtPct(activePt.periodDeltaPct)} />
               </div>
 
               <div className="flex items-center justify-between">
                 <span style={{ color: 'var(--text-muted)' }}>含现金总资产</span>
-                <span className="num font-extrabold text-[13px]">{fmtMoney(activePt.total, privacy)}</span>
+                <span className="num font-bold text-[13.5px]">{fmtMoney(activePt.total, privacy)}</span>
               </div>
               <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--text-muted)' }}>├ 持仓市值 ({activePt.mvRatioPct.toFixed(1)}%)</span>
+                <span style={{ color: 'var(--text-muted)' }}>持仓市值 ({activePt.mvRatioPct.toFixed(1)}%)</span>
                 <span className="num font-semibold">{fmtMoney(activePt.marketValue, privacy)}</span>
               </div>
               <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--text-muted)' }}>└ 现金余额 ({activePt.cashRatioPct.toFixed(1)}%)</span>
+                <span style={{ color: 'var(--text-muted)' }}>现金余额 ({activePt.cashRatioPct.toFixed(1)}%)</span>
                 <span className="num font-semibold" style={{ color: 'var(--accent)' }}>
                   {fmtMoney(activePt.cash, privacy)}
                 </span>
@@ -1280,206 +1279,221 @@ export const EquityCurveChart: React.FC<{
             </div>
           )}
 
-          {/* 4. Synchronized Sub-Chart Strip */}
+          {/* 4. Synchronized Sub-Chart Strip inside Soft Container */}
           {showSubChart && (
-          <div className="mt-2.5 pt-2.5" style={{ borderTop: '1px solid var(--border)' }}>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                {(
-                  [
-                    ['underwater', '回撤深度'],
-                    ['delta', '单期变动'],
-                    ['cash', '现金水位'],
-                    ...(monthlyList.length > 0 ? ([['monthly', '月度归因']] as Array<[SubChartMode, string]>) : []),
-                  ] as Array<[SubChartMode, string]>
-                ).map(([key, lbl]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setSubMode(key)}
-                    style={
-                      subMode === key
-                        ? { backgroundColor: 'var(--surface)', color: 'var(--text)', fontWeight: 600, boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }
-                        : { color: 'var(--text-muted)' }
-                    }
-                    className="rounded-md px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer"
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-
-              <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                {subMode === 'underwater' && (
-                  <span>
-                    {isHovering && activePt ? `该点 ${fmtPct(activePt.drawdownPct)} · ` : ''}
-                    当前 <strong style={{ color: 'var(--text-secondary)' }}>{fmtPct(metrics?.current_drawdown_pct ?? computed.lastPt.drawdownPct)}</strong>
-                    {' · '}最大回撤 <strong style={{ color: 'var(--market-down)' }}>{fmtPct(metrics?.max_drawdown_pct ?? computed.minDD)}</strong>
-                  </span>
-                )}
-                {subMode === 'delta' && activePt && (
-                  <span>
-                    {isHovering ? `${activePt.shortLabel} ` : '最新 '}
-                    <strong style={{ color: activePt.stepDeltaAmt >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
-                      {fmtMoney(activePt.stepDeltaAmt, privacy, true)} ({fmtPct(activePt.stepDeltaPct)})
-                    </strong>
-                  </span>
-                )}
-                {subMode === 'cash' && activePt && (
-                  <span>
-                    现金占比 <strong style={{ color: 'var(--accent)' }}>{activePt.cashRatioPct.toFixed(1)}%</strong>
-                    {' · '}均值 <strong style={{ color: 'var(--text-secondary)' }}>{computed.avgCashPct.toFixed(1)}%</strong>
-                  </span>
-                )}
-                {subMode === 'monthly' && monthlyList.length > 0 && (
-                  <span>
-                    近 <strong style={{ color: 'var(--text-secondary)' }}>{Math.min(12, monthlyList.length)}</strong> 个月收益
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {subMode === 'monthly' && monthlyList.length > 0 ? (
-              <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2 py-1">
-                {monthlyList.slice(-12).map((m) => {
-                  const up = m.pct >= 0;
-                  return (
-                    <div
-                      key={m.month}
-                      className="rounded-xl px-2.5 py-2 text-center num"
-                      style={{
-                        backgroundColor: up ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
-                        border: '1px solid var(--border)',
-                      }}
+            <div
+              className="rounded-2xl p-3 sm:p-3.5 space-y-2.5"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className="inline-flex flex-wrap items-center gap-[2px] rounded-full p-[3px]"
+                  style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  {(
+                    [
+                      ['underwater', '回撤深度'],
+                      ['delta', '单期变动'],
+                      ['cash', '现金水位'],
+                      ...(monthlyList.length > 0 ? ([['monthly', '月度归因']] as Array<[SubChartMode, string]>) : []),
+                    ] as Array<[SubChartMode, string]>
+                  ).map(([key, lbl]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setSubMode(key)}
+                      style={
+                        subMode === key
+                          ? {
+                              backgroundColor: 'var(--surface-raised)',
+                              color: 'var(--text)',
+                              boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
+                            }
+                          : { color: 'var(--text-muted)' }
+                      }
+                      className="press rounded-full px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
                     >
-                      <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        {m.month}
-                      </div>
-                      <div
-                        className="text-xs sm:text-sm font-bold mt-0.5"
-                        style={{ color: up ? 'var(--market-up)' : 'var(--market-down)' }}
-                      >
-                        {fmtPct(m.pct)}
-                      </div>
-                    </div>
-                  );
-                })}
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="num text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {subMode === 'underwater' && (
+                    <span>
+                      {isHovering && activePt ? `该点 ${fmtPct(activePt.drawdownPct)} · ` : ''}
+                      当前 <strong style={{ color: 'var(--text-secondary)' }}>{fmtPct(metrics?.current_drawdown_pct ?? computed.lastPt.drawdownPct)}</strong>
+                      {' · '}最大回撤 <strong style={{ color: 'var(--market-down)' }}>{fmtPct(metrics?.max_drawdown_pct ?? computed.minDD)}</strong>
+                    </span>
+                  )}
+                  {subMode === 'delta' && activePt && (
+                    <span>
+                      {isHovering ? `${activePt.shortLabel} ` : '最新 '}
+                      <strong style={{ color: activePt.stepDeltaAmt >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                        {fmtMoney(activePt.stepDeltaAmt, privacy, true)} ({fmtPct(activePt.stepDeltaPct)})
+                      </strong>
+                    </span>
+                  )}
+                  {subMode === 'cash' && activePt && (
+                    <span>
+                      现金占比 <strong style={{ color: 'var(--accent)' }}>{activePt.cashRatioPct.toFixed(1)}%</strong>
+                      {' · '}均值 <strong style={{ color: 'var(--text-secondary)' }}>{computed.avgCashPct.toFixed(1)}%</strong>
+                    </span>
+                  )}
+                  {subMode === 'monthly' && monthlyList.length > 0 && (
+                    <span>
+                      近 <strong style={{ color: 'var(--text-secondary)' }}>{Math.min(12, monthlyList.length)}</strong> 个月收益
+                    </span>
+                  )}
+                </div>
               </div>
-            ) : (
-              <svg
-                viewBox={`0 0 ${width} ${subHeight}`}
-                style={{ height: `${subHeight}px` }}
-                className="w-full overflow-hidden select-none"
-              >
-                {subMode === 'underwater' && (() => {
-                  const subPlotH = subHeight - 10;
-                  const coords = computed.pts.map((p) => {
-                    const y = 3 + (p.drawdownPct / computed.minDD) * (subPlotH - 4);
-                    return { x: p.x, y: Math.max(3, Math.min(subPlotH, y)) };
-                  });
-                  const lineD = buildSmoothPath(coords);
-                  const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},3 L${coords[0].x.toFixed(1)},3 Z`;
-                  return (
-                    <g>
-                      <line x1={padL} x2={padL + plotW} y1={3} y2={3} stroke="var(--border-strong)" strokeWidth="1" />
-                      <path d={areaD} fill="var(--market-down-soft)" />
-                      <path d={lineD} fill="none" stroke="var(--market-down)" strokeWidth="1.6" />
-                      <text x={padL + plotW + 8} y={11} fontSize="10.5" fill="var(--text-muted)" className="num">
-                        0.0%
-                      </text>
-                      <text x={padL + plotW + 8} y={subPlotH} fontSize="10.5" fill="var(--market-down)" className="num">
-                        {fmtPct(computed.minDD)}
-                      </text>
-                    </g>
-                  );
-                })()}
 
-                {subMode === 'delta' && (() => {
-                  const midY = subHeight / 2;
-                  const halfH = (subHeight - 10) / 2;
-                  const barW = Math.max(2, Math.min(12, plotW / computed.pts.length - 1.5));
-                  return (
-                    <g>
-                      <line x1={padL} x2={padL + plotW} y1={midY} y2={midY} stroke="var(--border-strong)" strokeWidth="1" />
-                      {computed.pts.map((p) => {
-                        const ratio = Math.min(1, Math.abs(p.stepDeltaAmt) / computed.maxStepAbs);
-                        const bh = Math.max(1.5, ratio * halfH);
-                        const up = p.stepDeltaAmt >= 0;
-                        return (
-                          <rect
-                            key={p.idx}
-                            x={p.x - barW / 2}
-                            y={up ? midY - bh : midY}
-                            width={barW}
-                            height={bh}
-                            rx="1"
-                            fill={up ? 'var(--market-up)' : 'var(--market-down)'}
-                            opacity={hoverIdx === p.idx ? 1 : 0.78}
-                          />
-                        );
-                      })}
-                      <text x={padL + plotW + 8} y={midY + 3} fontSize="10.5" fill="var(--text-muted)" className="num">
-                        $0
-                      </text>
-                    </g>
-                  );
-                })()}
+              {subMode === 'monthly' && monthlyList.length > 0 ? (
+                <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2 pt-0.5">
+                  {monthlyList.slice(-12).map((m) => {
+                    const up = m.pct >= 0;
+                    return (
+                      <div
+                        key={m.month}
+                        className="rounded-xl px-2.5 py-2 text-center num"
+                        style={{
+                          backgroundColor: up ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                          {m.month}
+                        </div>
+                        <div
+                          className="text-xs sm:text-sm font-bold mt-0.5"
+                          style={{ color: up ? 'var(--market-up)' : 'var(--market-down)' }}
+                        >
+                          {fmtPct(m.pct)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <svg
+                  viewBox={`0 0 ${width} ${subHeight}`}
+                  style={{ height: `${subHeight}px` }}
+                  className="w-full overflow-hidden select-none"
+                >
+                  {subMode === 'underwater' &&
+                    (() => {
+                      const subPlotH = subHeight - 10;
+                      const coords = computed.pts.map((p) => {
+                        const y = 3 + (p.drawdownPct / computed.minDD) * (subPlotH - 4);
+                        return { x: p.x, y: Math.max(3, Math.min(subPlotH, y)) };
+                      });
+                      const lineD = buildSmoothPath(coords);
+                      const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},3 L${coords[0].x.toFixed(1)},3 Z`;
+                      return (
+                        <g>
+                          <line x1={padL} x2={padL + plotW} y1={3} y2={3} stroke="var(--border-strong)" strokeWidth="1" />
+                          <path d={areaD} fill="var(--market-down-soft)" />
+                          <path d={lineD} fill="none" stroke="var(--market-down)" strokeWidth="1.7" />
+                          <text x={padL + plotW + 8} y={11} fontSize="10.5" fill="var(--text-muted)" className="num">
+                            0.0%
+                          </text>
+                          <text x={padL + plotW + 8} y={subPlotH} fontSize="10.5" fill="var(--market-down)" className="num">
+                            {fmtPct(computed.minDD)}
+                          </text>
+                        </g>
+                      );
+                    })()}
 
-                {subMode === 'cash' && (() => {
-                  const subPlotH = subHeight - 10;
-                  const span = Math.max(5, computed.maxCashPct - computed.minCashPct + 4);
-                  const baseMin = Math.max(0, computed.minCashPct - 2);
-                  const coords = computed.pts.map((p) => {
-                    const y = 4 + (1 - (p.cashRatioPct - baseMin) / span) * (subPlotH - 4);
-                    return { x: p.x, y: Math.max(4, Math.min(subPlotH, y)) };
-                  });
-                  const lineD = buildSmoothPath(coords);
-                  const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},${subPlotH} L${coords[0].x.toFixed(1)},${subPlotH} Z`;
-                  return (
-                    <g>
-                      <path d={areaD} fill="var(--accent-soft)" />
-                      <path d={lineD} fill="none" stroke="var(--accent)" strokeWidth="1.7" />
-                      <text x={padL + plotW + 8} y={12} fontSize="10.5" fill="var(--accent)" className="num">
-                        {computed.maxCashPct.toFixed(1)}%
-                      </text>
-                      <text x={padL + plotW + 8} y={subPlotH} fontSize="10.5" fill="var(--text-muted)" className="num">
-                        {baseMin.toFixed(0)}%
-                      </text>
-                    </g>
-                  );
-                })()}
+                  {subMode === 'delta' &&
+                    (() => {
+                      const midY = subHeight / 2;
+                      const halfH = (subHeight - 10) / 2;
+                      const barW = Math.max(2, Math.min(12, plotW / computed.pts.length - 1.5));
+                      return (
+                        <g>
+                          <line x1={padL} x2={padL + plotW} y1={midY} y2={midY} stroke="var(--border-strong)" strokeWidth="1" />
+                          {computed.pts.map((p) => {
+                            const ratio = Math.min(1, Math.abs(p.stepDeltaAmt) / computed.maxStepAbs);
+                            const bh = Math.max(1.5, ratio * halfH);
+                            const up = p.stepDeltaAmt >= 0;
+                            return (
+                              <rect
+                                key={p.idx}
+                                x={p.x - barW / 2}
+                                y={up ? midY - bh : midY}
+                                width={barW}
+                                height={bh}
+                                rx="1.5"
+                                fill={up ? 'var(--market-up)' : 'var(--market-down)'}
+                                opacity={hoverIdx === p.idx ? 1 : 0.78}
+                              />
+                            );
+                          })}
+                          <text x={padL + plotW + 8} y={midY + 3} fontSize="10.5" fill="var(--text-muted)" className="num">
+                            $0
+                          </text>
+                        </g>
+                      );
+                    })()}
 
-                {/* Synchronized Sub-Chart Crosshair */}
-                {isHovering && activePt && (
-                  <line
-                    x1={activePt.x}
-                    x2={activePt.x}
-                    y1={0}
-                    y2={subHeight}
-                    stroke="var(--text-secondary)"
-                    strokeDasharray="2 2"
-                    strokeWidth="1.2"
-                  />
-                )}
-              </svg>
-            )}
-          </div>
+                  {subMode === 'cash' &&
+                    (() => {
+                      const subPlotH = subHeight - 10;
+                      const span = Math.max(5, computed.maxCashPct - computed.minCashPct + 4);
+                      const baseMin = Math.max(0, computed.minCashPct - 2);
+                      const coords = computed.pts.map((p) => {
+                        const y = 4 + (1 - (p.cashRatioPct - baseMin) / span) * (subPlotH - 4);
+                        return { x: p.x, y: Math.max(4, Math.min(subPlotH, y)) };
+                      });
+                      const lineD = buildSmoothPath(coords);
+                      const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},${subPlotH} L${coords[0].x.toFixed(1)},${subPlotH} Z`;
+                      return (
+                        <g>
+                          <path d={areaD} fill="var(--accent-soft)" />
+                          <path d={lineD} fill="none" stroke="var(--accent)" strokeWidth="1.8" />
+                          <text x={padL + plotW + 8} y={12} fontSize="10.5" fill="var(--accent)" className="num">
+                            {computed.maxCashPct.toFixed(1)}%
+                          </text>
+                          <text x={padL + plotW + 8} y={subPlotH} fontSize="10.5" fill="var(--text-muted)" className="num">
+                            {baseMin.toFixed(0)}%
+                          </text>
+                        </g>
+                      );
+                    })()}
+
+                  {isHovering && activePt && (
+                    <line
+                      x1={activePt.x}
+                      x2={activePt.x}
+                      y1={0}
+                      y2={subHeight}
+                      stroke="var(--text-secondary)"
+                      strokeDasharray="2 2"
+                      strokeWidth="1.2"
+                    />
+                  )}
+                </svg>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      {/* 5. Compact 4-Column Analytical Attribution Strip (Zero Duplication, Hairline Dividers) */}
+      {/* 5. Soft Bento Analytical Attribution Cards */}
       {computed && showAttribution && (
-        <div
-          className={`grid ${attrColsClass} pt-3 gap-x-4 gap-y-3`}
-          style={{ borderTop: '1px solid var(--border)' }}
-        >
+        <div className={`grid ${attrColsClass} gap-2.5 sm:gap-3`}>
           {/* 1. TWR & Benchmark Alpha */}
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+          <div
+            className="min-w-0 rounded-2xl p-3.5 space-y-1"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               {activeRangeMeta.label} TWR / 超额 α
             </div>
-            <div className="num text-sm sm:text-[15px] font-bold flex items-baseline gap-1.5 truncate">
+            <div className="num text-[17px] sm:text-[18px] font-semibold tracking-tight flex items-baseline gap-1.5 truncate">
               <span style={{ color: twrPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>{fmtPct(twrPct)}</span>
               {alphaPct !== null && (
                 <span className="text-xs font-semibold" style={{ color: alphaPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
@@ -1487,22 +1501,29 @@ export const EquityCurveChart: React.FC<{
                 </span>
               )}
             </div>
-            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-              {benchRetPct !== null ? `${activeBenchSym} ${fmtPct(benchRetPct)}` : `${fmtCompactMoney(computed.firstPt.total, privacy)} → ${fmtCompactMoney(computed.lastPt.total, privacy)}`}
+            <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+              {benchRetPct !== null
+                ? `${activeBenchSym} ${fmtPct(benchRetPct)}`
+                : `${fmtCompactMoney(computed.firstPt.total, privacy)} → ${fmtCompactMoney(computed.lastPt.total, privacy)}`}
             </div>
           </div>
 
           {/* 2. Period High / Low Corridor */}
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+          <div
+            className="min-w-0 rounded-2xl p-3.5 space-y-1"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               区间高 / 低净值
             </div>
-            <div className="num text-sm sm:text-[15px] font-bold truncate">
+            <div className="num text-[17px] sm:text-[18px] font-semibold tracking-tight truncate">
               <span style={{ color: 'var(--market-up)' }}>{fmtCompactMoney(computed.peakPt.total, privacy)}</span>
-              <span className="mx-1 font-normal" style={{ color: 'var(--text-muted)' }}>/</span>
+              <span className="mx-1 font-normal" style={{ color: 'var(--text-muted)' }}>
+                /
+              </span>
               <span style={{ color: 'var(--market-down)' }}>{fmtCompactMoney(computed.troughPt.total, privacy)}</span>
             </div>
-            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+            <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
               振幅{' '}
               {computed.troughPt.total > 0
                 ? `${(((computed.peakPt.total - computed.troughPt.total) / computed.troughPt.total) * 100).toFixed(2)}%`
@@ -1512,36 +1533,47 @@ export const EquityCurveChart: React.FC<{
           </div>
 
           {/* 3. Max Drawdown & Recovery */}
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+          <div
+            className="min-w-0 rounded-2xl p-3.5 space-y-1"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               最大回撤
             </div>
-            <div className="num text-sm sm:text-[15px] font-bold truncate" style={{ color: 'var(--market-down)' }}>
+            <div
+              className="num text-[17px] sm:text-[18px] font-semibold tracking-tight truncate"
+              style={{ color: 'var(--market-down)' }}
+            >
               {fmtPct(isSubAccountScoped ? computed.minDD : (metrics?.max_drawdown_pct ?? computed.minDD))}
             </div>
-            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+            <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
               当前 {fmtPct(isSubAccountScoped ? computed.lastPt.drawdownPct : (metrics?.current_drawdown_pct ?? computed.lastPt.drawdownPct))}
               {metrics?.recovered_day ? ' · 已创新高' : ''}
             </div>
           </div>
 
           {/* 4. Annualized Volatility / Win Rate */}
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+          <div
+            className="min-w-0 rounded-2xl p-3.5 space-y-1"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               年化波动 / 胜率
             </div>
-            <div className="num text-sm sm:text-[15px] font-bold truncate">
+            <div className="num text-[17px] sm:text-[18px] font-semibold tracking-tight truncate">
               {metrics?.annualized_volatility !== null && metrics?.annualized_volatility !== undefined
                 ? `${metrics.annualized_volatility.toFixed(1)}%`
                 : '—'}
-              <span className="mx-1 font-normal" style={{ color: 'var(--text-muted)' }}>/</span>
+              <span className="mx-1 font-normal" style={{ color: 'var(--text-muted)' }}>
+                /
+              </span>
               <span style={{ color: 'var(--accent)' }}>
                 {metrics?.win_rate_pct !== null && metrics?.win_rate_pct !== undefined
                   ? `${metrics.win_rate_pct.toFixed(1)}%`
                   : '—'}
               </span>
             </div>
-            <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+            <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
               {metrics?.best_day ? `佳 ${fmtPct(metrics.best_day.pct)}` : `涨 ${metrics?.winning_days ?? 0}`}
               {metrics?.worst_day ? ` · 差 ${fmtPct(metrics.worst_day.pct)}` : ` · 跌 ${metrics?.losing_days ?? 0}`}
             </div>

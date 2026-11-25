@@ -13,8 +13,8 @@ import {
 } from 'lightweight-charts';
 import type { KlineBar, SymbolExecutionsResponse } from '../../types/api';
 import { usePreferences, type KlineRange, type SubIndicator } from '../../context/PreferencesContext';
+import { directionColor, fmtCompactMoney, fmtPct, fmtPrice } from '../../utils/format';
 import { computeBOLL, computeMACD, computeRSI, computeSMA } from '../../utils/indicators';
-import { fmtCompactMoney, fmtPrice } from '../../utils/format';
 
 export const KLINE_RANGE_MAP: Record<KlineRange, { ktype: number; label: string }> = {
   day: { ktype: 2, label: '日K' },
@@ -23,10 +23,30 @@ export const KLINE_RANGE_MAP: Record<KlineRange, { ktype: number; label: string 
   '5m': { ktype: 6, label: '5分' },
 };
 
-function withAlpha(hexOrColor: string, alphaHex = '40'): string {
-  const c = hexOrColor.trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(c)) {
-    return `${c}${alphaHex}`;
+/**
+ * Converts a resolved CSS color (hex or rgb/rgba) into an rgba() string with custom alpha.
+ * Falls back cleanly to the original string if unparseable.
+ */
+function colorWithAlpha(rawColor: string, alpha: number): string {
+  const c = rawColor.trim();
+  if (c.startsWith('#')) {
+    const hex = c.slice(1);
+    if (hex.length === 3) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+    if (hex.length >= 6) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+  const rgbMatch = c.match(/rgba?\(\s*(\d+)\s*[, ]\s*(\d+)\s*[, ]\s*(\d+)/i);
+  if (rgbMatch) {
+    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
   }
   return c;
 }
@@ -69,39 +89,74 @@ export const KlineChart: React.FC<{
     if (!el || bars.length === 0) return;
 
     const cs = getComputedStyle(document.documentElement);
-    const upColor = cs.getPropertyValue('--market-up').trim() || '#059669';
-    const downColor = cs.getPropertyValue('--market-down').trim() || '#dc2626';
-    const textColor = cs.getPropertyValue('--text-muted').trim() || '#7b8494';
-    const borderColor = cs.getPropertyValue('--border').trim() || '#e3e5de';
+    const readVar = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
+
+    const upColor = readVar('--market-up', 'rgb(34, 211, 154)');
+    const downColor = readVar('--market-down', 'rgb(255, 92, 108)');
+    const textColor = readVar('--text-muted', 'rgb(108, 115, 131)');
+    const textSecondary = readVar('--text-secondary', 'rgb(163, 169, 182)');
+    const borderColor = readVar('--border', 'rgba(255, 255, 255, 0.07)');
+    const borderStrong = readVar('--border-strong', 'rgba(255, 255, 255, 0.14)');
+    const surfaceRaised = readVar('--surface-raised', 'rgb(21, 24, 32)');
+    const accentColor = readVar('--accent', 'rgb(139, 125, 255)');
+    const warningColor = readVar('--status-warning', 'rgb(255, 178, 36)');
+    const infoColor = readVar('--status-info', 'rgb(94, 176, 255)');
+    const fontFamily = readVar('--font-num', 'Inter, system-ui, sans-serif');
+
+    const ma5Color = warningColor;
+    const ma20Color = accentColor;
+    const ma50Color = infoColor;
+    const ma200Color = colorWithAlpha(textSecondary, 0.85);
+    const gridLineColor = colorWithAlpha(borderColor, 0.7);
+    const crosshairColor = colorWithAlpha(borderStrong, 0.9);
 
     const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 640;
     const mainHeight = isMobileViewport
-      ? 250
+      ? 268
       : customMainHeight
-      ? Math.max(200, Math.min(680, customMainHeight))
-      : 360;
+      ? Math.max(220, Math.min(680, customMainHeight))
+      : 372;
+
     const chart: IChartApi = createChart(el, {
       width: el.clientWidth,
       height: mainHeight,
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
         textColor,
-        fontFamily: 'JetBrains Mono, monospace',
+        fontFamily,
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: borderColor, style: LineStyle.Dotted },
-        horzLines: { color: borderColor, style: LineStyle.Dotted },
+        vertLines: { visible: false },
+        horzLines: { color: gridLineColor, style: LineStyle.Dashed },
       },
       rightPriceScale: {
-        borderColor,
+        borderVisible: false,
         scaleMargins: {
           top: 0.06,
           bottom: showVolume ? 0.24 : 0.06,
         },
       },
-      timeScale: { borderColor, timeVisible: isIntraday },
-      crosshair: { mode: 1 },
+      timeScale: {
+        borderVisible: false,
+        timeVisible: isIntraday,
+        rightOffset: 3,
+      },
+      crosshair: {
+        mode: 1,
+        vertLine: {
+          color: crosshairColor,
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: surfaceRaised,
+        },
+        horzLine: {
+          color: crosshairColor,
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: surfaceRaised,
+        },
+      },
     });
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
@@ -130,13 +185,13 @@ export const KlineChart: React.FC<{
         lastValueVisible: false,
       });
       chart.priceScale('vol_overlay').applyOptions({
-        scaleMargins: { top: 0.78, bottom: 0 },
+        scaleMargins: { top: 0.79, bottom: 0 },
       });
       volSeries.setData(
         bars.map((b) => ({
           time: b.t as Time,
           value: b.v || 0,
-          color: withAlpha(b.c >= b.o ? upColor : downColor, '45'),
+          color: colorWithAlpha(b.c >= b.o ? upColor : downColor, 0.26),
         }))
       );
     }
@@ -176,11 +231,21 @@ export const KlineChart: React.FC<{
     const ma5 = computeSMA(bars, 5);
     const ma20 = computeSMA(bars, 20);
     if (ma5.length > 0) {
-      const s5 = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+      const s5 = chart.addSeries(LineSeries, {
+        color: ma5Color,
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
       s5.setData(ma5.map((p) => ({ time: p.t as Time, value: p.v })));
     }
     if (ma20.length > 0) {
-      const s20 = chart.addSeries(LineSeries, { color: '#6366f1', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+      const s20 = chart.addSeries(LineSeries, {
+        color: ma20Color,
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
       s20.setData(ma20.map((p) => ({ time: p.t as Time, value: p.v })));
     }
 
@@ -189,11 +254,21 @@ export const KlineChart: React.FC<{
       const ma50 = computeSMA(bars, 50);
       const ma200 = computeSMA(bars, 200);
       if (ma50.length > 0) {
-        const s50 = chart.addSeries(LineSeries, { color: '#06b6d4', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        const s50 = chart.addSeries(LineSeries, {
+          color: ma50Color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
         s50.setData(ma50.map((p) => ({ time: p.t as Time, value: p.v })));
       }
       if (ma200.length > 0) {
-        const s200 = chart.addSeries(LineSeries, { color: '#ec4899', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        const s200 = chart.addSeries(LineSeries, {
+          color: ma200Color,
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
         s200.setData(ma200.map((p) => ({ time: p.t as Time, value: p.v })));
       }
     }
@@ -202,8 +277,21 @@ export const KlineChart: React.FC<{
     if (showBoll) {
       const boll = computeBOLL(bars, 20, 2);
       if (boll.upper.length > 0) {
-        const upS = chart.addSeries(LineSeries, { color: '#38bdf8', lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
-        const loS = chart.addSeries(LineSeries, { color: '#38bdf8', lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
+        const bollColor = colorWithAlpha(infoColor, 0.75);
+        const upS = chart.addSeries(LineSeries, {
+          color: bollColor,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        const loS = chart.addSeries(LineSeries, {
+          color: bollColor,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
         upS.setData(boll.upper.map((p) => ({ time: p.t as Time, value: p.v })));
         loS.setData(boll.lower.map((p) => ({ time: p.t as Time, value: p.v })));
       }
@@ -213,7 +301,7 @@ export const KlineChart: React.FC<{
     if (!privacy && avgCost && avgCost > 0) {
       candleSeries.createPriceLine({
         price: avgCost,
-        color: '#2563eb',
+        color: infoColor,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -223,7 +311,7 @@ export const KlineChart: React.FC<{
     if (!privacy && hifoNextCost && hifoNextCost > 0 && (!avgCost || Math.abs(hifoNextCost - avgCost) > 0.05)) {
       candleSeries.createPriceLine({
         price: hifoNextCost,
-        color: '#d97706',
+        color: warningColor,
         lineWidth: 1,
         lineStyle: LineStyle.Dotted,
         axisLabelVisible: true,
@@ -233,7 +321,7 @@ export const KlineChart: React.FC<{
     if (showTargetLine && analystTargetAvg && analystTargetAvg > 0) {
       candleSeries.createPriceLine({
         price: analystTargetAvg,
-        color: '#10b981',
+        color: accentColor,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -260,19 +348,19 @@ export const KlineChart: React.FC<{
       const subEl = subRef.current;
       subChart = createChart(subEl, {
         width: subEl.clientWidth,
-        height: 112,
+        height: 116,
         layout: {
           background: { type: ColorType.Solid, color: 'transparent' },
           textColor,
-          fontFamily: 'JetBrains Mono, monospace',
+          fontFamily,
           fontSize: 10,
         },
         grid: {
-          vertLines: { color: borderColor, style: LineStyle.Dotted },
-          horzLines: { color: borderColor, style: LineStyle.Dotted },
+          vertLines: { visible: false },
+          horzLines: { color: gridLineColor, style: LineStyle.Dashed },
         },
-        rightPriceScale: { borderColor },
-        timeScale: { borderColor, visible: false },
+        rightPriceScale: { borderVisible: false },
+        timeScale: { borderVisible: false, visible: false },
       });
 
       if (subInd === 'macd') {
@@ -282,19 +370,47 @@ export const KlineChart: React.FC<{
           m.hist.map((p) => ({
             time: p.t as Time,
             value: p.v,
-            color: p.v >= 0 ? upColor : downColor,
+            color: colorWithAlpha(p.v >= 0 ? upColor : downColor, 0.8),
           }))
         );
-        const dif = subChart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
-        const dea = subChart.addSeries(LineSeries, { color: '#6366f1', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+        const dif = subChart.addSeries(LineSeries, {
+          color: ma5Color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        const dea = subChart.addSeries(LineSeries, {
+          color: ma20Color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
         dif.setData(m.dif.map((p) => ({ time: p.t as Time, value: p.v })));
         dea.setData(m.dea.map((p) => ({ time: p.t as Time, value: p.v })));
       } else if (subInd === 'rsi') {
         const rsi = computeRSI(bars, 14);
-        const rs = subChart.addSeries(LineSeries, { color: '#8b5cf6', lineWidth: 2, priceLineVisible: false });
+        const rs = subChart.addSeries(LineSeries, {
+          color: accentColor,
+          lineWidth: 2,
+          priceLineVisible: false,
+        });
         rs.setData(rsi.map((p) => ({ time: p.t as Time, value: p.v })));
-        rs.createPriceLine({ price: 70, color: downColor, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
-        rs.createPriceLine({ price: 30, color: upColor, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
+        rs.createPriceLine({
+          price: 70,
+          color: colorWithAlpha(downColor, 0.65),
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: false,
+          title: '',
+        });
+        rs.createPriceLine({
+          price: 30,
+          color: colorWithAlpha(upColor, 0.65),
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: false,
+          title: '',
+        });
       }
       subChart.timeScale().fitContent();
     }
@@ -330,173 +446,256 @@ export const KlineChart: React.FC<{
     customMainHeight,
   ]);
 
+  const chipStyle = (active: boolean): React.CSSProperties =>
+    active
+      ? {
+          backgroundColor: 'var(--accent-soft)',
+          color: 'var(--accent)',
+          boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent)',
+        }
+      : {
+          backgroundColor: 'var(--surface-subtle)',
+          color: 'var(--text-secondary)',
+          boxShadow: 'inset 0 0 0 1px var(--border)',
+        };
+
+  const barChgPct = legend && legend.o > 0 ? ((legend.c - legend.o) / legend.o) * 100 : null;
+
   return (
-    <div>
-      <div className="mb-2.5 space-y-1.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          <div className="inline-flex shrink-0 rounded-xl p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-            {(Object.keys(KLINE_RANGE_MAP) as KlineRange[]).map((rk) => (
+    <div className="space-y-3">
+      {/* Robinhood-style pill timeframe + indicator controls */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Primary Timeframe Segmented Pill */}
+            <div
+              className="inline-flex shrink-0 items-center rounded-full p-[3px] gap-[2px]"
+              style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              {(Object.keys(KLINE_RANGE_MAP) as KlineRange[]).map((rk) => {
+                const active = klineRange === rk;
+                return (
+                  <button
+                    key={rk}
+                    type="button"
+                    onClick={() => setKlineRange(rk)}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--surface-raised)',
+                            color: 'var(--text)',
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.2), inset 0 0 0 1px var(--border-strong)',
+                          }
+                        : { color: 'var(--text-muted)' }
+                    }
+                    className="press h-8 rounded-full px-3.5 text-[12.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors hover:text-[var(--text)]"
+                  >
+                    {KLINE_RANGE_MAP[rk].label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isIntraday && onToggleExtendedHours && (
               <button
-                key={rk}
                 type="button"
-                onClick={() => setKlineRange(rk)}
-                style={
-                  klineRange === rk
-                    ? { backgroundColor: 'var(--surface)', color: 'var(--text)' }
-                    : { color: 'var(--text-muted)' }
-                }
-                className="rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
+                onClick={onToggleExtendedHours}
+                style={chipStyle(extendedHours)}
+                className="press shrink-0 inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap cursor-pointer"
               >
-                {KLINE_RANGE_MAP[rk].label}
+                {extendedHours && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+                盘前盘后
               </button>
-            ))}
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowVolume(!showVolume)}
+              style={chipStyle(showVolume)}
+              className="press shrink-0 inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              {showVolume && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+              成交量
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowLongMA(!showLongMA)}
+              style={chipStyle(showLongMA)}
+              className="press shrink-0 inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              {showLongMA && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+              MA50/200
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowBoll(!showBoll)}
+              style={chipStyle(showBoll)}
+              className="press shrink-0 inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              {showBoll && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+              BOLL
+            </button>
+
+            {analystTargetAvg && analystTargetAvg > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowTargetLine(!showTargetLine)}
+                style={chipStyle(showTargetLine)}
+                className="press shrink-0 inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                {showTargetLine && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+                目标价线
+              </button>
+            )}
+
+            {executions && executions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowExecs(!showExecs)}
+                style={chipStyle(showExecs)}
+                className="press shrink-0 inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                {showExecs && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+                买卖点 ({executions.length})
+              </button>
+            )}
           </div>
 
-          {isIntraday && onToggleExtendedHours && (
-            <button
-              type="button"
-              onClick={onToggleExtendedHours}
-              style={
-                extendedHours
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                  : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', border: '1px solid transparent' }
-              }
-              className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
-            >
-              盘前盘后
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowVolume(!showVolume)}
-            style={
-              showVolume
-                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', border: '1px solid transparent' }
-            }
-            className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
+          {/* Sub-Indicator Segmented Pill */}
+          <div
+            className="inline-flex shrink-0 items-center rounded-full p-[3px] gap-[2px]"
+            style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
-            成交量
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowLongMA(!showLongMA)}
-            style={
-              showLongMA
-                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', border: '1px solid transparent' }
-            }
-            className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
-          >
-            MA50/200
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowBoll(!showBoll)}
-            style={
-              showBoll
-                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', border: '1px solid transparent' }
-            }
-            className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
-          >
-            BOLL
-          </button>
-
-          {analystTargetAvg && analystTargetAvg > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowTargetLine(!showTargetLine)}
-              style={
-                showTargetLine
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                  : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', border: '1px solid transparent' }
-              }
-              className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
-            >
-              目标价线
-            </button>
-          )}
-
-          {executions && executions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowExecs(!showExecs)}
-              style={
-                showExecs
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                  : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', border: '1px solid transparent' }
-              }
-              className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
-            >
-              买卖点 ({executions.length})
-            </button>
-          )}
-
-          <div className="inline-flex shrink-0 rounded-xl p-0.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
             {(
               [
                 ['none', '无副图'],
                 ['macd', 'MACD'],
                 ['rsi', 'RSI(14)'],
               ] as Array<[SubIndicator, string]>
-            ).map(([k, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setSubInd(k)}
-                style={
-                  subInd === k
-                    ? { backgroundColor: 'var(--surface)', color: 'var(--text)' }
-                    : { color: 'var(--text-muted)' }
-                }
-                className="rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
-              >
-                {lbl}
-              </button>
-            ))}
+            ).map(([k, lbl]) => {
+              const active = subInd === k;
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setSubInd(k)}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--surface-raised)',
+                          color: 'var(--text)',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.2), inset 0 0 0 1px var(--border-strong)',
+                        }
+                      : { color: 'var(--text-muted)' }
+                  }
+                  className="press h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors hover:text-[var(--text)]"
+                >
+                  {lbl}
+                </button>
+              );
+            })}
           </div>
         </div>
 
+        {/* Live Crosshair OHLCV + Moving Average Readout Bar */}
         {legend && (
-          <div className="num flex items-center gap-2.5 overflow-x-auto no-scrollbar whitespace-nowrap text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            <span>开 {fmtPrice(legend.o)}</span>
-            <span>高 {fmtPrice(legend.h)}</span>
-            <span>低 {fmtPrice(legend.l)}</span>
-            <span className="font-semibold" style={{ color: 'var(--text)' }}>
-              收 {fmtPrice(legend.c)}
-            </span>
-            {legend.v > 0 && <span>量 {fmtCompactMoney(legend.v, false).replace(/^\$/, '')}</span>}
-            <span className="text-[#f59e0b]">MA5</span>
-            <span className="text-[#6366f1]">MA20</span>
-            {showLongMA && (
-              <>
-                <span className="text-[#06b6d4]">MA50</span>
-                <span className="text-[#ec4899]">MA200</span>
-              </>
-            )}
+          <div
+            className="num flex items-center justify-between gap-3 overflow-x-auto no-scrollbar whitespace-nowrap rounded-xl px-3 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+          >
+            <div className="flex items-center gap-3">
+              <span>
+                <span style={{ color: 'var(--text-muted)' }}>开 </span>
+                <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                  {fmtPrice(legend.o)}
+                </strong>
+              </span>
+              <span>
+                <span style={{ color: 'var(--text-muted)' }}>高 </span>
+                <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                  {fmtPrice(legend.h)}
+                </strong>
+              </span>
+              <span>
+                <span style={{ color: 'var(--text-muted)' }}>低 </span>
+                <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                  {fmtPrice(legend.l)}
+                </strong>
+              </span>
+              <span>
+                <span style={{ color: 'var(--text-muted)' }}>收 </span>
+                <strong className="font-semibold" style={{ color: directionColor(barChgPct) }}>
+                  {fmtPrice(legend.c)}
+                </strong>
+              </span>
+              {barChgPct !== null && (
+                <span className="font-semibold" style={{ color: directionColor(barChgPct) }}>
+                  {fmtPct(barChgPct)}
+                </span>
+              )}
+              {legend.v > 0 && (
+                <span>
+                  <span style={{ color: 'var(--text-muted)' }}>量 </span>
+                  <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                    {fmtCompactMoney(legend.v, false).replace(/^\$/, '')}
+                  </strong>
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5 text-[11px] font-semibold">
+              <span className="inline-flex items-center gap-1" style={{ color: 'var(--status-warning)' }}>
+                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                MA5
+              </span>
+              <span className="inline-flex items-center gap-1" style={{ color: 'var(--accent)' }}>
+                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                MA20
+              </span>
+              {showLongMA && (
+                <>
+                  <span className="inline-flex items-center gap-1" style={{ color: 'var(--status-info)' }}>
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    MA50
+                  </span>
+                  <span className="inline-flex items-center gap-1" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    MA200
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>
 
       {loading && bars.length === 0 ? (
-        <div className="h-[365px] animate-pulse rounded-xl" style={{ backgroundColor: 'var(--surface-subtle)' }} />
+        <div
+          className="h-[280px] sm:h-[372px] animate-pulse rounded-2xl"
+          style={{ backgroundColor: 'var(--surface-subtle)' }}
+        />
       ) : bars.length === 0 ? (
         <div
-          className="flex h-[280px] items-center justify-center rounded-xl text-xs"
-          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+          className="flex h-[260px] sm:h-[300px] items-center justify-center rounded-2xl px-4 text-center text-[13px]"
+          style={{
+            backgroundColor: 'var(--surface-subtle)',
+            color: 'var(--text-muted)',
+            boxShadow: 'inset 0 0 0 1px var(--border)',
+          }}
         >
           当前通道暂无历史 K 线数据（需启用 moomoo / Schwab 行情通道或在演示模式下查看）
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-3">
           <div ref={mainRef} className="w-full" />
           {subInd !== 'none' && (
-            <div className="pt-1" style={{ borderTop: '1px solid var(--border)' }}>
-              <div className="text-[10px] font-medium mb-1 uppercase" style={{ color: 'var(--text-muted)' }}>
+            <div
+              className="rounded-2xl px-2 pt-2 pb-1"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <div className="eyebrow px-2 mb-1">
                 {subInd === 'macd' ? 'MACD (12, 26, 9)' : 'RSI (14)'}
               </div>
               <div ref={subRef} className="w-full" />

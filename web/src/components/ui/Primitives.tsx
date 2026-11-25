@@ -3,17 +3,25 @@ import { X, AlertTriangle, CheckCircle2, Info, AlertCircle } from 'lucide-react'
 import { usePreferences } from '../../context/PreferencesContext';
 import { directionBg, directionColor } from '../../utils/format';
 
+/*
+ * Folio "Nova" UI primitives.
+ * All colors flow through semantic CSS tokens (see styles/index.css).
+ * Market up/down tokens and system status tokens are never mixed.
+ */
+
 // --- Button ---
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'market-buy' | 'market-sell';
-  size?: 'xs' | 'sm' | 'md';
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'market-buy' | 'market-sell' | 'soft';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   loading?: boolean;
+  block?: boolean;
 }
 
 export const Button: React.FC<ButtonProps> = ({
   variant = 'secondary',
   size = 'md',
   loading = false,
+  block = false,
   disabled,
   className = '',
   children,
@@ -23,12 +31,28 @@ export const Button: React.FC<ButtonProps> = ({
     size === 'xs'
       ? 'h-7 px-2.5 text-xs gap-1 rounded-lg'
       : size === 'sm'
-      ? 'h-8 px-3 text-xs gap-1.5 rounded-lg'
-      : 'h-9 px-3.5 text-sm gap-2 rounded-xl';
+      ? 'h-8 px-3 text-[12.5px] gap-1.5 rounded-[10px]'
+      : size === 'lg'
+      ? 'h-12 px-5 text-[15px] gap-2 rounded-2xl'
+      : 'h-10 px-4 text-sm gap-2 rounded-xl';
 
   const variantStyle: Record<NonNullable<ButtonProps['variant']>, React.CSSProperties> = {
-    primary: { backgroundColor: 'var(--accent)', color: '#ffffff', border: '1px solid transparent' },
-    secondary: { backgroundColor: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border-strong)' },
+    primary: {
+      backgroundColor: 'var(--accent)',
+      color: 'var(--accent-contrast)',
+      border: '1px solid transparent',
+      boxShadow: '0 6px 18px -8px var(--accent), inset 0 1px 0 rgba(255,255,255,0.18)',
+    },
+    secondary: {
+      backgroundColor: 'var(--surface-subtle)',
+      color: 'var(--text)',
+      border: '1px solid var(--border)',
+    },
+    soft: {
+      backgroundColor: 'var(--accent-soft)',
+      color: 'var(--accent)',
+      border: '1px solid transparent',
+    },
     ghost: { backgroundColor: 'transparent', color: 'var(--text-secondary)', border: '1px solid transparent' },
     // System danger ALWAYS crimson — completely decoupled from US/CN updown scheme!
     danger: { backgroundColor: 'var(--status-danger)', color: '#ffffff', border: '1px solid transparent' },
@@ -36,12 +60,19 @@ export const Button: React.FC<ButtonProps> = ({
     'market-sell': { backgroundColor: 'var(--market-down)', color: '#ffffff', border: '1px solid transparent' },
   };
 
+  const hoverCls =
+    variant === 'secondary' || variant === 'ghost'
+      ? 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+      : 'hover:brightness-110';
+
   return (
     <button
       {...rest}
       disabled={disabled || loading}
       style={{ ...variantStyle[variant], ...rest.style }}
-      className={`inline-flex items-center justify-center font-medium transition-opacity select-none cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:opacity-90 active:scale-[0.99] ${sizeCls} ${className}`}
+      className={`press inline-flex items-center justify-center font-semibold tracking-tight select-none cursor-pointer whitespace-nowrap transition-[filter,background-color,color] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 ${hoverCls} ${sizeCls} ${
+        block ? 'w-full' : ''
+      } ${className}`}
     >
       {loading && (
         <span className="inline-block h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
@@ -51,14 +82,38 @@ export const Button: React.FC<ButtonProps> = ({
   );
 };
 
+// --- IconButton ---
+export const IconButton: React.FC<
+  React.ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean; size?: 'sm' | 'md'; label: string }
+> = ({ active = false, size = 'md', label, className = '', children, style, ...rest }) => (
+  <button
+    type="button"
+    aria-label={label}
+    title={label}
+    {...rest}
+    style={{
+      color: active ? 'var(--accent)' : 'var(--text-secondary)',
+      backgroundColor: active ? 'var(--accent-soft)' : undefined,
+      ...style,
+    }}
+    className={`press inline-flex items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)] disabled:opacity-40 disabled:cursor-not-allowed ${
+      size === 'sm' ? 'h-8 w-8' : 'h-9 w-9'
+    } ${className}`}
+  >
+    {children}
+  </button>
+);
+
 // --- StatusBadge (strictly uses invariant system status tokens) ---
 export const Badge: React.FC<{
-  tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'up' | 'down';
+  tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'up' | 'down' | 'accent';
   className?: string;
+  dot?: boolean;
   children: React.ReactNode;
-}> = ({ tone = 'neutral', className = '', children }) => {
+}> = ({ tone = 'neutral', className = '', dot = false, children }) => {
   const map: Record<string, React.CSSProperties> = {
-    neutral: { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' },
+    neutral: { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', boxShadow: 'inset 0 0 0 1px var(--border)' },
+    accent: { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' },
     info: { backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' },
     success: { backgroundColor: 'var(--status-success-soft)', color: 'var(--status-success)' },
     warning: { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' },
@@ -69,8 +124,9 @@ export const Badge: React.FC<{
   return (
     <span
       style={map[tone]}
-      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap ${className}`}
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-[3px] text-[11px] font-semibold leading-none whitespace-nowrap ${className}`}
     >
+      {dot && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
       {children}
     </span>
   );
@@ -85,14 +141,14 @@ export const DeltaPill: React.FC<{
 }> = ({ value, text, pill = true, className = '' }) => {
   if (!pill) {
     return (
-      <span className={`num font-medium ${className}`} style={{ color: directionColor(value) }}>
+      <span className={`num font-semibold ${className}`} style={{ color: directionColor(value) }}>
         {text}
       </span>
     );
   }
   return (
     <span
-      className={`num inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ${className}`}
+      className={`num inline-flex items-center rounded-full px-2 py-[3px] text-xs font-semibold leading-none ${className}`}
       style={{ color: directionColor(value), backgroundColor: directionBg(value) }}
     >
       {text}
@@ -105,38 +161,106 @@ export const Card: React.FC<{
   title?: string;
   subtitle?: string;
   action?: React.ReactNode;
+  icon?: React.ReactNode;
   className?: string;
   bodyClassName?: string;
   children: React.ReactNode;
-}> = ({ title, subtitle, action, className = '', bodyClassName = '', children }) => (
+}> = ({ title, subtitle, action, icon, className = '', bodyClassName = '', children }) => (
   <section className={`card-surface h-full flex flex-col overflow-hidden ${className}`}>
     {(title || action) && (
       <header
-        className="shrink-0 flex flex-wrap items-center justify-between gap-2"
+        className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2"
         style={{
-          borderBottom: '1px solid var(--border)',
           paddingInline: 'var(--ws-card-pad)',
-          paddingBlock: 'var(--ws-card-header-py)',
+          paddingTop: 'var(--ws-card-header-py)',
+          paddingBottom: 'calc(var(--ws-card-header-py) * 0.6)',
         }}
       >
-        <div className="min-w-0">
-          {title && <h2 className="text-[13.5px] font-semibold tracking-tight leading-snug">{title}</h2>}
-          {subtitle && (
-            <p className="text-[11px] mt-0.5 leading-snug line-clamp-1" style={{ color: 'var(--text-muted)' }}>
-              {subtitle}
-            </p>
+        <div className="min-w-0 flex items-center gap-2.5">
+          {icon && (
+            <span
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              {icon}
+            </span>
           )}
+          <div className="min-w-0">
+            {title && <h2 className="text-[14px] font-semibold tracking-tight leading-snug truncate">{title}</h2>}
+            {subtitle && (
+              <p className="text-[11.5px] mt-0.5 leading-snug line-clamp-1" style={{ color: 'var(--text-muted)' }}>
+                {subtitle}
+              </p>
+            )}
+          </div>
         </div>
         {action && <div className="flex flex-wrap items-center gap-1.5 shrink-0">{action}</div>}
       </header>
     )}
     <div
-      style={bodyClassName ? undefined : { padding: 'var(--ws-card-pad)' }}
+      style={
+        bodyClassName
+          ? undefined
+          : {
+              paddingInline: 'var(--ws-card-pad)',
+              paddingBottom: 'var(--ws-card-pad)',
+              paddingTop: title || action ? 'calc(var(--ws-card-pad) * 0.4)' : 'var(--ws-card-pad)',
+            }
+      }
       className={`flex-1 min-h-0 overflow-y-auto ${bodyClassName}`}
     >
       {children}
     </div>
   </section>
+);
+
+// --- Stat tile (label + big number + optional delta/hint) ---
+export const StatTile: React.FC<{
+  label: React.ReactNode;
+  value: React.ReactNode;
+  hint?: React.ReactNode;
+  valueColor?: string;
+  size?: 'md' | 'lg' | 'xl';
+  className?: string;
+}> = ({ label, value, hint, valueColor, size = 'md', className = '' }) => (
+  <div className={`min-w-0 flex flex-col gap-1 ${className}`}>
+    <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+      {label}
+    </div>
+    <div
+      className={`num font-semibold tracking-tight truncate ${
+        size === 'xl' ? 'text-[34px] sm:text-[40px] leading-none' : size === 'lg' ? 'text-[24px] leading-tight' : 'text-[18px] leading-tight'
+      }`}
+      style={{ color: valueColor ?? 'var(--text)' }}
+    >
+      {value}
+    </div>
+    {hint && (
+      <div className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+        {hint}
+      </div>
+    )}
+  </div>
+);
+
+// --- Section header (for groups inside a page) ---
+export const SectionHeader: React.FC<{
+  title: string;
+  description?: string;
+  action?: React.ReactNode;
+  className?: string;
+}> = ({ title, description, action, className = '' }) => (
+  <div className={`flex flex-wrap items-end justify-between gap-2 ${className}`}>
+    <div className="min-w-0">
+      <h3 className="text-[15px] font-semibold tracking-tight">{title}</h3>
+      {description && (
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          {description}
+        </p>
+      )}
+    </div>
+    {action && <div className="flex items-center gap-1.5">{action}</div>}
+  </div>
 );
 
 // --- Segmented Control ---
@@ -145,17 +269,19 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   size = 'sm',
+  block = false,
 }: {
   options: Array<{ value: T; label: string; badge?: string | number }>;
   value: T;
   onChange: (val: T) => void;
   size?: 'xs' | 'sm';
+  block?: boolean;
 }) {
   return (
     <div
       role="tablist"
-      className="inline-flex max-w-full overflow-x-auto no-scrollbar items-center rounded-xl p-0.5"
-      style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+      className={`${block ? 'flex w-full' : 'inline-flex'} max-w-full overflow-x-auto no-scrollbar items-center rounded-full p-[3px] gap-[2px]`}
+      style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -168,18 +294,22 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(opt.value)}
             style={
               active
-                ? { backgroundColor: 'var(--surface)', color: 'var(--text)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }
-                : { color: 'var(--text-secondary)' }
+                ? {
+                    backgroundColor: 'var(--surface-raised)',
+                    color: 'var(--text)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
+                  }
+                : { color: 'var(--text-muted)' }
             }
-            className={`inline-flex items-center gap-1.5 rounded-[9px] font-medium whitespace-nowrap transition-all cursor-pointer ${
-              size === 'xs' ? 'px-2.5 py-1 text-xs' : 'px-3 py-1.5 text-xs sm:text-[13px]'
+            className={`${block ? 'flex-1 justify-center' : ''} inline-flex items-center gap-1.5 rounded-full font-semibold whitespace-nowrap transition-all cursor-pointer hover:text-[var(--text)] ${
+              size === 'xs' ? 'px-2.5 py-1 text-[11.5px]' : 'px-3.5 py-1.5 text-[12.5px]'
             }`}
           >
             <span>{opt.label}</span>
             {opt.badge !== undefined && (
               <span
-                className="num text-[10px] px-1.5 py-0.2 rounded-full"
-                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                className="num text-[10px] px-1.5 rounded-full leading-[16px]"
+                style={{ backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }}
               >
                 {opt.badge}
               </span>
@@ -205,40 +335,48 @@ export const Switch: React.FC<{
     aria-label={label}
     disabled={disabled}
     onClick={() => onChange(!checked)}
-    style={{ backgroundColor: checked ? 'var(--accent)' : 'var(--border-strong)' }}
-    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+    style={{
+      backgroundColor: checked ? 'var(--accent)' : 'var(--surface-hover)',
+      boxShadow: checked ? 'none' : 'inset 0 0 0 1px var(--border-strong)',
+    }}
+    className="relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
   >
     <span
-      className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
-        checked ? 'translate-x-5.5' : 'translate-x-1'
+      className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform duration-200 ${
+        checked ? 'translate-x-[21px]' : 'translate-x-[3px]'
       }`}
+      style={{ boxShadow: '0 2px 6px rgba(0,0,0,0.25)' }}
     />
   </button>
 );
 
-// --- EmptyState (guarantees action prop renders cleanly — fixing legacy OrdersPanel slot bug!) ---
+// --- EmptyState (guarantees action prop renders cleanly) ---
 export const EmptyState: React.FC<{
   icon?: React.ReactNode;
   title: string;
   description?: string;
   action?: React.ReactNode;
 }> = ({ icon, title, description, action }) => (
-  <div className="flex flex-col items-center justify-center py-10 px-4 text-center">
+  <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
     {icon && (
       <div
-        className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl"
-        style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+        className="mb-4 flex h-14 w-14 items-center justify-center rounded-[18px]"
+        style={{
+          background: 'linear-gradient(180deg, var(--surface-hover), var(--surface-subtle))',
+          color: 'var(--text-secondary)',
+          boxShadow: 'inset 0 0 0 1px var(--border)',
+        }}
       >
         {icon}
       </div>
     )}
-    <h3 className="text-sm font-semibold">{title}</h3>
+    <h3 className="text-[15px] font-semibold tracking-tight">{title}</h3>
     {description && (
-      <p className="mt-1 max-w-md text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+      <p className="mt-1.5 max-w-sm text-[12.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
         {description}
       </p>
     )}
-    {action && <div className="mt-4 flex flex-wrap items-center justify-center gap-2">{action}</div>}
+    {action && <div className="mt-5 flex flex-wrap items-center justify-center gap-2">{action}</div>}
   </div>
 );
 
@@ -269,8 +407,8 @@ export const Modal: React.FC<{
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex justify-center bg-black/55 backdrop-blur-[2px] p-0 sm:p-4 ${
-        alignTop ? 'items-start pt-4 sm:pt-16 px-3' : 'items-end sm:items-center'
+      className={`anim-fade fixed inset-0 z-50 flex justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-6 ${
+        alignTop ? 'items-start pt-4 sm:pt-[12vh] px-3' : 'items-end sm:items-center'
       }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -280,32 +418,30 @@ export const Modal: React.FC<{
         role="dialog"
         aria-modal="true"
         className={`popover-surface w-full ${maxWidth} max-h-[92dvh] overflow-y-auto ${
-          alignTop ? 'rounded-2xl' : 'rounded-t-2xl sm:rounded-2xl'
+          alignTop ? 'rounded-3xl anim-pop' : 'rounded-t-[28px] sm:rounded-3xl anim-sheet'
         }`}
+        style={{ paddingBottom: alignTop ? undefined : 'env(safe-area-inset-bottom)' }}
       >
         {!alignTop && (
-          <div className="flex justify-center pt-2 sm:hidden">
+          <div className="flex justify-center pt-2.5 sm:hidden">
             <span className="h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
           </div>
         )}
         {title && (
-          <div
-            className="flex items-center justify-between px-5 py-3.5"
-            style={{ borderBottom: '1px solid var(--border)' }}
-          >
-            <h3 className="text-base font-semibold tracking-tight">{title}</h3>
+          <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-4 pb-1">
+            <h3 className="text-[17px] font-semibold tracking-tight">{title}</h3>
             <button
               type="button"
               onClick={onClose}
               aria-label="关闭弹窗"
-              className="rounded-lg p-1.5 cursor-pointer hover:opacity-80"
-              style={{ color: 'var(--text-muted)' }}
+              className="press inline-flex h-8 w-8 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
+              style={{ color: 'var(--text-muted)', backgroundColor: 'var(--surface-subtle)' }}
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         )}
-        <div className="p-5">{children}</div>
+        <div className="px-5 sm:px-6 pt-3 pb-5 sm:pb-6">{children}</div>
       </div>
     </div>
   );
@@ -324,19 +460,20 @@ export const ToastHost: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-20 right-4 z-[60] flex flex-col gap-2 sm:bottom-5 max-w-sm w-[calc(100vw-2rem)]">
+    <div className="fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top)+12px)] md:left-auto md:translate-x-0 md:top-auto md:bottom-6 md:right-6 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100vw-1.5rem)]">
       {toasts.map((t) => (
         <div
           key={t.id}
           role="status"
-          className="popover-surface flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm"
+          className="anim-pop glass-dock flex items-center gap-3 rounded-2xl px-4 py-3 text-sm"
         >
           {iconMap[t.tone]}
-          <span className="flex-1 text-xs sm:text-sm leading-snug">{t.message}</span>
+          <span className="flex-1 text-[13px] leading-snug font-medium">{t.message}</span>
           <button
             type="button"
             onClick={() => dismissToast(t.id)}
-            className="p-0.5 cursor-pointer"
+            aria-label="关闭提示"
+            className="p-1 rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
             style={{ color: 'var(--text-muted)' }}
           >
             <X className="h-3.5 w-3.5" />
@@ -356,14 +493,11 @@ export const ConfirmDialogHost: React.FC = () => {
       <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
         {confirmState.message}
       </p>
-      <div className="mt-5 flex items-center justify-end gap-2.5">
+      <div className="mt-6 grid grid-cols-2 sm:flex sm:justify-end gap-2.5">
         <Button variant="secondary" onClick={() => resolveConfirm(false)}>
           {confirmState.cancelLabel || '取消'}
         </Button>
-        <Button
-          variant={confirmState.danger ? 'danger' : 'primary'}
-          onClick={() => resolveConfirm(true)}
-        >
+        <Button variant={confirmState.danger ? 'danger' : 'primary'} onClick={() => resolveConfirm(true)}>
           {confirmState.confirmLabel || '确认'}
         </Button>
       </div>
@@ -372,7 +506,7 @@ export const ConfirmDialogHost: React.FC = () => {
 };
 
 export const Skeleton: React.FC<{ className?: string }> = ({ className = 'h-5 w-full' }) => (
-  <div className={`animate-pulse rounded-lg ${className}`} style={{ backgroundColor: 'var(--surface-subtle)' }} />
+  <div className={`animate-pulse rounded-xl ${className}`} style={{ backgroundColor: 'var(--surface-subtle)' }} />
 );
 
 // --- Unified Page Header + Integrated Primary Section Tabs ---
@@ -419,41 +553,46 @@ export function PageHeaderCard<T extends string = string>({
   };
 
   return (
-    <section className="card-surface overflow-hidden">
-      <div
-        className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-3"
-        style={{ padding: 'var(--ws-card-pad)' }}
-      >
+    <section className="space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 pt-1">
         <div className="space-y-1.5 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-base sm:text-lg font-bold tracking-tight leading-snug">{title}</h1>
+            <h1 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] leading-tight">{title}</h1>
             {badge}
           </div>
           {subtitle && (
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            <p className="text-[13px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-muted)' }}>
               {subtitle}
             </p>
-          )}
-          {metrics && metrics.length > 0 && (
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-[11.5px] num">
-              {metrics.map((m) => (
-                <span key={m.label} className="inline-flex items-baseline gap-1.5 min-w-0">
-                  <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>{m.label}</span>
-                  <strong className="truncate" style={{ color: metricColor(m.tone) }}>{m.value}</strong>
-                </span>
-              ))}
-            </div>
           )}
         </div>
         {action && <div className="flex flex-wrap items-center gap-2 shrink-0">{action}</div>}
       </div>
 
+      {metrics && metrics.length > 0 && (
+        <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1">
+          {metrics.map((m) => (
+            <div
+              key={m.label}
+              className="shrink-0 rounded-2xl px-3.5 py-2.5 min-w-[118px]"
+              style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                {m.label}
+              </div>
+              <div className="num text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
+                {m.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {tabs && tabs.length > 0 && activeTab !== undefined && onTabChange && (
         <div
           role="tablist"
           aria-label={tabAriaLabel}
-          className="flex items-center gap-1 overflow-x-auto no-scrollbar px-3 sm:px-4"
-          style={{ borderTop: '1px solid var(--border)', backgroundColor: 'var(--surface)' }}
+          className="lg:sticky lg:top-[var(--topbar-h)] z-10 -mx-3 sm:mx-0 px-3 sm:px-0 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar lg:glass-topbar"
         >
           {tabs.map((t) => {
             const active = activeTab === t.value;
@@ -465,30 +604,32 @@ export function PageHeaderCard<T extends string = string>({
                 aria-selected={active}
                 data-page-tab={t.value}
                 onClick={() => onTabChange(t.value)}
-                className="relative inline-flex items-center gap-1.5 px-3 py-2.5 text-xs sm:text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors hover:text-[var(--text)]"
-                style={{
-                  color: active ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
+                className="press relative inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                style={
+                  active
+                    ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
+                    : {
+                        color: 'var(--text-secondary)',
+                        backgroundColor: 'var(--surface)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }
+                }
               >
-                {t.icon && <span className="shrink-0 inline-flex items-center">{t.icon}</span>}
+                {t.icon && <span className="shrink-0 inline-flex items-center [&>svg]:h-3.5 [&>svg]:w-3.5">{t.icon}</span>}
                 <span>{t.label}</span>
                 {t.badge !== undefined && (
                   <span
-                    className="num rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
+                    className="num rounded-full px-1.5 text-[10px] font-bold leading-[16px]"
                     style={
-                      t.badgeTone === 'accent'
+                      active
+                        ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
+                        : t.badgeTone === 'accent'
                         ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }
+                        : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }
                     }
                   >
                     {t.badge}
                   </span>
-                )}
-                {active && (
-                  <span
-                    className="absolute bottom-0 left-2 right-2 h-[2px] rounded-t-full"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                  />
                 )}
               </button>
             );

@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Copy,
   Download,
   LayoutGrid,
   Plus,
@@ -28,7 +29,8 @@ import {
   type WidgetType,
 } from '../../context/WorkspaceLayoutContext';
 import { usePreferences } from '../../context/PreferencesContext';
-import { Badge, Button, Modal, SegmentedControl, Switch } from '../ui/Primitives';
+import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
+import { Badge, Button, EmptyState, IconButton, Modal, SegmentedControl, Switch } from '../ui/Primitives';
 
 const PAGE_LABELS: Record<PageKey, string> = {
   cockpit: '驾驶舱',
@@ -36,6 +38,14 @@ const PAGE_LABELS: Record<PageKey, string> = {
   research: '个股投研',
   ledger: '账本与分红',
   radar: '市场雷达',
+};
+
+const ACCENT_DOT_COLOR: Record<WidgetAccent, string | undefined> = {
+  none: undefined,
+  blue: 'var(--accent)',
+  emerald: 'var(--status-success)',
+  amber: 'var(--status-warning)',
+  rose: 'var(--status-danger)',
 };
 
 export const WorkspaceStudioModals: React.FC = () => {
@@ -90,9 +100,9 @@ const WidgetCatalogModal: React.FC = () => {
   return (
     <Modal open onClose={closeCatalog} title={`添加组件至「${PAGE_LABELS[page]}」`} maxWidth="max-w-2xl">
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <SegmentedControl<'recommended' | 'custom' | 'all'>
-            size="xs"
+            size="sm"
             value={catFilter}
             onChange={setCatFilter}
             options={[
@@ -102,66 +112,96 @@ const WidgetCatalogModal: React.FC = () => {
             ]}
           />
 
-          <div className="relative flex-1 min-w-[180px] max-w-xs">
-            <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+          <div className="relative flex-1 sm:max-w-[230px]">
+            <Search
+              className="pointer-events-none h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2"
+              style={{ color: 'var(--text-muted)' }}
+            />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索组件名称或功能…"
-              className="h-8 w-full rounded-lg pl-8 pr-2.5 text-xs outline-none"
-              style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+              className="field h-9 pl-9 pr-3 text-xs"
             />
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[55vh] overflow-y-auto pr-1">
-          {items.map((meta) => {
-            const alreadyAdded = existingTypes.has(meta.type) && !meta.allowMultiple;
-            return (
-              <div
-                key={meta.type}
-                className="rounded-xl p-3 flex flex-col justify-between gap-2.5"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-xs">{meta.name}</span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {meta.category === 'custom' && <Badge tone="info">自定义</Badge>}
-                      <Badge tone="neutral">{meta.defaultSpan}/12列</Badge>
+        {items.length === 0 ? (
+          <EmptyState
+            icon={<Search className="h-5 w-5" />}
+            title="未找到匹配的组件"
+            description="尝试切换分类标签或使用其他关键词搜索"
+          />
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[58vh] overflow-y-auto pr-0.5">
+            {items.map((meta) => {
+              const alreadyAdded = existingTypes.has(meta.type) && !meta.allowMultiple;
+              return (
+                <div
+                  key={meta.type}
+                  className="rounded-2xl p-4 flex flex-col justify-between gap-3.5"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-[14px] leading-snug">{meta.name}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {meta.category === 'custom' && <Badge tone="accent">自定义</Badge>}
+                        <Badge tone="neutral" className="num">
+                          {meta.defaultSpan}/12列
+                        </Badge>
+                      </div>
                     </div>
+                    <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {meta.description}
+                    </p>
                   </div>
-                  <p className="text-[11px] mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    {meta.description}
-                  </p>
-                </div>
 
-                <div className="flex items-center justify-end">
-                  <Button
-                    variant={alreadyAdded ? 'secondary' : 'primary'}
-                    size="xs"
-                    disabled={alreadyAdded}
-                    onClick={() => {
-                      addWidget(page, meta.type);
-                      toast(`已添加「${meta.name}」到${PAGE_LABELS[page]}`, 'success');
-                    }}
-                  >
-                    {alreadyAdded ? (
-                      <>
-                        <Check className="h-3.5 w-3.5" /> 已在页面中
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="h-3.5 w-3.5" /> 添加到页面
-                      </>
-                    )}
-                  </Button>
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    {/* Visual 12-col span proportion bar */}
+                    <div
+                      className="h-1.5 flex-1 max-w-[88px] rounded-full overflow-hidden"
+                      style={{ backgroundColor: 'var(--surface-inset)' }}
+                      title={`默认宽度 ${meta.defaultSpan}/12 列`}
+                    >
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${(meta.defaultSpan / 12) * 100}%`,
+                          backgroundColor: alreadyAdded ? 'var(--text-muted)' : 'var(--accent)',
+                        }}
+                      />
+                    </div>
+
+                    <Button
+                      variant={alreadyAdded ? 'secondary' : 'primary'}
+                      size="sm"
+                      disabled={alreadyAdded}
+                      onClick={() => {
+                        addWidget(page, meta.type);
+                        toast(`已添加「${meta.name}」到${PAGE_LABELS[page]}`, 'success');
+                      }}
+                    >
+                      {alreadyAdded ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" /> 已在页面中
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3.5 w-3.5" /> 添加到页面
+                        </>
+                      )}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -206,7 +246,9 @@ const WidgetEditorModal: React.FC = () => {
   const [goalMetric, setGoalMetric] = useState<'total_assets' | 'annual_dividend' | 'cash'>('total_assets');
   const [goalTarget, setGoalTarget] = useState<number>(250000);
   const [goalNote, setGoalNote] = useState('');
-  const [shortcuts, setShortcuts] = useState<Array<{ id: string; label: string; target: string; kind: 'route' | 'external' | 'action' }>>([]);
+  const [shortcuts, setShortcuts] = useState<
+    Array<{ id: string; label: string; target: string; kind: 'route' | 'external' | 'action' }>
+  >([]);
 
   useEffect(() => {
     if (!widget) return;
@@ -227,16 +269,29 @@ const WidgetEditorModal: React.FC = () => {
     setGoalNote(typeof widget.config?.note === 'string' ? widget.config.note : '');
     setShortcuts(
       Array.isArray(widget.config?.links)
-        ? (widget.config?.links as Array<{ id: string; label: string; target: string; kind: 'route' | 'external' | 'action' }>)
+        ? (widget.config?.links as Array<{
+            id: string;
+            label: string;
+            target: string;
+            kind: 'route' | 'external' | 'action';
+          }>)
         : []
     );
   }, [widget]);
 
   if (!editingWidget || !widget) return null;
 
-  const hasItemLimit = ['catalysts', 'movers', 'recent_orders', 'top_holdings', 'portfolio_sectors', 'portfolio_xray_stocks', 'radar_news', 'radar_movers', 'radar_spx'].includes(
-    widget.type
-  );
+  const hasItemLimit = [
+    'catalysts',
+    'movers',
+    'recent_orders',
+    'top_holdings',
+    'portfolio_sectors',
+    'portfolio_xray_stocks',
+    'radar_news',
+    'radar_movers',
+    'radar_spx',
+  ].includes(widget.type);
 
   const handleSave = () => {
     const parsedHeight = customHeight.trim() ? Math.max(160, Math.min(960, Math.round(Number(customHeight)))) : null;
@@ -264,7 +319,39 @@ const WidgetEditorModal: React.FC = () => {
       nextConfig.note = goalNote.trim() || '里程碑进度追踪';
     }
     if (widget.type === 'custom_shortcuts') {
-      nextConfig.links = shortcuts.filter((s) => s.label.trim() && s.target.trim());
+      const validActions = new Set(['action:sync', 'action:trade', 'action:privacy', 'action:theme']);
+      const cleaned = [];
+      let blockedCount = 0;
+      for (const sc of shortcuts) {
+        const label = sc.label.trim().slice(0, 48);
+        const rawTarget = sc.target.trim();
+        if (!label || !rawTarget) continue;
+        if (sc.kind === 'external') {
+          const safe = safeExternalUrl(rawTarget);
+          if (!safe) {
+            blockedCount++;
+            continue;
+          }
+          cleaned.push({ ...sc, label, target: safe });
+        } else if (sc.kind === 'action') {
+          if (!validActions.has(rawTarget)) {
+            blockedCount++;
+            continue;
+          }
+          cleaned.push({ ...sc, label, target: rawTarget });
+        } else {
+          const safeRoute = safeInternalRoute(rawTarget, '');
+          if (!safeRoute) {
+            blockedCount++;
+            continue;
+          }
+          cleaned.push({ ...sc, label, target: safeRoute });
+        }
+      }
+      if (blockedCount > 0) {
+        toast(`已过滤 ${blockedCount} 条不合法或非安全协议的快捷入口`, 'warning');
+      }
+      nextConfig.links = cleaned.slice(0, 24);
     }
 
     updateWidget(editingWidget.page, widget.id, {
@@ -282,91 +369,98 @@ const WidgetEditorModal: React.FC = () => {
 
   return (
     <Modal open onClose={closeWidgetEditor} title={`修改组件与功能 · ${meta?.name || widget.type}`} maxWidth="max-w-xl">
-      <div className="space-y-4 text-xs">
+      <div className="space-y-4 text-[13px]">
         {/* Basic Title & Subtitle */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block font-medium mb-1">自定义标题（留空使用默认）</label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              自定义标题（留空使用默认）
+            </label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={meta?.name}
-              className="h-9 w-full rounded-xl px-3 outline-none"
-              style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
+              className="field"
             />
           </div>
-          <div>
-            <label className="block font-medium mb-1">自定义副标题</label>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              自定义副标题
+            </label>
             <input
               type="text"
               value={subtitle}
               onChange={(e) => setSubtitle(e.target.value)}
               placeholder="可选说明文字…"
-              className="h-9 w-full rounded-xl px-3 outline-none"
-              style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
+              className="field"
             />
           </div>
         </div>
 
         {/* Size Controls: 12-Col Width, Size Preset, Exact Height */}
-        <div className="rounded-xl p-3 space-y-3" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+        <div
+          className="rounded-2xl p-4 space-y-4"
+          style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+        >
           <div>
-            <div className="font-semibold mb-1.5">组件列宽（12 列响应式栅格）</div>
-            <div className="flex flex-wrap gap-1.5">
-              {([3, 4, 5, 6, 7, 8, 9, 12] as WidgetSpan[]).map((sp) => (
-                <button
-                  key={sp}
-                  type="button"
-                  onClick={() => setSpan(sp)}
-                  className="num rounded-lg px-3 py-1.5 font-semibold cursor-pointer"
-                  style={
-                    span === sp
-                      ? { backgroundColor: 'var(--accent)', color: '#fff' }
-                      : { backgroundColor: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }
-                  }
-                >
-                  {sp}/12 ({Math.round((sp / 12) * 100)}%)
-                </button>
-              ))}
+            <div className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
+              组件列宽（12 列响应式栅格）
+            </div>
+            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+              {([3, 4, 5, 6, 7, 8, 9, 12] as WidgetSpan[]).map((sp) => {
+                const active = span === sp;
+                return (
+                  <button
+                    key={sp}
+                    type="button"
+                    onClick={() => setSpan(sp)}
+                    className="press num rounded-xl py-2 px-1 text-center text-xs font-semibold cursor-pointer transition-colors"
+                    style={
+                      active
+                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        : {
+                            backgroundColor: 'var(--surface)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    <div>{sp}/12</div>
+                    <div className="text-[10.5px] opacity-75">{Math.round((sp / 12) * 100)}%</div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <div className="font-semibold mb-1.5">图表/组件高度档位</div>
-              <div className="flex flex-wrap gap-1">
-                {(
-                  [
-                    ['auto', '自动'],
-                    ['sm', '小'],
-                    ['md', '中'],
-                    ['lg', '大'],
-                    ['xl', '特大'],
-                  ] as Array<[WidgetSizePreset, string]>
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => {
-                      setSize(k);
-                      setCustomHeight('');
-                    }}
-                    className="rounded-lg px-2.5 py-1 font-medium cursor-pointer"
-                    style={
-                      !customHeight && size === k
-                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
-                        : { backgroundColor: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }
-                    }
-                  >
-                    {lbl}
-                  </button>
-                ))}
+              <div className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
+                图表/组件高度档位
               </div>
+              <SegmentedControl<WidgetSizePreset>
+                size="xs"
+                block
+                value={size}
+                onChange={(k) => {
+                  setSize(k);
+                  setCustomHeight('');
+                }}
+                options={[
+                  { value: 'auto', label: '自动' },
+                  { value: 'sm', label: '小' },
+                  { value: 'md', label: '中' },
+                  { value: 'lg', label: '大' },
+                  { value: 'xl', label: '特大' },
+                ]}
+              />
             </div>
 
             <div>
-              <label className="block font-semibold mb-1.5">固定像素高度 (px，留空自适应)</label>
+              <label className="block text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
+                固定像素高度 (px，留空自适应)
+              </label>
               <div className="flex items-center gap-2">
                 <input
                   type="number"
@@ -376,8 +470,7 @@ const WidgetEditorModal: React.FC = () => {
                   value={customHeight}
                   onChange={(e) => setCustomHeight(e.target.value)}
                   placeholder="自动"
-                  className="num h-8 w-28 rounded-lg px-2.5 outline-none"
-                  style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+                  className="field num h-9 w-32"
                 />
                 {customHeight && (
                   <Button variant="ghost" size="xs" onClick={() => setCustomHeight('')}>
@@ -389,70 +482,90 @@ const WidgetEditorModal: React.FC = () => {
           </div>
 
           <div>
-            <div className="font-semibold mb-1.5">顶部强调色条</div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
+              顶部强调色条
+            </div>
+            <div className="flex flex-wrap gap-2">
               {(
                 [
                   ['none', '无'],
-                  ['blue', '主题蓝'],
+                  ['blue', '主题紫蓝'],
                   ['emerald', '翡翠绿'],
                   ['amber', '琥珀金'],
                   ['rose', '警示红'],
                 ] as Array<[WidgetAccent, string]>
-              ).map(([ac, lbl]) => (
-                <button
-                  key={ac}
-                  type="button"
-                  onClick={() => setAccent(ac)}
-                  className="rounded-lg px-2.5 py-1 font-medium cursor-pointer"
-                  style={
-                    accent === ac
-                      ? { backgroundColor: 'var(--accent)', color: '#fff' }
-                      : { backgroundColor: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }
-                  }
-                >
-                  {lbl}
-                </button>
-              ))}
+              ).map(([ac, lbl]) => {
+                const active = accent === ac;
+                const dotColor = ACCENT_DOT_COLOR[ac];
+                return (
+                  <button
+                    key={ac}
+                    type="button"
+                    onClick={() => setAccent(ac)}
+                    className="press inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-xs font-semibold cursor-pointer transition-colors"
+                    style={
+                      active
+                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        : {
+                            backgroundColor: 'var(--surface)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    {dotColor && (
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: active ? '#fff' : dotColor }}
+                      />
+                    )}
+                    <span>{lbl}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
 
         {/* Widget-specific Feature Settings */}
         {widget.type === 'kpi_ribbon' && (
-          <div className="rounded-xl p-3 space-y-2" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-            <div className="font-semibold">KPI 指标卡片管理（增删、排序、改名）</div>
-            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+          <div
+            className="rounded-2xl p-4 space-y-2.5"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              KPI 指标卡片管理（增删、排序、改名）
+            </div>
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
               {layout.features.cockpitKpis.map((kpi, idx) => (
                 <div
                   key={kpi.key}
-                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
-                  style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2"
+                  style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                 >
                   <input
                     type="text"
                     value={kpi.label}
                     onChange={(e) => renameKpiItem(kpi.key, e.target.value)}
-                    className="h-7 flex-1 rounded px-2 text-xs outline-none"
-                    style={{ backgroundColor: 'var(--surface-subtle)' }}
+                    className="field h-8 flex-1 text-xs"
                   />
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
+                    <IconButton
+                      size="sm"
+                      label="上移指标"
                       disabled={idx === 0}
                       onClick={() => moveKpiItem(kpi.key, -1)}
-                      className="rounded p-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
                     >
-                      <ArrowUp className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </IconButton>
+                    <IconButton
+                      size="sm"
+                      label="下移指标"
                       disabled={idx === layout.features.cockpitKpis.length - 1}
                       onClick={() => moveKpiItem(kpi.key, 1)}
-                      className="rounded p-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
                     >
-                      <ArrowDown className="h-3 w-3" />
-                    </button>
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </IconButton>
                     <Switch checked={kpi.enabled} onChange={() => toggleKpiItem(kpi.key)} label={kpi.label} />
                   </div>
                 </div>
@@ -462,17 +575,26 @@ const WidgetEditorModal: React.FC = () => {
         )}
 
         {widget.type === 'equity_curve' && (
-          <div className="rounded-xl p-3 space-y-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-            <div className="font-semibold">总资产曲线功能模块开关</div>
-            <div className="flex items-center justify-between">
+          <div
+            className="rounded-2xl overflow-hidden divide-y"
+            style={{
+              backgroundColor: 'var(--surface-subtle)',
+              boxShadow: 'inset 0 0 0 1px var(--border)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            <div className="px-4 py-2.5 text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              总资产曲线功能模块开关
+            </div>
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
               <span>紧凑顶部总资产抬头（适合 8 列并排布局）</span>
               <Switch checked={compactHero} onChange={setCompactHero} />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
               <span>显示底部回撤 / 现金水位 / 月度归因副图</span>
               <Switch checked={showSubChart} onChange={setShowSubChart} />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
               <span>显示底部 6 维绩效归因卡片矩阵</span>
               <Switch checked={showAttribution} onChange={setShowAttribution} />
             </div>
@@ -480,10 +602,15 @@ const WidgetEditorModal: React.FC = () => {
         )}
 
         {hasItemLimit && (
-          <div className="rounded-xl p-3 flex items-center justify-between gap-3" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+          <div
+            className="rounded-2xl p-4 flex items-center justify-between gap-3"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
             <div>
               <div className="font-semibold">列表展示条数上限</div>
-              <div style={{ color: 'var(--text-muted)' }}>控制组件内展示的项目数量（2 – 30）</div>
+              <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                控制组件内展示的项目数量（2 – 30）
+              </div>
             </div>
             <input
               type="number"
@@ -491,88 +618,108 @@ const WidgetEditorModal: React.FC = () => {
               max={30}
               value={itemLimit}
               onChange={(e) => setItemLimit(Number(e.target.value))}
-              className="num h-8 w-20 rounded-lg px-2.5 outline-none"
-              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+              className="field num h-9 w-24 text-center"
             />
           </div>
         )}
 
         {widget.type === 'custom_watchlist' && (
-          <div className="rounded-xl p-3 space-y-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-            <label className="block font-semibold">关注美股代码列表（逗号或空格分隔）</label>
+          <div
+            className="rounded-2xl p-4 space-y-2"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              关注美股代码列表（逗号或空格分隔）
+            </label>
             <input
               type="text"
               value={symbolsText}
               onChange={(e) => setSymbolsText(e.target.value)}
               placeholder="NVDA, AAPL, MSFT, VOO, QQQ"
-              className="num uppercase h-9 w-full rounded-lg px-3 outline-none"
-              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+              className="field num uppercase"
             />
           </div>
         )}
 
         {widget.type === 'custom_memo' && (
-          <div className="rounded-xl p-3 space-y-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-            <label className="block font-semibold">备忘录正文内容</label>
+          <div
+            className="rounded-2xl p-4 space-y-2"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              备忘录正文内容
+            </label>
             <textarea
               rows={4}
               value={memoContent}
               onChange={(e) => setMemoContent(e.target.value)}
-              className="w-full rounded-lg p-2.5 outline-none"
-              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+              className="field min-h-[112px] py-2.5 resize-y"
             />
           </div>
         )}
 
         {widget.type === 'custom_goal' && (
-          <div className="rounded-xl p-3 space-y-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-            <div className="font-semibold">目标追踪指标与金额</div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block mb-1" style={{ color: 'var(--text-muted)' }}>追踪指标</label>
+          <div
+            className="rounded-2xl p-4 space-y-3"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
+            <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              目标追踪指标与金额
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs" style={{ color: 'var(--text-muted)' }}>
+                  追踪指标
+                </label>
                 <select
                   value={goalMetric}
                   onChange={(e) => setGoalMetric(e.target.value as 'total_assets' | 'annual_dividend' | 'cash')}
-                  className="h-9 w-full rounded-lg px-2.5 outline-none"
-                  style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+                  className="field"
                 >
                   <option value="total_assets">含现金总净资产</option>
                   <option value="annual_dividend">预估年化现金股息</option>
                   <option value="cash">账户现金储备</option>
                 </select>
               </div>
-              <div>
-                <label className="block mb-1" style={{ color: 'var(--text-muted)' }}>目标金额 (USD)</label>
+              <div className="space-y-1">
+                <label className="block text-xs" style={{ color: 'var(--text-muted)' }}>
+                  目标金额 (USD)
+                </label>
                 <input
                   type="number"
                   min={1}
                   value={goalTarget}
                   onChange={(e) => setGoalTarget(Number(e.target.value))}
-                  className="num h-9 w-full rounded-lg px-2.5 outline-none"
-                  style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+                  className="field num"
                 />
               </div>
             </div>
-            <div>
-              <label className="block mb-1" style={{ color: 'var(--text-muted)' }}>目标备注</label>
+            <div className="space-y-1">
+              <label className="block text-xs" style={{ color: 'var(--text-muted)' }}>
+                目标备注
+              </label>
               <input
                 type="text"
                 value={goalNote}
                 onChange={(e) => setGoalNote(e.target.value)}
                 placeholder="例如：2027 年组合里程碑"
-                className="h-9 w-full rounded-lg px-2.5 outline-none"
-                style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+                className="field"
               />
             </div>
           </div>
         )}
 
         {widget.type === 'custom_shortcuts' && (
-          <div className="rounded-xl p-3 space-y-2" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+          <div
+            className="rounded-2xl p-4 space-y-3"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
             <div className="flex items-center justify-between">
-              <span className="font-semibold">自定义快捷入口列表</span>
+              <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                自定义快捷入口列表
+              </span>
               <Button
-                variant="secondary"
+                variant="soft"
                 size="xs"
                 onClick={() =>
                   setShortcuts((prev) => [
@@ -581,12 +728,16 @@ const WidgetEditorModal: React.FC = () => {
                   ])
                 }
               >
-                <Plus className="h-3 w-3" /> 添加按钮
+                <Plus className="h-3.5 w-3.5" /> 添加按钮
               </Button>
             </div>
-            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
               {shortcuts.map((sc, i) => (
-                <div key={sc.id} className="grid grid-cols-12 gap-1.5 items-center">
+                <div
+                  key={sc.id}
+                  className="rounded-xl p-2.5 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                  style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
                   <input
                     type="text"
                     value={sc.label}
@@ -594,8 +745,7 @@ const WidgetEditorModal: React.FC = () => {
                       setShortcuts((prev) => prev.map((x, idx) => (idx === i ? { ...x, label: e.target.value } : x)))
                     }
                     placeholder="按钮名称"
-                    className="col-span-4 h-8 rounded-lg px-2 outline-none"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+                    className="field h-8 text-xs sm:col-span-4"
                   />
                   <select
                     value={sc.kind}
@@ -606,46 +756,49 @@ const WidgetEditorModal: React.FC = () => {
                         )
                       )
                     }
-                    className="col-span-3 h-8 rounded-lg px-1.5 outline-none"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+                    className="field h-8 text-xs sm:col-span-3 px-2"
                   >
                     <option value="route">站内路由</option>
                     <option value="external">外部链接</option>
                     <option value="action">系统动作</option>
                   </select>
-                  <input
-                    type="text"
-                    value={sc.target}
-                    onChange={(e) =>
-                      setShortcuts((prev) => prev.map((x, idx) => (idx === i ? { ...x, target: e.target.value } : x)))
-                    }
-                    placeholder="/research/NVDA 或 action:sync"
-                    className="col-span-4 h-8 rounded-lg px-2 num outline-none"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShortcuts((prev) => prev.filter((_, idx) => idx !== i))}
-                    className="col-span-1 flex justify-center p-1 cursor-pointer"
-                    style={{ color: 'var(--status-danger)' }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1.5 sm:col-span-5">
+                    <input
+                      type="text"
+                      value={sc.target}
+                      onChange={(e) =>
+                        setShortcuts((prev) => prev.map((x, idx) => (idx === i ? { ...x, target: e.target.value } : x)))
+                      }
+                      placeholder="/research/NVDA 或 action:sync"
+                      className="field h-8 text-xs num flex-1"
+                    />
+                    <button
+                      type="button"
+                      aria-label="删除快捷入口"
+                      onClick={() => setShortcuts((prev) => prev.filter((_, idx) => idx !== i))}
+                      className="press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--status-danger-soft)] cursor-pointer"
+                      style={{ color: 'var(--status-danger)' }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
-            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              可用系统动作：<code>action:sync</code>（全量同步）、<code>action:trade</code>（打开下单）、
-              <code>action:privacy</code>（隐私遮罩）、<code>action:theme</code>（切换主题）
+            <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              可用系统动作：<code className="mono">action:sync</code>（全量同步）、
+              <code className="mono">action:trade</code>（打开下单）、
+              <code className="mono">action:privacy</code>（隐私遮罩）、
+              <code className="mono">action:theme</code>（切换主题）
             </div>
           </div>
         )}
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between pt-2" style={{ borderTop: '1px solid var(--border)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
           <Button
             variant="danger"
-            size="xs"
+            size="sm"
             onClick={() => {
               removeWidget(editingWidget.page, widget.id);
               toast('已删除该组件', 'info');
@@ -654,10 +807,10 @@ const WidgetEditorModal: React.FC = () => {
             <Trash2 className="h-3.5 w-3.5" /> 删除组件
           </Button>
           <div className="flex items-center gap-2">
-            <Button variant="secondary" size="sm" onClick={closeWidgetEditor}>
+            <Button variant="secondary" size="md" onClick={closeWidgetEditor}>
               取消
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSave}>
+            <Button variant="primary" size="md" onClick={handleSave}>
               保存修改
             </Button>
           </div>
@@ -739,9 +892,10 @@ const FeatureManagerModal: React.FC = () => {
 
   return (
     <Modal open onClose={closeFeatureManager} title="工作台功能、导航与全局尺寸管理" maxWidth="max-w-2xl">
-      <div className="space-y-4 text-xs">
+      <div className="space-y-5 text-[13px]">
         <SegmentedControl<'sizing' | 'features' | 'backup'>
-          size="xs"
+          size="sm"
+          block
           value={tab}
           onChange={setTab}
           options={[
@@ -752,12 +906,21 @@ const FeatureManagerModal: React.FC = () => {
         />
 
         {tab === 'sizing' && (
-          <div className="space-y-4">
-            <div className="rounded-xl p-3.5 space-y-3" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-5">
+            <div
+              className="rounded-2xl overflow-hidden divide-y"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div className="font-semibold text-sm">界面信息密度</div>
-                  <div style={{ color: 'var(--text-muted)' }}>调整全局卡片边距、栅格间距与表格行高</div>
+                  <div className="font-semibold text-[14px]">界面信息密度</div>
+                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    调整全局卡片边距、栅格间距与表格行高
+                  </div>
                 </div>
                 <SegmentedControl<DensityMode>
                   size="xs"
@@ -771,27 +934,31 @@ const FeatureManagerModal: React.FC = () => {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div className="font-semibold text-sm">主画布最大宽度</div>
-                  <div style={{ color: 'var(--text-muted)' }}>适配笔记本、超宽屏或多屏并排监控</div>
+                  <div className="font-semibold text-[14px]">主画布最大宽度</div>
+                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    适配笔记本、超宽屏或多屏并排监控
+                  </div>
                 </div>
                 <SegmentedControl<CanvasWidthMode>
                   size="xs"
                   value={layout.appearance.canvasWidth}
                   onChange={(cw) => updateAppearance({ canvasWidth: cw })}
                   options={[
-                    { value: 'standard', label: '标准 1380px' },
+                    { value: 'standard', label: '标准 1360px' },
                     { value: 'wide', label: '宽屏 1680px' },
                     { value: 'full', label: '100% 全宽' },
                   ]}
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div className="font-semibold text-sm">全局字号比例</div>
-                  <div style={{ color: 'var(--text-muted)' }}>等比微调工作台文字与数字尺寸</div>
+                  <div className="font-semibold text-[14px]">全局字号比例</div>
+                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    等比微调工作台文字与数字尺寸
+                  </div>
                 </div>
                 <SegmentedControl<FontScaleMode>
                   size="xs"
@@ -805,31 +972,35 @@ const FeatureManagerModal: React.FC = () => {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
-                  <div className="font-semibold text-sm">左侧导航栏宽度</div>
-                  <div style={{ color: 'var(--text-muted)' }}>也可在桌面端直接拖拽侧边栏右边缘调整</div>
+                  <div className="font-semibold text-[14px]">左侧导航栏宽度</div>
+                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    也可在桌面端直接拖拽侧边栏右边缘调整
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-3">
                   <input
                     type="range"
-                    min={180}
-                    max={280}
+                    min={200}
+                    max={300}
                     step={4}
                     value={layout.appearance.sidebarWidth}
                     onChange={(e) => updateAppearance({ sidebarWidth: Number(e.target.value) })}
-                    className="w-32"
+                    className="w-36 accent-[var(--accent)] cursor-pointer"
                   />
-                  <span className="num font-semibold w-12 text-right">{layout.appearance.sidebarWidth}px</span>
+                  <Badge tone="neutral" className="num">
+                    {layout.appearance.sidebarWidth}px
+                  </Badge>
                 </div>
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="font-semibold flex items-center gap-1.5">
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
                 <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> 一键切换布局预设
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {LAYOUT_PRESETS.map((pr) => {
                   const active = layout.activePreset === pr.id;
                   return (
@@ -840,17 +1011,28 @@ const FeatureManagerModal: React.FC = () => {
                         applyPreset(pr.id);
                         toast(`已应用「${pr.label}」布局方案`, 'success');
                       }}
-                      className="rounded-xl p-3 text-left cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: active ? 'var(--accent-soft)' : 'var(--surface-subtle)',
-                        border: active ? '1px solid var(--accent)' : '1px solid var(--border)',
-                      }}
+                      className="press rounded-2xl p-4 text-left cursor-pointer transition-all"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: 'var(--accent-soft)',
+                              boxShadow: 'inset 0 0 0 1.5px var(--accent)',
+                            }
+                          : {
+                              backgroundColor: 'var(--surface-subtle)',
+                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                            }
+                      }
                     >
-                      <div className="flex items-center justify-between font-bold">
+                      <div className="flex items-center justify-between gap-2 font-semibold text-[14px]">
                         <span>{pr.label}</span>
-                        {active && <Badge tone="info">当前使用</Badge>}
+                        {active && (
+                          <Badge tone="accent" dot>
+                            当前使用
+                          </Badge>
+                        )}
                       </div>
-                      <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                      <p className="text-xs mt-1.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                         {pr.desc}
                       </p>
                     </button>
@@ -862,46 +1044,49 @@ const FeatureManagerModal: React.FC = () => {
         )}
 
         {tab === 'features' && (
-          <div className="space-y-4">
-            <div className="rounded-xl p-3.5 space-y-2" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-              <div className="font-semibold flex items-center gap-1.5">
-                <LayoutGrid className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> 左侧栏与移动底栏导航模块（开关 / 排序 / 改名）
+          <div className="space-y-5">
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                <LayoutGrid className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                左侧栏与移动底栏导航模块（开关 / 排序 / 改名）
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {layout.features.navItems.map((nav, idx) => (
                   <div
                     key={nav.id}
-                    className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+                    className="flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5"
+                    style={{
+                      backgroundColor: 'var(--surface-subtle)',
+                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                    }}
                   >
                     <input
                       type="text"
                       value={nav.label}
                       onChange={(e) => renameNavItem(nav.id, e.target.value)}
                       aria-label={`导航名称 ${nav.id}`}
-                      className="h-7 flex-1 rounded px-2 text-xs font-medium outline-none"
-                      style={{ backgroundColor: 'var(--surface-subtle)' }}
+                      className="field h-9 flex-1 text-[13px] font-medium"
                     />
-                    <span className="num text-[10px] hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
+                    <span className="mono text-xs hidden sm:inline px-1.5" style={{ color: 'var(--text-muted)' }}>
                       {nav.to}
                     </span>
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
+                      <IconButton
+                        size="sm"
+                        label={`上移 ${nav.label}`}
                         disabled={idx === 0}
                         onClick={() => moveNavItem(nav.id, -1)}
-                        className="rounded p-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
+                      </IconButton>
+                      <IconButton
+                        size="sm"
+                        label={`下移 ${nav.label}`}
                         disabled={idx === layout.features.navItems.length - 1}
                         onClick={() => moveNavItem(nav.id, 1)}
-                        className="rounded p-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
+                      </IconButton>
                       <Switch checked={nav.enabled} onChange={() => toggleNavItem(nav.id)} label={nav.label} />
                     </div>
                   </div>
@@ -909,69 +1094,90 @@ const FeatureManagerModal: React.FC = () => {
               </div>
             </div>
 
-            <div className="rounded-xl p-3.5 space-y-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-              <div className="font-semibold flex items-center gap-1.5">
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
                 <SlidersHorizontal className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> 顶部脉冲条功能开关
               </div>
-              <div className="flex items-center justify-between">
-                <span>大盘实时指数脉冲条 (SPY / QQQ / VIX)</span>
-                <Switch
-                  checked={layout.features.topBar.showMarketIndices}
-                  onChange={(v) => updateTopBar({ showMarketIndices: v })}
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span>全局券商账户范围切换器</span>
-                <Switch
-                  checked={layout.features.topBar.showAccountScope}
-                  onChange={(v) => updateTopBar({ showAccountScope: v })}
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span>SSE 实时推送状态指示徽标</span>
-                <Switch
-                  checked={layout.features.topBar.showSseBadge}
-                  onChange={(v) => updateTopBar({ showSseBadge: v })}
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span>顶部「下单」快捷按钮</span>
-                <Switch
-                  checked={layout.features.topBar.showQuickTrade}
-                  onChange={(v) => updateTopBar({ showQuickTrade: v })}
-                />
+              <div
+                className="rounded-2xl overflow-hidden divide-y"
+                style={{
+                  backgroundColor: 'var(--surface-subtle)',
+                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <span>大盘实时指数脉冲条 (SPY / QQQ / VIX)</span>
+                  <Switch
+                    checked={layout.features.topBar.showMarketIndices}
+                    onChange={(v) => updateTopBar({ showMarketIndices: v })}
+                  />
+                </div>
+                <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <span>全局券商账户范围切换器</span>
+                  <Switch
+                    checked={layout.features.topBar.showAccountScope}
+                    onChange={(v) => updateTopBar({ showAccountScope: v })}
+                  />
+                </div>
+                <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <span>SSE 实时推送状态指示徽标</span>
+                  <Switch
+                    checked={layout.features.topBar.showSseBadge}
+                    onChange={(v) => updateTopBar({ showSseBadge: v })}
+                  />
+                </div>
+                <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <span>顶部「下单」快捷按钮</span>
+                  <Switch
+                    checked={layout.features.topBar.showQuickTrade}
+                    onChange={(v) => updateTopBar({ showQuickTrade: v })}
+                  />
+                </div>
               </div>
             </div>
           </div>
         )}
 
         {tab === 'backup' && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => void handleCopyExport()}>
-                复制当前配置 JSON
-              </Button>
-              <Button variant="secondary" size="sm" onClick={handleDownloadExport}>
-                <Download className="h-3.5 w-3.5" /> 下载配置文件
-              </Button>
-              <Button variant="danger" size="sm" onClick={() => void handleResetAll()}>
-                <RotateCcw className="h-3.5 w-3.5" /> 全部恢复默认
-              </Button>
+          <div className="space-y-4">
+            <div
+              className="rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <div>
+                <div className="font-semibold text-[14px]">导出或重置当前布局</div>
+                <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  备份你的自定义排布、快捷入口与组件配置到 JSON 文件
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" size="sm" onClick={() => void handleCopyExport()}>
+                  <Copy className="h-3.5 w-3.5" /> 复制当前配置 JSON
+                </Button>
+                <Button variant="secondary" size="sm" onClick={handleDownloadExport}>
+                  <Download className="h-3.5 w-3.5" /> 下载配置文件
+                </Button>
+                <Button variant="danger" size="sm" onClick={() => void handleResetAll()}>
+                  <RotateCcw className="h-3.5 w-3.5" /> 全部恢复默认
+                </Button>
+              </div>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block font-semibold">粘贴配置 JSON 以导入并覆盖当前布局</label>
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                粘贴配置 JSON 以导入并覆盖当前布局
+              </label>
               <textarea
                 rows={6}
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
-                placeholder='在此粘贴导出的 JSON 配置…'
-                className="num w-full rounded-xl p-3 text-[11px] outline-none"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border-strong)' }}
+                placeholder="在此粘贴导出的 JSON 配置…"
+                className="field mono min-h-[148px] py-3 text-xs resize-y"
               />
-              <div className="flex justify-end">
-                <Button variant="primary" size="sm" disabled={!importText.trim()} onClick={handleImport}>
-                  <Upload className="h-3.5 w-3.5" /> 导入配置并生效
+              <div className="flex justify-end pt-1">
+                <Button variant="primary" size="md" disabled={!importText.trim()} onClick={handleImport}>
+                  <Upload className="h-4 w-4" /> 导入配置并生效
                 </Button>
               </div>
             </div>

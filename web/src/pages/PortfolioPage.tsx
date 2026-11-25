@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowUpRight,
   Briefcase,
   CandlestickChart,
   ChevronDown,
@@ -8,16 +9,18 @@ import {
   ClipboardList,
   Coins,
   Layers,
+  PieChart,
   Plus,
   Search,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import { useInvalidatePortfolio, useTradeOrdersQuery, useXRayQuery } from '../hooks/useAppQueries';
 import type { StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
-import { fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { matchesPositionFuzzy } from '../utils/fuzzySearch';
 import { AllocationDonut } from '../components/charts/AllocationDonut';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
@@ -31,14 +34,52 @@ import {
   Card,
   DeltaPill,
   EmptyState,
+  IconButton,
   PageHeaderCard,
   SegmentedControl,
   Skeleton,
+  StatTile,
 } from '../components/ui/Primitives';
 
 type PortfolioTab = 'holdings' | 'xray' | 'dividends' | 'orders';
 const PORTFOLIO_TABS: PortfolioTab[] = ['holdings', 'xray', 'dividends', 'orders'];
 type MatrixView = 'overview' | 'momentum' | 'valuation';
+
+const TickerBadge: React.FC<{ symbol: string; isEtf?: boolean }> = ({ symbol, isEtf = false }) => (
+  <span
+    className="num inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[11.5px] font-bold tracking-tight select-none"
+    style={
+      isEtf
+        ? {
+            backgroundColor: 'var(--accent-soft)',
+            color: 'var(--accent)',
+            boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)',
+          }
+        : {
+            backgroundColor: 'var(--surface-inset)',
+            color: 'var(--text)',
+            boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+          }
+    }
+  >
+    {symbol.slice(0, 4)}
+  </span>
+);
+
+const WeightBar: React.FC<{ pct: number | null | undefined; className?: string }> = ({ pct, className = 'w-14' }) => {
+  const clamped = pct !== null && pct !== undefined && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+  return (
+    <span
+      className={`inline-block h-1.5 rounded-full overflow-hidden align-middle ${className}`}
+      style={{ backgroundColor: 'var(--surface-inset)' }}
+    >
+      <span
+        className="block h-full rounded-full"
+        style={{ width: `${clamped}%`, backgroundColor: 'var(--accent)' }}
+      />
+    </span>
+  );
+};
 
 export const PortfolioPage: React.FC<{
   state?: StateResponse;
@@ -88,6 +129,49 @@ export const PortfolioPage: React.FC<{
       return matchesPositionFuzzy(p, search);
     });
   }, [positions, acctQuery, brokerFilter, search]);
+
+  const filteredStats = useMemo(() => {
+    const isFiltered = Boolean(acctQuery || brokerFilter !== 'ALL' || search.trim());
+    if (!isFiltered && portfolio) {
+      return {
+        isFiltered: false,
+        mv: portfolio.market_value ?? 0,
+        dayChange: portfolio.day_change ?? 0,
+        dayPct: portfolio.day_change_pct ?? null,
+        unrealizedPl: portfolio.unrealized_pl ?? 0,
+        unrealizedPct: portfolio.unrealized_pct ?? null,
+        cash: portfolio.cash ?? 0,
+        top5: portfolio.top5_concentration ?? 0,
+      };
+    }
+    let mv = 0;
+    let cost = 0;
+    let dayChange = 0;
+    let unrealizedPl = 0;
+    for (const p of filteredPositions) {
+      mv += p.market_value ?? 0;
+      cost += p.cost_basis ?? 0;
+      dayChange += p.day_change ?? 0;
+      unrealizedPl += p.unrealized_pl ?? 0;
+    }
+    const prevMv = mv - dayChange;
+    const dayPct = prevMv > 0 ? (dayChange / prevMv) * 100 : null;
+    const unrealizedPct = cost > 0 ? (unrealizedPl / cost) * 100 : null;
+    const sortedWeights = [...filteredPositions]
+      .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0))
+      .slice(0, 5)
+      .reduce((acc, p) => acc + (mv > 0 ? ((p.market_value ?? 0) / mv) * 100 : 0), 0);
+    return {
+      isFiltered: true,
+      mv,
+      dayChange,
+      dayPct,
+      unrealizedPl,
+      unrealizedPct,
+      cash: portfolio?.cash ?? 0,
+      top5: sortedWeights,
+    };
+  }, [acctQuery, brokerFilter, search, portfolio, filteredPositions]);
 
   useEffect(() => {
     const q = search.trim();
@@ -180,6 +264,19 @@ export const PortfolioPage: React.FC<{
     return widget.span;
   };
 
+  const renderShortBadge = (isHtb?: boolean, isShortable?: boolean) => {
+    if (isHtb) return <Badge tone="warning" dot>HTB</Badge>;
+    if (isShortable === false) return <Badge tone="neutral">不可融</Badge>;
+    return <Badge tone="success" dot>可融券</Badge>;
+  };
+
+  const renderOrderStatusBadge = (o: TradeOrder) => {
+    if (o.status === 'FILLED') return <Badge tone="success" dot>{o.status_label}</Badge>;
+    if (o.status === 'REJECTED') return <Badge tone="danger" dot>{o.status_label}</Badge>;
+    if (['CANCELED', 'REPLACED', 'EXPIRED'].includes(o.status)) return <Badge tone="neutral">{o.status_label}</Badge>;
+    return <Badge tone="info" dot>{o.status_label}</Badge>;
+  };
+
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
@@ -199,26 +296,45 @@ export const PortfolioPage: React.FC<{
       case 'portfolio_holdings':
         return (
           <Card
+            icon={<Briefcase className="h-4 w-4" />}
             title={widget.title || '多券商聚合持仓矩阵'}
             subtitle={
               widget.subtitle ||
               (acctQuery ? `当前账户筛选：${acctQuery}` : '支持 Schwab 整股 + IBKR 碎股合分账展示（点击行直达个股投研）')
             }
             action={
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:flex-none sm:w-52">
+                  <Search
+                    className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    style={{ color: 'var(--text-muted)' }}
+                  />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="代码 / 中文 / 拼音"
-                    className="h-8 w-40 sm:w-48 rounded-lg pl-8 pr-2.5 text-xs outline-none"
-                    style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+                    className="h-9 w-full rounded-full pl-8 pr-8 text-[12.5px] outline-none transition-shadow focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+                    style={{
+                      backgroundColor: 'var(--surface-inset)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text)',
+                    }}
                   />
+                  {search && (
+                    <button
+                      type="button"
+                      aria-label="清除搜索"
+                      onClick={() => setSearch('')}
+                      className="press absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
                 <SegmentedControl<'ALL' | 'schwab' | 'ibkr'>
-                  size="xs"
+                  size="sm"
                   value={brokerFilter}
                   onChange={setBrokerFilter}
                   options={[
@@ -228,7 +344,7 @@ export const PortfolioPage: React.FC<{
                   ]}
                 />
                 <SegmentedControl<MatrixView>
-                  size="xs"
+                  size="sm"
                   value={viewMode}
                   onChange={setViewMode}
                   options={[
@@ -240,6 +356,91 @@ export const PortfolioPage: React.FC<{
               </div>
             }
           >
+            {/* Hero Summary Banner */}
+            {positions.length > 0 && (
+              <div className="hero-surface p-4 sm:p-5 mb-4 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="eyebrow flex items-center gap-2">
+                      <span>{filteredStats.isFiltered ? '筛选持仓净市值' : '组合持仓净市值'}</span>
+                      <Badge tone="accent">{filteredPositions.length} 只标的</Badge>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-3">
+                      <span className="num text-[28px] sm:text-[36px] font-semibold tracking-tight leading-none">
+                        {fmtMoney(filteredStats.mv, privacy)}
+                      </span>
+                      <div className="inline-flex items-center gap-1.5">
+                        <span
+                          className="num text-[13px] font-semibold"
+                          style={{ color: directionColor(filteredStats.dayChange) }}
+                        >
+                          {fmtMoney(filteredStats.dayChange, privacy, true)}
+                        </span>
+                        <DeltaPill value={filteredStats.dayPct} text={fmtPct(filteredStats.dayPct)} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3 sm:gap-6 pt-3 lg:pt-0" style={{ borderTop: undefined }}>
+                    <StatTile
+                      label="累计浮盈"
+                      value={fmtMoney(filteredStats.unrealizedPl, privacy, true)}
+                      valueColor={directionColor(filteredStats.unrealizedPl)}
+                      hint={filteredStats.unrealizedPct !== null ? fmtPct(filteredStats.unrealizedPct) : undefined}
+                    />
+                    <StatTile
+                      label="账户可用现金"
+                      value={fmtMoney(filteredStats.cash, privacy)}
+                      hint={acctQuery || '多账户合计'}
+                    />
+                    <StatTile
+                      label="Top 5 集中度"
+                      value={`${filteredStats.top5.toFixed(1)}%`}
+                      hint="前五大重仓占比"
+                    />
+                  </div>
+                </div>
+
+                {filteredPositions.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div
+                      className="flex h-2 w-full overflow-hidden rounded-full gap-[2px]"
+                      style={{ backgroundColor: 'var(--surface-inset)' }}
+                    >
+                      {filteredPositions.slice(0, 8).map((p, i) => {
+                        const w =
+                          filteredStats.mv > 0
+                            ? Math.max(2, ((p.market_value ?? 0) / filteredStats.mv) * 100)
+                            : 0;
+                        const opacity = Math.max(0.32, 1 - i * 0.09);
+                        return (
+                          <div
+                            key={p.symbol}
+                            title={`${p.symbol}: ${p.weight?.toFixed(1) ?? w.toFixed(1)}%`}
+                            className="h-full first:rounded-l-full last:rounded-r-full transition-all"
+                            style={{
+                              width: `${w}%`,
+                              backgroundColor: `color-mix(in srgb, var(--accent) ${Math.round(opacity * 100)}%, transparent)`,
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {filteredPositions.slice(0, 5).map((p) => (
+                        <span key={p.symbol} className="inline-flex items-center gap-1 num">
+                          <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                            {p.symbol}
+                          </span>
+                          <span>{p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {filteredPositions.length === 0 ? (
               <EmptyState
                 title="当前持仓中未找到匹配标的"
@@ -255,7 +456,7 @@ export const PortfolioPage: React.FC<{
                         <Button
                           key={it.symbol}
                           variant="secondary"
-                          size="xs"
+                          size="sm"
                           onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
                         >
                           <CandlestickChart className="h-3.5 w-3.5" />
@@ -269,10 +470,11 @@ export const PortfolioPage: React.FC<{
               />
             ) : (
               <>
+                {/* Desktop Table */}
                 <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full dense-table text-left border-collapse">
+                  <table className="w-full dense-table text-left">
                     <thead>
-                      <tr style={{ borderBottom: '1px solid var(--border)' }}>
+                      <tr>
                         <th>标的</th>
                         <th>券商账户</th>
                         <th className="text-right">数量</th>
@@ -313,50 +515,57 @@ export const PortfolioPage: React.FC<{
                           <React.Fragment key={p.symbol}>
                             <tr
                               onClick={() => onQuickPeek(p.symbol)}
-                              className="cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
-                              style={{ borderBottom: '1px solid var(--border)' }}
+                              className="cursor-pointer"
                             >
                               <td>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-2.5">
                                   {multiLots ? (
                                     <button
                                       type="button"
+                                      aria-label={isExp ? `收起 ${p.symbol} 分户明细` : `展开 ${p.symbol} 分户明细`}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setExpanded((prev) => ({ ...prev, [p.symbol]: !prev[p.symbol] }));
                                       }}
-                                      className="p-0.5 rounded hover:bg-[var(--surface-subtle)]"
+                                      className="press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg cursor-pointer hover:bg-[var(--surface-subtle)]"
+                                      style={{ color: 'var(--text-secondary)' }}
                                     >
-                                      {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                                      {isExp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                                     </button>
                                   ) : (
-                                    <span className="w-4 inline-block" />
+                                    <span className="w-7 shrink-0 inline-block" />
                                   )}
-                                  <div>
-                                    <div className="num font-bold flex items-center gap-1.5">
+                                  <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} />
+                                  <div className="min-w-0">
+                                    <div className="num text-[13.5px] font-bold flex items-center gap-1.5">
                                       <span>{p.symbol}</span>
-                                      {p.asset_type === 'ETF' && <Badge tone="info">ETF</Badge>}
+                                      {p.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
                                     </div>
-                                    <div className="text-[11px] truncate max-w-[160px]" style={{ color: 'var(--text-muted)' }}>
+                                    <div className="text-xs truncate max-w-[170px]" style={{ color: 'var(--text-muted)' }}>
                                       {p.cn_name || p.description}
                                     </div>
                                   </div>
                                 </div>
                               </td>
                               <td>
-                                <div className="flex flex-wrap gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
                                   {(p.brokers ?? []).map((b) => (
                                     <Badge key={b} tone={b === 'ibkr' ? 'info' : 'neutral'}>
                                       {b.toUpperCase()}
                                     </Badge>
                                   ))}
+                                  {multiLots && (
+                                    <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                      {p.lots.length}户
+                                    </span>
+                                  )}
                                 </div>
                               </td>
                               <td className="num text-right font-semibold">{fmtQty(p.quantity)}</td>
                               <td className="num text-right">
-                                <div>{fmtPrice(p.avg_cost)}</div>
+                                <div className="font-medium">{fmtPrice(p.avg_cost)}</div>
                                 {p.hifo_next_cost && (
-                                  <div className="text-[10px]" style={{ color: 'var(--status-warning)' }}>
+                                  <div className="text-[11px] font-medium mt-0.5" style={{ color: 'var(--status-warning)' }}>
                                     HIFO {fmtPrice(p.hifo_next_cost)}
                                   </div>
                                 )}
@@ -370,17 +579,21 @@ export const PortfolioPage: React.FC<{
                                     <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
                                   </td>
                                   <td className="num text-right">
-                                    <div style={{ color: (p.unrealized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                                    <div className="font-semibold" style={{ color: directionColor(p.unrealized_pl) }}>
                                       {fmtMoney(p.unrealized_pl, privacy, true)}
                                     </div>
-                                    <div
-                                      className="text-[10px]"
-                                      style={{ color: (p.unrealized_pct ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
-                                    >
+                                    <div className="text-[11.5px]" style={{ color: directionColor(p.unrealized_pct) }}>
                                       {fmtPct(p.unrealized_pct)}
                                     </div>
                                   </td>
-                                  <td className="num text-right">{p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}</td>
+                                  <td className="num text-right">
+                                    <div className="inline-flex flex-col items-end gap-1">
+                                      <span className="font-medium">
+                                        {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
+                                      </span>
+                                      <WeightBar pct={p.weight} />
+                                    </div>
+                                  </td>
                                 </>
                               )}
 
@@ -403,43 +616,38 @@ export const PortfolioPage: React.FC<{
 
                               {viewMode === 'valuation' && (
                                 <>
-                                  <td className="num text-right">{p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}</td>
-                                  <td className="num text-right">
+                                  <td className="num text-right font-medium">
+                                    {p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}
+                                  </td>
+                                  <td className="num text-right font-medium">
                                     {p.dividend_yield !== null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
                                   </td>
-                                  <td className="num text-right">{fmtMoney(p.annual_dividend, privacy)}</td>
-                                  <td className="text-right">
-                                    {p.fund?.is_htb ? (
-                                      <Badge tone="warning">HTB</Badge>
-                                    ) : p.fund?.is_shortable === false ? (
-                                      <Badge tone="neutral">不可融</Badge>
-                                    ) : (
-                                      <Badge tone="success">可融券</Badge>
-                                    )}
-                                  </td>
+                                  <td className="num text-right font-medium">{fmtMoney(p.annual_dividend, privacy)}</td>
+                                  <td className="text-right">{renderShortBadge(p.fund?.is_htb, p.fund?.is_shortable)}</td>
                                 </>
                               )}
 
                               <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
+                                <div className="inline-flex items-center gap-1.5">
+                                  <IconButton
+                                    size="sm"
+                                    label="深度投研"
+                                    active
                                     onClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
-                                    title="深度投研"
-                                    className="rounded-lg p-1.5 hover:bg-[var(--surface-subtle)] cursor-pointer"
-                                    style={{ color: 'var(--accent)' }}
                                   >
                                     <CandlestickChart className="h-3.5 w-3.5" />
-                                  </button>
+                                  </IconButton>
                                   {canTrade && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })}
-                                      className="rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer"
-                                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                    <Button
+                                      variant="soft"
+                                      size="xs"
+                                      className="rounded-full px-3"
+                                      onClick={() =>
+                                        onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
+                                      }
                                     >
                                       交易
-                                    </button>
+                                    </Button>
                                   )}
                                 </div>
                               </td>
@@ -449,27 +657,35 @@ export const PortfolioPage: React.FC<{
                               p.lots.map((lot) => (
                                 <tr
                                   key={`${p.symbol}-${lot.account_id}`}
-                                  style={{ backgroundColor: 'var(--surface-subtle)', borderBottom: '1px solid var(--border)' }}
+                                  style={{ backgroundColor: 'var(--surface-subtle)' }}
                                 >
-                                  <td className="pl-9 text-[11px]" colSpan={2}>
-                                    <span className="font-semibold">{lot.account}</span>
-                                    <span className="ml-2 text-[10px] uppercase" style={{ color: 'var(--text-muted)' }}>
-                                      ({lot.broker || 'schwab'})
-                                    </span>
+                                  <td className="pl-12 text-xs" colSpan={2}>
+                                    <div className="flex items-center gap-2">
+                                      <span
+                                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                                        style={{ backgroundColor: 'var(--accent)' }}
+                                      />
+                                      <span className="font-semibold">{lot.account}</span>
+                                      <Badge tone={lot.broker === 'ibkr' ? 'info' : 'neutral'}>
+                                        {(lot.broker || 'schwab').toUpperCase()}
+                                      </Badge>
+                                    </div>
                                   </td>
-                                  <td className="num text-right text-[11px]">{fmtQty(lot.quantity)}</td>
-                                  <td className="num text-right text-[11px]">{fmtPrice(lot.avg_cost)}</td>
+                                  <td className="num text-right text-xs font-medium">{fmtQty(lot.quantity)}</td>
+                                  <td className="num text-right text-xs">{fmtPrice(lot.avg_cost)}</td>
                                   <td />
-                                  <td className="num text-right text-[11px]">{fmtMoney(lot.market_value, privacy)}</td>
-                                  <td colSpan={3} className="num text-right text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                  <td className="num text-right text-xs font-medium">{fmtMoney(lot.market_value, privacy)}</td>
+                                  <td colSpan={3} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
                                     占该标的比例 {lot.share_pct.toFixed(1)}%
                                   </td>
                                   <td className="text-right">
                                     {canTrade && (
                                       <button
                                         type="button"
-                                        onClick={() => onOpenTrade({ symbol: p.symbol, side: 'SELL', account_hash: lot.account_id })}
-                                        className="rounded px-2 py-0.5 text-[10px] cursor-pointer"
+                                        onClick={() =>
+                                          onOpenTrade({ symbol: p.symbol, side: 'SELL', account_hash: lot.account_id })
+                                        }
+                                        className="press rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
                                         style={{ backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' }}
                                       >
                                         从此户卖出
@@ -485,33 +701,258 @@ export const PortfolioPage: React.FC<{
                   </table>
                 </div>
 
-                <div className="md:hidden space-y-2.5">
-                  {filteredPositions.map((p) => (
-                    <div
-                      key={p.symbol}
-                      onClick={() => onQuickPeek(p.symbol)}
-                      className="rounded-xl p-3 space-y-2 cursor-pointer"
-                      style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
-                    >
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="num font-bold text-sm flex items-center gap-1.5">
-                            <span>{p.symbol}</span>
-                            <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                              {fmtQty(p.quantity)} 股
-                            </span>
+                {/* Mobile Stacked Card List */}
+                <div className="md:hidden space-y-3">
+                  {filteredPositions.map((p) => {
+                    const isExp = Boolean(expanded[p.symbol]);
+                    const multiLots = p.lots.length > 1;
+                    return (
+                      <div
+                        key={p.symbol}
+                        onClick={() => onQuickPeek(p.symbol)}
+                        className="rounded-2xl p-4 space-y-3 cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        {/* Card Header */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="num text-[15px] font-bold tracking-tight">{p.symbol}</span>
+                                {p.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
+                                {(p.brokers ?? []).map((b) => (
+                                  <Badge key={b} tone={b === 'ibkr' ? 'info' : 'neutral'}>
+                                    {b.toUpperCase()}
+                                  </Badge>
+                                ))}
+                              </div>
+                              <div className="text-xs truncate max-w-[185px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                {p.cn_name || p.description}
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-[11px] truncate max-w-[180px]" style={{ color: 'var(--text-muted)' }}>
-                            {p.cn_name || p.description}
+
+                          <div className="text-right shrink-0">
+                            <div className="num text-[17px] font-semibold tracking-tight leading-snug">
+                              {fmtMoney(p.market_value, privacy)}
+                            </div>
+                            <div className="mt-1 flex justify-end">
+                              <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
+                            </div>
                           </div>
                         </div>
-                        <div className="text-right">
-                          <div className="num font-bold text-sm">{fmtMoney(p.market_value, privacy)}</div>
-                          <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
+
+                        {/* View-aware Metrics Strip */}
+                        {viewMode === 'overview' && (
+                          <div
+                            className="grid grid-cols-3 gap-2.5 pt-3 text-xs"
+                            style={{ borderTop: '1px solid var(--border)' }}
+                          >
+                            <div>
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                持仓 / 现价
+                              </div>
+                              <div className="num font-semibold mt-0.5">{fmtQty(p.quantity)} 股</div>
+                              <div className="num text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                                {fmtPrice(p.last_price)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                均价 / 税批
+                              </div>
+                              <div className="num font-semibold mt-0.5">{fmtPrice(p.avg_cost)}</div>
+                              {p.hifo_next_cost ? (
+                                <div className="num text-[11px] font-medium" style={{ color: 'var(--status-warning)' }}>
+                                  HIFO {fmtPrice(p.hifo_next_cost)}
+                                </div>
+                              ) : (
+                                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                  单批成本
+                                </div>
+                              )}
+                            </div>
+                            <div className="text-right">
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                总浮盈 · {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
+                              </div>
+                              <div
+                                className="num font-semibold mt-0.5"
+                                style={{ color: directionColor(p.unrealized_pl) }}
+                              >
+                                {fmtMoney(p.unrealized_pl, privacy, true)}
+                              </div>
+                              <div
+                                className="num text-[11.5px]"
+                                style={{ color: directionColor(p.unrealized_pct) }}
+                              >
+                                {fmtPct(p.unrealized_pct)}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {viewMode === 'momentum' && (
+                          <div
+                            className="grid grid-cols-3 gap-2 pt-3 text-xs"
+                            style={{ borderTop: '1px solid var(--border)' }}
+                          >
+                            <div>
+                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                                5日动量
+                              </div>
+                              <DeltaPill value={p.momentum?.['5d']} text={fmtPct(p.momentum?.['5d'])} />
+                            </div>
+                            <div>
+                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                                20日动量
+                              </div>
+                              <DeltaPill value={p.momentum?.['20d']} text={fmtPct(p.momentum?.['20d'])} />
+                            </div>
+                            <div className="text-right">
+                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                                YTD 年内
+                              </div>
+                              <DeltaPill value={p.momentum?.['ytd']} text={fmtPct(p.momentum?.['ytd'])} />
+                            </div>
+                          </div>
+                        )}
+
+                        {viewMode === 'valuation' && (
+                          <div
+                            className="grid grid-cols-3 gap-2 pt-3 text-xs"
+                            style={{ borderTop: '1px solid var(--border)' }}
+                          >
+                            <div>
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                PE (TTM)
+                              </div>
+                              <div className="num font-semibold mt-0.5">
+                                {p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                股息率 / 年化
+                              </div>
+                              <div className="num font-semibold mt-0.5">
+                                {p.dividend_yield !== null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
+                              </div>
+                              <div className="num text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                                {fmtMoney(p.annual_dividend, privacy)}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                                融券状态
+                              </div>
+                              {renderShortBadge(p.fund?.is_htb, p.fund?.is_shortable)}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Card Footer Actions */}
+                        <div
+                          className="flex items-center justify-between gap-2 pt-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {multiLots ? (
+                            <button
+                              type="button"
+                              onClick={() => setExpanded((prev) => ({ ...prev, [p.symbol]: !prev[p.symbol] }))}
+                              className="press inline-flex items-center gap-1 h-9 px-3 rounded-full text-xs font-semibold cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--surface)',
+                                color: 'var(--text-secondary)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }}
+                            >
+                              {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                              <span>分户明细 ({p.lots.length})</span>
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <WeightBar pct={p.weight} className="w-16" />
+                              <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                                仓位 {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="h-9 rounded-full px-3.5"
+                              onClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
+                            >
+                              <CandlestickChart className="h-3.5 w-3.5" />
+                              <span>投研</span>
+                            </Button>
+                            {canTrade && (
+                              <Button
+                                variant="soft"
+                                size="sm"
+                                className="h-9 rounded-full px-3.5"
+                                onClick={() =>
+                                  onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
+                                }
+                              >
+                                交易
+                              </Button>
+                            )}
+                          </div>
                         </div>
+
+                        {/* Expandable Multi-Account Lots on Mobile */}
+                        {isExp && multiLots && (
+                          <div className="space-y-2 pt-1" onClick={(e) => e.stopPropagation()}>
+                            {p.lots.map((lot) => (
+                              <div
+                                key={`${p.symbol}-${lot.account_id}`}
+                                className="rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
+                                style={{
+                                  backgroundColor: 'var(--surface)',
+                                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                                }}
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-semibold truncate">{lot.account}</span>
+                                    <Badge tone={lot.broker === 'ibkr' ? 'info' : 'neutral'}>
+                                      {(lot.broker || 'schwab').toUpperCase()}
+                                    </Badge>
+                                  </div>
+                                  <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                                    {fmtQty(lot.quantity)} 股 · 均价 {fmtPrice(lot.avg_cost)} · {lot.share_pct.toFixed(1)}%
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0 space-y-1">
+                                  <div className="num font-semibold">{fmtMoney(lot.market_value, privacy)}</div>
+                                  {canTrade && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenTrade({ symbol: p.symbol, side: 'SELL', account_hash: lot.account_id })
+                                      }
+                                      className="press inline-flex items-center justify-center h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer"
+                                      style={{ backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' }}
+                                    >
+                                      从此户卖出
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -521,29 +962,64 @@ export const PortfolioPage: React.FC<{
       case 'portfolio_allocation':
       case 'allocation_donut':
         return (
-          <Card title={widget.title || '资产与账户分布占比'} subtitle={widget.subtitle}>
-            {portfolio ? <AllocationDonut portfolio={portfolio} privacy={privacy} /> : <Skeleton className="h-40" />}
+          <Card
+            icon={<PieChart className="h-4 w-4" />}
+            title={widget.title || '资产与账户分布占比'}
+            subtitle={widget.subtitle || '按标的、资产类型与多券商账户透视仓位'}
+          >
+            {portfolio ? <AllocationDonut portfolio={portfolio} privacy={privacy} /> : <Skeleton className="h-44" />}
           </Card>
         );
 
       case 'portfolio_sectors': {
         const limit = Number(widget.config?.itemLimit ?? 10);
         return (
-          <Card title={widget.title || 'GICS 行业穿透暴露'} subtitle={widget.subtitle || '含直接持仓 + VOO / SCHD 底层穿透汇总'}>
+          <Card
+            icon={<Layers className="h-4 w-4" />}
+            title={widget.title || 'GICS 行业穿透暴露'}
+            subtitle={widget.subtitle || '含直接持仓 + VOO / SCHD 底层穿透汇总'}
+          >
             {xrayLoading ? (
-              <Skeleton className="h-44" />
+              <Skeleton className="h-48" />
+            ) : (xrayData?.sectors ?? []).length === 0 ? (
+              <EmptyState title="暂无行业暴露数据" />
             ) : (
-              <div className="space-y-2 text-xs">
-                {(xrayData?.sectors ?? []).slice(0, limit).map((sec) => (
-                  <div key={sec.sector} className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium">{sec.sector}</span>
-                      <span className="num" style={{ color: 'var(--text-secondary)' }}>
-                        {fmtMoney(sec.amount, privacy)} ({sec.weight_pct.toFixed(1)}%)
-                      </span>
+              <div className="space-y-2.5">
+                {(xrayData?.sectors ?? []).slice(0, limit).map((sec, idx) => (
+                  <div
+                    key={sec.sector}
+                    className="rounded-xl px-3.5 py-2.5 space-y-1.5"
+                    style={{
+                      backgroundColor: 'var(--surface-subtle)',
+                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[13px]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="num text-[11px] font-bold w-5 shrink-0"
+                          style={{ color: idx < 3 ? 'var(--accent)' : 'var(--text-muted)' }}
+                        >
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <span className="font-semibold truncate">{sec.sector}</span>
+                      </div>
+                      <div className="num flex items-center gap-2 shrink-0 text-xs">
+                        <span style={{ color: 'var(--text-secondary)' }}>{fmtMoney(sec.amount, privacy)}</span>
+                        <Badge tone={idx === 0 ? 'accent' : 'neutral'}>{sec.weight_pct.toFixed(1)}%</Badge>
+                      </div>
                     </div>
-                    <div className="h-1.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                      <div className="h-full rounded-full" style={{ width: `${Math.min(100, sec.weight_pct)}%`, backgroundColor: 'var(--accent)' }} />
+                    <div
+                      className="h-1.5 w-full rounded-full overflow-hidden"
+                      style={{ backgroundColor: 'var(--surface-inset)' }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${Math.min(100, sec.weight_pct)}%`,
+                          backgroundColor: 'var(--accent)',
+                        }}
+                      />
                     </div>
                   </div>
                 ))}
@@ -555,8 +1031,10 @@ export const PortfolioPage: React.FC<{
 
       case 'portfolio_xray_stocks': {
         const limit = Number(widget.config?.itemLimit ?? 20);
+        const stocks = (xrayData?.stocks ?? []).slice(0, limit);
         return (
           <Card
+            icon={<Layers className="h-4 w-4" />}
             title={widget.title || '底层股票真实暴露 (X-Ray)'}
             subtitle={
               widget.subtitle ||
@@ -566,50 +1044,178 @@ export const PortfolioPage: React.FC<{
             {xrayLoading ? (
               <Skeleton className="h-64" />
             ) : (
-              <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
-                <table className="w-full dense-table text-left">
-                  <thead className="sticky top-0 z-10">
-                    <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                      <th>底层股票</th>
-                      <th>穿透来源</th>
-                      <th className="text-right">直接持有</th>
-                      <th className="text-right">ETF 穿透</th>
-                      <th className="text-right">合并权重</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(xrayData?.stocks ?? []).slice(0, limit).map((s) => (
-                      <tr
-                        key={s.symbol}
-                        onClick={() => navigate(`/research/${encodeURIComponent(s.symbol)}`)}
-                        className="cursor-pointer hover:bg-[var(--surface-hover)]"
-                        style={{ borderBottom: '1px solid var(--border)' }}
-                      >
-                        <td>
-                          <div className="num font-bold">{s.symbol}</div>
-                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            {s.name}
+              <div className="space-y-4">
+                {xrayData && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div
+                      className="rounded-2xl p-3.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <StatTile label="穿透总市值" value={fmtMoney(xrayData.total_value, privacy)} />
+                    </div>
+                    <div
+                      className="rounded-2xl p-3.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <StatTile label="直接持仓暴露" value={fmtMoney(xrayData.direct_value, privacy)} />
+                    </div>
+                    <div
+                      className="rounded-2xl p-3.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <StatTile
+                        label="ETF 底层穿透"
+                        value={fmtMoney(xrayData.indirect_value, privacy)}
+                        valueColor="var(--accent)"
+                      />
+                    </div>
+                    <div
+                      className="rounded-2xl p-3.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <StatTile
+                        label="直持/ETF 重叠"
+                        value={`${xrayData.overlap_count} 只`}
+                        hint={`已穿透 ${xrayData.penetrated_count} 支基金`}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {stocks.length === 0 ? (
+                  <EmptyState title="暂无底层股票穿透数据" />
+                ) : (
+                  <>
+                    {/* Desktop X-Ray Table */}
+                    <div className="hidden md:block overflow-x-auto max-h-[440px] overflow-y-auto">
+                      <table className="w-full dense-table text-left">
+                        <thead className="sticky top-0 z-10">
+                          <tr>
+                            <th>底层股票</th>
+                            <th>穿透来源</th>
+                            <th className="text-right">直接持有</th>
+                            <th className="text-right">ETF 穿透</th>
+                            <th className="text-right">合并权重</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {stocks.map((s) => (
+                            <tr
+                              key={s.symbol}
+                              onClick={() => navigate(`/research/${encodeURIComponent(s.symbol)}`)}
+                              className="cursor-pointer"
+                            >
+                              <td>
+                                <div className="flex items-center gap-2.5">
+                                  <TickerBadge symbol={s.symbol} />
+                                  <div className="min-w-0">
+                                    <div className="num text-[13.5px] font-bold flex items-center gap-1">
+                                      <span>{s.symbol}</span>
+                                      <ArrowUpRight className="h-3 w-3 opacity-50" />
+                                    </div>
+                                    <div className="text-xs truncate max-w-[200px]" style={{ color: 'var(--text-muted)' }}>
+                                      {s.name}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge tone={s.kind === 'mixed' ? 'warning' : s.kind === 'direct' ? 'info' : 'neutral'}>
+                                    {s.kind === 'mixed' ? '双重重叠' : s.kind === 'direct' ? '直持' : 'ETF 持有'}
+                                  </Badge>
+                                  {s.via?.slice(0, 3).map((v) => (
+                                    <span
+                                      key={v.fund}
+                                      className="num rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                      style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+                                    >
+                                      {v.fund}
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className="num text-right font-medium">{fmtMoney(s.direct, privacy)}</td>
+                              <td className="num text-right font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                {fmtMoney(s.indirect, privacy)}
+                              </td>
+                              <td className="num text-right">
+                                <div className="inline-flex flex-col items-end gap-1">
+                                  <span className="font-bold">{s.weight_pct.toFixed(2)}%</span>
+                                  <WeightBar pct={s.weight_pct} />
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile X-Ray Stacked Cards */}
+                    <div className="md:hidden space-y-2.5">
+                      {stocks.map((s) => (
+                        <div
+                          key={s.symbol}
+                          onClick={() => navigate(`/research/${encodeURIComponent(s.symbol)}`)}
+                          className="rounded-2xl p-3.5 space-y-2.5 cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--surface-subtle)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <TickerBadge symbol={s.symbol} />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="num text-[14px] font-bold">{s.symbol}</span>
+                                  <Badge tone={s.kind === 'mixed' ? 'warning' : s.kind === 'direct' ? 'info' : 'neutral'}>
+                                    {s.kind === 'mixed' ? '双重重叠' : s.kind === 'direct' ? '直持' : 'ETF 持有'}
+                                  </Badge>
+                                </div>
+                                <div className="text-xs truncate max-w-[180px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                  {s.name}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="num text-[16px] font-bold">{s.weight_pct.toFixed(2)}%</div>
+                              <WeightBar pct={s.weight_pct} className="w-14" />
+                            </div>
                           </div>
-                        </td>
-                        <td>
-                          <div className="flex flex-wrap gap-1">
-                            <Badge tone={s.kind === 'mixed' ? 'warning' : s.kind === 'direct' ? 'info' : 'neutral'}>
-                              {s.kind === 'mixed' ? '双重重叠' : s.kind === 'direct' ? '直持' : 'ETF 持有'}
-                            </Badge>
-                            {s.via?.slice(0, 2).map((v) => (
-                              <span key={v.fund} className="text-[10px] num" style={{ color: 'var(--text-muted)' }}>
-                                {v.fund}
-                              </span>
-                            ))}
+
+                          <div
+                            className="grid grid-cols-2 gap-2 pt-2 text-xs"
+                            style={{ borderTop: '1px solid var(--border)' }}
+                          >
+                            <div>
+                              <span style={{ color: 'var(--text-muted)' }}>直持：</span>
+                              <span className="num font-semibold">{fmtMoney(s.direct, privacy)}</span>
+                            </div>
+                            <div className="text-right">
+                              <span style={{ color: 'var(--text-muted)' }}>ETF穿透：</span>
+                              <span className="num font-semibold">{fmtMoney(s.indirect, privacy)}</span>
+                            </div>
                           </div>
-                        </td>
-                        <td className="num text-right">{fmtMoney(s.direct, privacy)}</td>
-                        <td className="num text-right">{fmtMoney(s.indirect, privacy)}</td>
-                        <td className="num text-right font-bold">{s.weight_pct.toFixed(2)}%</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+
+                          {s.via && s.via.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {s.via.slice(0, 3).map((v) => (
+                                <span
+                                  key={v.fund}
+                                  className="num rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                  style={{ backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }}
+                                >
+                                  来自 {v.fund}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </Card>
@@ -619,6 +1225,7 @@ export const PortfolioPage: React.FC<{
       case 'portfolio_orders':
         return (
           <Card
+            icon={<ClipboardList className="h-4 w-4" />}
             title={widget.title || '活动与历史委托工作台'}
             subtitle={
               widget.subtitle ||
@@ -627,7 +1234,7 @@ export const PortfolioPage: React.FC<{
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <SegmentedControl<'ALL' | 'ACTIVE' | 'FILLED' | 'CLOSED'>
-                  size="xs"
+                  size="sm"
                   value={orderStatus}
                   onChange={setOrderStatus}
                   options={[
@@ -638,10 +1245,15 @@ export const PortfolioPage: React.FC<{
                   ]}
                 />
                 <select
+                  aria-label="委托时间窗口"
                   value={orderDays}
                   onChange={(e) => setOrderDays(Number(e.target.value))}
-                  className="h-7 rounded-lg px-2 text-xs outline-none"
-                  style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+                  className="h-9 rounded-full px-3.5 text-[12.5px] font-medium outline-none cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--surface-inset)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text)',
+                  }}
                 >
                   <option value={7}>近 7 天</option>
                   <option value={14}>近 14 天</option>
@@ -658,105 +1270,214 @@ export const PortfolioPage: React.FC<{
                 description={state?.status?.trading?.reason || '请以管理员身份运行 --mock 或开启 trading.enabled 后管理多券商委托'}
               />
             ) : ordersLoading ? (
-              <Skeleton className="h-44" />
+              <Skeleton className="h-48" />
             ) : filteredOrders.length === 0 ? (
               <EmptyState
                 title="暂无符合条件的委托"
                 description="点击右上角「新建美股/碎股委托」下单，或切换筛选窗口"
                 action={
-                  <Button variant="primary" size="sm" onClick={() => onOpenTrade()}>
+                  <Button variant="primary" size="md" onClick={() => onOpenTrade()}>
                     立即下单
                   </Button>
                 }
               />
             ) : (
-              <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
-                <table className="w-full dense-table text-left">
-                  <thead className="sticky top-0 z-10">
-                    <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                      <th>委托编号 / 券商</th>
-                      <th>标的 / 方向</th>
-                      <th>类型 / 计量</th>
-                      <th className="text-right">委托数量 / 金额</th>
-                      <th className="text-right">价格</th>
-                      <th>状态</th>
-                      <th className="text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredOrders.map((o) => (
-                      <tr key={o.order_id} style={{ borderBottom: '1px solid var(--border)' }}>
-                        <td>
-                          <div className="num font-semibold">{o.order_id}</div>
-                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            {o.account} · {o.broker?.toUpperCase() || 'SCHWAB'}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="flex items-center gap-1.5">
-                            <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
-                            <span className="num font-bold">{o.symbol}</span>
-                          </div>
-                        </td>
-                        <td className="text-xs">
-                          <span>{o.order_type}</span>
-                          <Badge tone="neutral" className="ml-1">
-                            {o.order_mode === 'DOLLARS' ? '按金额' : '按股数'}
-                          </Badge>
-                        </td>
-                        <td className="num text-right">
-                          {o.order_mode === 'DOLLARS' && o.cash_amount
-                            ? fmtMoney(o.cash_amount, privacy)
-                            : `${fmtQty(o.quantity)} 股`}
-                        </td>
-                        <td className="num text-right">{o.price ? fmtPrice(o.price) : '市价'}</td>
-                        <td>
-                          <Badge tone={o.status === 'FILLED' ? 'success' : o.status === 'CANCELED' ? 'neutral' : 'info'}>
-                            {o.status_label}
-                          </Badge>
-                        </td>
-                        <td className="text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {o.editable && (
-                              <Button
-                                variant="secondary"
-                                size="xs"
-                                onClick={() =>
-                                  onOpenTrade({
-                                    symbol: o.symbol,
-                                    side: o.side,
-                                    account_hash: o.account_id,
-                                    order_type: o.order_type,
-                                    order_mode: o.order_mode,
-                                    quantity: o.quantity,
-                                    cash_amount: o.cash_amount ?? undefined,
-                                    price: o.price ?? undefined,
-                                    session: o.session,
-                                    duration: o.duration,
-                                    replace_order_id: o.order_id,
-                                  })
-                                }
-                              >
-                                改单
-                              </Button>
-                            )}
-                            {o.cancelable && (
-                              <Button
-                                variant="danger"
-                                size="xs"
-                                loading={cancelingId === o.order_id}
-                                onClick={() => void handleCancelOrder(o)}
-                              >
-                                撤单
-                              </Button>
-                            )}
-                          </div>
-                        </td>
+              <>
+                {/* Desktop Orders Table */}
+                <div className="hidden md:block overflow-x-auto max-h-[460px] overflow-y-auto">
+                  <table className="w-full dense-table text-left">
+                    <thead className="sticky top-0 z-10">
+                      <tr>
+                        <th>委托编号 / 券商</th>
+                        <th>标的 / 方向</th>
+                        <th>类型 / 计量</th>
+                        <th className="text-right">委托数量 / 金额</th>
+                        <th className="text-right">价格</th>
+                        <th>状态</th>
+                        <th className="text-right">操作</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {filteredOrders.map((o) => (
+                        <tr key={o.order_id}>
+                          <td>
+                            <div className="num font-semibold">{o.order_id}</div>
+                            <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              {o.account} · {o.broker?.toUpperCase() || 'SCHWAB'}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="flex items-center gap-2">
+                              <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/research/${encodeURIComponent(o.symbol)}`)}
+                                className="num font-bold text-[13.5px] cursor-pointer hover:underline"
+                              >
+                                {o.symbol}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="text-xs">
+                            <span className="font-medium">{o.order_type}</span>
+                            <Badge tone="neutral" className="ml-1.5">
+                              {o.order_mode === 'DOLLARS' ? '按金额' : '按股数'}
+                            </Badge>
+                          </td>
+                          <td className="num text-right font-semibold">
+                            {o.order_mode === 'DOLLARS' && o.cash_amount
+                              ? fmtMoney(o.cash_amount, privacy)
+                              : `${fmtQty(o.quantity)} 股`}
+                          </td>
+                          <td className="num text-right font-medium">{o.price ? fmtPrice(o.price) : '市价'}</td>
+                          <td>{renderOrderStatusBadge(o)}</td>
+                          <td className="text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {o.editable && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  className="rounded-full"
+                                  onClick={() =>
+                                    onOpenTrade({
+                                      symbol: o.symbol,
+                                      side: o.side,
+                                      account_hash: o.account_id,
+                                      order_type: o.order_type,
+                                      order_mode: o.order_mode,
+                                      quantity: o.quantity,
+                                      cash_amount: o.cash_amount ?? undefined,
+                                      price: o.price ?? undefined,
+                                      session: o.session,
+                                      duration: o.duration,
+                                      replace_order_id: o.order_id,
+                                    })
+                                  }
+                                >
+                                  改单
+                                </Button>
+                              )}
+                              {o.cancelable && (
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  className="rounded-full"
+                                  loading={cancelingId === o.order_id}
+                                  onClick={() => void handleCancelOrder(o)}
+                                >
+                                  撤单
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Orders Stacked Cards */}
+                <div className="md:hidden space-y-3">
+                  {filteredOrders.map((o) => (
+                    <div
+                      key={o.order_id}
+                      className="rounded-2xl p-4 space-y-3"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/research/${encodeURIComponent(o.symbol)}`)}
+                              className="num text-[15px] font-bold cursor-pointer hover:underline"
+                            >
+                              {o.symbol}
+                            </button>
+                            <Badge tone="neutral">{o.order_mode === 'DOLLARS' ? '按金额' : '按股数'}</Badge>
+                          </div>
+                          <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                            #{o.order_id} · {o.account} ({o.broker?.toUpperCase() || 'SCHWAB'})
+                          </div>
+                        </div>
+                        {renderOrderStatusBadge(o)}
+                      </div>
+
+                      <div
+                        className="grid grid-cols-3 gap-2 pt-2.5 text-xs"
+                        style={{ borderTop: '1px solid var(--border)' }}
+                      >
+                        <div>
+                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            委托类型
+                          </div>
+                          <div className="font-semibold mt-0.5">{o.order_type}</div>
+                        </div>
+                        <div>
+                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            数量 / 金额
+                          </div>
+                          <div className="num font-semibold mt-0.5">
+                            {o.order_mode === 'DOLLARS' && o.cash_amount
+                              ? fmtMoney(o.cash_amount, privacy)
+                              : `${fmtQty(o.quantity)} 股`}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            委托价格
+                          </div>
+                          <div className="num font-semibold mt-0.5">{o.price ? fmtPrice(o.price) : '市价'}</div>
+                        </div>
+                      </div>
+
+                      {(o.editable || o.cancelable) && (
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          {o.editable && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="h-9 px-4 rounded-full"
+                              onClick={() =>
+                                onOpenTrade({
+                                  symbol: o.symbol,
+                                  side: o.side,
+                                  account_hash: o.account_id,
+                                  order_type: o.order_type,
+                                  order_mode: o.order_mode,
+                                  quantity: o.quantity,
+                                  cash_amount: o.cash_amount ?? undefined,
+                                  price: o.price ?? undefined,
+                                  session: o.session,
+                                  duration: o.duration,
+                                  replace_order_id: o.order_id,
+                                })
+                              }
+                            >
+                              改单
+                            </Button>
+                          )}
+                          {o.cancelable && (
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              className="h-9 px-4 rounded-full"
+                              loading={cancelingId === o.order_id}
+                              onClick={() => void handleCancelOrder(o)}
+                            >
+                              撤单
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </Card>
         );
@@ -764,7 +1485,11 @@ export const PortfolioPage: React.FC<{
       case 'heatmap': {
         const h = resolveWidgetChartHeight(widget, { sm: 220, md: 300, lg: 380, xl: 480, auto: 300 });
         return (
-          <Card title={widget.title || '持仓市值热力图'} subtitle={widget.subtitle}>
+          <Card
+            icon={<Layers className="h-4 w-4" />}
+            title={widget.title || '持仓市值热力图'}
+            subtitle={widget.subtitle || '面积代表仓位权重，色彩映射当日涨跌表现'}
+          >
             <HoldingsHeatmap positions={filteredPositions} height={h} />
           </Card>
         );
@@ -773,7 +1498,11 @@ export const PortfolioPage: React.FC<{
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 184, lg: 240, xl: 300, auto: 184 });
         return (
-          <Card title={widget.title || '近 12 个月派息现金流'} subtitle={widget.subtitle}>
+          <Card
+            icon={<Coins className="h-4 w-4" />}
+            title={widget.title || '近 12 个月派息现金流'}
+            subtitle={widget.subtitle || '基于当前持仓回溯月度现金分红节奏'}
+          >
             <DividendBarChart positions={filteredPositions} privacy={privacy} height={h} />
           </Card>
         );
@@ -792,7 +1521,15 @@ export const PortfolioPage: React.FC<{
       headerSlot={
         <PageHeaderCard<PortfolioTab>
           title="持仓组合"
-          badge={acctQuery ? <Badge tone="info">{acctQuery}</Badge> : <Badge tone="neutral">{positions.length} 只标的</Badge>}
+          badge={
+            acctQuery ? (
+              <Badge tone="accent" dot>
+                {acctQuery}
+              </Badge>
+            ) : (
+              <Badge tone="neutral">{positions.length} 只标的</Badge>
+            )
+          }
           metrics={[
             { label: '持仓市值', value: fmtMoney(portfolio?.market_value ?? 0, privacy) },
             {
@@ -812,8 +1549,8 @@ export const PortfolioPage: React.FC<{
           ]}
           action={
             canTrade ? (
-              <Button variant="primary" size="sm" onClick={() => onOpenTrade()}>
-                <Plus className="h-3.5 w-3.5" /> 新建美股/碎股委托
+              <Button variant="primary" size="md" className="h-9 rounded-full px-4" onClick={() => onOpenTrade()}>
+                <Plus className="h-4 w-4" /> 新建美股/碎股委托
               </Button>
             ) : undefined
           }

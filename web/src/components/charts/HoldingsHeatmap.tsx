@@ -14,7 +14,7 @@ interface TileData {
 
 export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height?: number }> = ({ positions, height }) => {
   const navigate = useNavigate();
-  const { updown, resolvedTheme } = usePreferences();
+  const { resolvedTheme } = usePreferences();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 640, h: height ?? 310 });
 
@@ -23,7 +23,7 @@ export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height
     if (!el) return;
     const update = () => {
       const w = Math.max(260, Math.floor(el.clientWidth));
-      const h = height ? Math.max(180, Math.min(720, height)) : window.innerWidth <= 859 ? 250 : 320;
+      const h = height ? Math.max(180, Math.min(720, height)) : window.innerWidth <= 859 ? 256 : 324;
       setSize({ w, h });
     };
     update();
@@ -62,39 +62,51 @@ export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height
     return layoutTreemap(items, size.w, size.h);
   }, [positions, size]);
 
-  // High-contrast accessible color ramp respecting both theme and US/CN updown scheme!
-  const tileStyle = (d: TileData): { bg: string; fg: string } => {
+  // Semantic market-up / market-down color ramp: respects both Dark/Light and US/CN schemes via CSS tokens
+  const tileStyle = (d: TileData): { bg: string; fg: string; shadow: string } => {
     if (!d.clickable) {
       return {
-        bg: resolvedTheme === 'dark' ? '#242b38' : '#dde1e8',
-        fg: resolvedTheme === 'dark' ? '#cbd5e1' : '#334155',
+        bg: 'var(--surface-subtle)',
+        fg: 'var(--text-secondary)',
+        shadow: 'inset 0 0 0 1px var(--border)',
       };
     }
     const pct = d.dayPct;
-    const t = Math.min(1, Math.abs(pct) / 3.0);
-    const isGreen = (updown === 'us' && pct >= 0) || (updown === 'cn' && pct < 0);
     if (Math.abs(pct) < 0.05) {
       return {
-        bg: resolvedTheme === 'dark' ? '#1e2532' : '#e5e7eb',
-        fg: resolvedTheme === 'dark' ? '#e2e8f0' : '#1f2937',
+        bg: 'var(--surface-hover)',
+        fg: 'var(--text)',
+        shadow: 'inset 0 0 0 1px var(--border-strong)',
       };
     }
-    if (isGreen) {
-      // Emerald ramp with guaranteed >= 4.5:1 white text contrast in dark & saturated states
-      const light = resolvedTheme === 'dark' ? 28 - t * 8 : 42 - t * 14;
-      const sat = 52 + t * 24;
-      return { bg: `hsl(156, ${sat.toFixed(0)}%, ${light.toFixed(0)}%)`, fg: '#ffffff' };
+    const t = Math.min(1, Math.abs(pct) / 3.0);
+    const dirToken = pct >= 0 ? 'var(--market-up)' : 'var(--market-down)';
+    if (resolvedTheme === 'dark') {
+      const mix = Math.round(28 + t * 56);
+      const borderMix = Math.round(38 + t * 38);
+      return {
+        bg: `color-mix(in srgb, ${dirToken} ${mix}%, var(--surface-raised))`,
+        fg: '#fff',
+        shadow: `inset 0 1px 0 rgba(255,255,255,0.12), inset 0 0 0 1px color-mix(in srgb, ${dirToken} ${borderMix}%, transparent)`,
+      };
     }
-    const light = resolvedTheme === 'dark' ? 34 - t * 8 : 48 - t * 12;
-    const sat = 60 + t * 22;
-    return { bg: `hsl(354, ${sat.toFixed(0)}%, ${light.toFixed(0)}%)`, fg: '#ffffff' };
+    const mix = Math.round(74 + t * 24);
+    return {
+      bg: `color-mix(in srgb, ${dirToken} ${mix}%, var(--text))`,
+      fg: '#fff',
+      shadow: 'inset 0 1px 0 rgba(255,255,255,0.22)',
+    };
   };
 
   if (rects.length === 0) {
     return (
       <div
-        className="flex h-[250px] items-center justify-center rounded-xl text-xs"
-        style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+        className="flex h-[250px] items-center justify-center rounded-2xl text-xs"
+        style={{
+          backgroundColor: 'var(--surface-subtle)',
+          color: 'var(--text-muted)',
+          boxShadow: 'inset 0 0 0 1px var(--border)',
+        }}
       >
         暂无已报价持仓用于渲染热力图
       </div>
@@ -102,44 +114,81 @@ export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height
   }
 
   return (
-    <div ref={wrapRef} className="relative w-full overflow-hidden rounded-xl" style={{ height: size.h }}>
-      {rects.map((r) => {
-        const st = tileStyle(r.data);
-        const showPct = r.w >= 54 && r.h >= 38;
-        const showWeight = r.w >= 88 && r.h >= 62;
-        return (
-          <button
-            key={r.id}
-            type="button"
-            disabled={!r.data.clickable}
-            onClick={() => r.data.clickable && navigate(`/research/${encodeURIComponent(r.data.symbol)}`)}
-            title={`${r.data.symbol} · 权重 ${r.data.weight.toFixed(1)}% · 今日 ${fmtPct(r.data.dayPct)}`}
-            style={{
-              left: r.x + 1.5,
-              top: r.y + 1.5,
-              width: Math.max(0, r.w - 3),
-              height: Math.max(0, r.h - 3),
-              backgroundColor: st.bg,
-              color: st.fg,
-            }}
-            className="absolute flex flex-col items-center justify-center rounded-lg px-1 text-center transition-transform hover:brightness-110 disabled:cursor-default cursor-pointer overflow-hidden"
-          >
-            {r.w >= 34 && r.h >= 22 && (
-              <span className="font-semibold tracking-tight leading-none text-xs sm:text-sm truncate max-w-full">
-                {r.data.symbol}
-              </span>
-            )}
-            {showPct && (
-              <span className="num text-[11px] opacity-95 mt-0.5 leading-none">
-                {r.data.clickable ? fmtPct(r.data.dayPct) : `${r.data.weight.toFixed(1)}%`}
-              </span>
-            )}
-            {showWeight && r.data.clickable && (
-              <span className="num text-[10px] opacity-80 mt-0.5 leading-none">{r.data.weight.toFixed(1)}%</span>
-            )}
-          </button>
-        );
-      })}
+    <div className="space-y-2.5">
+      <div
+        ref={wrapRef}
+        className="relative w-full overflow-hidden rounded-2xl p-0.5"
+        style={{
+          height: size.h,
+          backgroundColor: 'var(--surface-inset)',
+          boxShadow: 'inset 0 0 0 1px var(--border)',
+        }}
+      >
+        {rects.map((r) => {
+          const st = tileStyle(r.data);
+          const showPct = r.w >= 56 && r.h >= 40;
+          const showWeight = r.w >= 92 && r.h >= 66;
+          const bigTile = r.w >= 132 && r.h >= 88;
+          return (
+            <button
+              key={r.id}
+              type="button"
+              disabled={!r.data.clickable}
+              onClick={() => r.data.clickable && navigate(`/research/${encodeURIComponent(r.data.symbol)}`)}
+              title={`${r.data.symbol} · 权重 ${r.data.weight.toFixed(1)}% · 今日 ${fmtPct(r.data.dayPct)}`}
+              style={{
+                left: r.x + 2,
+                top: r.y + 2,
+                width: Math.max(0, r.w - 4),
+                height: Math.max(0, r.h - 4),
+                backgroundColor: st.bg,
+                color: st.fg,
+                boxShadow: st.shadow,
+              }}
+              className="press absolute flex flex-col items-center justify-center rounded-xl px-1.5 text-center transition-[filter,transform] hover:brightness-110 disabled:cursor-default cursor-pointer overflow-hidden"
+            >
+              {r.w >= 36 && r.h >= 24 && (
+                <span
+                  className={`font-bold tracking-tight leading-none truncate max-w-full ${
+                    bigTile ? 'text-[15px] sm:text-base' : 'text-xs sm:text-[13px]'
+                  }`}
+                >
+                  {r.data.symbol}
+                </span>
+              )}
+              {showPct && (
+                <span className={`num font-semibold opacity-95 mt-1 leading-none ${bigTile ? 'text-xs' : 'text-[11px]'}`}>
+                  {r.data.clickable ? fmtPct(r.data.dayPct) : `${r.data.weight.toFixed(1)}%`}
+                </span>
+              )}
+              {showWeight && r.data.clickable && (
+                <span className="num text-[11px] opacity-80 mt-0.5 leading-none">
+                  仓位 {r.data.weight.toFixed(1)}%
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] num" style={{ color: 'var(--text-muted)' }}>
+        <span>点击方块直达标的投研</span>
+        <div className="flex items-center gap-1.5">
+          <span>-3%</span>
+          <span className="h-2.5 w-5 rounded-sm" style={{ backgroundColor: 'var(--market-down)' }} />
+          <span
+            className="h-2.5 w-5 rounded-sm"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--market-down) 42%, var(--surface-raised))' }}
+          />
+          <span className="h-2.5 w-4 rounded-sm" style={{ backgroundColor: 'var(--surface-hover)' }} />
+          <span
+            className="h-2.5 w-5 rounded-sm"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--market-up) 42%, var(--surface-raised))' }}
+          />
+          <span className="h-2.5 w-5 rounded-sm" style={{ backgroundColor: 'var(--market-up)' }} />
+          <span>+3%</span>
+        </div>
+      </div>
     </div>
   );
 };

@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Coins, FileSpreadsheet, ListOrdered, RefreshCw } from 'lucide-react';
+import {
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
+  Coins,
+  FileSpreadsheet,
+  ListOrdered,
+  RefreshCw,
+} from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
@@ -10,17 +18,50 @@ import {
   useLedgerTaxLotsQuery,
   useLedgerTransactionsQuery,
 } from '../hooks/useAppQueries';
-import type { CostBasisMethod, StateResponse } from '../types/api';
-import { fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import type { BrokerTransaction, CostBasisMethod, StateResponse } from '../types/api';
+import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Button, Card, EmptyState, PageHeaderCard, SegmentedControl, Skeleton } from '../components/ui/Primitives';
+import {
+  Badge,
+  Button,
+  Card,
+  DeltaPill,
+  EmptyState,
+  PageHeaderCard,
+  SectionHeader,
+  SegmentedControl,
+  Skeleton,
+  StatTile,
+} from '../components/ui/Primitives';
 import { SymbolSearchInput } from '../components/ui/SymbolSearchInput';
 
 type LedgerTab = 'tax_lots' | 'dividends' | 'transactions';
 const LEDGER_TABS: LedgerTab[] = ['tax_lots', 'dividends', 'transactions'];
+
+const TickerChip: React.FC<{ symbol: string }> = ({ symbol }) => (
+  <span
+    className="num inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[11px] font-bold tracking-tight select-none"
+    style={{
+      backgroundColor: 'var(--surface-inset)',
+      color: 'var(--text)',
+      boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+    }}
+  >
+    {symbol.slice(0, 4)}
+  </span>
+);
+
+function txBadgeTone(t: BrokerTransaction): 'up' | 'down' | 'accent' | 'info' | 'warning' | 'neutral' {
+  if (t.side === 'BUY') return 'up';
+  if (t.side === 'SELL') return 'down';
+  if (t.tx_type === 'DIVIDEND') return 'accent';
+  if (t.tx_type === 'DEPOSIT') return 'info';
+  if (t.tx_type === 'INTEREST') return 'warning';
+  return 'neutral';
+}
 
 export const LedgerPage: React.FC<{
   state?: StateResponse;
@@ -99,6 +140,12 @@ export const LedgerPage: React.FC<{
     return widget.span;
   };
 
+  const renderTermBadge = (term: 'SHORT' | 'LONG' | 'MIXED') => {
+    if (term === 'LONG') return <Badge tone="success" dot>LONG</Badge>;
+    if (term === 'MIXED') return <Badge tone="accent">MIXED</Badge>;
+    return <Badge tone="neutral">SHORT</Badge>;
+  };
+
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
@@ -114,213 +161,486 @@ export const LedgerPage: React.FC<{
     }
 
     switch (widget.type) {
-      case 'ledger_kpis':
+      case 'ledger_kpis': {
+        const winRate =
+          summary?.win_rate_pct !== null && summary?.win_rate_pct !== undefined ? summary.win_rate_pct : null;
         return (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="workstation-panel p-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                已实现总盈亏 ({ledgerMethod.toUpperCase()})
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+            {/* Hero Realized P&L */}
+            <div className="hero-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  已实现总盈亏 ({ledgerMethod.toUpperCase()})
+                </span>
+                <Badge tone="accent">{ledgerMethod.toUpperCase()}</Badge>
               </div>
               <div
-                className="num text-xl font-bold mt-1"
-                style={{ color: (summary?.total_realized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                className="num text-[28px] sm:text-[32px] font-semibold tracking-tight leading-none"
+                style={{ color: directionColor(summary?.total_realized_pl) }}
               >
                 {fmtMoney(summary?.total_realized_pl ?? 0, privacy, true)}
               </div>
-              <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                已平仓 {summary?.total_trades ?? 0} 笔
+              <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <span className="num">已平仓 {summary?.total_trades ?? 0} 笔</span>
+                {summary && summary.total_trades > 0 && (
+                  <span className="num">
+                    · {summary.win_count} 盈 / {summary.loss_count} 亏
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="workstation-panel p-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            {/* Short vs Long Term Capital Gains */}
+            <div className="card-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
+              <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                 短期 vs 长期资本利得
               </div>
-              <div className="num text-sm font-bold mt-1">短 {fmtMoney(summary?.short_term_pl ?? 0, privacy, true)}</div>
-              <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                长 (&gt;365d) {fmtMoney(summary?.long_term_pl ?? 0, privacy, true)}
+              <div className="grid grid-cols-2 gap-3">
+                <div
+                  className="rounded-xl p-2.5"
+                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    短期 (&le;365d)
+                  </div>
+                  <div
+                    className="num text-[16px] font-semibold tracking-tight mt-0.5 truncate"
+                    style={{ color: directionColor(summary?.short_term_pl) }}
+                  >
+                    {fmtMoney(summary?.short_term_pl ?? 0, privacy, true)}
+                  </div>
+                </div>
+                <div
+                  className="rounded-xl p-2.5"
+                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    长期 (&gt;365d)
+                  </div>
+                  <div
+                    className="num text-[16px] font-semibold tracking-tight mt-0.5 truncate"
+                    style={{ color: directionColor(summary?.long_term_pl) }}
+                  >
+                    {fmtMoney(summary?.long_term_pl ?? 0, privacy, true)}
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className="workstation-panel p-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                交易胜率 / 盈亏比
+            {/* Win Rate & Profit Factor */}
+            <div className="card-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  交易胜率 / 盈亏比
+                </span>
+                <span className="num text-[11.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+                  Profit Factor {summary?.profit_factor?.toFixed(2) ?? '—'}
+                </span>
               </div>
-              <div className="num text-xl font-bold mt-1">
-                {summary?.win_rate_pct !== null && summary?.win_rate_pct !== undefined
-                  ? `${summary.win_rate_pct.toFixed(1)}%`
-                  : '—'}
+              <div className="num text-[26px] sm:text-[28px] font-semibold tracking-tight leading-none">
+                {winRate !== null ? `${winRate.toFixed(1)}%` : '—'}
               </div>
-              <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                Profit Factor {summary?.profit_factor?.toFixed(2) ?? '—'}
+              <div className="space-y-1.5">
+                <div
+                  className="h-1.5 w-full rounded-full overflow-hidden"
+                  style={{ backgroundColor: 'var(--surface-inset)' }}
+                >
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${winRate !== null ? Math.max(0, Math.min(100, winRate)) : 0}%`,
+                      backgroundColor: 'var(--accent)',
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11.5px] num" style={{ color: 'var(--text-muted)' }}>
+                  <span>均盈 {fmtMoney(summary?.avg_win ?? 0, privacy)}</span>
+                  <span>均亏 {fmtMoney(summary?.avg_loss ?? 0, privacy)}</span>
+                </div>
               </div>
             </div>
 
-            <div className="workstation-panel p-3.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            {/* Fees & Margin Interest */}
+            <div className="card-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
+              <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                 手续费 & 融资利息支出
               </div>
-              <div className="num text-sm font-bold mt-1">{fmtMoney(summary?.total_fees ?? 0, privacy)}</div>
-              <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                利息 {fmtMoney(summary?.margin_interest ?? 0, privacy)} · 净入金 {fmtMoney(summary?.net_deposits ?? 0, privacy)}
+              <div className="num text-[26px] sm:text-[28px] font-semibold tracking-tight leading-none">
+                {fmtMoney(summary?.total_fees ?? 0, privacy)}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs num" style={{ color: 'var(--text-muted)' }}>
+                <span>利息 {fmtMoney(summary?.margin_interest ?? 0, privacy)}</span>
+                <span>· 净入金 {fmtMoney(summary?.net_deposits ?? 0, privacy)}</span>
               </div>
             </div>
           </div>
         );
+      }
 
-      case 'ledger_realized':
+      case 'ledger_realized': {
+        const realizedTrades = lotsData?.realized_trades ?? [];
         return (
           <Card
+            icon={<FileSpreadsheet className="h-4 w-4" />}
             title={widget.title || '已实现交易配对明细'}
             subtitle={widget.subtitle || `按分账户隔离计算，当前配对算法：${ledgerMethod.toUpperCase()}（同价位优先旧仓）`}
           >
             {lotsLoading ? (
               <Skeleton className="h-56" />
-            ) : (lotsData?.realized_trades ?? []).length === 0 ? (
+            ) : realizedTrades.length === 0 ? (
               <EmptyState title="当前窗口暂无已平仓卖出记录" />
             ) : (
-              <div className="overflow-x-auto max-h-[440px] overflow-y-auto">
-                <table className="w-full dense-table text-left">
-                  <thead className="sticky top-0 z-10">
-                    <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                      <th>标的 / 日期</th>
-                      <th>账户</th>
-                      <th className="text-right">卖出股数</th>
-                      <th className="text-right">卖价 / 匹配成本</th>
-                      <th className="text-right">已实现盈亏</th>
-                      <th className="text-right">税期</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {lotsData!.realized_trades.map((tr) => {
-                      const isExp = Boolean(expandedTrade[tr.tx_id]);
-                      return (
-                        <React.Fragment key={tr.tx_id}>
-                          <tr
-                            onClick={() => setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }))}
-                            className="cursor-pointer hover:bg-[var(--surface-hover)]"
-                            style={{ borderBottom: '1px solid var(--border)' }}
-                          >
-                            <td>
-                              <div className="flex items-center gap-1.5">
-                                {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                                <span className="num font-bold">{tr.symbol}</span>
-                                <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  {tr.trade_date}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="text-xs">{tr.account_label}</td>
-                            <td className="num text-right">{tr.quantity_text}</td>
-                            <td className="num text-right">
-                              {fmtPrice(tr.sell_price)} / {fmtPrice(tr.avg_cost_basis)}
-                            </td>
-                            <td
-                              className="num text-right font-bold"
-                              style={{ color: tr.realized_pl >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+              <>
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto max-h-[460px] overflow-y-auto">
+                  <table className="w-full dense-table text-left">
+                    <thead className="sticky top-0 z-10">
+                      <tr>
+                        <th>标的 / 日期</th>
+                        <th>账户</th>
+                        <th className="text-right">卖出股数</th>
+                        <th className="text-right">卖价 / 匹配成本</th>
+                        <th className="text-right">已实现盈亏</th>
+                        <th className="text-right">税期</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {realizedTrades.map((tr) => {
+                        const isExp = Boolean(expandedTrade[tr.tx_id]);
+                        return (
+                          <React.Fragment key={tr.tx_id}>
+                            <tr
+                              onClick={() => setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }))}
+                              className="cursor-pointer"
                             >
-                              {fmtMoney(tr.realized_pl, privacy, true)} ({fmtPct(tr.realized_pct)})
-                            </td>
-                            <td className="text-right">
-                              <Badge tone={tr.term === 'LONG' ? 'success' : 'neutral'}>{tr.term}</Badge>
-                            </td>
-                          </tr>
-                          {isExp &&
-                            tr.matched_lots.map((ml) => (
-                              <tr
-                                key={`${tr.tx_id}-${ml.lot_id}`}
-                                style={{ backgroundColor: 'var(--surface-subtle)', borderBottom: '1px solid var(--border)' }}
-                              >
-                                <td colSpan={2} className="pl-8 num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  抵扣批次开仓：{ml.open_date} · 持有 {ml.holding_days} 天 ({ml.term})
-                                </td>
-                                <td className="num text-right text-[11px]">{fmtQty(ml.quantity)}</td>
-                                <td className="num text-right text-[11px]">成本 {fmtPrice(ml.unit_cost)}</td>
-                                <td
-                                  className="num text-right text-[11px]"
-                                  style={{ color: ml.realized_pl >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                              <td>
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg"
+                                    style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+                                  >
+                                    {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                                  </span>
+                                  <TickerChip symbol={tr.symbol} />
+                                  <div>
+                                    <div className="num text-[13.5px] font-bold">{tr.symbol}</div>
+                                    <div className="num text-xs" style={{ color: 'var(--text-muted)' }}>
+                                      {tr.trade_date}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                {tr.account_label}
+                              </td>
+                              <td className="num text-right font-semibold">{tr.quantity_text}</td>
+                              <td className="num text-right text-xs">
+                                <div className="font-semibold text-[13px]">{fmtPrice(tr.sell_price)}</div>
+                                <div style={{ color: 'var(--text-muted)' }}>成本 {fmtPrice(tr.avg_cost_basis)}</div>
+                              </td>
+                              <td className="num text-right">
+                                <div className="font-semibold" style={{ color: directionColor(tr.realized_pl) }}>
+                                  {fmtMoney(tr.realized_pl, privacy, true)}
+                                </div>
+                                <div className="mt-0.5">
+                                  <DeltaPill value={tr.realized_pct} text={fmtPct(tr.realized_pct)} />
+                                </div>
+                              </td>
+                              <td className="text-right">{renderTermBadge(tr.term)}</td>
+                            </tr>
+                            {isExp &&
+                              tr.matched_lots.map((ml) => (
+                                <tr key={`${tr.tx_id}-${ml.lot_id}`} style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                                  <td colSpan={2} className="pl-11 num text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                    <span className="inline-flex items-center gap-2">
+                                      <span
+                                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                                        style={{ backgroundColor: 'var(--accent)' }}
+                                      />
+                                      <span>
+                                        抵扣批次开仓：{ml.open_date} · 持有 {ml.holding_days} 天 ({ml.term})
+                                      </span>
+                                    </span>
+                                  </td>
+                                  <td className="num text-right text-xs font-medium">{fmtQty(ml.quantity)}</td>
+                                  <td className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    成本 {fmtPrice(ml.unit_cost)}
+                                  </td>
+                                  <td
+                                    className="num text-right text-xs font-semibold"
+                                    style={{ color: directionColor(ml.realized_pl) }}
+                                  >
+                                    {fmtMoney(ml.realized_pl, privacy, true)}
+                                  </td>
+                                  <td className="text-right">{renderTermBadge(ml.term)}</td>
+                                </tr>
+                              ))}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Stacked Cards */}
+                <div className="md:hidden space-y-3">
+                  {realizedTrades.map((tr) => {
+                    const isExp = Boolean(expandedTrade[tr.tx_id]);
+                    return (
+                      <div
+                        key={tr.tx_id}
+                        className="rounded-2xl p-4 space-y-3"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <TickerChip symbol={tr.symbol} />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/research/${encodeURIComponent(tr.symbol)}`)}
+                                  className="num text-[15px] font-bold cursor-pointer hover:underline"
                                 >
-                                  {fmtMoney(ml.realized_pl, privacy, true)}
-                                </td>
-                                <td />
-                              </tr>
-                            ))}
-                        </React.Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                                  {tr.symbol}
+                                </button>
+                                {renderTermBadge(tr.term)}
+                              </div>
+                              <div className="num text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                {tr.trade_date} · {tr.account_label}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <div
+                              className="num text-[16px] font-semibold tracking-tight"
+                              style={{ color: directionColor(tr.realized_pl) }}
+                            >
+                              {fmtMoney(tr.realized_pl, privacy, true)}
+                            </div>
+                            <div className="mt-1 flex justify-end">
+                              <DeltaPill value={tr.realized_pct} text={fmtPct(tr.realized_pct)} />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div
+                          className="grid grid-cols-3 gap-2 pt-2.5 text-xs"
+                          style={{ borderTop: '1px solid var(--border)' }}
+                        >
+                          <div>
+                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              卖出股数
+                            </div>
+                            <div className="num font-semibold mt-0.5">{tr.quantity_text}</div>
+                          </div>
+                          <div>
+                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              卖出均价
+                            </div>
+                            <div className="num font-semibold mt-0.5">{fmtPrice(tr.sell_price)}</div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              匹配成本
+                            </div>
+                            <div className="num font-semibold mt-0.5">{fmtPrice(tr.avg_cost_basis)}</div>
+                          </div>
+                        </div>
+
+                        {tr.matched_lots.length > 0 && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }))}
+                              className="press w-full flex items-center justify-between h-9 px-3 rounded-xl text-xs font-semibold cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--surface)',
+                                color: 'var(--text-secondary)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }}
+                            >
+                              <span>配对税批明细 ({tr.matched_lots.length} 批)</span>
+                              {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                            </button>
+
+                            {isExp && (
+                              <div className="mt-2 space-y-2">
+                                {tr.matched_lots.map((ml) => (
+                                  <div
+                                    key={`${tr.tx_id}-${ml.lot_id}`}
+                                    className="rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
+                                    style={{
+                                      backgroundColor: 'var(--surface)',
+                                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                                    }}
+                                  >
+                                    <div className="space-y-0.5">
+                                      <div className="num font-medium">
+                                        开仓 {ml.open_date} · 持有 {ml.holding_days} 天
+                                      </div>
+                                      <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                                        {fmtQty(ml.quantity)} 股 @ 成本 {fmtPrice(ml.unit_cost)}
+                                      </div>
+                                    </div>
+                                    <div className="text-right shrink-0 space-y-1">
+                                      <div
+                                        className="num font-semibold"
+                                        style={{ color: directionColor(ml.realized_pl) }}
+                                      >
+                                        {fmtMoney(ml.realized_pl, privacy, true)}
+                                      </div>
+                                      {renderTermBadge(ml.term)}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </Card>
         );
+      }
 
-      case 'ledger_open_lots':
+      case 'ledger_open_lots': {
+        const openLots = lotsData?.open_lots ?? [];
         return (
           <Card
+            icon={<CalendarClock className="h-4 w-4" />}
             title={widget.title || '未平仓库存税务批次 (Open Tax Lots)'}
             subtitle={widget.subtitle || '按当前算法排出下一笔卖出将最先扣减的批次'}
           >
             {lotsLoading ? (
               <Skeleton className="h-56" />
-            ) : (lotsData?.open_lots ?? []).length === 0 ? (
+            ) : openLots.length === 0 ? (
               <EmptyState title="暂无未平仓税务批次" />
             ) : (
-              <div className="overflow-x-auto max-h-[440px] overflow-y-auto">
-                <table className="w-full dense-table text-left">
-                  <thead className="sticky top-0 z-10">
-                    <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                      <th>标的 / 开仓日</th>
-                      <th className="text-right">余量</th>
-                      <th className="text-right">单位成本</th>
-                      <th className="text-right">税期</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {lotsData!.open_lots.map((l) => (
-                      <tr
-                        key={l.lot_id}
-                        onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
-                        className="cursor-pointer hover:bg-[var(--surface-hover)]"
-                        style={{ borderBottom: '1px solid var(--border)' }}
-                      >
-                        <td>
-                          <div className="num font-bold">{l.symbol}</div>
-                          <div className="num text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                            {l.account_label} · {l.open_date} ({l.holding_days}天)
-                          </div>
-                        </td>
-                        <td className="num text-right">{l.quantity_text}</td>
-                        <td className="num text-right font-semibold">{fmtPrice(l.unit_cost)}</td>
-                        <td className="text-right">
-                          <Badge tone={l.term === 'LONG' ? 'success' : 'neutral'}>{l.term}</Badge>
-                        </td>
+              <>
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto max-h-[460px] overflow-y-auto">
+                  <table className="w-full dense-table text-left">
+                    <thead className="sticky top-0 z-10">
+                      <tr>
+                        <th>标的 / 开仓日</th>
+                        <th className="text-right">余量</th>
+                        <th className="text-right">单位成本</th>
+                        <th className="text-right">税期</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {openLots.map((l) => (
+                        <tr
+                          key={l.lot_id}
+                          onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
+                          className="cursor-pointer"
+                        >
+                          <td>
+                            <div className="flex items-center gap-2.5">
+                              <TickerChip symbol={l.symbol} />
+                              <div className="min-w-0">
+                                <div className="num text-[13.5px] font-bold">{l.symbol}</div>
+                                <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                  {l.account_label} · {l.open_date} ({l.holding_days}天)
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="num text-right font-semibold">{l.quantity_text}</td>
+                          <td className="num text-right">
+                            <div className="font-semibold">{fmtPrice(l.unit_cost)}</div>
+                            <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                              总成本 {fmtMoney(l.total_cost, privacy)}
+                            </div>
+                          </td>
+                          <td className="text-right">{renderTermBadge(l.term)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Stacked Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {openLots.map((l) => (
+                    <div
+                      key={l.lot_id}
+                      onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
+                      className="rounded-2xl p-3.5 space-y-2.5 cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <TickerChip symbol={l.symbol} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="num text-[14.5px] font-bold">{l.symbol}</span>
+                              {renderTermBadge(l.term)}
+                            </div>
+                            <div className="num text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              {l.account_label}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="num text-[15px] font-semibold">{fmtPrice(l.unit_cost)}</div>
+                          <div className="num text-xs" style={{ color: 'var(--text-muted)' }}>
+                            余量 {l.quantity_text} 股
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center justify-between pt-2 text-xs num"
+                        style={{ borderTop: '1px solid var(--border)', color: 'var(--text-secondary)' }}
+                      >
+                        <span>
+                          开仓 {l.open_date} · 持有 {l.holding_days} 天
+                        </span>
+                        <span>总成本 {fmtMoney(l.total_cost, privacy)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </Card>
         );
+      }
 
-      case 'ledger_transactions':
+      case 'ledger_transactions': {
+        const items = txData?.items ?? [];
         return (
           <Card
+            icon={<ListOrdered className="h-4 w-4" />}
             title={widget.title || '全券商流水总账'}
             subtitle={widget.subtitle || '统一聚合 Schwab + IBKR 买卖成交、派息、ACH 出入金与融资利息'}
             action={
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <SymbolSearchInput
                   value={txSymbol}
                   onChange={setTxSymbol}
                   onSelect={(sym) => setTxSymbol(sym)}
+                  size="md"
                   alignRight
-                  className="w-36 sm:w-44"
+                  className="flex-1 sm:flex-none sm:w-48"
                   placeholder="筛选代码 / 中文名"
                 />
                 <SegmentedControl<string>
-                  size="xs"
+                  size="sm"
                   value={txType}
                   onChange={setTxType}
                   options={[
@@ -336,148 +656,365 @@ export const LedgerPage: React.FC<{
           >
             {txLoading ? (
               <Skeleton className="h-60" />
-            ) : (txData?.items ?? []).length === 0 ? (
+            ) : items.length === 0 ? (
               <EmptyState title="暂无流水记录" />
             ) : (
-              <div className="overflow-x-auto max-h-[440px] overflow-y-auto">
-                <table className="w-full dense-table text-left">
-                  <thead className="sticky top-0 z-10">
-                    <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                      <th>日期</th>
-                      <th>账户</th>
-                      <th>类型</th>
-                      <th>标的</th>
-                      <th className="text-right">数量 / 价格</th>
-                      <th className="text-right">净现金流</th>
-                      <th>描述</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {txData!.items.map((t) => (
-                      <tr key={t.tx_id} style={{ borderBottom: '1px solid var(--border)' }}>
-                        <td className="num whitespace-nowrap">{t.trade_date}</td>
-                        <td className="text-xs">{t.account_label}</td>
-                        <td>
-                          <Badge tone={t.tx_type === 'DIVIDEND' ? 'success' : t.tx_type === 'INTEREST' ? 'warning' : 'neutral'}>
-                            {t.side || t.tx_type}
-                          </Badge>
-                        </td>
-                        <td className="num font-bold">{t.symbol || '—'}</td>
-                        <td className="num text-right">{t.quantity > 0 ? `${fmtQty(t.quantity)} @ ${fmtPrice(t.price)}` : '—'}</td>
-                        <td
-                          className="num text-right font-semibold"
-                          style={{ color: t.net_amount >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
-                        >
-                          {fmtMoney(t.net_amount, privacy, true)}
-                        </td>
-                        <td className="text-xs truncate max-w-[260px]" style={{ color: 'var(--text-muted)' }}>
-                          {t.description}
-                        </td>
+              <>
+                {/* Desktop Transactions Table */}
+                <div className="hidden md:block overflow-x-auto max-h-[480px] overflow-y-auto">
+                  <table className="w-full dense-table text-left">
+                    <thead className="sticky top-0 z-10">
+                      <tr>
+                        <th>日期</th>
+                        <th>账户</th>
+                        <th>类型</th>
+                        <th>标的</th>
+                        <th className="text-right">数量 / 价格</th>
+                        <th className="text-right">净现金流</th>
+                        <th>描述</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {items.map((t) => (
+                        <tr key={t.tx_id}>
+                          <td className="num whitespace-nowrap font-medium">{t.trade_date}</td>
+                          <td className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                            {t.account_label}
+                          </td>
+                          <td>
+                            <Badge tone={txBadgeTone(t)}>{t.side || t.tx_type}</Badge>
+                          </td>
+                          <td>
+                            {t.symbol ? (
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/research/${encodeURIComponent(t.symbol)}`)}
+                                className="num font-bold text-[13.5px] cursor-pointer hover:underline"
+                              >
+                                {t.symbol}
+                              </button>
+                            ) : (
+                              <span style={{ color: 'var(--text-muted)' }}>—</span>
+                            )}
+                          </td>
+                          <td className="num text-right font-medium">
+                            {t.quantity > 0 ? `${fmtQty(t.quantity)} @ ${fmtPrice(t.price)}` : '—'}
+                          </td>
+                          <td
+                            className="num text-right font-semibold"
+                            style={{ color: directionColor(t.net_amount) }}
+                          >
+                            {fmtMoney(t.net_amount, privacy, true)}
+                          </td>
+                          <td className="text-xs truncate max-w-[280px]" style={{ color: 'var(--text-muted)' }}>
+                            {t.description}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Transactions Stacked Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {items.map((t) => (
+                    <div
+                      key={t.tx_id}
+                      className="rounded-2xl p-3.5 space-y-2.5"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <Badge tone={txBadgeTone(t)}>{t.side || t.tx_type}</Badge>
+                            {t.symbol ? (
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/research/${encodeURIComponent(t.symbol)}`)}
+                                className="num text-[14.5px] font-bold cursor-pointer hover:underline"
+                              >
+                                {t.symbol}
+                              </button>
+                            ) : (
+                              <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                现金与账户流水
+                              </span>
+                            )}
+                          </div>
+                          <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                            {t.trade_date} · {t.account_label}
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div
+                            className="num text-[16px] font-semibold tracking-tight"
+                            style={{ color: directionColor(t.net_amount) }}
+                          >
+                            {fmtMoney(t.net_amount, privacy, true)}
+                          </div>
+                          {t.quantity > 0 && (
+                            <div className="num text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtQty(t.quantity)} @ {fmtPrice(t.price)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {t.description && (
+                        <div
+                          className="pt-2 text-xs leading-snug"
+                          style={{ borderTop: '1px solid var(--border)', color: 'var(--text-muted)' }}
+                        >
+                          {t.description}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </Card>
         );
+      }
 
-      case 'ledger_dividends':
+      case 'ledger_dividends': {
+        const received = divData?.received ?? [];
+        const upcoming = divData?.upcoming_45d ?? [];
         return (
-          <Card title={widget.title || '股息入账与未来 45 天预计派息'} subtitle={widget.subtitle}>
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>已真实入账股息</div>
-                  <div className="num text-base font-bold mt-0.5" style={{ color: 'var(--status-success)' }}>
-                    {fmtMoney(divData?.received_total ?? 0, privacy)}
-                  </div>
+          <Card
+            icon={<Coins className="h-4 w-4" />}
+            title={widget.title || '股息入账与未来 45 天预计派息'}
+            subtitle={widget.subtitle || '真实到账现金分红与持仓除息日程跟踪'}
+          >
+            <div className="space-y-5">
+              {/* Top 4 Dividend KPIs */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="hero-surface p-4 rounded-2xl">
+                  <StatTile
+                    size="lg"
+                    label="已真实入账股息"
+                    value={fmtMoney(divData?.received_total ?? 0, privacy)}
+                    valueColor="var(--market-up)"
+                    hint={`共 ${received.length} 笔入账记录`}
+                  />
                 </div>
-                <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>未来 45 天预计派息</div>
-                  <div className="num text-base font-bold mt-0.5" style={{ color: 'var(--accent)' }}>
-                    {fmtMoney(divData?.projected_45d ?? 0, privacy)}
-                  </div>
+                <div
+                  className="rounded-2xl p-4"
+                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  <StatTile
+                    size="lg"
+                    label="未来 45 天预计派息"
+                    value={fmtMoney(divData?.projected_45d ?? 0, privacy)}
+                    valueColor="var(--accent)"
+                    hint={`${upcoming.length} 笔除息预告`}
+                  />
                 </div>
-                <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>预估年化现金股息</div>
-                  <div className="num text-base font-bold mt-0.5">{fmtMoney(divData?.projected_annual ?? 0, privacy)}</div>
+                <div
+                  className="rounded-2xl p-4"
+                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  <StatTile
+                    size="lg"
+                    label="预估年化现金股息"
+                    value={fmtMoney(divData?.projected_annual ?? 0, privacy)}
+                    hint="按当前持股推算"
+                  />
                 </div>
-                <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>组合综合股息率</div>
-                  <div className="num text-base font-bold mt-0.5">{(divData?.portfolio_yield ?? 0).toFixed(2)}%</div>
+                <div
+                  className="rounded-2xl p-4"
+                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  <StatTile
+                    size="lg"
+                    label="组合综合股息率"
+                    value={`${(divData?.portfolio_yield ?? 0).toFixed(2)}%`}
+                    hint="TTM 加权股息率"
+                  />
                 </div>
               </div>
 
               {divLoading ? (
-                <Skeleton className="h-44" />
+                <Skeleton className="h-48" />
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <div>
-                    <div className="text-xs font-semibold mb-2">已收股息流水（真实入账）</div>
-                    {(divData?.received ?? []).length === 0 ? (
+                  {/* Received Dividends Panel */}
+                  <div
+                    className="rounded-2xl p-4 space-y-3"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <SectionHeader
+                      title="已收股息流水（真实入账）"
+                      action={<Badge tone="neutral">{received.length} 笔</Badge>}
+                    />
+                    {received.length === 0 ? (
                       <EmptyState title="暂无已到账股息流水" />
                     ) : (
-                      <div className="overflow-x-auto">
-                        <table className="w-full dense-table text-left">
-                          <thead>
-                            <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                              <th>到账日</th>
-                              <th>标的</th>
-                              <th>账户</th>
-                              <th className="text-right">净金额</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {divData!.received.map((d) => (
-                              <tr key={d.tx_id} style={{ borderBottom: '1px solid var(--border)' }}>
-                                <td className="num">{d.date}</td>
-                                <td className="num font-bold">{d.symbol}</td>
-                                <td className="text-xs">{d.account_label}</td>
-                                <td className="num text-right font-semibold" style={{ color: 'var(--market-up)' }}>
-                                  {fmtMoney(d.net_amount, privacy, true)}
-                                </td>
+                      <>
+                        <div className="hidden md:block overflow-x-auto max-h-[340px] overflow-y-auto">
+                          <table className="w-full dense-table text-left">
+                            <thead className="sticky top-0 z-10">
+                              <tr>
+                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>到账日</th>
+                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>标的</th>
+                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>账户</th>
+                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                                  净金额
+                                </th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody>
+                              {received.map((d) => (
+                                <tr key={d.tx_id}>
+                                  <td className="num font-medium">{d.date}</td>
+                                  <td>
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`/research/${encodeURIComponent(d.symbol)}`)}
+                                      className="num font-bold cursor-pointer hover:underline"
+                                    >
+                                      {d.symbol}
+                                    </button>
+                                  </td>
+                                  <td className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                    {d.account_label}
+                                  </td>
+                                  <td
+                                    className="num text-right font-semibold"
+                                    style={{ color: directionColor(d.net_amount) }}
+                                  >
+                                    {fmtMoney(d.net_amount, privacy, true)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div className="md:hidden space-y-2">
+                          {received.map((d) => (
+                            <div
+                              key={d.tx_id}
+                              onClick={() => navigate(`/research/${encodeURIComponent(d.symbol)}`)}
+                              className="rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--surface)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <TickerChip symbol={d.symbol} />
+                                <div className="min-w-0">
+                                  <div className="num text-[14px] font-bold">{d.symbol}</div>
+                                  <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                                    {d.date} · {d.account_label}
+                                  </div>
+                                </div>
+                              </div>
+                              <div
+                                className="num text-[15px] font-semibold shrink-0"
+                                style={{ color: directionColor(d.net_amount) }}
+                              >
+                                {fmtMoney(d.net_amount, privacy, true)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </>
                     )}
                   </div>
 
-                  <div>
-                    <div className="text-xs font-semibold mb-2">未来 45 天预计除息</div>
-                    {(divData?.upcoming_45d ?? []).length === 0 ? (
+                  {/* Upcoming Ex-Dividend Panel */}
+                  <div
+                    className="rounded-2xl p-4 space-y-3"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  >
+                    <SectionHeader
+                      title="未来 45 天预计除息"
+                      action={<Badge tone="accent">{upcoming.length} 笔</Badge>}
+                    />
+                    {upcoming.length === 0 ? (
                       <EmptyState title="未来 45 天内暂无持仓除息安排" />
                     ) : (
-                      <div className="overflow-x-auto">
-                        <table className="w-full dense-table text-left">
-                          <thead>
-                            <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                              <th>除息日</th>
-                              <th>标的</th>
-                              <th className="text-right">持股数</th>
-                              <th className="text-right">每股派息</th>
-                              <th className="text-right">预计到账</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {divData!.upcoming_45d.map((u, idx) => (
-                              <tr key={`${u.symbol}-${u.ex_date}-${idx}`} style={{ borderBottom: '1px solid var(--border)' }}>
-                                <td className="num">{u.ex_date}</td>
-                                <td className="num font-bold">
-                                  {u.symbol} {u.estimated && <Badge tone="neutral">预估</Badge>}
-                                </td>
-                                <td className="num text-right">{fmtQty(u.shares_held)}</td>
-                                <td className="num text-right">{fmtPrice(u.per_share)}</td>
-                                <td className="num text-right font-semibold" style={{ color: 'var(--accent)' }}>
-                                  {fmtMoney(u.projected_cash, privacy)}
-                                </td>
+                      <>
+                        <div className="hidden md:block overflow-x-auto max-h-[340px] overflow-y-auto">
+                          <table className="w-full dense-table text-left">
+                            <thead className="sticky top-0 z-10">
+                              <tr>
+                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>除息日</th>
+                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>标的</th>
+                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                                  持股数
+                                </th>
+                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                                  每股派息
+                                </th>
+                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                                  预计到账
+                                </th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody>
+                              {upcoming.map((u, idx) => (
+                                <tr key={`${u.symbol}-${u.ex_date}-${idx}`}>
+                                  <td className="num font-medium">{u.ex_date}</td>
+                                  <td>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => navigate(`/research/${encodeURIComponent(u.symbol)}`)}
+                                        className="num font-bold cursor-pointer hover:underline"
+                                      >
+                                        {u.symbol}
+                                      </button>
+                                      {u.estimated && <Badge tone="neutral">预估</Badge>}
+                                    </div>
+                                  </td>
+                                  <td className="num text-right font-medium">{fmtQty(u.shares_held)}</td>
+                                  <td className="num text-right">{fmtPrice(u.per_share)}</td>
+                                  <td className="num text-right font-semibold" style={{ color: 'var(--accent)' }}>
+                                    {fmtMoney(u.projected_cash, privacy)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div className="md:hidden space-y-2">
+                          {upcoming.map((u, idx) => (
+                            <div
+                              key={`${u.symbol}-${u.ex_date}-${idx}`}
+                              onClick={() => navigate(`/research/${encodeURIComponent(u.symbol)}`)}
+                              className="rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--surface)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <TickerChip symbol={u.symbol} />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="num text-[14px] font-bold">{u.symbol}</span>
+                                    {u.estimated && <Badge tone="neutral">预估</Badge>}
+                                  </div>
+                                  <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                                    除息 {u.ex_date} · {fmtQty(u.shares_held)} 股 × {fmtPrice(u.per_share)}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="num text-[15px] font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
+                                {fmtMoney(u.projected_cash, privacy)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>
@@ -485,11 +1022,16 @@ export const LedgerPage: React.FC<{
             </div>
           </Card>
         );
+      }
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 190, lg: 250, xl: 310, auto: 184 });
         return (
-          <Card title={widget.title || '近 12 个月派息现金流柱图'} subtitle={widget.subtitle}>
+          <Card
+            icon={<Coins className="h-4 w-4" />}
+            title={widget.title || '近 12 个月派息现金流柱图'}
+            subtitle={widget.subtitle || '按月度汇总持仓历史与预估现金派息'}
+          >
             <DividendBarChart positions={state?.portfolio?.positions ?? []} privacy={privacy} height={h} />
           </Card>
         );
@@ -508,7 +1050,11 @@ export const LedgerPage: React.FC<{
       headerSlot={
         <PageHeaderCard<LedgerTab>
           title="账本与分红"
-          badge={<Badge tone="info">{ledgerMethod.toUpperCase()} 税务算法</Badge>}
+          badge={
+            <Badge tone="accent" dot>
+              {ledgerMethod.toUpperCase()} 税务算法
+            </Badge>
+          }
           metrics={
             summary
               ? [
@@ -532,7 +1078,7 @@ export const LedgerPage: React.FC<{
           action={
             <div className="flex flex-wrap items-center gap-2">
               <SegmentedControl<CostBasisMethod>
-                size="xs"
+                size="sm"
                 value={ledgerMethod}
                 onChange={setLedgerMethod}
                 options={[
@@ -545,8 +1091,12 @@ export const LedgerPage: React.FC<{
                 aria-label="统计时间窗口"
                 value={days}
                 onChange={(e) => setDays(Number(e.target.value))}
-                className="h-8 rounded-lg px-2.5 text-xs outline-none cursor-pointer"
-                style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+                className="h-9 rounded-full px-3.5 text-[12.5px] font-medium outline-none cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--surface-inset)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text)',
+                }}
               >
                 <option value={0}>全部历史</option>
                 <option value={30}>近 30 天</option>
@@ -554,7 +1104,7 @@ export const LedgerPage: React.FC<{
                 <option value={365}>近 1 年</option>
               </select>
               {!isDemo && (
-                <Button variant="secondary" size="sm" loading={syncingTx} onClick={handleSyncTx}>
+                <Button variant="secondary" size="sm" className="h-9 rounded-full px-3.5" loading={syncingTx} onClick={handleSyncTx}>
                   <RefreshCw className="h-3.5 w-3.5" /> 同步流水
                 </Button>
               )}
