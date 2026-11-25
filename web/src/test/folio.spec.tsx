@@ -17,6 +17,7 @@ import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { WorkspaceStudioModals } from '../components/workspace/WorkspaceStudioModals';
 import { ResearchPage } from '../pages/ResearchPage';
 import { CockpitPage } from '../pages/CockpitPage';
+import { WorkstationShell } from '../components/layout/WorkstationShell';
 import { PortfolioPage } from '../pages/PortfolioPage';
 import { RadarPage } from '../pages/RadarPage';
 import { LabPage } from '../pages/LabPage';
@@ -1273,6 +1274,39 @@ describe('ResearchPage tabbed stock view', () => {
     fireEvent.click(screen.getByRole('button', { name: '买入' }));
     expect(onOpenTrade).toHaveBeenCalledWith({ symbol: 'AAPL', side: 'BUY' });
 
+    unmount();
+  });
+
+  it('toggles light/dark theme directly from the topbar button', () => {
+    window.localStorage.setItem('folio.theme', 'dark');
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/cockpit']}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <WorkstationShell
+              sseConnected={true}
+              isDemo={false}
+              syncing={false}
+              onSync={() => {}}
+              onOpenPalette={() => {}}
+              onOpenTrade={() => {}}
+              onLogout={() => {}}
+            >
+              <div>content</div>
+            </WorkstationShell>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </MemoryRouter>
+    );
+
+    const btn = screen.getByTestId('topbar-theme-toggle');
+    expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute('aria-label', '切换到夜晚模式');
+    expect(window.localStorage.getItem('folio.theme')).toBe('light');
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
+    expect(window.localStorage.getItem('folio.theme')).toBe('dark');
     unmount();
   });
 });

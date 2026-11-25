@@ -88,6 +88,7 @@ export const WorkstationShell: React.FC<{
   const {
     privacy,
     togglePrivacy,
+    setTheme,
     cycleTheme,
     resolvedTheme,
     accountScope,
@@ -498,6 +499,22 @@ export const WorkstationShell: React.FC<{
                   <span className="hidden sm:inline">{editMode ? '完成布局' : '自定义布局'}</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+                title={resolvedTheme === 'dark' ? '切换到日间模式' : '切换到夜晚模式'}
+                aria-label={resolvedTheme === 'dark' ? '切换到日间模式' : '切换到夜晚模式'}
+                data-testid="topbar-theme-toggle"
+                className="press inline-flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)]"
+                style={{
+                  backgroundColor: 'var(--surface-subtle)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
 
               <button
                 type="button"
