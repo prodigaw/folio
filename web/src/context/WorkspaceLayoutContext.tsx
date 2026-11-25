@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
+import type { SessionInfo } from '../types/api';
+import { safeExternalUrl, safeInternalRoute } from '../utils/url';
 
 export type PageKey = 'cockpit' | 'portfolio' | 'research' | 'ledger' | 'radar';
 export type DensityMode = 'compact' | 'comfortable' | 'spacious';
@@ -710,6 +712,85 @@ export function buildDefaultState(): WorkspaceLayoutState {
 
 const STORAGE_KEY = 'folio.workspace.layout.v1';
 
+const DEMO_STORAGE_KEY = 'folio.workspace.layout.demo.v4';
+const MAX_IMPORT_JSON_BYTES = 128 * 1024;
+const ALLOWED_SHORTCUT_ACTIONS = new Set(['action:sync', 'action:trade', 'action:privacy', 'action:theme']);
+
+export function clearOwnerWorkspaceCache() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(DEMO_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function sanitizeWidgetConfig(type: WidgetType, raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    out[k] = v;
+  }
+
+  if (type === 'custom_watchlist' && Array.isArray(out.symbols)) {
+    out.symbols = out.symbols
+      .slice(0, 50)
+      .map((s) => String(s).trim().toUpperCase().replace(/[^A-Z0-9.-]/g, '').slice(0, 12))
+      .filter(Boolean);
+  }
+  if (type === 'custom_checklist' && Array.isArray(out.items)) {
+    out.items = out.items
+      .filter((x) => x && typeof x === 'object')
+      .slice(0, 40)
+      .map((x, idx) => {
+        const it = x as Record<string, unknown>;
+        return {
+          id: String(it.id || `item-${idx}`).slice(0, 48),
+          text: String(it.text || '').slice(0, 200),
+          done: Boolean(it.done),
+        };
+      });
+  }
+  if (type === 'custom_memo' && typeof out.content === 'string') {
+    out.content = out.content.slice(0, 8000);
+  }
+  if (type === 'custom_goal') {
+    if (typeof out.note === 'string') out.note = out.note.slice(0, 160);
+    if (out.target !== undefined) {
+      const n = Number(out.target);
+      out.target = Number.isFinite(n) && n > 0 ? Math.min(n, 1e12) : 250000;
+    }
+  }
+  if (type === 'custom_shortcuts' && Array.isArray(out.links)) {
+    out.links = out.links
+      .filter((x) => x && typeof x === 'object')
+      .slice(0, 24)
+      .map((x, idx) => {
+        const lnk = x as Record<string, unknown>;
+        const kind = lnk.kind === 'external' || lnk.kind === 'action' ? lnk.kind : 'route';
+        const rawTarget = String(lnk.target || '');
+        let safeTarget = '';
+        if (kind === 'external') {
+          safeTarget = safeExternalUrl(rawTarget) ?? '';
+        } else if (kind === 'action') {
+          safeTarget = ALLOWED_SHORTCUT_ACTIONS.has(rawTarget) ? rawTarget : '';
+        } else {
+          safeTarget = safeInternalRoute(rawTarget, '');
+        }
+        return {
+          id: String(lnk.id || `lnk-${idx}`).slice(0, 48),
+          label: String(lnk.label || '快捷入口').slice(0, 48),
+          kind,
+          target: safeTarget,
+        };
+      })
+      .filter((lnk) => Boolean(lnk.target));
+  }
+  return out;
+}
+
 function sanitizeState(raw: unknown): WorkspaceLayoutState {
   const fallback = buildDefaultState();
   if (!raw || typeof raw !== 'object') return fallback;
@@ -804,11 +885,12 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
       if (Array.isArray(arr)) {
         pages[pk] = arr
           .filter((w) => w && typeof w.id === 'string' && typeof w.type === 'string' && Boolean(getCatalogMeta(w.type as WidgetType)))
+          .slice(0, 30)
           .map((w) => ({
-            id: w.id,
+            id: w.id.slice(0, 64),
             type: w.type as WidgetType,
-            title: typeof w.title === 'string' ? w.title : undefined,
-            subtitle: typeof w.subtitle === 'string' ? w.subtitle : undefined,
+            title: typeof w.title === 'string' ? w.title.slice(0, 80) : undefined,
+            subtitle: typeof w.subtitle === 'string' ? w.subtitle.slice(0, 160) : undefined,
             span: (validSpans.has(w.span) ? w.span : 6) as WidgetSpan,
             size: (validSizes.has(w.size) ? w.size : 'auto') as WidgetSizePreset,
             customHeight:
@@ -817,7 +899,7 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
                 : null,
             collapsed: Boolean(w.collapsed),
             accent: w.accent && ['none', 'blue', 'emerald', 'amber', 'rose'].includes(w.accent) ? w.accent : 'none',
-            config: w.config && typeof w.config === 'object' ? { ...w.config } : undefined,
+            config: sanitizeWidgetConfig(w.type as WidgetType, w.config),
           }));
       }
     });
@@ -832,9 +914,9 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
   };
 }
 
-function loadStoredLayout(): WorkspaceLayoutState {
+function loadStoredLayout(isDemo = false): WorkspaceLayoutState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = isDemo ? sessionStorage.getItem(DEMO_STORAGE_KEY) : localStorage.getItem(STORAGE_KEY);
     if (!raw) return buildDefaultState();
     return sanitizeState(JSON.parse(raw));
   } catch {
@@ -891,49 +973,83 @@ interface WorkspaceLayoutContextValue {
   resetAllLayouts: () => void;
   exportConfigJson: () => string;
   importConfigJson: (jsonText: string) => { ok: boolean; error?: string };
+  syncSessionMode: (mode: SessionInfo['mode']) => void;
 }
 
 const WorkspaceLayoutContext = createContext<WorkspaceLayoutContextValue | null>(null);
 
 export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadStoredLayout());
+  const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadStoredLayout(false));
   const [editMode, setEditMode] = useState(false);
   const [catalogPage, setCatalogPage] = useState<PageKey | null>(null);
   const [featureManagerOpen, setFeatureManagerOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<EditingWidgetRef | null>(null);
+  const [sessionScope, setSessionScope] = useState<'unknown' | 'owner' | 'demo'>('unknown');
   const cloudWritableRef = useRef(false);
   const hydratedRef = useRef(false);
   const skipNextUploadRef = useRef(false);
 
   const isTestEnv = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
 
-  // Hydrate workspace layout from server SQLite on boot (enables PC <-> Mobile PWA layout sync)
-  useEffect(() => {
-    if (typeof window === 'undefined' || isTestEnv) return;
-    let active = true;
-    void api
-      .getWorkspaceLayout()
-      .then((res) => {
-        if (!active) return;
-        cloudWritableRef.current = !res.readonly;
-        if (res.synced && res.layout && typeof res.layout === 'object') {
-          skipNextUploadRef.current = true;
-          setLayout(sanitizeState(res.layout));
-        }
+  // Strictly isolate Demo Mode vs Owner workspace layouts & cloud persistence.
+  const syncSessionMode = useCallback(
+    (mode: SessionInfo['mode']) => {
+      if (isTestEnv) return;
+      if (mode === 'demo') {
+        cloudWritableRef.current = false;
         hydratedRef.current = true;
-      })
-      .catch(() => {
-        hydratedRef.current = true;
-      });
-    return () => {
-      active = false;
-    };
-  }, [isTestEnv]);
+        setSessionScope((prev) => {
+          if (prev !== 'demo') {
+            skipNextUploadRef.current = true;
+            // Demo mode strictly reads isolated sessionStorage (never leaks Owner localStorage memos/goals!)
+            setLayout(loadStoredLayout(true));
+          }
+          return 'demo';
+        });
+        return;
+      }
+      if (mode === 'owner' || mode === 'local') {
+        setSessionScope((prev) => {
+          if (prev !== 'owner') {
+            hydratedRef.current = false;
+            skipNextUploadRef.current = true;
+            setLayout(loadStoredLayout(false));
+            void api
+              .getWorkspaceLayout()
+              .then((res) => {
+                cloudWritableRef.current = !res.readonly;
+                if (res.synced && res.layout && typeof res.layout === 'object') {
+                  skipNextUploadRef.current = true;
+                  setLayout(sanitizeState(res.layout));
+                }
+                hydratedRef.current = true;
+              })
+              .catch(() => {
+                hydratedRef.current = true;
+              });
+          }
+          return 'owner';
+        });
+        return;
+      }
+      // Expired or anonymous: wipe Owner local layout cache so private notes never remain on shared devices
+      cloudWritableRef.current = false;
+      hydratedRef.current = false;
+      clearOwnerWorkspaceCache();
+      setSessionScope('unknown');
+      setLayout(buildDefaultState());
+    },
+    [isTestEnv]
+  );
 
-  // Persist to localStorage, sync root DOM attributes, and debounce cloud-sync to SQLite
+  // Persist to isolated storage (Demo -> sessionStorage, Owner -> localStorage + SQLite), sync root DOM attributes
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
+      if (sessionScope === 'demo') {
+        sessionStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(layout));
+      } else if (sessionScope === 'owner' || isTestEnv) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
+      }
     } catch {
       // ignore storage quota errors
     }
@@ -941,7 +1057,7 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       document.documentElement.setAttribute('data-density', layout.appearance.density);
       document.documentElement.setAttribute('data-font-scale', layout.appearance.fontScale);
     }
-    if (!hydratedRef.current || !cloudWritableRef.current || isTestEnv) {
+    if (sessionScope !== 'owner' || !hydratedRef.current || !cloudWritableRef.current || isTestEnv) {
       return;
     }
     if (skipNextUploadRef.current) {
@@ -952,7 +1068,7 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       void api.saveWorkspaceLayout(layout).catch(() => {});
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [layout]);
+  }, [layout, sessionScope, isTestEnv]);
 
   const toggleEditMode = useCallback(() => setEditMode((v) => !v), []);
   const openCatalog = useCallback((page: PageKey) => setCatalogPage(page), []);
@@ -1224,8 +1340,11 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
 
   const importConfigJson = useCallback((jsonText: string): { ok: boolean; error?: string } => {
     try {
+      if (typeof jsonText !== 'string' || jsonText.length > MAX_IMPORT_JSON_BYTES) {
+        return { ok: false, error: '配置 JSON 超过 128 KB 安全大小限制' };
+      }
       const parsed = JSON.parse(jsonText);
-      if (!parsed || typeof parsed !== 'object') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return { ok: false, error: '配置 JSON 格式无效' };
       }
       setLayout(sanitizeState(parsed));
@@ -1269,6 +1388,7 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       resetAllLayouts,
       exportConfigJson,
       importConfigJson,
+      syncSessionMode,
     }),
     [
       layout,
@@ -1302,6 +1422,7 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       resetAllLayouts,
       exportConfigJson,
       importConfigJson,
+      syncSessionMode,
     ]
   );
 

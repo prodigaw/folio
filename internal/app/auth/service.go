@@ -155,6 +155,15 @@ func (s *Service) Login(ctx context.Context, r *http.Request, username, password
 		}
 	}
 
+	if len(username) > 256 || len(password) > 256 {
+		s.limiter.RecordFailure(ip)
+		return LoginResult{}, &AuthError{
+			Status:  http.StatusUnauthorized,
+			Code:    "invalid_credentials",
+			Message: "用户名或密码错误",
+		}
+	}
+
 	if !security.VerifyCredentials(wcfg.AuthUser, wcfg.EffectivePasswordHash(), username, password) {
 		s.limiter.RecordFailure(ip)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "登录失败（用户名或密码错误）", map[string]any{"ip": ip})
@@ -216,7 +225,7 @@ func (s *Service) Logout(ctx context.Context, r *http.Request) {
 // SetSessionCookie writes an HttpOnly, SameSite=Lax, Secure (when HTTPS) cookie.
 // Only trusts X-Forwarded-Proto / CF-Visitor when the immediate peer is in trustedProxies.
 func SetSessionCookie(w http.ResponseWriter, r *http.Request, token string, ttlDays int, trustedProxies []string) {
-	isHTTPS := isSecureRequest(r, trustedProxies)
+	isHTTPS := security.IsSecureRequest(r, trustedProxies)
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    token,
@@ -228,11 +237,12 @@ func SetSessionCookie(w http.ResponseWriter, r *http.Request, token string, ttlD
 	})
 }
 
-func ClearSessionCookie(w http.ResponseWriter, r ...*http.Request) {
-	secure := false
-	if len(r) > 0 && r[0] != nil {
-		secure = isSecureRequest(r[0], []string{"127.0.0.1", "::1"})
+func ClearSessionCookie(w http.ResponseWriter, r *http.Request, trustedProxies ...string) {
+	proxies := trustedProxies
+	if len(proxies) == 0 {
+		proxies = []string{"127.0.0.1", "::1"}
 	}
+	secure := security.IsSecureRequest(r, proxies)
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
@@ -242,30 +252,6 @@ func ClearSessionCookie(w http.ResponseWriter, r ...*http.Request) {
 		Secure:   secure,
 		MaxAge:   -1,
 	})
-}
-
-func isSecureRequest(r *http.Request, trustedProxies []string) bool {
-	if r == nil {
-		return false
-	}
-	if r.TLS != nil {
-		return true
-	}
-	if len(trustedProxies) > 0 {
-		limiter := security.NewLoginRateLimiter(1, time.Minute, trustedProxies)
-		host := r.RemoteAddr
-		if idx := strings.LastIndex(host, ":"); idx > 0 {
-			host = strings.Trim(host[:idx], "[]")
-		}
-		if limiter.ClientIP(r) != host || host == "127.0.0.1" || host == "::1" {
-			xfp := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
-			cfv := strings.ToLower(strings.TrimSpace(r.Header.Get("CF-Visitor")))
-			if xfp == "https" || strings.Contains(cfv, `"https"`) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func extractToken(r *http.Request) (token string, hasHint bool) {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"folio/internal/adapters/schwab"
 	"folio/internal/app/alerts"
@@ -23,10 +24,15 @@ import (
 	"folio/internal/broker"
 	"folio/internal/config"
 	"folio/internal/domain"
+	"folio/internal/security"
 	"folio/internal/storage/sqlite"
 )
 
-const maxSSEPerIP = 16
+const (
+	maxSSEPerIPOwner = 12
+	maxSSEPerIPDemo  = 4
+	maxGlobalDemoSSE = 128
+)
 
 type Server struct {
 	cfgMgr    *config.Manager
@@ -47,8 +53,11 @@ type Server struct {
 	labSvc    *lab.Service
 	alertSvc  *alerts.Service
 
-	sseMu      sync.Mutex
-	sseByIP    map[string]int
+	mcpLimiter  *security.LoginRateLimiter
+	sseMu       sync.Mutex
+	sseByIP     map[string]int
+	demoSSEByIP map[string]int
+	demoSSEAll  int
 }
 
 func NewServer(
@@ -87,9 +96,11 @@ func NewServer(
 		sched:     sched,
 		schwabCli: schwabCli,
 		metrics:   col,
-		labSvc:    lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
-		alertSvc:  alerts.NewService(store, hub, col),
-		sseByIP:   map[string]int{},
+		labSvc:      lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
+		alertSvc:    alerts.NewService(store, hub, col),
+		mcpLimiter:  security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
+		sseByIP:     map[string]int{},
+		demoSSEByIP: map[string]int{},
 	}
 }
 
@@ -105,25 +116,51 @@ func (s *Server) AttachServices(col *metrics.Collector, labSvc *lab.Service, ale
 	}
 }
 
-func (s *Server) acquireSSEIP(ip string) bool {
+func (s *Server) acquireSSEIP(ip string, isDemo bool) bool {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if isDemo {
+		if s.demoSSEAll >= maxGlobalDemoSSE {
+			return false
+		}
+		if ip != "" && s.demoSSEByIP[ip] >= maxSSEPerIPDemo {
+			return false
+		}
+		s.demoSSEAll++
+		if ip != "" {
+			s.demoSSEByIP[ip]++
+		}
+		return true
+	}
 	if ip == "" {
 		return true
 	}
-	s.sseMu.Lock()
-	defer s.sseMu.Unlock()
-	if s.sseByIP[ip] >= maxSSEPerIP {
+	if s.sseByIP[ip] >= maxSSEPerIPOwner {
 		return false
 	}
 	s.sseByIP[ip]++
 	return true
 }
 
-func (s *Server) releaseSSEIP(ip string) {
+func (s *Server) releaseSSEIP(ip string, isDemo bool) {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if isDemo {
+		if s.demoSSEAll > 0 {
+			s.demoSSEAll--
+		}
+		if ip != "" {
+			if s.demoSSEByIP[ip] <= 1 {
+				delete(s.demoSSEByIP, ip)
+			} else {
+				s.demoSSEByIP[ip]--
+			}
+		}
+		return
+	}
 	if ip == "" {
 		return
 	}
-	s.sseMu.Lock()
-	defer s.sseMu.Unlock()
 	if s.sseByIP[ip] <= 1 {
 		delete(s.sseByIP, ip)
 	} else {
@@ -214,6 +251,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/alerts/{id}", requireOwner(s.handleDeleteAlert))
 	mux.HandleFunc("POST /api/v1/alerts/evaluate", requireOwner(s.handleEvaluateAlerts))
 
+	// Read-Only Streamable HTTP MCP Endpoint (for external AI assistants like Meta Muse)
+	mux.HandleFunc("POST /mcp", s.handleMCP)
+	mux.HandleFunc("GET /mcp", s.handleMCPMethodNotAllowed)
+	mux.HandleFunc("DELETE /mcp", s.handleMCPDelete)
+
 	// Android APK / downloads static mount
 	mux.HandleFunc("GET /static/download/", s.handleDownloads)
 
@@ -235,17 +277,59 @@ func (s *Server) Handler() http.Handler {
 	return ChainMiddleware(s.cfgMgr, s.authSvc, mux, s.metrics)
 }
 
+func safeResolveUnderDir(baseDir, rawRel string) (string, bool) {
+	if strings.ContainsRune(rawRel, '\x00') || strings.Contains(rawRel, "\\") {
+		return "", false
+	}
+	cleaned := filepath.Clean("/" + rawRel)
+	if cleaned == "/" {
+		return "", false
+	}
+	for _, seg := range strings.Split(strings.TrimPrefix(filepath.ToSlash(cleaned), "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+			return "", false
+		}
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", false
+	}
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		realBase = absBase
+	}
+	cand := filepath.Join(realBase, filepath.FromSlash(strings.TrimPrefix(filepath.ToSlash(cleaned), "/")))
+	realCand, err := filepath.EvalSymlinks(cand)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(realBase, realCand)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	info, err := os.Stat(realCand)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	return realCand, true
+}
+
 func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	dir := s.cfgMgr.Current().Web.DownloadsDir
 	if dir == "" {
 		dir = "data/downloads"
 	}
 	rel := strings.TrimPrefix(r.URL.Path, "/static/download/")
-	rel = filepath.Clean("/" + rel)
-	full := filepath.Join(dir, rel)
-	if info, err := os.Stat(full); err != nil || info.IsDir() {
+	full, ok := safeResolveUnderDir(dir, rel)
+	if !ok {
 		WriteError(w, http.StatusNotFound, "not_found", "下载文件不存在")
 		return
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	ext := strings.ToLower(filepath.Ext(full))
+	if ext != ".json" {
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filepath.Base(full)+`"`)
 	}
 	http.ServeFile(w, r, full)
 }
@@ -264,16 +348,12 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(reqPath, "/me/") {
 		reqPath = strings.TrimPrefix(reqPath, "/me")
 	}
-	clean := filepath.Clean("/" + reqPath)
-	if clean != "/" && !strings.Contains(clean, "..") {
-		cand := filepath.Join(distDir, clean)
-		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-			if strings.HasSuffix(strings.ToLower(clean), ".webmanifest") {
-				w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-			}
-			http.ServeFile(w, r, cand)
-			return
+	if cand, ok := safeResolveUnderDir(distDir, reqPath); ok {
+		if strings.HasSuffix(strings.ToLower(cand), ".webmanifest") {
+			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 		}
+		http.ServeFile(w, r, cand)
+		return
 	}
 
 	indexFile := filepath.Join(distDir, "index.html")

@@ -12,6 +12,7 @@ __pycache__/
 *.py[cod]
 
 # Runtime Data & Secrets
+SHARED_INFRA.md
 /config.yaml
 .env.deploy
 /data/

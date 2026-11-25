@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,11 +19,11 @@ import (
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	ip := s.authSvc.ClientIP(r)
-	if !s.acquireSSEIP(ip) {
+	if !s.acquireSSEIP(ip, id.IsDemo) {
 		WriteError(w, http.StatusTooManyRequests, "sse_limit_exceeded", "同一客户端实时流连接数已达上限")
 		return
 	}
-	defer s.releaseSSEIP(ip)
+	defer s.releaseSSEIP(ip, id.IsDemo)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -39,11 +40,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	_ = rc.SetWriteDeadline(time.Time{})
 
 	_, _ = fmt.Fprintf(w, ": connected\n\n")
-	if s.quoteSvc != nil {
+	if id.IsDemo {
+		// Demo mode strictly uses synthetic pulse and NEVER triggers owner upstream quotes.GetPulse
+		_, _ = w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: quotes.GenerateMockPulse()}))
+	} else if s.quoteSvc != nil {
 		pulse := s.quoteSvc.GetPulse(r.Context())
-		if id.IsDemo {
-			pulse = quotes.GenerateMockPulse()
-		}
 		_, _ = w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: pulse}))
 	}
 	flusher.Flush()
@@ -102,7 +103,8 @@ func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	rep, err := s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "ledger_error", err.Error())
+		slog.Error("ledger error", "path", r.URL.Path, "err", err)
+		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
 	WriteOK(w, http.StatusOK, map[string]any{
@@ -118,7 +120,8 @@ func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	rep, err := s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "ledger_error", err.Error())
+		slog.Error("ledger error", "path", r.URL.Path, "err", err)
+		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
 	WriteOK(w, http.StatusOK, rep)
@@ -132,7 +135,8 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	txs, err := s.ledgerSvc.Transactions(r.Context(), txType, sym, acct, days, id.IsDemo)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "ledger_error", err.Error())
+		slog.Error("ledger error", "path", r.URL.Path, "err", err)
+		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
 	WriteOK(w, http.StatusOK, map[string]any{"items": txs, "count": len(txs)})
@@ -159,7 +163,8 @@ func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := s.ledgerSvc.DividendsReport(ctx, pf, funds, acct, id.IsDemo)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "ledger_error", err.Error())
+		slog.Error("ledger error", "path", r.URL.Path, "err", err)
+		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
 	WriteOK(w, http.StatusOK, rep)
@@ -264,6 +269,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	ctx := r.Context()
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if runes := []rune(q); len(runes) > 64 {
+		q = string(runes[:64])
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 12

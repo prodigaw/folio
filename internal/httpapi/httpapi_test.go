@@ -462,3 +462,50 @@ func TestChineseAndFuzzySymbolSearch(t *testing.T) {
 	checkTop("b站", "BILI")
 	checkTop("英伟达", "NVDA")
 }
+
+func TestSecurityHardeningDemoIsolationSSRFAndPathTraversal(t *testing.T) {
+	h, _, _ := buildTestServer(t, true, false)
+
+	// 1. Demo mode klines for non-DemoUniverse ticker must return synthetic "demo" bars without external API dependency
+	recK := httptest.NewRecorder()
+	h.ServeHTTP(recK, httptest.NewRequest(http.MethodGet, "/api/v1/klines?symbol=ZZZZ&ktype=2&num=30", nil))
+	if recK.Code != 200 || !strings.Contains(recK.Body.String(), `"source":"demo"`) {
+		t.Fatalf("demo non-universe klines should return synthetic demo bars, got %d: %s", recK.Code, recK.Body.String())
+	}
+
+	// 2. Path traversal & dotfile access on /static/download/ must NEVER serve files (404 or cleaned redirect)
+	for _, badPath := range []string{
+		"/static/download/..%2fconfig.yaml",
+		"/static/download/%2e%2e/%2e%2e/go.mod",
+		"/static/download/.env",
+	} {
+		recP := httptest.NewRecorder()
+		h.ServeHTTP(recP, httptest.NewRequest(http.MethodGet, badPath, nil))
+		if recP.Code == 200 || strings.Contains(recP.Body.String(), "module folio") {
+			t.Fatalf("path traversal %s leaked response: code=%d body=%s", badPath, recP.Code, recP.Body.String())
+		}
+	}
+	// Go ServeMux redirects raw /../ paths before handler; verify neither direct nor redirected serves go.mod
+	recTrav := httptest.NewRecorder()
+	h.ServeHTTP(recTrav, httptest.NewRequest(http.MethodGet, "/static/download/../../go.mod", nil))
+	if recTrav.Code == 200 || strings.Contains(recTrav.Body.String(), "module folio") {
+		t.Fatalf("raw path traversal leaked go.mod: code=%d", recTrav.Code)
+	}
+
+	// 3. Hardened CSP headers must include object-src 'none' and frame-src 'none'
+	recCSP := httptest.NewRecorder()
+	h.ServeHTTP(recCSP, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	csp := recCSP.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "object-src 'none'") || !strings.Contains(csp, "frame-src 'none'") {
+		t.Fatalf("CSP missing strict object-src/frame-src: %s", csp)
+	}
+
+	// 4. Alert webhook SSRF attempt (authenticated owner) must be rejected with 400
+	hOwner, _, _ := buildTestServer(t, false, true)
+	ssrfAlert := `{"symbol":"NVDA","kind":"PRICE_ABOVE","threshold":100,"channel":"webhook","webhook_url":"http://169.254.169.254/latest/meta-data/","enabled":true}`
+	recSSRF := httptest.NewRecorder()
+	hOwner.ServeHTTP(recSSRF, httptest.NewRequest(http.MethodPost, "/api/v1/alerts", bytes.NewBufferString(ssrfAlert)))
+	if recSSRF.Code != 400 {
+		t.Fatalf("SSRF webhook alert expected 400, got %d: %s", recSSRF.Code, recSSRF.Body.String())
+	}
+}

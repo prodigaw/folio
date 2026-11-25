@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { computeBOLL, computeMACD, computeRSI, computeSMA } from '../utils/indicators';
 import { layoutTreemap } from '../utils/treemap';
 import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute } from '../utils/url';
 import { fuzzyMatchScore } from '../utils/fuzzySearch';
 import { EmptyState, Button } from '../components/ui/Primitives';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
@@ -757,5 +758,85 @@ describe('ResearchPage tabbed stock view', () => {
     expect(screen.getByText('策略、风控与 AI 实验室')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '税损收割' })).toHaveAttribute('aria-selected', 'true');
     vi.restoreAllMocks();
+  });
+
+  it('blocks XSS URL schemes, open redirects, SVG XML injection, and malicious shortcut imports', () => {
+    // 1. URL & Route sanitization
+    expect(safeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(safeExternalUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(safeExternalUrl('vbscript:msgbox(1)')).toBeNull();
+    expect(safeExternalUrl('https://user:pass@evil.example/path')).toBeNull();
+    expect(safeExternalUrl('https://finance.yahoo.com/quote/NVDA')).toBe('https://finance.yahoo.com/quote/NVDA');
+    expect(safeExternalUrl('www.nvidia.com', true)).toBe('https://www.nvidia.com/');
+    expect(safeExternalUrl('javascript:alert(1)', true)).toBeNull();
+
+    expect(safeInternalRoute('//evil.com/phish')).toBe('/cockpit');
+    expect(safeInternalRoute('/\\evil.com')).toBe('/cockpit');
+    expect(safeInternalRoute('/research/NVDA')).toBe('/research/NVDA');
+
+    // 2. Malformed percent-encoding does not crash
+    expect(safeDecodeURIComponent('%E0%A4%A', 'NVDA')).toBe('NVDA');
+
+    // 3. SVG XML escaping prevents markup injection
+    expect(escapeXml('<script>alert("x")</script>&\'')).toBe('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&amp;&#39;');
+
+    // 4. Malicious JSON layout import strips unsafe javascript: shortcuts & rejects >128KB payloads
+    localStorage.clear();
+    let importFn: ((json: string) => { ok: boolean; error?: string }) | null = null;
+    let latestLayout: ReturnType<typeof useWorkspaceLayout>['layout'] | null = null;
+
+    const SecHarness: React.FC = () => {
+      const ctx = useWorkspaceLayout();
+      importFn = ctx.importConfigJson;
+      latestLayout = ctx.layout;
+      return null;
+    };
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <SecHarness />
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </MemoryRouter>
+    );
+
+    expect(importFn!('x'.repeat(140 * 1024)).ok).toBe(false);
+
+    const maliciousPayload = JSON.stringify({
+      version: 4,
+      activePreset: 'custom',
+      pages: {
+        cockpit: [
+          {
+            id: 'w1',
+            type: 'custom_shortcuts',
+            span: 6,
+            size: 'auto',
+            config: {
+              links: [
+                { id: 'bad1', label: 'XSS', kind: 'external', target: 'javascript:alert(1)' },
+                { id: 'bad2', label: 'Redirect', kind: 'route', target: '//evil.example' },
+                { id: 'good1', label: 'Safe', kind: 'external', target: 'https://www.sec.gov/' },
+                { id: 'good2', label: 'NVDA', kind: 'route', target: '/research/NVDA' },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(importFn!(maliciousPayload).ok).toBe(true);
+    rerender(
+      <MemoryRouter>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <SecHarness />
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </MemoryRouter>
+    );
+    const links = (latestLayout!.pages.cockpit[0]?.config?.links ?? []) as Array<{ id: string; target: string }>;
+    expect(links.map((l) => l.id)).toEqual(['good1', 'good2']);
   });
 });

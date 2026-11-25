@@ -438,6 +438,34 @@ func (s *Service) setLastRefresh(r RefreshResult) {
 	s.mu.Unlock()
 }
 
+// SyntheticKlines returns deterministic synthetic OHLCV bars without hitting any external upstream API.
+// Used for Visitor Demo symbols outside the curated DemoUniverse to protect owner API quotas.
+func (s *Service) SyntheticKlines(symbol string, ktype, num int) ([]domain.KlineBar, string, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, ok := AllowedKTypes[ktype]; !ok {
+		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 6=5分 / 8=60分）", ktype)
+	}
+	if num < 20 {
+		num = 20
+	}
+	if num > 370 {
+		num = 370
+	}
+	cacheKey := fmt.Sprintf("synth:%s:%d:%d", sym, ktype, num)
+	s.mu.RLock()
+	if hit, ok := s.demoKlineCache[cacheKey]; ok && time.Since(hit.fetchedAt) < 120*time.Second {
+		s.mu.RUnlock()
+		return hit.bars, hit.source, nil
+	}
+	s.mu.RUnlock()
+	bars := GenerateMockKlines(sym, ktype, num)
+	s.putKlineCache(true, cacheKey, bars, "demo")
+	return bars, "demo", nil
+}
+
 // Klines returns OHLCV bars with moomoo primary -> Schwab Market Data API fallback.
 func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, extended bool, isDemo bool) ([]domain.KlineBar, string, error) {
 	sym, err := domain.ValidateSymbol(symbol)

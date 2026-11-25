@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -111,7 +112,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	s.authSvc.Logout(r.Context(), r)
-	auth.ClearSessionCookie(w, r)
+	auth.ClearSessionCookie(w, r, s.cfgMgr.Current().App.TrustedProxies...)
 	WriteOK(w, http.StatusOK, map[string]any{"logged_out": true})
 }
 
@@ -176,7 +177,8 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		pf, err = s.engine.PortfolioSummary(ctx)
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "portfolio_error", err.Error())
+		slog.Error("portfolio summary error", "err", err)
+		WriteError(w, http.StatusInternalServerError, "portfolio_error", "加载资产组合失败，请稍后重试")
 		return
 	}
 	if slim {
@@ -235,7 +237,8 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := s.store.QueryEquityCurve(r.Context(), rangeKey, days)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "curve_error", err.Error())
+		slog.Error("equity curve query error", "err", err)
+		WriteError(w, http.StatusInternalServerError, "curve_error", "查询净值曲线失败")
 		return
 	}
 
@@ -316,7 +319,13 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	}
 	extended := r.URL.Query().Get("extended") == "1"
 
-	bars, src, err := s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo)
+	var bars []domain.KlineBar
+	var src string
+	if id.IsDemo && !s.demoSvc.SymbolAllowedInDemo(sym) {
+		bars, src, err = s.quoteSvc.SyntheticKlines(sym, ktype, num)
+	} else {
+		bars, src, err = s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo)
+	}
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "kline_error", err.Error())
 		return
@@ -338,7 +347,8 @@ func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 	}
 	pf, err := s.engine.PortfolioSummary(r.Context())
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "xray_error", err.Error())
+		slog.Error("xray portfolio error", "err", err)
+		WriteError(w, http.StatusInternalServerError, "xray_error", "计算持仓穿透失败")
 		return
 	}
 	funds, _ := s.store.GetFundamentals(r.Context())
@@ -356,7 +366,8 @@ func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	} else {
 		pf, err = s.engine.PortfolioSummary(r.Context())
 		if err != nil {
-			WriteError(w, http.StatusInternalServerError, "export_error", err.Error())
+			slog.Error("export csv portfolio error", "err", err)
+			WriteError(w, http.StatusInternalServerError, "export_error", "导出持仓数据失败")
 			return
 		}
 	}

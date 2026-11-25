@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,19 +40,21 @@ func withIdentity(ctx context.Context, id auth.Identity) context.Context {
 }
 
 // ChainMiddleware applies middleware in strictly verified outer-to-inner security order:
-// Recovery -> Metrics -> SecurityHeaders (outermost!) -> CORS -> GZip -> CacheHeaders -> CSRF -> IdentityResolver
+// Recovery -> Metrics -> SecurityHeaders (outermost!) -> CORS -> GZip -> CacheHeaders -> CSRF -> IdentityResolver -> DemoRateLimit
 func ChainMiddleware(cfgMgr *config.Manager, authSvc *auth.Service, next http.Handler, m ...*metrics.Collector) http.Handler {
 	var col *metrics.Collector
 	if len(m) > 0 {
 		col = m[0]
 	}
+	demoLimiter := security.NewRequestRateLimiter(180, time.Minute, 2048)
 	h := next
+	h = demoRateLimitMiddleware(authSvc, demoLimiter, h)
 	h = identityMiddleware(authSvc, h)
 	h = csrfMiddleware(cfgMgr, h)
 	h = cacheHeadersMiddleware(h)
 	h = gzipMiddleware(h)
 	h = corsMiddleware(cfgMgr, h)
-	h = securityHeadersMiddleware(h)
+	h = securityHeadersMiddleware(cfgMgr, h)
 	if col != nil {
 		h = metricsMiddleware(col, h)
 	}
@@ -104,9 +107,37 @@ func recoveryMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func securityHeadersMiddleware(next http.Handler) http.Handler {
+func securityHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		security.ApplySecurityHeaders(w)
+		var trusted []string
+		if cfgMgr != nil {
+			trusted = cfgMgr.Current().App.TrustedProxies
+		}
+		security.ApplySecurityHeadersForRequest(w, r, trusted)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func demoRateLimitMiddleware(authSvc *auth.Service, limiter *security.RequestRateLimiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if !strings.HasPrefix(p, "/api/") || p == "/api/v1/health" || p == "/api/health" || p == "/api/v1/auth/login" || p == "/api/v1/auth/logout" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		id := GetIdentity(r)
+		// Rate limit unauthenticated/demo/anonymous API traffic per IP; authenticated owners & local mode are exempt.
+		if id.Mode == auth.ModeDemo || id.Mode == auth.ModeAnonymous || id.Mode == auth.ModeExpired {
+			ip := ""
+			if authSvc != nil {
+				ip = authSvc.ClientIP(r)
+			}
+			if allowed, retryAfter := limiter.AllowAndRecord(ip); !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				WriteError(w, http.StatusTooManyRequests, "rate_limited", "演示模式请求过于频繁，请稍后再试")
+				return
+			}
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -140,7 +171,7 @@ func cacheHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
-		case strings.HasPrefix(p, "/api/"):
+		case strings.HasPrefix(p, "/api/") || p == "/mcp":
 			w.Header().Set("Cache-Control", "no-store")
 		case strings.HasPrefix(p, "/assets/"):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -153,6 +184,11 @@ func cacheHeadersMiddleware(next http.Handler) http.Handler {
 
 func csrfMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /mcp is strictly authenticated by a dedicated read-only Bearer token and never reads session cookies.
+		if r.URL.Path == "/mcp" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !security.ValidateCSRFOrigin(r, cfgMgr.Current().App.CORSOrigins) {
 			WriteError(w, http.StatusForbidden, "csrf_blocked", "跨站写请求已被安全策略拦截")
 			return

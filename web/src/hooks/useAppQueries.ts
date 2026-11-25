@@ -3,15 +3,27 @@ import { api } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { ACTIVE_ORDER_STATUSES, type CostBasisMethod, type CurveRange, type StateResponse } from '../types/api';
 
-const SNAPSHOT_STORAGE_KEY = 'folio.snapshot.v4';
+const LEGACY_LOCAL_SNAPSHOT_KEY = 'folio.snapshot.v4';
+const DEMO_SESSION_SNAPSHOT_KEY = 'folio.demo.snapshot.v4';
+
+// Security: Purge any legacy plaintext portfolio snapshot persisted in localStorage.
+if (typeof window !== 'undefined') {
+  try {
+    localStorage.removeItem(LEGACY_LOCAL_SNAPSHOT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readCachedState(isDemo: boolean): StateResponse | undefined {
+  // Never read authenticated owner financial data from persistent browser storage.
+  if (!isDemo) return undefined;
   try {
-    const raw = localStorage.getItem(SNAPSHOT_STORAGE_KEY);
+    const raw = sessionStorage.getItem(DEMO_SESSION_SNAPSHOT_KEY);
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as { savedAt: number; isDemo: boolean; data: StateResponse };
-    if (parsed.isDemo !== isDemo) return undefined;
-    if (Date.now() - parsed.savedAt > 24 * 3600 * 1000) return undefined;
+    if (!parsed.isDemo) return undefined;
+    if (Date.now() - parsed.savedAt > 15 * 60 * 1000) return undefined;
     return parsed.data;
   } catch {
     return undefined;
@@ -19,8 +31,10 @@ function readCachedState(isDemo: boolean): StateResponse | undefined {
 }
 
 function writeCachedState(isDemo: boolean, data: StateResponse) {
+  // Strictly avoid writing private owner holdings/cash/audit events to localStorage/disk.
+  if (!isDemo) return;
   try {
-    localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify({ savedAt: Date.now(), isDemo, data }));
+    sessionStorage.setItem(DEMO_SESSION_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), isDemo: true, data }));
   } catch {
     // ignore storage quota errors
   }
@@ -28,7 +42,8 @@ function writeCachedState(isDemo: boolean, data: StateResponse) {
 
 export function clearCachedState() {
   try {
-    localStorage.removeItem(SNAPSHOT_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_LOCAL_SNAPSHOT_KEY);
+    sessionStorage.removeItem(DEMO_SESSION_SNAPSHOT_KEY);
   } catch {
     // ignore storage errors
   }

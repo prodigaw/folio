@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -108,7 +109,8 @@ func writeTradeErr(w http.ResponseWriter, err error) {
 		WriteError(w, te.Status, te.Code, te.Message)
 		return
 	}
-	WriteError(w, http.StatusInternalServerError, "trade_error", err.Error())
+	slog.Error("trade handler internal error", "err", err)
+	WriteError(w, http.StatusInternalServerError, "trade_error", "交易服务处理失败，请稍后重试")
 }
 
 // --- Settings & Events Handlers ---
@@ -171,7 +173,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	base := s.cfgMgr.Baseline()
 	if body.Reset {
 		if err := s.store.ReplaceRuntimeSettings(r.Context(), map[string]any{}); err != nil {
-			WriteError(w, http.StatusInternalServerError, "settings_save_error", err.Error())
+			slog.Error("reset runtime settings error", "err", err)
+			WriteError(w, http.StatusInternalServerError, "settings_save_error", "恢复默认配置失败")
 			return
 		}
 		s.cfgMgr.ReplaceCurrent(base)
@@ -191,7 +194,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.ReplaceRuntimeSettings(r.Context(), diff); err != nil {
-		WriteError(w, http.StatusInternalServerError, "settings_save_error", err.Error())
+		slog.Error("save runtime settings error", "err", err)
+		WriteError(w, http.StatusInternalServerError, "settings_save_error", "保存运行时配置失败")
 		return
 	}
 	s.cfgMgr.ReplaceCurrent(merged)
@@ -217,7 +221,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	events, err := s.store.ListSystemEvents(r.Context(), limit)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "events_error", err.Error())
+		slog.Error("list system events error", "err", err)
+		WriteError(w, http.StatusInternalServerError, "events_error", "读取系统事件失败")
 		return
 	}
 	WriteOK(w, http.StatusOK, map[string]any{"events": events})

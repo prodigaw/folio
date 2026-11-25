@@ -12,6 +12,7 @@ import (
 	"folio/internal/adapters/moomoo"
 	"folio/internal/app/demo"
 	"folio/internal/domain"
+	"folio/internal/security"
 )
 
 const (
@@ -370,7 +371,7 @@ func normalizeNewsItems(sym string, raw any) []map[string]any {
 			"title":   title,
 			"source":  cleanStr(m["source"]),
 			"time":    timeStr,
-			"url":     cleanStr(m["url"]),
+			"url":     security.SanitizePublicURL(cleanStr(m["url"])),
 			"summary": cleanStr(m["summary"]),
 		})
 	}

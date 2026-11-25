@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -45,7 +45,7 @@ func NewService(store *sqlite.Store, hub *stream.Hub, m *metrics.Collector) *Ser
 		store:   store,
 		hub:     hub,
 		metrics: m,
-		httpCli: &http.Client{Timeout: 8 * time.Second},
+		httpCli: security.NewSSRFProtectedHTTPClient(8 * time.Second),
 	}
 }
 
@@ -222,6 +222,9 @@ func evaluateSingleRule(
 }
 
 func (s *Service) dispatchWebhook(ctx context.Context, r sqlite.AlertRuleRecord, message string, val float64) error {
+	if _, err := security.ValidateSafeExternalURL(r.WebhookURL); err != nil {
+		return err
+	}
 	payload := map[string]any{
 		"source":          "folio-v4",
 		"rule_id":         r.ID,
@@ -238,7 +241,7 @@ func (s *Service) dispatchWebhook(ctx context.Context, r sqlite.AlertRuleRecord,
 		payload = map[string]any{"text": "⚠️ Folio 风控告警\n" + message}
 	}
 	b, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.WebhookURL, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(r.WebhookURL), bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
@@ -248,6 +251,10 @@ func (s *Service) dispatchWebhook(ctx context.Context, r sqlite.AlertRuleRecord,
 		return err
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("webhook 重定向已被安全策略拒绝 (HTTP %d)", resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("webhook HTTP %d", resp.StatusCode)
 	}
@@ -255,11 +262,8 @@ func (s *Service) dispatchWebhook(ctx context.Context, r sqlite.AlertRuleRecord,
 }
 
 func validateWebhookURL(raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return fmt.Errorf("Webhook 地址必须是有效的 http(s):// URL")
-	}
-	return nil
+	_, err := security.ValidateSafeExternalURL(raw)
+	return err
 }
 
 func absFloat(v float64) float64 {

@@ -3,8 +3,8 @@
 // - Navigation / HTML shell: Network-First with cached shell offline fallback
 // - /api/* and /static/download/*: Never intercepted (live data & SSE always direct)
 
-const SHELL_CACHE = 'folio-shell-v4.2';
-const ASSETS_CACHE = 'folio-assets-v4.2';
+const SHELL_CACHE = 'folio-shell-v4.3';
+const ASSETS_CACHE = 'folio-assets-v4.3';
 const MAX_ASSET_ENTRIES = 60;
 
 self.addEventListener('install', () => {
@@ -36,8 +36,13 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept API calls, SSE streams, or APK downloads
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/static/download/')) {
+  // Never intercept API calls, MCP endpoints, SSE streams, or APK downloads
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/mcp' ||
+    url.pathname.startsWith('/mcp/') ||
+    url.pathname.startsWith('/static/download/')
+  ) {
     return;
   }
 
@@ -61,7 +66,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res && res.status === 200 && res.type === 'basic' && req.mode === 'navigate') {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res && res.status === 200 && res.type === 'basic' && req.mode === 'navigate' && ct.includes('text/html')) {
           const copy = res.clone();
           caches.open(SHELL_CACHE).then((c) => c.put('/index.html', copy)).catch(() => {});
         }

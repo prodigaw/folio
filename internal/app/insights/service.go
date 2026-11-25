@@ -16,6 +16,7 @@ import (
 	"folio/internal/app/demo"
 	"folio/internal/config"
 	"folio/internal/domain"
+	"folio/internal/security"
 	"folio/internal/storage/sqlite"
 )
 
@@ -1408,6 +1409,12 @@ func parseCompanyProfile(data map[string]any) map[string]any {
 		}
 		if key, ok := keep[cleanStr(m["name"])]; ok {
 			if v := cleanStr(m["value"]); v != "" {
+				if key == "website" {
+					v = security.SanitizeWebsiteURL(v)
+					if v == "" {
+						continue
+					}
+				}
 				prof[key] = v
 			}
 		}

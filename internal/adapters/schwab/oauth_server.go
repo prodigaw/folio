@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -50,11 +51,15 @@ func RunLocalOAuthCallback(ctx context.Context, redirectURI, expectedState strin
 	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if e := q.Get("error"); e != "" {
-			http.Error(w, "Authorization denied: "+e, http.StatusBadRequest)
+			if len(e) > 120 {
+				e = e[:120]
+			}
+			http.Error(w, "Authorization denied", http.StatusBadRequest)
 			errCh <- fmt.Errorf("schwab authorization error: %s", e)
 			return
 		}
-		if expectedState != "" && q.Get("state") != expectedState {
+		gotState := q.Get("state")
+		if expectedState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1 {
 			http.Error(w, "Invalid CSRF state", http.StatusBadRequest)
 			errCh <- fmt.Errorf("CSRF state mismatch")
 			return
@@ -74,8 +79,14 @@ func RunLocalOAuthCallback(ctx context.Context, redirectURI, expectedState strin
 	if err != nil {
 		return "", fmt.Errorf("listen %s:%s: %w", host, port, err)
 	}
-	tlsLn := tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}})
-	srv := &http.Server{Handler: mux}
+	tlsLn := tls.NewListener(ln, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() { _ = srv.Serve(tlsLn) }()
 	defer func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

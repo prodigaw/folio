@@ -35,6 +35,9 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 		limit = 25
 	}
 	q := strings.TrimSpace(query)
+	if runes := []rune(q); len(runes) > 64 {
+		q = string(runes[:64])
+	}
 
 	bySym := map[string]*domain.SearchResult{}
 	heldMap := map[string]domain.AggregatedPosition{}
@@ -226,9 +229,11 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 		}
 	}
 
-	// 4. Remote live bilingual search (Moomoo OpenAPI -> Eastmoney US Suggest) when not in unit-test mock mode
+	// 4. Remote live bilingual search (Moomoo OpenAPI -> Eastmoney US Suggest)
+	// Strictly disabled in Visitor Demo mode so unauthenticated visitors never burn owner API quotas
+	// or trigger outbound requests for arbitrary query strings.
 	qRunes := []rune(q)
-	shouldQueryRemote := !s.cfgMgr.IsMock() && (domain.ContainsCJK(q) || len(qRunes) >= 2)
+	shouldQueryRemote := !isDemo && !s.cfgMgr.IsMock() && (domain.ContainsCJK(q) || len(qRunes) >= 2)
 	if shouldQueryRemote {
 		remoteHits := s.fetchRemoteUSMatches(ctx, q)
 		for idx, hit := range remoteHits {

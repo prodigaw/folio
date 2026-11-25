@@ -85,6 +85,9 @@ func Open(dbPath string) (*Store, error) {
 		_ = s.Close()
 		return nil, err
 	}
+	if dbPath != ":memory:" {
+		_ = os.Chmod(dbPath, 0o600)
+	}
 	return s, nil
 }
 

@@ -102,4 +102,93 @@ func TestCSRFProtection(t *testing.T) {
 	if security.ValidateCSRFOrigin(reqBad, nil) {
 		t.Fatal("cross-origin POST must be blocked")
 	}
+
+	// Same-site subdomain POST without explicit allowlist must be blocked
+	reqSameSite := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/v1/sync", nil)
+	reqSameSite.Header.Set("Sec-Fetch-Site", "same-site")
+	if security.ValidateCSRFOrigin(reqSameSite, nil) {
+		t.Fatal("same-site POST without CORS allowlist must be blocked")
+	}
+
+	// Origin: null must be blocked
+	reqNull := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/v1/sync", nil)
+	reqNull.Header.Set("Origin", "null")
+	if security.ValidateCSRFOrigin(reqNull, nil) {
+		t.Fatal("Origin: null POST must be blocked")
+	}
+}
+
+func TestSSRFProtectionAndURLSanitization(t *testing.T) {
+	blocked := []string{
+		"http://127.0.0.1:8787/api/v1/sync",
+		"http://localhost/admin",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.5/hook",
+		"http://192.168.1.1/hook",
+		"http://172.16.0.2/hook",
+		"http://[::1]:8080/hook",
+		"https://metadata.google.internal/computeMetadata/v1/",
+		"https://user:pass@hooks.example.com/webhook",
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+	}
+	for _, u := range blocked {
+		if _, err := security.ValidateSafeExternalURL(u); err == nil {
+			t.Fatalf("expected SSRF URL %q to be rejected", u)
+		}
+	}
+	if _, err := security.ValidateSafeExternalURL("https://hooks.example.com/folio/alert"); err != nil {
+		t.Fatalf("expected public webhook URL to pass, got %v", err)
+	}
+
+	if got := security.SanitizePublicURL("javascript:alert(1)"); got != "" {
+		t.Fatalf("expected javascript: URL to be stripped, got %q", got)
+	}
+	if got := security.SanitizePublicURL("data:text/html,<script>alert(1)</script>"); got != "" {
+		t.Fatalf("expected data: URL to be stripped, got %q", got)
+	}
+	if got := security.SanitizeWebsiteURL("www.nvidia.com"); got != "https://www.nvidia.com" {
+		t.Fatalf("expected bare website to normalize to https, got %q", got)
+	}
+	if got := security.SanitizeWebsiteURL("javascript:alert(1)"); got != "" {
+		t.Fatalf("expected malicious website to be stripped, got %q", got)
+	}
+}
+
+func TestCloudflareHeaderAntiSpoofAndSecurityHeaders(t *testing.T) {
+	lim := security.NewLoginRateLimiter(2, time.Minute, []string{"127.0.0.1"})
+
+	// Direct-to-VPS caller behind local Caddy spoofing CF-Connecting-IP (rightmost XFF is NOT Cloudflare)
+	reqSpoofCF := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	reqSpoofCF.RemoteAddr = "127.0.0.1:12345"
+	reqSpoofCF.Header.Set("X-Forwarded-For", "198.51.100.77")
+	reqSpoofCF.Header.Set("CF-Connecting-IP", "8.8.8.8")
+	if ip := lim.ClientIP(reqSpoofCF); ip != "198.51.100.77" {
+		t.Fatalf("spoofed CF-Connecting-IP should be ignored when hop is not Cloudflare, got %s", ip)
+	}
+
+	// Genuine Cloudflare -> Caddy request (rightmost XFF is a Cloudflare edge IP)
+	reqRealCF := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	reqRealCF.RemoteAddr = "127.0.0.1:12345"
+	reqRealCF.Header.Set("X-Forwarded-For", "198.51.100.88, 173.245.48.10")
+	reqRealCF.Header.Set("CF-Connecting-IP", "198.51.100.88")
+	if ip := lim.ClientIP(reqRealCF); ip != "198.51.100.88" {
+		t.Fatalf("expected authentic CF-Connecting-IP 198.51.100.88, got %s", ip)
+	}
+
+	// Verify hardened security headers including HSTS on HTTPS
+	rec := httptest.NewRecorder()
+	reqHTTPS := httptest.NewRequest(http.MethodGet, "https://folio.example.com/cockpit", nil)
+	reqHTTPS.RemoteAddr = "127.0.0.1:12345"
+	reqHTTPS.Header.Set("X-Forwarded-Proto", "https")
+	security.ApplySecurityHeadersForRequest(rec, reqHTTPS, []string{"127.0.0.1"})
+	if rec.Header().Get("Strict-Transport-Security") == "" {
+		t.Fatal("expected HSTS header on HTTPS request")
+	}
+	if rec.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" {
+		t.Fatal("missing COOP header")
+	}
+	if rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+		t.Fatal("missing CORP header")
+	}
 }

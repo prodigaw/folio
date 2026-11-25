@@ -23,6 +23,7 @@ type Config struct {
 	Ledger  LedgerConfig  `yaml:"ledger" json:"ledger"`
 	Trading TradingConfig `yaml:"trading" json:"trading"`
 	Web     WebConfig     `yaml:"web" json:"web"`
+	MCP     MCPConfig     `yaml:"mcp" json:"mcp"`
 }
 
 type AppConfig struct {
@@ -111,6 +112,13 @@ type WebConfig struct {
 	PublicDemo           bool   `yaml:"public_demo" json:"public_demo"`
 	StaticDistDir        string `yaml:"static_dist_dir" json:"static_dist_dir"`
 	DownloadsDir         string `yaml:"downloads_dir" json:"downloads_dir"`
+}
+
+// MCPConfig controls the built-in read-only Streamable HTTP MCP server (/mcp)
+// for external AI assistants (such as Meta Muse) to inspect portfolio status.
+type MCPConfig struct {
+	Enabled       bool   `yaml:"enabled" json:"enabled"`
+	ReadOnlyToken string `yaml:"readonly_token" json:"-"`
 }
 
 func Default() Config {
@@ -314,6 +322,12 @@ func applyEnv(cfg *Config) {
 	if v := envStr("WEB_STATIC_DIST_DIR"); v != "" {
 		cfg.Web.StaticDistDir = v
 	}
+	if v, ok := envBool("MCP_ENABLED"); ok {
+		cfg.MCP.Enabled = v
+	}
+	if v := envStr("MCP_READONLY_TOKEN"); v != "" {
+		cfg.MCP.ReadOnlyToken = v
+	}
 }
 
 func normalize(cfg *Config, mockMode bool) {
@@ -360,6 +374,7 @@ func normalize(cfg *Config, mockMode bool) {
 	if cfg.Sync.MinSnapshotCoverage <= 0 || cfg.Sync.MinSnapshotCoverage > 1 {
 		cfg.Sync.MinSnapshotCoverage = 0.80
 	}
+	cfg.MCP.ReadOnlyToken = strings.TrimSpace(cfg.MCP.ReadOnlyToken)
 	if mockMode {
 		cfg.App.DataDir = filepath.Join(cfg.App.DataDir, "mock")
 	}
