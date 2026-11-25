@@ -1222,11 +1222,11 @@ describe('ResearchPage tabbed stock view', () => {
 
     // Default sort: 市值 desc -> NVDA ($10K) before AAPL ($5K)
     expect(rowSymbols()).toEqual(['NVDA', 'AAPL']);
-    // Chinese name + preserved shares & weight
+    // Chinese name shown under symbol; shares & weight line removed
     expect(matrix.textContent).toContain('英伟达');
-    expect(matrix.textContent).toContain('10股 · 66.7%');
     expect(matrix.textContent).toContain('苹果');
-    expect(matrix.textContent).toContain('5股 · 33.3%');
+    expect(matrix.textContent).not.toContain('10股 · 66.7%');
+    expect(matrix.textContent).not.toContain('5股 · 33.3%');
 
     // Click 市值 header -> toggles to asc (AAPL before NVDA)
     const mvBtn = matrix.querySelector('button[aria-label="按市值排序"]') as HTMLButtonElement;

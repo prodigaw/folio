@@ -556,7 +556,7 @@ export const PortfolioPage: React.FC<{
                       borderBottom: '1px solid var(--border)',
                     }}
                   >
-                    {renderSortBtn('symbol', '标的 / 仓位', 'left')}
+                    {renderSortBtn('symbol', '标的', 'left')}
                     {renderSortBtn('market_value', '市值')}
                     {mobileColGroup === 'momentum'
                       ? renderSortBtn('day_change_pct', '今日')
@@ -619,13 +619,8 @@ export const PortfolioPage: React.FC<{
                                 </span>
                               ) : null}
                             </div>
-                            {displayName && (
-                              <div className="text-[10.5px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                                {displayName}
-                              </div>
-                            )}
-                            <div className="text-[9.5px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {fmtQty(p.quantity)}股 · {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
+                            <div className="text-[10.5px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              {displayName || '—'}
                             </div>
                           </div>
 
