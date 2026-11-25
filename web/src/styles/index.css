@@ -144,6 +144,47 @@ html[data-font-scale="sm"] { font-size: 14.5px; }
 html[data-font-scale="md"] { font-size: 16px; }
 html[data-font-scale="lg"] { font-size: 17px; }
 
+/* Mobile-calibrated proportional scale (< 768px): keeps Nova visual tokens & dock intact */
+@media (max-width: 767px) {
+  :root {
+    --topbar-h: 48px;
+    --ws-gap: 0.75rem;
+    --ws-card-pad: 0.875rem;
+    --ws-card-header-py: 0.65rem;
+    --ws-table-py: 0.45rem;
+    --ws-table-px: 0.5rem;
+    --radius-card: 16px;
+    --radius-control: 11px;
+  }
+
+  html[data-font-scale="sm"] { font-size: 13.5px; }
+  html[data-font-scale="md"] { font-size: 14.5px; }
+  html[data-font-scale="lg"] { font-size: 15.5px; }
+}
+
+/* Research section tabs: underline style on mobile (< md), Nova pills on desktop (>= md) */
+.research-tab-btn {
+  color: var(--text-muted);
+  border-bottom: 2px solid transparent;
+}
+.research-tab-btn[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+@media (min-width: 768px) {
+  .research-tab-btn {
+    color: var(--text-secondary);
+    background-color: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--border);
+    border-bottom: 0;
+  }
+  .research-tab-btn[aria-selected="true"] {
+    background-color: var(--text);
+    color: var(--bg);
+    box-shadow: none;
+  }
+}
+
 /* CN Market Scheme: ONLY swaps market directional tokens — System Status stays invariant! */
 html[data-updown="cn"] {
   --market-up: #e5484d;

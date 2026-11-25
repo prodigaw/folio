@@ -16,6 +16,7 @@ import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { WorkspaceStudioModals } from '../components/workspace/WorkspaceStudioModals';
 import { ResearchPage } from '../pages/ResearchPage';
 import { CockpitPage } from '../pages/CockpitPage';
+import { PortfolioPage } from '../pages/PortfolioPage';
 import { RadarPage } from '../pages/RadarPage';
 import { LabPage } from '../pages/LabPage';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
@@ -838,5 +839,180 @@ describe('ResearchPage tabbed stock view', () => {
     );
     const links = (latestLayout!.pages.cockpit[0]?.config?.links ?? []) as Array<{ id: string; target: string }>;
     expect(links.map((l) => l.id)).toEqual(['good1', 'good2']);
+  });
+
+  it('renders Scheme A mobile cockpit stream, Scheme C portfolio matrix + QuickPeek sheet, and Scheme A research trade bar', () => {
+    localStorage.clear();
+    vi.spyOn(api, 'equityCurve').mockResolvedValue({ range: '1m', rows: [], metrics: null });
+    vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
+      method: 'hifo',
+      open_lots: [],
+      realized_trades: [],
+      summary: {
+        method: 'hifo',
+        total_realized_pl: 8120,
+        short_term_pl: 5120,
+        long_term_pl: 3000,
+        total_trades: 12,
+        win_count: 9,
+        loss_count: 3,
+        win_rate_pct: 75,
+        profit_factor: 2.4,
+        avg_win: 1100,
+        avg_loss: -350,
+        total_fees: 18,
+        net_deposits: 0,
+        dividends_cash: 450,
+        margin_interest: 0,
+        monthly: [],
+        by_symbol: [],
+      },
+    });
+    vi.spyOn(api, 'researchOrderBook').mockResolvedValue({ symbol: 'NVDA', bids: [], asks: [], source: 'mock', updated_at: '' });
+    vi.spyOn(api, 'researchExecutions').mockResolvedValue({ symbol: 'NVDA', method: 'hifo', markers: [], open_lots: [], hifo_next_cost: 121.5 });
+    vi.spyOn(api, 'researchOverview').mockResolvedValue({
+      symbol: 'NVDA',
+      code: 'US.NVDA',
+      quote: { last: 138.4, prev_close: 133.8, pre: null, post: null, night: null, session: 'regular', source: 'mock', as_of: '', error: '' },
+      fund: { mv: 3.39e12, pe: 54.2 },
+      valuation: null,
+      analyst: null,
+      short: null,
+      profile: { name: 'NVIDIA Corp' },
+      flow: null,
+      errors: [],
+      fetched_at: '',
+    });
+    vi.spyOn(api, 'klines').mockResolvedValue({ symbol: 'NVDA', ktype: 2, source: 'mock', bars: [] });
+
+    const sampleState = {
+      is_demo: false,
+      portfolio: {
+        count: 1,
+        priced_count: 1,
+        coverage_ratio: 1,
+        market_value: 44288,
+        cost_basis: 29568,
+        priced_cost_basis: 29568,
+        unrealized_pl: 14720,
+        unrealized_pct: 49.78,
+        day_change: 1472,
+        day_change_pct: 3.44,
+        cash: 15000,
+        cash_detail: { total: 15000, by_account: {}, source: 'mock', as_of: '', stale: false },
+        total_assets: 59288,
+        annual_dividend: 120,
+        portfolio_yield: 0.27,
+        monthly_dividend: 10,
+        top5_concentration: 100,
+        accounts: ['IBKR · U***8801', 'Schwab · …4402'],
+        positions: [
+          {
+            symbol: 'NVDA',
+            cn_name: '英伟达',
+            asset_type: 'EQUITY',
+            description: 'NVIDIA Corp',
+            currency: 'USD',
+            account: 'IBKR · U***8801',
+            brokers: ['ibkr', 'schwab'],
+            quantity: 320,
+            quantity_text: '320',
+            avg_cost: 92.4,
+            hifo_next_cost: 121.5,
+            cost_basis: 29568,
+            last_price: 138.4,
+            prev_close: 133.8,
+            market_value: 44288,
+            unrealized_pl: 14720,
+            unrealized_pct: 49.78,
+            day_change: 1472,
+            day_change_pct: 3.44,
+            weight: 100,
+            annual_dividend: 120,
+            dividend_yield: 0.27,
+            momentum: { '5d': 5.2, '20d': 11.8, ytd: 42.1 },
+            quote_source: 'mock',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [
+              { account: 'IBKR · U***8801', account_id: 'ib1', broker: 'ibkr', quantity: 200, quantity_text: '200', avg_cost: 90, cost_basis: 18000, market_value: 27680, share_pct: 62.5 },
+              { account: 'Schwab · …4402', account_id: 'sc1', broker: 'schwab', quantity: 120, quantity_text: '120', avg_cost: 96.4, cost_basis: 11568, market_value: 16608, share_pct: 37.5 },
+            ],
+            fund: { pe: 54.2 },
+          },
+        ],
+      },
+      status: { market_label: '盘中', market_session: 'regular' } as StateResponse['status'],
+      events: [],
+      server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 5, time: '' },
+    } as StateResponse;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    // 1. Scheme A Mobile Cockpit Stream
+    const c1 = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/cockpit']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <CockpitPage state={sampleState} canTrade={true} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByTestId('mobile-cockpit-stream')).toBeInTheDocument();
+    const cycleBtn = screen.getByText('涨跌幅 ⇅');
+    fireEvent.click(cycleBtn);
+    expect(screen.getByText('今日盈亏 ⇅')).toBeInTheDocument();
+    c1.unmount();
+
+    // 2. Scheme C Mobile Portfolio Matrix + QuickPeek Half-Sheet
+    const c2 = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/portfolio']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <PortfolioPage state={sampleState} canTrade={true} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const matrix = screen.getByTestId('mobile-portfolio-matrix');
+    expect(matrix).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'HIFO成本' }));
+    expect(screen.getByText('HIFO批')).toBeInTheDocument();
+    const nvdaRow = matrix.querySelector('button.row-hover');
+    expect(nvdaRow).not.toBeNull();
+    fireEvent.click(nvdaRow!);
+    expect(screen.getByTestId('quick-peek-drawer')).toBeInTheDocument();
+    expect(screen.getByText('多券商分户 (2户)')).toBeInTheDocument();
+    c2.unmount();
+
+    // 3. Scheme A Mobile Research Header + Bottom Trade Bar
+    const c3 = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/research/NVDA']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <Routes>
+                <Route
+                  path="/research/:symbol"
+                  element={<ResearchPage state={sampleState} canTrade={true} onOpenTrade={() => {}} />}
+                />
+              </Routes>
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByTestId('mobile-research-header')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-research-tradebar')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '买入 NVDA' })).toBeInTheDocument();
+    c3.unmount();
+
+    vi.restoreAllMocks();
   });
 });

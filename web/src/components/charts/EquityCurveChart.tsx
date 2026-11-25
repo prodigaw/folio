@@ -3,6 +3,8 @@ import {
   Activity,
   ArrowDownRight,
   ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   Layers,
   RotateCcw,
 } from 'lucide-react';
@@ -191,6 +193,7 @@ export const EquityCurveChart: React.FC<{
   compactHero?: boolean;
   showSubChart?: boolean;
   showAttribution?: boolean;
+  mobileStream?: boolean;
 }> = ({
   rows,
   metrics,
@@ -205,15 +208,17 @@ export const EquityCurveChart: React.FC<{
   compactHero = false,
   showSubChart = true,
   showAttribution = true,
+  mobileStream = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [boxWidth, setBoxWidth] = useState<number>(960);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [showComposition, setShowComposition] = useState<boolean>(true);
+  const [showComposition, setShowComposition] = useState<boolean>(!mobileStream);
   const [showCostLine, setShowCostLine] = useState<boolean>(false);
-  const [showExtrema, setShowExtrema] = useState<boolean>(true);
+  const [showExtrema, setShowExtrema] = useState<boolean>(!mobileStream);
   const [subMode, setSubMode] = useState<SubChartMode>('underwater');
+  const [detailsExpanded, setDetailsExpanded] = useState<boolean>(false);
 
   // Measure actual DOM width for 1:1 native pixel rendering across desktop & mobile
   useEffect(() => {
@@ -238,17 +243,25 @@ export const EquityCurveChart: React.FC<{
     setHoverIdx(null);
   }, [range, benchmark]);
 
-  const isMobile = boxWidth < 560;
-  const isTablet = boxWidth >= 560 && boxWidth < 900;
-  const isWideHero = boxWidth >= 820;
+  const isMobile = mobileStream || boxWidth < 560;
+  const isTablet = !mobileStream && boxWidth >= 560 && boxWidth < 900;
+  const isWideHero = !mobileStream && boxWidth >= 820;
   const attrColsClass = boxWidth >= 780 ? 'grid-cols-4' : 'grid-cols-2';
   const width = Math.max(300, boxWidth);
-  const height = chartHeight ? Math.max(180, Math.min(680, chartHeight)) : isMobile ? 232 : isTablet ? 275 : 310;
+  const height = mobileStream
+    ? 176
+    : chartHeight
+    ? Math.max(180, Math.min(680, chartHeight))
+    : isMobile
+    ? 232
+    : isTablet
+    ? 275
+    : 310;
   const subHeight = isMobile ? 58 : 70;
-  const padL = isMobile ? 10 : 18;
-  const padR = isMobile ? 62 : 82;
-  const padT = isMobile ? 26 : 32;
-  const padB = isMobile ? 28 : 32;
+  const padL = mobileStream ? 6 : isMobile ? 10 : 18;
+  const padR = mobileStream ? 54 : isMobile ? 62 : 82;
+  const padT = mobileStream ? 14 : isMobile ? 26 : 32;
+  const padB = mobileStream ? 22 : isMobile ? 28 : 32;
   const plotW = Math.max(120, width - padL - padR);
   const plotH = Math.max(110, height - padT - padB);
 
@@ -552,8 +565,9 @@ export const EquityCurveChart: React.FC<{
   }, [liveSummary?.cashByAccount]);
 
   return (
-    <div ref={containerRef} className="space-y-4">
-      {/* 1. Nova Hero Header: Big Confident NAV + Soft Composition Card */}
+    <div ref={containerRef} className={mobileStream ? 'space-y-2' : 'space-y-4'}>
+      {/* 1. Nova Hero Header: Big Confident NAV + Soft Composition Card (desktop/card mode) */}
+      {!mobileStream && (
       <div className={`flex ${isWideHero ? 'flex-row items-stretch justify-between gap-6' : 'flex-col gap-4'}`}>
         {/* Left: Primary NAV & Period Return */}
         <div className="min-w-0 flex flex-col justify-center space-y-2">
@@ -729,8 +743,10 @@ export const EquityCurveChart: React.FC<{
           </div>
         )}
       </div>
+      )}
 
-      {/* 2. Pill Control Bar: Ranges | View Mode + Filter Chips */}
+      {/* 2. Pill Control Bar: Ranges | View Mode + Filter Chips (desktop/card mode) */}
+      {!mobileStream && (
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div className="flex items-center overflow-x-auto no-scrollbar -mx-1 px-1">
           <div
@@ -857,6 +873,7 @@ export const EquityCurveChart: React.FC<{
           )}
         </div>
       </div>
+      )}
 
       {/* 3. Interactive SVG Curve Canvas */}
       {loading && !computed ? (
@@ -878,8 +895,9 @@ export const EquityCurveChart: React.FC<{
           <span>净值快照累积中（需要至少 2 个采样点绘制曲线）</span>
         </div>
       ) : (
-        <div className="relative space-y-3">
+        <div className={`relative ${mobileStream ? 'space-y-2' : 'space-y-3'}`}>
           {/* Minimal Inline Legend */}
+          {(!mobileStream || compareMode) && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--text-muted)' }}>
             {compareMode ? (
               <>
@@ -913,6 +931,7 @@ export const EquityCurveChart: React.FC<{
               </>
             )}
           </div>
+          )}
 
           {/* Mobile Touch Scrubbing Live Pill Bar */}
           {isMobile && isHovering && activePt && (
@@ -1279,8 +1298,85 @@ export const EquityCurveChart: React.FC<{
             </div>
           )}
 
+          {/* Mobile Stream Sleek Range & Benchmark Strip directly beneath the curve */}
+          {mobileStream && (
+            <div className="space-y-2 pt-0.5">
+              <div className="flex items-center justify-between gap-1 overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {RANGES.map((r) => {
+                    const active = r.key === range;
+                    return (
+                      <button
+                        key={r.key}
+                        type="button"
+                        onClick={() => onRangeChange(r.key)}
+                        className="press rounded-full px-2.5 h-7 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: computed.isUp ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
+                                color: computed.isUp ? 'var(--market-up)' : 'var(--market-down)',
+                              }
+                            : { color: 'var(--text-muted)' }
+                        }
+                      >
+                        {r.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {onBenchmarkChange && (
+                  <button
+                    type="button"
+                    onClick={() => onBenchmarkChange(benchmark === '' ? 'SPY' : benchmark === 'SPY' ? 'QQQ' : '')}
+                    className="press shrink-0 rounded-full px-2.5 h-7 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                    style={
+                      benchmark
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    {benchmark ? `vs ${benchmark}` : '对比基准'}
+                  </button>
+                )}
+              </div>
+
+              {(showSubChart || showAttribution) && (
+                <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span className="num">
+                    {activeRangeMeta.label}收益{' '}
+                    <strong style={{ color: periodReturnAmt >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                      {fmtMoney(periodReturnAmt, privacy, true)} ({fmtPct(periodReturnPct)})
+                    </strong>
+                    {alphaPct !== null && (
+                      <>
+                        {' · '}α{' '}
+                        <strong style={{ color: alphaPct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                          {fmtPct(alphaPct)}
+                        </strong>
+                      </>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDetailsExpanded((v) => !v)}
+                    className="press inline-flex items-center gap-0.5 font-semibold cursor-pointer shrink-0"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <span>{detailsExpanded ? '收起归因' : '归因详情'}</span>
+                    {detailsExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 4. Synchronized Sub-Chart Strip inside Soft Container */}
-          {showSubChart && (
+          {showSubChart && (!mobileStream || detailsExpanded) && (
             <div
               className="rounded-2xl p-3 sm:p-3.5 space-y-2.5"
               style={{
@@ -1483,7 +1579,7 @@ export const EquityCurveChart: React.FC<{
       )}
 
       {/* 5. Soft Bento Analytical Attribution Cards */}
-      {computed && showAttribution && (
+      {computed && showAttribution && (!mobileStream || detailsExpanded) && (
         <div className={`grid ${attrColsClass} gap-2.5 sm:gap-3`}>
           {/* 1. TWR & Benchmark Alpha */}
           <div

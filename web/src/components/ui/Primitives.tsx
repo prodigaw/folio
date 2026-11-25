@@ -534,6 +534,7 @@ export function PageHeaderCard<T extends string = string>({
   activeTab,
   onTabChange,
   tabAriaLabel = '页面视图切换',
+  compactMobile = false,
 }: {
   title: string;
   subtitle?: string;
@@ -544,6 +545,7 @@ export function PageHeaderCard<T extends string = string>({
   activeTab?: T;
   onTabChange?: (val: T) => void;
   tabAriaLabel?: string;
+  compactMobile?: boolean;
 }) {
   const metricColor = (tone?: PageHeaderMetric['tone']): string | undefined => {
     if (tone === 'up') return 'var(--market-up)';
@@ -553,15 +555,19 @@ export function PageHeaderCard<T extends string = string>({
   };
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 pt-1">
-        <div className="space-y-1.5 min-w-0 flex-1">
+    <section className={compactMobile ? 'space-y-2 md:space-y-4' : 'space-y-3 md:space-y-4'}>
+      <div
+        className={`${
+          compactMobile ? 'hidden md:flex' : 'flex'
+        } flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5 md:gap-3 pt-0.5 md:pt-1`}
+      >
+        <div className="space-y-1 md:space-y-1.5 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] leading-tight">{title}</h1>
+            <h1 className="text-[22px] sm:text-[28px] font-bold tracking-[-0.02em] leading-tight">{title}</h1>
             {badge}
           </div>
           {subtitle && (
-            <p className="text-[13px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-muted)' }}>
+            <p className="text-[12.5px] md:text-[13px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-muted)' }}>
               {subtitle}
             </p>
           )}
@@ -570,17 +576,21 @@ export function PageHeaderCard<T extends string = string>({
       </div>
 
       {metrics && metrics.length > 0 && (
-        <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1">
+        <div
+          className={`${
+            compactMobile ? 'hidden md:flex' : 'flex'
+          } gap-2 overflow-x-auto no-scrollbar -mx-1 px-1`}
+        >
           {metrics.map((m) => (
             <div
               key={m.label}
-              className="shrink-0 rounded-2xl px-3.5 py-2.5 min-w-[118px]"
+              className="shrink-0 rounded-2xl px-3 md:px-3.5 py-2 md:py-2.5 min-w-[110px] md:min-w-[118px]"
               style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
               <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                 {m.label}
               </div>
-              <div className="num text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
+              <div className="num text-[14px] md:text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
                 {m.value}
               </div>
             </div>
@@ -592,7 +602,7 @@ export function PageHeaderCard<T extends string = string>({
         <div
           role="tablist"
           aria-label={tabAriaLabel}
-          className="lg:sticky lg:top-[var(--topbar-h)] z-10 -mx-3 sm:mx-0 px-3 sm:px-0 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar lg:glass-topbar"
+          className="lg:sticky lg:top-[var(--topbar-h)] z-10 -mx-3 sm:mx-0 px-3 sm:px-0 py-1 md:py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar lg:glass-topbar"
         >
           {tabs.map((t) => {
             const active = activeTab === t.value;
@@ -604,7 +614,7 @@ export function PageHeaderCard<T extends string = string>({
                 aria-selected={active}
                 data-page-tab={t.value}
                 onClick={() => onTabChange(t.value)}
-                className="press relative inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                className="press relative inline-flex items-center gap-1.5 h-8 md:h-9 px-3 md:px-3.5 rounded-full text-[12px] md:text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
                 style={
                   active
                     ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }

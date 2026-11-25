@@ -70,7 +70,8 @@ export const QuickPeekDrawer: React.FC<{
       <aside
         role="dialog"
         aria-modal="true"
-        className="anim-sheet popover-surface w-full h-[90dvh] sm:h-dvh sm:max-w-[460px] rounded-t-[28px] sm:rounded-none sm:rounded-l-[24px] flex flex-col overflow-hidden"
+        data-testid="quick-peek-drawer"
+        className="anim-sheet popover-surface w-full h-[78dvh] max-h-[680px] sm:h-dvh sm:max-h-none sm:max-w-[460px] rounded-t-[28px] sm:rounded-none sm:rounded-l-[24px] flex flex-col overflow-hidden"
         style={{ backgroundColor: 'var(--surface)' }}
       >
         {/* Mobile grabber */}
@@ -141,6 +142,85 @@ export const QuickPeekDrawer: React.FC<{
                   size="md"
                 />
               </div>
+
+              <div
+                className="grid grid-cols-3 gap-2.5 pt-2.5 text-xs num"
+                style={{ borderTop: '1px solid var(--border)' }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    综合均价
+                  </div>
+                  <div className="font-semibold mt-0.5 truncate">{fmtPrice(position.avg_cost)}</div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    HIFO 首卖
+                  </div>
+                  <div
+                    className="font-semibold mt-0.5 truncate"
+                    style={{ color: position.hifo_next_cost ? 'var(--status-warning)' : 'var(--text-secondary)' }}
+                  >
+                    {position.hifo_next_cost ? fmtPrice(position.hifo_next_cost) : '单批成本'}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    组合权重
+                  </div>
+                  <div className="font-semibold mt-0.5 truncate">
+                    {position.weight !== null ? `${position.weight.toFixed(1)}%` : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {position.lots.length > 1 && (
+                <div className="space-y-1.5 pt-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+                  <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                    多券商分户 ({position.lots.length}户)
+                  </div>
+                  <div className="space-y-1.5">
+                    {position.lots.map((lot) => (
+                      <div
+                        key={lot.account_id}
+                        className="rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-xs num"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold truncate">{lot.account}</span>
+                            <Badge tone={lot.broker === 'ibkr' ? 'info' : 'neutral'}>
+                              {(lot.broker || 'schwab').toUpperCase()}
+                            </Badge>
+                          </div>
+                          <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {fmtQty(lot.quantity)} 股 · 均 {fmtPrice(lot.avg_cost)} · {lot.share_pct.toFixed(0)}%
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-semibold">{fmtMoney(lot.market_value, privacy)}</span>
+                          {canTrade && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenTrade({ symbol: sym, side: 'SELL', account_hash: lot.account_id });
+                              }}
+                              className="press rounded-full px-2 py-1 text-[10.5px] font-semibold cursor-pointer"
+                              style={{ backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' }}
+                            >
+                              卖出
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {position.momentum && Object.keys(position.momentum).length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-0.5">

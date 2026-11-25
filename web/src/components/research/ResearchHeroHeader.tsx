@@ -1,14 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Activity,
   ArrowDownRight,
+  ArrowLeft,
   ArrowUpRight,
   BarChart3,
   Briefcase,
   Building2,
   CandlestickChart,
   Newspaper,
+  Search,
   ShieldCheck,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import type { AggregatedPosition, SymbolDetailResponse } from '../../types/api';
@@ -67,6 +71,7 @@ export const ResearchHeroHeader: React.FC<{
   onOpenTrade: (draft?: TradeDraft) => void;
   newsCount?: number;
   openLotCount?: number;
+  hifoNextCost?: number | null;
 }> = ({
   symbol,
   isETF,
@@ -88,7 +93,10 @@ export const ResearchHeroHeader: React.FC<{
   onOpenTrade,
   newsCount,
   openLotCount,
+  hifoNextCost,
 }) => {
+  const navigate = useNavigate();
+  const [mobileSwitcherOpen, setMobileSwitcherOpen] = useState(false);
   const q = overview?.quote;
   const fund = overview?.fund;
   const quickSymbols =
@@ -162,9 +170,202 @@ export const ResearchHeroHeader: React.FC<{
   ];
 
   return (
-    <div className="space-y-3.5">
-      {/* Row 1: Quick Watch/Holding Ticker Strip + Instant Fuzzy Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+    <div className="space-y-2 md:space-y-3.5">
+      {/* ================= Mobile Scheme A Compact Header & Quote (< md) ================= */}
+      <div className="md:hidden -mx-3" data-testid="mobile-research-header">
+        {/* Compact Symbol Bar */}
+        <div
+          className="px-3 py-1.5 flex items-center justify-between gap-2"
+          style={{ borderBottom: '1px solid var(--border)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate('/portfolio')}
+              aria-label="返回持仓"
+              className="press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg cursor-pointer"
+              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+            </button>
+            <div className="min-w-0 flex items-baseline gap-1.5">
+              <span className="num text-[15.5px] font-extrabold tracking-tight shrink-0">{symbol}</span>
+              {companyDisplayName && (
+                <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  {companyDisplayName}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {heldPos && (
+              <button
+                type="button"
+                onClick={() => onChangeSection('position')}
+                className="press num inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                <span>持 {fmtQty(heldPos.quantity)}股</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileSwitcherOpen((v) => !v)}
+              aria-label={mobileSwitcherOpen ? '收起标的切换' : '切换或搜索标的'}
+              className="press inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
+              style={{
+                backgroundColor: mobileSwitcherOpen ? 'var(--accent-soft)' : 'var(--surface-subtle)',
+                color: mobileSwitcherOpen ? 'var(--accent)' : 'var(--text-secondary)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
+            >
+              {mobileSwitcherOpen ? <X className="h-3.5 w-3.5" /> : <Search className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Expandable Mobile Symbol Switcher & Fuzzy Search */}
+        {mobileSwitcherOpen && (
+          <div
+            className="anim-fade px-3 py-2.5 space-y-2"
+            style={{ backgroundColor: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+          >
+            <SymbolSearchInput
+              value={jumpInput}
+              onChange={onJumpInputChange}
+              onSelect={(sym) => {
+                onSelectSymbol(sym);
+                setMobileSwitcherOpen(false);
+              }}
+              positions={positions}
+              className="w-full"
+              placeholder="搜索代码 / 中文名 / 拼音…"
+            />
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {quickSymbols.map((sym) => {
+                const active = sym === symbol;
+                return (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => {
+                      onSelectSymbol(sym);
+                      setMobileSwitcherOpen(false);
+                    }}
+                    className="press num shrink-0 h-7 rounded-full px-2.5 text-[11.5px] font-semibold cursor-pointer"
+                    style={
+                      active
+                        ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    {sym}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Compact Edge-to-Edge Live Quote Strip */}
+        <div
+          className="px-3.5 py-2.5 space-y-2"
+          style={{
+            background: `radial-gradient(110% 145% at 0% 0%, ${ambientGlow}, transparent 62%)`,
+            borderBottom: '1px solid var(--border)',
+          }}
+        >
+          <div className="flex items-end justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="num text-[32px] font-bold tracking-[-0.03em] leading-none">
+                {fmtPrice(lastPx)}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {signedDayAmtText && (
+                  <span
+                    className="num inline-flex items-center gap-0.5 text-[13px] font-semibold leading-none"
+                    style={{ color: directionColor(dayPct) }}
+                  >
+                    {dayPct !== null && dayPct > 0 ? (
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : dayPct !== null && dayPct < 0 ? (
+                      <ArrowDownRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : null}
+                    {signedDayAmtText}
+                  </span>
+                )}
+                <DeltaPill value={dayPct} text={fmtPct(dayPct)} className="px-2 py-0.5 text-[11.5px]" />
+              </div>
+            </div>
+
+            <div className="text-right shrink-0 space-y-1 text-[11px] num" style={{ color: 'var(--text-secondary)' }}>
+              <div>
+                {mcapVal ? `${isETF ? '规模' : '市值'} ${fmtCompactMoney(Number(mcapVal), false)}` : isETF ? 'US ETF' : 'US EQUITY'}
+                {!isETF && peVal !== null && Number.isFinite(peVal) && peVal > 0 ? ` · PE ${peVal.toFixed(1)}` : ''}
+              </div>
+              <div>
+                {hifoNextCost ? (
+                  <span>
+                    HIFO 首卖 <strong style={{ color: 'var(--status-warning)' }}>{fmtPrice(hifoNextCost)}</strong>
+                  </span>
+                ) : w52Pct !== null ? (
+                  <span>
+                    52W 区间 <strong style={{ color: 'var(--accent)' }}>{w52Pct.toFixed(0)}%</strong>
+                  </span>
+                ) : divyVal !== null && Number.isFinite(divyVal) && divyVal > 0 ? (
+                  <span>股息率 {divyVal.toFixed(2)}%</span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {hasExtendedQuotes && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {q?.pre && (
+                <span
+                  className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0"
+                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                >
+                  盘前 <strong style={{ color: 'var(--text)' }}>{fmtPrice(q.pre)}</strong>
+                  {fund?.pre_chg !== undefined && (
+                    <span style={{ color: directionColor(Number(fund.pre_chg)) }}>{fmtPct(Number(fund.pre_chg))}</span>
+                  )}
+                </span>
+              )}
+              {q?.post && (
+                <span
+                  className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0"
+                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                >
+                  盘后 <strong style={{ color: 'var(--text)' }}>{fmtPrice(q.post)}</strong>
+                  {fund?.post_chg !== undefined && (
+                    <span style={{ color: directionColor(Number(fund.post_chg)) }}>{fmtPct(Number(fund.post_chg))}</span>
+                  )}
+                </span>
+              )}
+              {q?.night && (
+                <span
+                  className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0"
+                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                >
+                  夜盘 <strong style={{ color: 'var(--text)' }}>{fmtPrice(q.night)}</strong>
+                  {fund?.night_chg !== undefined && (
+                    <span style={{ color: directionColor(Number(fund.night_chg)) }}>{fmtPct(Number(fund.night_chg))}</span>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ================= Desktop Row 1: Quick Watch/Holding Ticker Strip + Instant Fuzzy Search ================= */}
+      <div className="hidden md:flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1 py-0.5">
           {quickSymbols.map((sym) => {
             const active = sym === symbol;
@@ -211,9 +412,9 @@ export const ResearchHeroHeader: React.FC<{
         />
       </div>
 
-      {/* Row 2: Robinhood-Inspired Directional Stock Hero */}
+      {/* Row 2: Robinhood-Inspired Directional Stock Hero (Desktop >= md) */}
       <section
-        className="hero-surface"
+        className="hidden md:block hero-surface"
         style={{
           background: `radial-gradient(110% 145% at 0% 0%, ${ambientGlow}, transparent 58%), linear-gradient(180deg, var(--surface-raised), var(--surface))`,
         }}
@@ -436,11 +637,11 @@ export const ResearchHeroHeader: React.FC<{
         </div>
       </section>
 
-      {/* Row 3: Responsive Sticky Pill Section Tabs */}
+      {/* Row 3: Responsive Sticky Section Tabs (Underline on Mobile < md, Pill on Desktop >= md) */}
       <div
         role="tablist"
         aria-label="个股视图切换"
-        className="lg:sticky lg:top-[var(--topbar-h)] z-10 -mx-3 sm:mx-0 px-3 sm:px-0 py-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar lg:glass-topbar"
+        className="sticky top-[var(--topbar-h)] z-10 -mx-3 md:mx-0 px-3 md:px-0 py-0 md:py-1 flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar glass-topbar border-b border-[var(--border)] md:border-b-0"
       >
         {tabs.map((t) => {
           const Icon = t.icon;
@@ -453,28 +654,16 @@ export const ResearchHeroHeader: React.FC<{
               aria-selected={active}
               data-research-tab={t.value}
               onClick={() => onChangeSection(t.value)}
-              className="press relative inline-flex items-center gap-1.5 h-9 sm:h-10 px-3.5 sm:px-4 rounded-full text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
-              style={
-                active
-                  ? {
-                      backgroundColor: 'var(--text)',
-                      color: 'var(--bg)',
-                    }
-                  : {
-                      color: 'var(--text-secondary)',
-                      backgroundColor: 'var(--surface)',
-                      boxShadow: 'inset 0 0 0 1px var(--border)',
-                    }
-              }
+              className="research-tab-btn press relative inline-flex items-center gap-1.5 h-9 md:h-10 px-2.5 md:px-4 md:rounded-full text-[12.5px] md:text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{t.label}</span>
               {t.badge !== undefined && (
                 <span
-                  className="num rounded-full px-1.5 text-[10.5px] font-bold leading-[17px]"
+                  className="num rounded-full px-1.5 text-[10px] md:text-[10.5px] font-bold leading-[16px] md:leading-[17px]"
                   style={
                     active
-                      ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
+                      ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
                       : t.badgeTone === 'accent'
                       ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
                       : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }

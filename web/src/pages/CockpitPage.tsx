@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -24,7 +24,7 @@ import {
   useTradeOrdersQuery,
 } from '../hooks/useAppQueries';
 import type { StateResponse } from '../types/api';
-import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { directionBg, directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { AllocationDonut } from '../components/charts/AllocationDonut';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
@@ -36,6 +36,14 @@ import { Badge, Button, Card, DeltaPill, PageHeaderCard, StatTile } from '../com
 
 type CockpitTab = 'overview' | 'holdings' | 'accounts' | 'activity';
 const COCKPIT_TABS: CockpitTab[] = ['overview', 'holdings', 'accounts', 'activity'];
+type MobileHoldingMetric = 'day_pct' | 'day_pl' | 'un_pl' | 'mv';
+const MOBILE_METRIC_CYCLE: MobileHoldingMetric[] = ['day_pct', 'day_pl', 'un_pl', 'mv'];
+const MOBILE_METRIC_LABEL: Record<MobileHoldingMetric, string> = {
+  day_pct: '涨跌幅',
+  day_pl: '今日盈亏',
+  un_pl: '总浮盈',
+  mv: '持仓市值',
+};
 
 export const CockpitPage: React.FC<{
   state?: StateResponse;
@@ -48,6 +56,14 @@ export const CockpitPage: React.FC<{
   const [searchParams, setSearchParams] = useSearchParams();
   const { privacy, accountScope, curveRange, setCurveRange, benchmark, setBenchmark, ledgerMethod } = usePreferences();
   const { layout, editMode } = useWorkspaceLayout();
+  const [mobileMetric, setMobileMetric] = useState<MobileHoldingMetric>('day_pct');
+
+  const cycleMobileMetric = () => {
+    setMobileMetric((prev) => {
+      const idx = MOBILE_METRIC_CYCLE.indexOf(prev);
+      return MOBILE_METRIC_CYCLE[(idx + 1) % MOBILE_METRIC_CYCLE.length];
+    });
+  };
 
   const rawTab = searchParams.get('tab') as CockpitTab | null;
   const tab: CockpitTab = rawTab && COCKPIT_TABS.includes(rawTab) ? rawTab : 'overview';
@@ -335,8 +351,9 @@ export const CockpitPage: React.FC<{
           );
         };
 
+        const isMobileOverviewReplaced = !editMode && tab === 'overview';
         return (
-          <div className="space-y-3">
+          <div className={isMobileOverviewReplaced ? 'hidden md:block space-y-3' : 'space-y-3'}>
             {heroKpi && (
               <div className="hero-surface p-4 sm:p-5">
                 <div className="flex flex-col @[680px]:flex-row @[680px]:items-end justify-between gap-4">
@@ -423,7 +440,9 @@ export const CockpitPage: React.FC<{
         const compactHero = widget.config?.compactHero !== undefined ? Boolean(widget.config.compactHero) : widget.span < 12;
         const showSubChart = widget.config?.showSubChart !== false;
         const showAttribution = widget.config?.showAttribution !== false;
+        const isMobileOverviewReplaced = !editMode && tab === 'overview';
         return (
+          <div className={isMobileOverviewReplaced ? 'hidden md:block h-full' : 'h-full'}>
           <Card
             title={widget.title || '含现金总资产曲线与净值归因'}
             subtitle={widget.subtitle}
@@ -456,6 +475,7 @@ export const CockpitPage: React.FC<{
               }}
             />
           </Card>
+          </div>
         );
       }
 
@@ -1027,68 +1047,322 @@ export const CockpitPage: React.FC<{
     return widget.span;
   };
 
+  const realizedVal = ledgerData?.summary?.total_realized_pl ?? 0;
+  const mobileCorePositions = sortedByWeight.slice(0, 6);
+
   return (
     <WorkspaceGrid
       page="cockpit"
       filterWidget={filterWidget}
       resolveWidgetSpan={resolveWidgetSpan}
       headerSlot={
-        <PageHeaderCard<CockpitTab>
-          title="资产驾驶舱"
-          badge={
-            accountScope !== 'ALL' ? (
-              <Badge tone="accent" dot>
-                {accountScope}
-              </Badge>
-            ) : (
-              <Badge tone="neutral">{scoped.positions.length} 只持仓</Badge>
-            )
-          }
-          metrics={
-            tab === 'overview'
-              ? undefined
-              : [
-                  { label: '含现金总资产', value: fmtMoney(scoped.total, privacy) },
-                  {
-                    label: '今日盈亏',
-                    value: `${fmtMoney(scoped.dayChg, privacy, true)}${scoped.dayPct !== null ? ` (${fmtPct(scoped.dayPct)})` : ''}`,
-                    tone: scoped.dayChg >= 0 ? 'up' : 'down',
-                  },
-                  {
-                    label: '浮动盈亏',
-                    value: fmtMoney(scoped.unPl, privacy, true),
-                    tone: (scoped.unPl ?? 0) >= 0 ? 'up' : 'down',
-                  },
-                  { label: '现金安全垫', value: `${cashRatioPct.toFixed(1)}%`, tone: 'accent' },
-                ]
-          }
-          action={
-            canTrade ? (
-              <Button variant="primary" size="sm" onClick={() => onOpenTrade()}>
-                <Plus className="h-4 w-4" /> 快捷下单
-              </Button>
-            ) : undefined
-          }
-          activeTab={tab}
-          onTabChange={changeTab}
-          tabAriaLabel="驾驶舱视图切换"
-          tabs={[
-            { value: 'overview', label: '净值总览', icon: <Activity className="h-3.5 w-3.5" /> },
-            {
-              value: 'holdings',
-              label: '持仓热度',
-              icon: <Flame className="h-3.5 w-3.5" />,
-              badge: scoped.positions.length || undefined,
-            },
-            { value: 'accounts', label: '账户配置', icon: <PieChart className="h-3.5 w-3.5" /> },
-            {
-              value: 'activity',
-              label: '催化委托',
-              icon: <CalendarClock className="h-3.5 w-3.5" />,
-              badge: allCatalysts.length > 0 ? allCatalysts.length : undefined,
-            },
-          ]}
-        />
+        <div className="space-y-2 md:space-y-4">
+          <PageHeaderCard<CockpitTab>
+            compactMobile={!editMode}
+            title="资产驾驶舱"
+            badge={
+              accountScope !== 'ALL' ? (
+                <Badge tone="accent" dot>
+                  {accountScope}
+                </Badge>
+              ) : (
+                <Badge tone="neutral">{scoped.positions.length} 只持仓</Badge>
+              )
+            }
+            metrics={
+              tab === 'overview'
+                ? undefined
+                : [
+                    { label: '含现金总资产', value: fmtMoney(scoped.total, privacy) },
+                    {
+                      label: '今日盈亏',
+                      value: `${fmtMoney(scoped.dayChg, privacy, true)}${scoped.dayPct !== null ? ` (${fmtPct(scoped.dayPct)})` : ''}`,
+                      tone: scoped.dayChg >= 0 ? 'up' : 'down',
+                    },
+                    {
+                      label: '浮动盈亏',
+                      value: fmtMoney(scoped.unPl, privacy, true),
+                      tone: (scoped.unPl ?? 0) >= 0 ? 'up' : 'down',
+                    },
+                    { label: '现金安全垫', value: `${cashRatioPct.toFixed(1)}%`, tone: 'accent' },
+                  ]
+            }
+            action={
+              canTrade ? (
+                <Button variant="primary" size="sm" onClick={() => onOpenTrade()}>
+                  <Plus className="h-4 w-4" /> 快捷下单
+                </Button>
+              ) : undefined
+            }
+            activeTab={tab}
+            onTabChange={changeTab}
+            tabAriaLabel="驾驶舱视图切换"
+            tabs={[
+              { value: 'overview', label: '净值总览', icon: <Activity className="h-3.5 w-3.5" /> },
+              {
+                value: 'holdings',
+                label: '持仓热度',
+                icon: <Flame className="h-3.5 w-3.5" />,
+                badge: scoped.positions.length || undefined,
+              },
+              { value: 'accounts', label: '账户配置', icon: <PieChart className="h-3.5 w-3.5" /> },
+              {
+                value: 'activity',
+                label: '催化委托',
+                icon: <CalendarClock className="h-3.5 w-3.5" />,
+                badge: allCatalysts.length > 0 ? allCatalysts.length : undefined,
+              },
+            ]}
+          />
+
+          {/* Scheme A Mobile Native Stream First Screen (< md, Overview Tab) */}
+          {!editMode && tab === 'overview' && (
+            <section
+              data-testid="mobile-cockpit-stream"
+              className="md:hidden -mx-3"
+            >
+              {/* 1. Edge-to-Edge Asset Hero */}
+              <div className="px-3.5 pt-1.5 pb-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                    含现金总资产 · {scoped.positions.length} 只标的
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {accountScope !== 'ALL' && (
+                      <Badge tone="accent" dot>
+                        {accountScope}
+                      </Badge>
+                    )}
+                    <Badge tone="accent">现金 {cashRatioPct.toFixed(1)}%</Badge>
+                  </div>
+                </div>
+
+                <div className="num text-[32px] font-bold tracking-[-0.03em] leading-[1.08]">
+                  {fmtMoney(scoped.total, privacy)}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className="num text-[13.5px] font-semibold"
+                    style={{ color: directionColor(scoped.dayChg) }}
+                  >
+                    今日 {fmtMoney(scoped.dayChg, privacy, true)}
+                  </span>
+                  <DeltaPill value={scoped.dayPct} text={fmtPct(scoped.dayPct)} />
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    · 持仓 {fmtCompactMoney(scoped.mv, privacy)}
+                  </span>
+                </div>
+              </div>
+
+              {/* 2. Bare-Canvas Equity Curve + Inline Period Selector */}
+              <div className="px-3 pb-3" style={{ borderBottom: '1px solid var(--border)' }}>
+                <EquityCurveChart
+                  mobileStream
+                  rows={curveData?.rows ?? []}
+                  metrics={metrics}
+                  range={curveRange}
+                  onRangeChange={setCurveRange}
+                  benchmark={benchmark}
+                  onBenchmarkChange={setBenchmark}
+                  privacy={privacy}
+                  loading={curveLoading}
+                  liveSummary={{
+                    total: scoped.total,
+                    mv: scoped.mv,
+                    cash: scoped.cash,
+                    cost: scoped.cost,
+                    dayChg: scoped.dayChg,
+                    dayPct: scoped.dayPct,
+                    unPl: scoped.unPl,
+                    unPct: scoped.unPct,
+                    accountScope,
+                    cashByAccount: portfolio?.cash_detail?.by_account,
+                  }}
+                />
+              </div>
+
+              {/* 3. 3-Column Compact KPI Strip */}
+              <div
+                className="grid grid-cols-3 divide-x"
+                style={{
+                  borderBottom: '1px solid var(--border)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                <div className="px-3 py-2.5 min-w-0">
+                  <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                    累计浮盈
+                  </div>
+                  <div
+                    className="num text-[14px] font-bold mt-0.5 truncate"
+                    style={{ color: directionColor(scoped.unPl) }}
+                  >
+                    {fmtCompactMoney(scoped.unPl, privacy, true)}
+                  </div>
+                  <div
+                    className="num text-[11px] font-semibold truncate"
+                    style={{ color: directionColor(scoped.unPct) }}
+                  >
+                    {fmtPct(scoped.unPct)}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => navigate('/ledger')}
+                  className="press px-3 py-2.5 min-w-0 text-left cursor-pointer hover:bg-[var(--surface-hover)]"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <div className="text-[11px] font-medium truncate flex items-center justify-between gap-1" style={{ color: 'var(--text-muted)' }}>
+                    <span className="truncate">已实现 {ledgerMethod.toUpperCase()}</span>
+                    <ArrowUpRight className="h-3 w-3 shrink-0" />
+                  </div>
+                  <div
+                    className="num text-[14px] font-bold mt-0.5 truncate"
+                    style={{ color: directionColor(realizedVal) }}
+                  >
+                    {fmtCompactMoney(realizedVal, privacy, true)}
+                  </div>
+                  <div className="num text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                    胜率{' '}
+                    {ledgerData?.summary?.win_rate_pct !== null && ledgerData?.summary?.win_rate_pct !== undefined
+                      ? `${ledgerData.summary.win_rate_pct.toFixed(0)}%`
+                      : '—'}
+                  </div>
+                </button>
+
+                <div className="px-3 py-2.5 min-w-0" style={{ borderColor: 'var(--border)' }}>
+                  <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                    现金 / BP
+                  </div>
+                  <div className="num text-[14px] font-bold mt-0.5 truncate">
+                    {fmtCompactMoney(scoped.cash, privacy)}
+                  </div>
+                  <div className="num text-[11px] truncate" style={{ color: 'var(--accent)' }}>
+                    BP {fmtCompactMoney(totalBP > 0 ? totalBP : scoped.cash, privacy)}
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. Core Holdings Quick Rows */}
+              {mobileCorePositions.length > 0 && (
+                <div className="pt-2.5">
+                  <div className="px-3.5 pb-1.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[12.5px] font-bold tracking-tight">核心持仓</span>
+                      <button
+                        type="button"
+                        onClick={cycleMobileMetric}
+                        className="press rounded-full px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer"
+                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        {MOBILE_METRIC_LABEL[mobileMetric]} ⇅
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/portfolio')}
+                      className="press text-[11.5px] font-semibold cursor-pointer"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      全部 {scoped.positions.length} 只 →
+                    </button>
+                  </div>
+
+                  <div style={{ borderTop: '1px solid var(--border)' }}>
+                    {mobileCorePositions.map((p) => {
+                      const metricText =
+                        mobileMetric === 'day_pct'
+                          ? fmtPct(p.day_change_pct)
+                          : mobileMetric === 'day_pl'
+                          ? fmtCompactMoney(p.day_change, privacy, true)
+                          : mobileMetric === 'un_pl'
+                          ? fmtCompactMoney(p.unrealized_pl, privacy, true)
+                          : fmtCompactMoney(p.market_value, privacy);
+                      const metricVal =
+                        mobileMetric === 'day_pct'
+                          ? p.day_change_pct
+                          : mobileMetric === 'day_pl'
+                          ? p.day_change
+                          : mobileMetric === 'un_pl'
+                          ? p.unrealized_pl
+                          : null;
+
+                      return (
+                        <div
+                          key={p.symbol}
+                          onClick={() => onQuickPeek(p.symbol)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onQuickPeek(p.symbol);
+                            }
+                          }}
+                          className="row-hover px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer"
+                          style={{ borderBottom: '1px solid var(--border)' }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
+                              {p.asset_type === 'ETF' ? (
+                                <Badge tone="accent">ETF</Badge>
+                              ) : (p.brokers ?? []).length > 1 ? (
+                                <Badge tone="neutral">{p.lots.length}户</Badge>
+                              ) : p.brokers?.[0] ? (
+                                <Badge tone={p.brokers[0] === 'ibkr' ? 'info' : 'neutral'}>
+                                  {p.brokers[0].toUpperCase()}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              {p.cn_name || p.description || `${fmtQty(p.quantity)} 股`}
+                              {' · '}
+                              <span className="num">{fmtQty(p.quantity)}股</span>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <div className="num text-[13.5px] font-semibold">{fmtPrice(p.last_price)}</div>
+                            <div className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              {fmtCompactMoney(p.market_value, privacy)}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              cycleMobileMetric();
+                            }}
+                            aria-label={`切换指标显示（当前 ${MOBILE_METRIC_LABEL[mobileMetric]}）`}
+                            className="press num min-w-[70px] text-center rounded-lg px-2 py-1.5 text-[12px] font-bold shrink-0 cursor-pointer"
+                            style={
+                              metricVal !== null
+                                ? {
+                                    backgroundColor: directionBg(metricVal),
+                                    color: directionColor(metricVal),
+                                  }
+                                : {
+                                    backgroundColor: 'var(--surface-subtle)',
+                                    color: 'var(--text)',
+                                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                                  }
+                            }
+                          >
+                            {metricText}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
       }
       renderWidget={renderWidget}
     />

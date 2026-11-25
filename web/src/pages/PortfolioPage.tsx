@@ -20,12 +20,13 @@ import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import { useInvalidatePortfolio, useTradeOrdersQuery, useXRayQuery } from '../hooks/useAppQueries';
 import type { StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
-import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { matchesPositionFuzzy } from '../utils/fuzzySearch';
 import { AllocationDonut } from '../components/charts/AllocationDonut';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
+import { QuickPeekDrawer } from '../components/drawers/QuickPeekDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
@@ -44,6 +45,7 @@ import {
 type PortfolioTab = 'holdings' | 'xray' | 'dividends' | 'orders';
 const PORTFOLIO_TABS: PortfolioTab[] = ['holdings', 'xray', 'dividends', 'orders'];
 type MatrixView = 'overview' | 'momentum' | 'valuation';
+type MobileColGroup = 'pl' | 'hifo' | 'momentum' | 'valuation';
 
 const TickerBadge: React.FC<{ symbol: string; isEtf?: boolean }> = ({ symbol, isEtf = false }) => (
   <span
@@ -98,6 +100,8 @@ export const PortfolioPage: React.FC<{
   const tab: PortfolioTab = rawTab && PORTFOLIO_TABS.includes(rawTab) ? rawTab : 'holdings';
   const [brokerFilter, setBrokerFilter] = useState<'ALL' | 'schwab' | 'ibkr'>('ALL');
   const [viewMode, setViewMode] = useState<MatrixView>('overview');
+  const [mobileColGroup, setMobileColGroup] = useState<MobileColGroup>('pl');
+  const [peekSymbol, setPeekSymbol] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [remoteSuggestions, setRemoteSuggestions] = useState<SymbolSearchItem[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -295,6 +299,329 @@ export const PortfolioPage: React.FC<{
     switch (widget.type) {
       case 'portfolio_holdings':
         return (
+          <>
+            {/* Scheme C Mobile High-Density Portfolio Matrix (< md) */}
+            <section
+              data-testid="mobile-portfolio-matrix"
+              className="md:hidden -mx-3"
+            >
+              {/* Compact Summary Strip */}
+              {positions.length > 0 && (
+                <div
+                  className="px-3.5 py-2.5 flex items-center justify-between gap-2"
+                  style={{
+                    background: 'linear-gradient(90deg, var(--accent-soft), transparent 72%)',
+                    borderTop: '1px solid var(--border)',
+                    borderBottom: '1px solid var(--border)',
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      <span>{filteredStats.isFiltered ? '筛选净市值' : '持仓净市值'}</span>
+                      <span className="num font-semibold" style={{ color: 'var(--accent)' }}>
+                        {filteredPositions.length}只
+                      </span>
+                    </div>
+                    <div className="num text-[18px] font-bold tracking-tight leading-tight mt-0.5">
+                      {fmtMoney(filteredStats.mv, privacy)}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0 num">
+                    <div className="text-[12px] font-semibold" style={{ color: directionColor(filteredStats.dayChange) }}>
+                      今日 {fmtCompactMoney(filteredStats.dayChange, privacy, true)}{' '}
+                      {filteredStats.dayPct !== null ? `(${fmtPct(filteredStats.dayPct)})` : ''}
+                    </div>
+                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      浮盈{' '}
+                      <strong style={{ color: directionColor(filteredStats.unrealizedPl) }}>
+                        {fmtCompactMoney(filteredStats.unrealizedPl, privacy, true)}
+                      </strong>
+                      {' · '}Top5 {filteredStats.top5.toFixed(0)}%
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Compact Search + Broker + Column Group Strip */}
+              <div
+                className="px-3 py-2 space-y-2"
+                style={{ borderBottom: '1px solid var(--border)' }}
+              >
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search
+                      className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="搜代码 / 中文 / 拼音"
+                      aria-label="移动端持仓搜索"
+                      className="h-8 w-full rounded-full pl-8 pr-7 text-[12px] outline-none transition-shadow focus:shadow-[0_0_0_2px_var(--accent-soft)]"
+                      style={{
+                        backgroundColor: 'var(--surface-inset)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text)',
+                      }}
+                    />
+                    {search && (
+                      <button
+                        type="button"
+                        aria-label="清除移动端搜索"
+                        onClick={() => setSearch('')}
+                        className="press absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBrokerFilter((prev) => (prev === 'ALL' ? 'schwab' : prev === 'schwab' ? 'ibkr' : 'ALL'))
+                    }
+                    className="press shrink-0 h-8 rounded-full px-2.5 text-[11.5px] font-semibold cursor-pointer"
+                    style={
+                      brokerFilter !== 'ALL'
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    {brokerFilter === 'ALL' ? '全券商' : brokerFilter.toUpperCase()}
+                  </button>
+                </div>
+
+                <SegmentedControl<MobileColGroup>
+                  size="xs"
+                  block
+                  value={mobileColGroup}
+                  onChange={setMobileColGroup}
+                  options={[
+                    { value: 'pl', label: '盈亏' },
+                    { value: 'hifo', label: 'HIFO成本' },
+                    { value: 'momentum', label: '动量' },
+                    { value: 'valuation', label: '估值' },
+                  ]}
+                />
+              </div>
+
+              {filteredPositions.length === 0 ? (
+                <div className="px-3 py-4">
+                  <EmptyState
+                    title="当前持仓中未找到匹配标的"
+                    description={
+                      remoteSuggestions.length > 0
+                        ? '全市场检索到以下相关美股 / ETF，可直接进入投研：'
+                        : '可清除筛选条件，或使用顶部搜索全市场美股'
+                    }
+                    action={
+                      remoteSuggestions.length > 0 ? (
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          {remoteSuggestions.map((it) => (
+                            <Button
+                              key={it.symbol}
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
+                            >
+                              <CandlestickChart className="h-3.5 w-3.5" />
+                              <span className="num font-bold">{it.symbol}</span>
+                              {it.cn_name && <span>{it.cn_name}</span>}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <div>
+                  {/* High-Density Table Header */}
+                  <div
+                    className="grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,0.9fr)_minmax(0,0.95fr)] gap-1 px-3 py-1.5 text-[10.5px] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--surface-inset)',
+                      color: 'var(--text-muted)',
+                      borderBottom: '1px solid var(--border)',
+                    }}
+                  >
+                    <span>标的 / 仓位</span>
+                    <span className="text-right">
+                      {mobileColGroup === 'momentum' ? '今日' : '现价'}
+                    </span>
+                    <span className="text-right">
+                      {mobileColGroup === 'pl'
+                        ? '今日'
+                        : mobileColGroup === 'hifo'
+                        ? '均价'
+                        : mobileColGroup === 'momentum'
+                        ? '5日'
+                        : 'PE'}
+                    </span>
+                    <span className="text-right">
+                      {mobileColGroup === 'pl'
+                        ? '浮盈'
+                        : mobileColGroup === 'hifo'
+                        ? 'HIFO批'
+                        : mobileColGroup === 'momentum'
+                        ? '20日'
+                        : '股息率'}
+                    </span>
+                  </div>
+
+                  {/* Compact Financial Rows — tap to open QuickPeek Half-Sheet */}
+                  <div>
+                    {filteredPositions.map((p) => {
+                      const activeRow = peekSymbol === p.symbol;
+                      return (
+                        <button
+                          key={p.symbol}
+                          type="button"
+                          onClick={() => setPeekSymbol(p.symbol)}
+                          className="row-hover w-full grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,0.9fr)_minmax(0,0.95fr)] gap-1 items-center px-3 py-2 text-left cursor-pointer num"
+                          style={{
+                            borderBottom: '1px solid var(--border)',
+                            backgroundColor: activeRow ? 'var(--accent-soft)' : undefined,
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[13px] font-bold tracking-tight truncate">{p.symbol}</span>
+                              {p.asset_type === 'ETF' ? (
+                                <span
+                                  className="rounded px-1 text-[9.5px] font-bold leading-[15px]"
+                                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                >
+                                  ETF
+                                </span>
+                              ) : p.lots.length > 1 ? (
+                                <span
+                                  className="rounded px-1 text-[9.5px] font-semibold leading-[15px]"
+                                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                                >
+                                  {p.lots.length}户
+                                </span>
+                              ) : p.brokers?.[0] === 'ibkr' ? (
+                                <span
+                                  className="rounded px-1 text-[9.5px] font-semibold leading-[15px]"
+                                  style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
+                                >
+                                  IB
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-[10.5px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              {fmtQty(p.quantity)}股 · {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
+                            </div>
+                          </div>
+
+                          {mobileColGroup === 'pl' && (
+                            <>
+                              <div className="text-right min-w-0">
+                                <div className="text-[12.5px] font-semibold truncate">{fmtPrice(p.last_price)}</div>
+                                <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                  {fmtCompactMoney(p.market_value, privacy)}
+                                </div>
+                              </div>
+                              <div
+                                className="text-right text-[12px] font-semibold truncate"
+                                style={{ color: directionColor(p.day_change_pct) }}
+                              >
+                                {fmtPct(p.day_change_pct)}
+                              </div>
+                              <div className="text-right min-w-0">
+                                <div
+                                  className="text-[12px] font-semibold truncate"
+                                  style={{ color: directionColor(p.unrealized_pl) }}
+                                >
+                                  {fmtCompactMoney(p.unrealized_pl, privacy, true)}
+                                </div>
+                                <div
+                                  className="text-[10px] truncate"
+                                  style={{ color: directionColor(p.unrealized_pct) }}
+                                >
+                                  {fmtPct(p.unrealized_pct)}
+                                </div>
+                              </div>
+                            </>
+                          )}
+
+                          {mobileColGroup === 'hifo' && (
+                            <>
+                              <div className="text-right text-[12.5px] font-semibold truncate">
+                                {fmtPrice(p.last_price)}
+                              </div>
+                              <div className="text-right text-[12px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+                                {fmtPrice(p.avg_cost)}
+                              </div>
+                              <div
+                                className="text-right text-[12px] font-semibold truncate"
+                                style={{ color: p.hifo_next_cost ? 'var(--status-warning)' : 'var(--text-muted)' }}
+                              >
+                                {p.hifo_next_cost ? fmtPrice(p.hifo_next_cost) : '—'}
+                              </div>
+                            </>
+                          )}
+
+                          {mobileColGroup === 'momentum' && (
+                            <>
+                              <div
+                                className="text-right text-[12px] font-semibold truncate"
+                                style={{ color: directionColor(p.day_change_pct) }}
+                              >
+                                {fmtPct(p.day_change_pct)}
+                              </div>
+                              <div
+                                className="text-right text-[12px] font-semibold truncate"
+                                style={{ color: directionColor(p.momentum?.['5d']) }}
+                              >
+                                {fmtPct(p.momentum?.['5d'])}
+                              </div>
+                              <div
+                                className="text-right text-[12px] font-semibold truncate"
+                                style={{ color: directionColor(p.momentum?.['20d']) }}
+                              >
+                                {fmtPct(p.momentum?.['20d'])}
+                              </div>
+                            </>
+                          )}
+
+                          {mobileColGroup === 'valuation' && (
+                            <>
+                              <div className="text-right text-[12.5px] font-semibold truncate">
+                                {fmtPrice(p.last_price)}
+                              </div>
+                              <div className="text-right text-[12px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+                                {p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}
+                              </div>
+                              <div className="text-right min-w-0">
+                                <div className="text-[12px] font-semibold truncate" style={{ color: 'var(--accent)' }}>
+                                  {p.dividend_yield !== null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
+                                </div>
+                                <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                  {fmtCompactMoney(p.annual_dividend, privacy)}
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Desktop Full Card & Table (>= md, unchanged) */}
+            <div className="hidden md:block h-full">
           <Card
             icon={<Briefcase className="h-4 w-4" />}
             title={widget.title || '多券商聚合持仓矩阵'}
@@ -700,263 +1027,11 @@ export const PortfolioPage: React.FC<{
                     </tbody>
                   </table>
                 </div>
-
-                {/* Mobile Stacked Card List */}
-                <div className="md:hidden space-y-3">
-                  {filteredPositions.map((p) => {
-                    const isExp = Boolean(expanded[p.symbol]);
-                    const multiLots = p.lots.length > 1;
-                    return (
-                      <div
-                        key={p.symbol}
-                        onClick={() => onQuickPeek(p.symbol)}
-                        className="rounded-2xl p-4 space-y-3 cursor-pointer transition-colors"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
-                      >
-                        {/* Card Header */}
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} />
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="num text-[15px] font-bold tracking-tight">{p.symbol}</span>
-                                {p.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
-                                {(p.brokers ?? []).map((b) => (
-                                  <Badge key={b} tone={b === 'ibkr' ? 'info' : 'neutral'}>
-                                    {b.toUpperCase()}
-                                  </Badge>
-                                ))}
-                              </div>
-                              <div className="text-xs truncate max-w-[185px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                {p.cn_name || p.description}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="text-right shrink-0">
-                            <div className="num text-[17px] font-semibold tracking-tight leading-snug">
-                              {fmtMoney(p.market_value, privacy)}
-                            </div>
-                            <div className="mt-1 flex justify-end">
-                              <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* View-aware Metrics Strip */}
-                        {viewMode === 'overview' && (
-                          <div
-                            className="grid grid-cols-3 gap-2.5 pt-3 text-xs"
-                            style={{ borderTop: '1px solid var(--border)' }}
-                          >
-                            <div>
-                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                持仓 / 现价
-                              </div>
-                              <div className="num font-semibold mt-0.5">{fmtQty(p.quantity)} 股</div>
-                              <div className="num text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                                {fmtPrice(p.last_price)}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                均价 / 税批
-                              </div>
-                              <div className="num font-semibold mt-0.5">{fmtPrice(p.avg_cost)}</div>
-                              {p.hifo_next_cost ? (
-                                <div className="num text-[11px] font-medium" style={{ color: 'var(--status-warning)' }}>
-                                  HIFO {fmtPrice(p.hifo_next_cost)}
-                                </div>
-                              ) : (
-                                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  单批成本
-                                </div>
-                              )}
-                            </div>
-                            <div className="text-right">
-                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                总浮盈 · {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
-                              </div>
-                              <div
-                                className="num font-semibold mt-0.5"
-                                style={{ color: directionColor(p.unrealized_pl) }}
-                              >
-                                {fmtMoney(p.unrealized_pl, privacy, true)}
-                              </div>
-                              <div
-                                className="num text-[11.5px]"
-                                style={{ color: directionColor(p.unrealized_pct) }}
-                              >
-                                {fmtPct(p.unrealized_pct)}
-                              </div>
-                            </div>
-                          </div>
-                        )}
-
-                        {viewMode === 'momentum' && (
-                          <div
-                            className="grid grid-cols-3 gap-2 pt-3 text-xs"
-                            style={{ borderTop: '1px solid var(--border)' }}
-                          >
-                            <div>
-                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
-                                5日动量
-                              </div>
-                              <DeltaPill value={p.momentum?.['5d']} text={fmtPct(p.momentum?.['5d'])} />
-                            </div>
-                            <div>
-                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
-                                20日动量
-                              </div>
-                              <DeltaPill value={p.momentum?.['20d']} text={fmtPct(p.momentum?.['20d'])} />
-                            </div>
-                            <div className="text-right">
-                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
-                                YTD 年内
-                              </div>
-                              <DeltaPill value={p.momentum?.['ytd']} text={fmtPct(p.momentum?.['ytd'])} />
-                            </div>
-                          </div>
-                        )}
-
-                        {viewMode === 'valuation' && (
-                          <div
-                            className="grid grid-cols-3 gap-2 pt-3 text-xs"
-                            style={{ borderTop: '1px solid var(--border)' }}
-                          >
-                            <div>
-                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                PE (TTM)
-                              </div>
-                              <div className="num font-semibold mt-0.5">
-                                {p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                股息率 / 年化
-                              </div>
-                              <div className="num font-semibold mt-0.5">
-                                {p.dividend_yield !== null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
-                              </div>
-                              <div className="num text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                                {fmtMoney(p.annual_dividend, privacy)}
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
-                                融券状态
-                              </div>
-                              {renderShortBadge(p.fund?.is_htb, p.fund?.is_shortable)}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Card Footer Actions */}
-                        <div
-                          className="flex items-center justify-between gap-2 pt-1"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {multiLots ? (
-                            <button
-                              type="button"
-                              onClick={() => setExpanded((prev) => ({ ...prev, [p.symbol]: !prev[p.symbol] }))}
-                              className="press inline-flex items-center gap-1 h-9 px-3 rounded-full text-xs font-semibold cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--surface)',
-                                color: 'var(--text-secondary)',
-                                boxShadow: 'inset 0 0 0 1px var(--border)',
-                              }}
-                            >
-                              {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                              <span>分户明细 ({p.lots.length})</span>
-                            </button>
-                          ) : (
-                            <div className="flex items-center gap-2">
-                              <WeightBar pct={p.weight} className="w-16" />
-                              <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                                仓位 {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
-                              </span>
-                            </div>
-                          )}
-
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              className="h-9 rounded-full px-3.5"
-                              onClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
-                            >
-                              <CandlestickChart className="h-3.5 w-3.5" />
-                              <span>投研</span>
-                            </Button>
-                            {canTrade && (
-                              <Button
-                                variant="soft"
-                                size="sm"
-                                className="h-9 rounded-full px-3.5"
-                                onClick={() =>
-                                  onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
-                                }
-                              >
-                                交易
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Expandable Multi-Account Lots on Mobile */}
-                        {isExp && multiLots && (
-                          <div className="space-y-2 pt-1" onClick={(e) => e.stopPropagation()}>
-                            {p.lots.map((lot) => (
-                              <div
-                                key={`${p.symbol}-${lot.account_id}`}
-                                className="rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
-                                style={{
-                                  backgroundColor: 'var(--surface)',
-                                  boxShadow: 'inset 0 0 0 1px var(--border)',
-                                }}
-                              >
-                                <div className="min-w-0 space-y-0.5">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="font-semibold truncate">{lot.account}</span>
-                                    <Badge tone={lot.broker === 'ibkr' ? 'info' : 'neutral'}>
-                                      {(lot.broker || 'schwab').toUpperCase()}
-                                    </Badge>
-                                  </div>
-                                  <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                                    {fmtQty(lot.quantity)} 股 · 均价 {fmtPrice(lot.avg_cost)} · {lot.share_pct.toFixed(1)}%
-                                  </div>
-                                </div>
-                                <div className="text-right shrink-0 space-y-1">
-                                  <div className="num font-semibold">{fmtMoney(lot.market_value, privacy)}</div>
-                                  {canTrade && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onOpenTrade({ symbol: p.symbol, side: 'SELL', account_hash: lot.account_id })
-                                      }
-                                      className="press inline-flex items-center justify-center h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer"
-                                      style={{ backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' }}
-                                    >
-                                      从此户卖出
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
               </>
             )}
           </Card>
+            </div>
+          </>
         );
 
       case 'portfolio_allocation':
@@ -1513,14 +1588,21 @@ export const PortfolioPage: React.FC<{
     }
   };
 
+  const peekPosition = useMemo(
+    () => (peekSymbol ? positions.find((p) => p.symbol === peekSymbol) : undefined),
+    [peekSymbol, positions]
+  );
+
   return (
-    <WorkspaceGrid
-      page="portfolio"
-      filterWidget={filterWidget}
-      resolveWidgetSpan={resolveWidgetSpan}
-      headerSlot={
-        <PageHeaderCard<PortfolioTab>
-          title="持仓组合"
+    <>
+      <WorkspaceGrid
+        page="portfolio"
+        filterWidget={filterWidget}
+        resolveWidgetSpan={resolveWidgetSpan}
+        headerSlot={
+          <PageHeaderCard<PortfolioTab>
+            compactMobile={!editMode}
+            title="持仓组合"
           badge={
             acctQuery ? (
               <Badge tone="accent" dot>
@@ -1576,7 +1658,16 @@ export const PortfolioPage: React.FC<{
           ]}
         />
       }
-      renderWidget={renderWidget}
-    />
+        renderWidget={renderWidget}
+      />
+
+      <QuickPeekDrawer
+        symbol={peekSymbol}
+        position={peekPosition}
+        canTrade={canTrade}
+        onClose={() => setPeekSymbol(null)}
+        onOpenTrade={onOpenTrade}
+      />
+    </>
   );
 };

@@ -132,6 +132,23 @@ export const WorkstationShell: React.FC<{
     !location.pathname.startsWith('/lab') &&
     location.pathname !== '/login';
 
+  const mobileRouteTitle = location.pathname.startsWith('/portfolio')
+    ? '持仓'
+    : location.pathname.startsWith('/research')
+    ? '投研'
+    : location.pathname.startsWith('/ledger')
+    ? '账本'
+    : location.pathname.startsWith('/radar')
+    ? '雷达'
+    : location.pathname.startsWith('/lab')
+    ? '实验室'
+    : location.pathname.startsWith('/settings')
+    ? '设置'
+    : '驾驶舱';
+
+  const hideMobileTickerStrip =
+    location.pathname.startsWith('/portfolio') || location.pathname.startsWith('/research');
+
   const canvasMaxWClass =
     layout.appearance.canvasWidth === 'full'
       ? 'max-w-none'
@@ -371,23 +388,24 @@ export const WorkstationShell: React.FC<{
           className="glass-topbar sticky top-0 z-20 safe-top"
           style={{ borderBottom: '1px solid var(--border)' }}
         >
-          <div className="h-[var(--topbar-h)] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-3">
-            {/* Left: brand (mobile) + market status + ticker */}
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="h-[var(--topbar-h)] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 md:gap-3">
+            {/* Left: brand (mobile) + route title + market status + ticker */}
+            <div className="flex items-center gap-2 md:gap-2.5 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => navigate('/cockpit')}
-                className="md:hidden flex items-center gap-2 shrink-0 cursor-pointer"
+                className="md:hidden flex items-center gap-1.5 shrink-0 cursor-pointer"
                 aria-label="Folio 首页"
               >
-                <BrandMark size={30} />
+                <BrandMark size={26} />
+                <span className="text-[14.5px] font-bold tracking-tight">{mobileRouteTitle}</span>
               </button>
               <span
-                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-2.5 h-7 text-[11.5px] font-semibold"
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-2 md:px-2.5 h-6 md:h-7 text-[11px] md:text-[11.5px] font-semibold"
                 style={{ backgroundColor: sessionTone.bg, color: sessionTone.color }}
               >
                 <span className={`h-1.5 w-1.5 rounded-full bg-current ${sessionKey === 'regular' ? 'pulse-dot' : ''}`} />
-                <span className="truncate max-w-[120px] sm:max-w-none">{marketLabel}</span>
+                <span className="truncate max-w-[92px] sm:max-w-none">{marketLabel}</span>
               </span>
 
               {topBar.showMarketIndices && pulseItems.length > 0 && (
@@ -514,13 +532,13 @@ export const WorkstationShell: React.FC<{
             </div>
           </div>
 
-          {/* Mobile ticker strip */}
-          {topBar.showMarketIndices && pulseItems.length > 0 && (
-            <div className="lg:hidden flex items-center gap-4 overflow-x-auto no-scrollbar px-4 pb-2 -mt-0.5">
+          {/* Mobile ticker strip (hidden on Portfolio & Research to keep first fold focused) */}
+          {topBar.showMarketIndices && pulseItems.length > 0 && !hideMobileTickerStrip && (
+            <div className="lg:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3.5 pb-1.5 -mt-0.5">
               {pulseItems.map((pt) => {
                 const up = pt.change_pct >= 0;
                 return (
-                  <div key={pt.symbol} className="flex items-center gap-1.5 text-[11.5px] shrink-0">
+                  <div key={pt.symbol} className="flex items-center gap-1.5 text-[11px] shrink-0">
                     <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
                       {pt.label || pt.symbol}
                     </span>
@@ -539,9 +557,9 @@ export const WorkstationShell: React.FC<{
 
         {/* Visitor Demo Strip */}
         {isDemo && (
-          <div className="px-3 sm:px-5 lg:px-6 pt-3">
+          <div className="px-3 sm:px-5 lg:px-6 pt-2 md:pt-3">
             <div
-              className="mx-auto flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-[12.5px]"
+              className="mx-auto flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 md:px-4 py-2 md:py-2.5 text-[12px] md:text-[12.5px]"
               style={{
                 background: 'linear-gradient(90deg, var(--accent-soft), transparent)',
                 boxShadow: 'inset 0 0 0 1px var(--border)',
@@ -565,7 +583,7 @@ export const WorkstationShell: React.FC<{
 
         {/* Workspace Canvas */}
         <main
-          className={`anim-page flex-1 px-3 sm:px-5 lg:px-6 pt-4 sm:pt-5 pb-[calc(var(--dock-h)+env(safe-area-inset-bottom)+28px)] md:pb-10 ${canvasMaxWClass} w-full mx-auto`}
+          className={`anim-page flex-1 px-3 sm:px-5 lg:px-6 pt-2.5 md:pt-5 pb-[calc(var(--dock-h)+env(safe-area-inset-bottom)+28px)] md:pb-10 ${canvasMaxWClass} w-full mx-auto`}
         >
           {children}
         </main>

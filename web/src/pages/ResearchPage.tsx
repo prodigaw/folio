@@ -64,6 +64,7 @@ export const ResearchPage: React.FC<{
   const [extendedHours, setExtendedHours] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
+  const [mobileFullDepth, setMobileFullDepth] = useState(false);
 
   const changeSection = (next: ResearchSection) => {
     const p = new URLSearchParams(searchParams);
@@ -306,17 +307,17 @@ export const ResearchPage: React.FC<{
                 )}
 
                 {coreQuoteStats.length > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 num">
+                  <div className="grid grid-cols-3 lg:grid-cols-6 gap-2 md:gap-2.5 num">
                     {coreQuoteStats.map((st) => (
                       <div
                         key={st.label}
-                        className="rounded-2xl px-3.5 py-2.5"
+                        className="rounded-xl md:rounded-2xl px-2.5 py-2 md:px-3.5 md:py-2.5"
                         style={{ backgroundColor: 'var(--surface-subtle)' }}
                       >
-                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-[11px] md:text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                           {st.label}
                         </div>
-                        <div className="text-[15px] font-semibold tracking-tight mt-0.5 truncate">{st.value}</div>
+                        <div className="text-[13.5px] md:text-[15px] font-semibold tracking-tight mt-0.5 truncate">{st.value}</div>
                       </div>
                     ))}
                   </div>
@@ -475,7 +476,9 @@ export const ResearchPage: React.FC<{
                           type="button"
                           disabled={!canTrade}
                           onClick={() => onOpenTrade({ symbol, side: 'BUY', order_type: 'LIMIT', price: b.price })}
-                          className="press relative overflow-hidden w-full min-h-[36px] flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 num text-xs cursor-pointer hover:brightness-110 disabled:cursor-default"
+                          className={`press relative overflow-hidden w-full min-h-[32px] md:min-h-[36px] items-center justify-between gap-1 rounded-xl px-2 md:px-2.5 py-1 md:py-1.5 num text-[11.5px] md:text-xs cursor-pointer hover:brightness-110 disabled:cursor-default ${
+                            i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
+                          }`}
                           style={{ backgroundColor: 'var(--surface-subtle)' }}
                         >
                           <div
@@ -502,7 +505,9 @@ export const ResearchPage: React.FC<{
                           type="button"
                           disabled={!canTrade}
                           onClick={() => onOpenTrade({ symbol, side: 'SELL', order_type: 'LIMIT', price: a.price })}
-                          className="press relative overflow-hidden w-full min-h-[36px] flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 num text-xs cursor-pointer hover:brightness-110 disabled:cursor-default"
+                          className={`press relative overflow-hidden w-full min-h-[32px] md:min-h-[36px] items-center justify-between gap-1 rounded-xl px-2 md:px-2.5 py-1 md:py-1.5 num text-[11.5px] md:text-xs cursor-pointer hover:brightness-110 disabled:cursor-default ${
+                            i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
+                          }`}
                           style={{ backgroundColor: 'var(--surface-subtle)' }}
                         >
                           <div
@@ -521,6 +526,20 @@ export const ResearchPage: React.FC<{
                     })}
                   </div>
                 </div>
+                {(bookMetrics.bids.length > 5 || bookMetrics.asks.length > 5) && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileFullDepth((v) => !v)}
+                    className="md:hidden press w-full h-8 rounded-full text-[11.5px] font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--surface-subtle)',
+                      color: 'var(--text-secondary)',
+                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                    }}
+                  >
+                    {mobileFullDepth ? '收起至五档盘口' : '展开全部十档盘口'}
+                  </button>
+                )}
               </div>
             )}
           </Card>
@@ -876,35 +895,63 @@ export const ResearchPage: React.FC<{
   };
 
   return (
-    <WorkspaceGrid
-      page="research"
-      filterWidget={filterWidget}
-      resolveWidgetSpan={resolveWidgetSpan}
-      headerSlot={
-        <ResearchHeroHeader
-          symbol={symbol}
-          isETF={isETF}
-          positions={positions}
-          heldPos={heldPos}
-          overview={overview}
-          lastPx={lastPx}
-          dayPct={dayPct}
-          w52L={w52L}
-          w52H={w52H}
-          w52Pct={w52Pct}
-          privacy={privacy}
-          canTrade={canTrade}
-          section={activeSection}
-          onChangeSection={changeSection}
-          jumpInput={jumpInput}
-          onJumpInputChange={setJumpInput}
-          onSelectSymbol={handleSelectSymbol}
-          onOpenTrade={onOpenTrade}
-          newsCount={newsData?.items?.length}
-          openLotCount={execData?.open_lots?.length}
-        />
-      }
-      renderWidget={renderWidget}
-    />
+    <div className={canTrade ? 'pb-16 md:pb-0' : undefined}>
+      <WorkspaceGrid
+        page="research"
+        filterWidget={filterWidget}
+        resolveWidgetSpan={resolveWidgetSpan}
+        headerSlot={
+          <ResearchHeroHeader
+            symbol={symbol}
+            isETF={isETF}
+            positions={positions}
+            heldPos={heldPos}
+            overview={overview}
+            lastPx={lastPx}
+            dayPct={dayPct}
+            w52L={w52L}
+            w52H={w52H}
+            w52Pct={w52Pct}
+            privacy={privacy}
+            canTrade={canTrade}
+            section={activeSection}
+            onChangeSection={changeSection}
+            jumpInput={jumpInput}
+            onJumpInputChange={setJumpInput}
+            onSelectSymbol={handleSelectSymbol}
+            onOpenTrade={onOpenTrade}
+            newsCount={newsData?.items?.length}
+            openLotCount={execData?.open_lots?.length}
+            hifoNextCost={execData?.hifo_next_cost ?? heldPos?.hifo_next_cost ?? null}
+          />
+        }
+        renderWidget={renderWidget}
+      />
+
+      {/* Scheme A Mobile Thumb Trade Bar (floats cleanly above preserved existing Bottom Dock) */}
+      {canTrade && (
+        <div
+          data-testid="mobile-research-tradebar"
+          className="md:hidden fixed left-3 right-3 bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+18px)] z-20 glass-dock rounded-2xl p-1.5 grid grid-cols-2 gap-2"
+        >
+          <Button
+            variant="market-buy"
+            size="sm"
+            className="h-10 rounded-xl text-[13.5px]"
+            onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
+          >
+            买入 {symbol}
+          </Button>
+          <Button
+            variant="market-sell"
+            size="sm"
+            className="h-10 rounded-xl text-[13.5px]"
+            onClick={() => onOpenTrade({ symbol, side: 'SELL', price: lastPx ?? undefined })}
+          >
+            卖出 {symbol}
+          </Button>
+        </div>
+      )}
+    </div>
   );
 };

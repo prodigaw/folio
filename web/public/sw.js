@@ -3,8 +3,8 @@
 // - Navigation / HTML shell: Network-First with cached shell offline fallback
 // - /api/* and /static/download/*: Never intercepted (live data & SSE always direct)
 
-const SHELL_CACHE = 'folio-shell-v4.4';
-const ASSETS_CACHE = 'folio-assets-v4.4';
+const SHELL_CACHE = 'folio-shell-v4.5';
+const ASSETS_CACHE = 'folio-assets-v4.5';
 const MAX_ASSET_ENTRIES = 60;
 
 self.addEventListener('install', () => {
