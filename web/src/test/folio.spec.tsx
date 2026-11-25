@@ -103,7 +103,7 @@ describe('Squarified Treemap layout', () => {
   });
 });
 
-describe('HoldingsHeatmap rendering & micro-tail drill-down', () => {
+describe('HoldingsHeatmap rendering & fixed module bounds', () => {
   const makePos = (symbol: string, marketValue: number, weight: number, dayPct: number) => ({
     symbol,
     asset_type: 'EQUITY',
@@ -132,20 +132,23 @@ describe('HoldingsHeatmap rendering & micro-tail drill-down', () => {
     fund: {},
   });
 
-  it('renders all 42 evenly distributed holdings directly without collapsing into an opaque 其他 bucket', () => {
+  it('keeps the original module height and renders all 42 holdings without any 其他 bucket', () => {
     const positions = Array.from({ length: 42 }, (_, i) => {
-      const mv = 5000 - i * 80; // ~5000 down to ~1720 (all well above micro-tile threshold)
+      const mv = 5000 - i * 80;
       return makePos(`SYM${i + 1}`, mv, (mv / 141120) * 100, i % 2 === 0 ? -1.5 : 1.8);
     });
 
-    render(
+    const { container } = render(
       <MemoryRouter>
         <PreferencesProvider>
-          <HoldingsHeatmap positions={positions} height={360} />
+          <HoldingsHeatmap positions={positions} height={300} />
         </PreferencesProvider>
       </MemoryRouter>
     );
 
+    const canvas = container.querySelector('.relative.w-full') as HTMLElement;
+    expect(canvas).not.toBeNull();
+    expect(canvas.style.height).toBe('300px');
     expect(screen.queryByText(/^其他/)).not.toBeInTheDocument();
     expect(screen.getByText('SYM1')).toBeInTheDocument();
     expect(screen.getByText('SYM25')).toBeInTheDocument();
@@ -153,37 +156,25 @@ describe('HoldingsHeatmap rendering & micro-tail drill-down', () => {
     expect(screen.getByText(/共 42 只持仓/)).toBeInTheDocument();
   });
 
-  it('folds only truly microscopic dust positions into a weighted-color clickable 其他 tile with drill-down', () => {
-    const main = Array.from({ length: 24 }, (_, i) => makePos(`CORE${i + 1}`, 10000, 4.15, -1.2));
-    // 4 tiny $50 dust positions (<0.02% each -> <50px^2 on 640x300 canvas)
-    const dust = [
-      makePos('DUST1', 50, 0.02, 2.5),
-      makePos('DUST2', 50, 0.02, 1.5),
-      makePos('DUST3', 50, 0.02, 2.0),
-      makePos('DUST4', 50, 0.02, 2.0),
-    ];
+  it('renders tiny low-value positions as color-only tiles or omits sub-4px slivers without grouping into 其他', () => {
+    const main = Array.from({ length: 12 }, (_, i) => makePos(`CORE${i + 1}`, 10000 - i * 500, 7, -1.2));
+    // Multiple small tail positions forming a compact bottom-right corner (~18x18 color-only tiles) + 1 ultra-tiny dust (<4px omitted)
+    const small = Array.from({ length: 8 }, (_, i) => makePos(`SMALL${i + 1}`, 180, 0.2, 2.5));
+    const tiny = makePos('DUST_TINY', 1, 0.001, 1.5);
 
     render(
       <MemoryRouter>
         <PreferencesProvider>
-          <HoldingsHeatmap positions={[...main, ...dust]} height={300} />
+          <HoldingsHeatmap positions={[...main, ...small, tiny]} height={300} />
         </PreferencesProvider>
       </MemoryRouter>
     );
 
-    const otherBtn = screen.getByTitle(/其他 \(4\).*点击展开/);
-    expect(otherBtn).toBeInTheDocument();
-    expect(otherBtn.getAttribute('title')).toMatch(/加权今日 \+2\.0\d%/);
-    expect(screen.queryByText('DUST1')).not.toBeInTheDocument();
-
-    fireEvent.click(otherBtn);
-    expect(screen.getByText('DUST1')).toBeInTheDocument();
-    expect(screen.getByText('DUST4')).toBeInTheDocument();
-    expect(screen.getByText(/返回全部持仓 \(28\)/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText(/返回全部持仓 \(28\)/));
-    expect(screen.getByText('CORE1')).toBeInTheDocument();
-    expect(screen.getByTitle(/其他 \(4\).*点击展开/)).toBeInTheDocument();
+    expect(screen.queryByText(/^其他/)).not.toBeInTheDocument();
+    const colorTile = screen.getByTitle(/SMALL1/);
+    expect(colorTile).toBeInTheDocument();
+    expect(colorTile.textContent).toBe('');
+    expect(screen.queryByTitle(/DUST_TINY/)).not.toBeInTheDocument();
   });
 });
 
