@@ -5,12 +5,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"folio/internal/adapters/schwab"
+	"folio/internal/app/alerts"
 	"folio/internal/app/auth"
 	"folio/internal/app/demo"
 	"folio/internal/app/insights"
+	"folio/internal/app/lab"
 	"folio/internal/app/ledger"
+	"folio/internal/app/metrics"
 	"folio/internal/app/quotes"
 	"folio/internal/app/scheduler"
 	"folio/internal/app/stream"
@@ -21,6 +25,8 @@ import (
 	"folio/internal/domain"
 	"folio/internal/storage/sqlite"
 )
+
+const maxSSEPerIP = 16
 
 type Server struct {
 	cfgMgr    *config.Manager
@@ -37,6 +43,12 @@ type Server struct {
 	tradeSvc  *trading.Service
 	sched     *scheduler.Scheduler
 	schwabCli *schwab.Client
+	metrics   *metrics.Collector
+	labSvc    *lab.Service
+	alertSvc  *alerts.Service
+
+	sseMu      sync.Mutex
+	sseByIP    map[string]int
 }
 
 func NewServer(
@@ -55,6 +67,10 @@ func NewServer(
 	sched *scheduler.Scheduler,
 	schwabCli *schwab.Client,
 ) *Server {
+	col := metrics.New()
+	if engine != nil {
+		engine.SetMetrics(col)
+	}
 	return &Server{
 		cfgMgr:    cfgMgr,
 		store:     store,
@@ -70,6 +86,48 @@ func NewServer(
 		tradeSvc:  tradeSvc,
 		sched:     sched,
 		schwabCli: schwabCli,
+		metrics:   col,
+		labSvc:    lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
+		alertSvc:  alerts.NewService(store, hub, col),
+		sseByIP:   map[string]int{},
+	}
+}
+
+func (s *Server) AttachServices(col *metrics.Collector, labSvc *lab.Service, alertSvc *alerts.Service) {
+	if col != nil {
+		s.metrics = col
+	}
+	if labSvc != nil {
+		s.labSvc = labSvc
+	}
+	if alertSvc != nil {
+		s.alertSvc = alertSvc
+	}
+}
+
+func (s *Server) acquireSSEIP(ip string) bool {
+	if ip == "" {
+		return true
+	}
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if s.sseByIP[ip] >= maxSSEPerIP {
+		return false
+	}
+	s.sseByIP[ip]++
+	return true
+}
+
+func (s *Server) releaseSSEIP(ip string) {
+	if ip == "" {
+		return
+	}
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if s.sseByIP[ip] <= 1 {
+		delete(s.sseByIP, ip)
+	} else {
+		s.sseByIP[ip]--
 	}
 }
 
@@ -134,10 +192,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/trade/orders/{orderId}", requireOwner(s.handleTradeReplaceOrder))
 	mux.HandleFunc("DELETE /api/v1/trade/orders/{orderId}", requireOwner(s.handleTradeCancelOrder))
 
-	// System & Hot Settings
+	// System, Telemetry, Workspace Sync & Hot Settings
 	mux.HandleFunc("GET /api/v1/settings", requireOwnerOrDemo(s.handleGetSettings))
 	mux.HandleFunc("POST /api/v1/settings", requireOwner(s.handleUpdateSettings))
 	mux.HandleFunc("GET /api/v1/events", requireOwnerOrDemo(s.handleEvents))
+	mux.HandleFunc("GET /api/v1/metrics", requireOwner(s.handleMetrics))
+	mux.HandleFunc("GET /api/v1/workspace/layout", requireOwnerOrDemo(s.handleGetWorkspaceLayout))
+	mux.HandleFunc("PUT /api/v1/workspace/layout", requireOwner(s.handleSaveWorkspaceLayout))
+
+	// Strategy & Risk Lab (Tax-Harvest, Rebalancer, Stress/Monte Carlo, Option Overlay, AI Briefing, Share Card)
+	mux.HandleFunc("GET /api/v1/lab/tax-harvest", requireOwnerOrDemo(s.handleLabTaxHarvest))
+	mux.HandleFunc("POST /api/v1/lab/rebalance", requireOwnerOrDemo(s.handleLabRebalance))
+	mux.HandleFunc("GET /api/v1/lab/stress-test", requireOwnerOrDemo(s.handleLabStressTest))
+	mux.HandleFunc("POST /api/v1/lab/option-overlay", requireOwnerOrDemo(s.handleLabOptionOverlay))
+	mux.HandleFunc("GET /api/v1/lab/briefing", requireOwnerOrDemo(s.handleLabBriefing))
+	mux.HandleFunc("GET /api/v1/share/card", requireOwnerOrDemo(s.handleShareCard))
+
+	// Multi-Channel Real-Time Alert Rules & History
+	mux.HandleFunc("GET /api/v1/alerts", requireOwnerOrDemo(s.handleListAlerts))
+	mux.HandleFunc("POST /api/v1/alerts", requireOwner(s.handleSaveAlert))
+	mux.HandleFunc("DELETE /api/v1/alerts/{id}", requireOwner(s.handleDeleteAlert))
+	mux.HandleFunc("POST /api/v1/alerts/evaluate", requireOwner(s.handleEvaluateAlerts))
 
 	// Android APK / downloads static mount
 	mux.HandleFunc("GET /static/download/", s.handleDownloads)
@@ -157,7 +232,7 @@ func (s *Server) Handler() http.Handler {
 	// SPA Static Files & Clean History Fallback
 	mux.HandleFunc("GET /", s.handleSPA)
 
-	return ChainMiddleware(s.cfgMgr, s.authSvc, mux)
+	return ChainMiddleware(s.cfgMgr, s.authSvc, mux, s.metrics)
 }
 
 func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {

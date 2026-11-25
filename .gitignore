@@ -13,6 +13,7 @@ __pycache__/
 
 # Runtime Data & Secrets
 /config.yaml
+.env.deploy
 /data/
 *.db
 *.db-wal

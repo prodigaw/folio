@@ -3,11 +3,15 @@ package httpapi
 import (
 	"compress/gzip"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"folio/internal/app/auth"
+	"folio/internal/app/metrics"
 	"folio/internal/config"
 	"folio/internal/security"
 )
@@ -15,6 +19,13 @@ import (
 type ctxKey int
 
 const identityCtxKey ctxKey = 1
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return w
+	},
+}
 
 func GetIdentity(r *http.Request) auth.Identity {
 	if id, ok := r.Context().Value(identityCtxKey).(auth.Identity); ok {
@@ -28,8 +39,12 @@ func withIdentity(ctx context.Context, id auth.Identity) context.Context {
 }
 
 // ChainMiddleware applies middleware in strictly verified outer-to-inner security order:
-// Recovery -> SecurityHeaders (outermost!) -> CORS -> GZip -> CacheHeaders -> CSRF -> IdentityResolver
-func ChainMiddleware(cfgMgr *config.Manager, authSvc *auth.Service, next http.Handler) http.Handler {
+// Recovery -> Metrics -> SecurityHeaders (outermost!) -> CORS -> GZip -> CacheHeaders -> CSRF -> IdentityResolver
+func ChainMiddleware(cfgMgr *config.Manager, authSvc *auth.Service, next http.Handler, m ...*metrics.Collector) http.Handler {
+	var col *metrics.Collector
+	if len(m) > 0 {
+		col = m[0]
+	}
 	h := next
 	h = identityMiddleware(authSvc, h)
 	h = csrfMiddleware(cfgMgr, h)
@@ -37,8 +52,44 @@ func ChainMiddleware(cfgMgr *config.Manager, authSvc *auth.Service, next http.Ha
 	h = gzipMiddleware(h)
 	h = corsMiddleware(cfgMgr, h)
 	h = securityHeadersMiddleware(h)
+	if col != nil {
+		h = metricsMiddleware(col, h)
+	}
 	h = recoveryMiddleware(h)
 	return h
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Flush() {
+	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
+func metricsMiddleware(col *metrics.Collector, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/stream") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		started := time.Now()
+		sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sr, r)
+		col.RecordHTTP(sr.status, time.Since(started))
+	})
 }
 
 func recoveryMiddleware(next http.Handler) http.Handler {
@@ -149,7 +200,7 @@ func requireOwnerOrDemo(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// --- GZip ResponseWriter ---
+// --- Pooled GZip ResponseWriter (zero ~800KB per-request allocation!) ---
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
@@ -184,11 +235,8 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 		return g.ResponseWriter.Write(b)
 	}
 	if g.gz == nil {
-		gz, err := gzip.NewWriterLevel(g.ResponseWriter, gzip.DefaultCompression)
-		if err != nil {
-			g.skipGzip = true
-			return g.ResponseWriter.Write(b)
-		}
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(g.ResponseWriter)
 		g.gz = gz
 	}
 	return g.gz.Write(b)
@@ -197,6 +245,9 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 func (g *gzipResponseWriter) Close() {
 	if g.gz != nil {
 		_ = g.gz.Close()
+		g.gz.Reset(io.Discard)
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
 	}
 }
 

@@ -1,20 +1,33 @@
-// Folio Workstation v4 · Zero-Maintenance Network-First Service Worker
-// Enables Android WebAPK native installation while guaranteeing instant live updates (never serves stale API/SSE).
+// Folio Workstation v4 · High-Performance Hybrid Service Worker
+// - Immutable content-hashed /assets/*: Cache-First with bounded eviction (instant repeat loads!)
+// - Navigation / HTML shell: Network-First with cached shell offline fallback
+// - /api/* and /static/download/*: Never intercepted (live data & SSE always direct)
 
-const CACHE_NAME = 'folio-shell-v4';
+const SHELL_CACHE = 'folio-shell-v4.2';
+const ASSETS_CACHE = 'folio-assets-v4.2';
+const MAX_ASSET_ENTRIES = 60;
 
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
+  const valid = new Set([SHELL_CACHE, ASSETS_CACHE]);
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => !valid.has(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
+
+async function pruneAssetCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length > MAX_ASSET_ENTRIES) {
+    const excess = keys.slice(0, keys.length - MAX_ASSET_ENTRIES);
+    await Promise.all(excess.map((k) => cache.delete(k)));
+  }
+}
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
@@ -28,16 +41,40 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with offline fallback for navigation & static assets so web deployments take effect immediately
-  event.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res && res.status === 200 && res.type === 'basic' && url.pathname.startsWith('/assets/')) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+  // Immutable content-hashed Vite bundles: Cache-First for instant startup
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(ASSETS_CACHE).then(async (cache) => {
+        const hit = await cache.match(req);
+        if (hit) return hit;
+        const res = await fetch(req);
+        if (res && res.status === 200 && res.type === 'basic') {
+          cache.put(req, res.clone()).then(() => pruneAssetCache(cache)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Navigation / HTML shell: Network-First with offline shell fallback
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200 && res.type === 'basic' && req.mode === 'navigate') {
+          const copy = res.clone();
+          caches.open(SHELL_CACHE).then((c) => c.put('/index.html', copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        if (req.mode === 'navigate') {
+          const shell = await caches.match('/index.html');
+          if (shell) return shell;
+        }
+        return Response.error();
+      })
   );
 });

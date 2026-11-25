@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api/client';
 
 export type PageKey = 'cockpit' | 'portfolio' | 'research' | 'ledger' | 'radar';
 export type DensityMode = 'compact' | 'comfortable' | 'spacious';
@@ -900,8 +901,36 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
   const [catalogPage, setCatalogPage] = useState<PageKey | null>(null);
   const [featureManagerOpen, setFeatureManagerOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<EditingWidgetRef | null>(null);
+  const cloudWritableRef = useRef(false);
+  const hydratedRef = useRef(false);
+  const skipNextUploadRef = useRef(false);
 
-  // Persist to localStorage & sync root DOM attributes for global density/fontScale
+  const isTestEnv = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
+
+  // Hydrate workspace layout from server SQLite on boot (enables PC <-> Mobile PWA layout sync)
+  useEffect(() => {
+    if (typeof window === 'undefined' || isTestEnv) return;
+    let active = true;
+    void api
+      .getWorkspaceLayout()
+      .then((res) => {
+        if (!active) return;
+        cloudWritableRef.current = !res.readonly;
+        if (res.synced && res.layout && typeof res.layout === 'object') {
+          skipNextUploadRef.current = true;
+          setLayout(sanitizeState(res.layout));
+        }
+        hydratedRef.current = true;
+      })
+      .catch(() => {
+        hydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, [isTestEnv]);
+
+  // Persist to localStorage, sync root DOM attributes, and debounce cloud-sync to SQLite
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
@@ -912,6 +941,17 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       document.documentElement.setAttribute('data-density', layout.appearance.density);
       document.documentElement.setAttribute('data-font-scale', layout.appearance.fontScale);
     }
+    if (!hydratedRef.current || !cloudWritableRef.current || isTestEnv) {
+      return;
+    }
+    if (skipNextUploadRef.current) {
+      skipNextUploadRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void api.saveWorkspaceLayout(layout).catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, [layout]);
 
   const toggleEditMode = useCallback(() => setEditMode((v) => !v), []);

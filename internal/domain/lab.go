@@ -1,0 +1,985 @@
+package domain
+
+import (
+	"math"
+	"sort"
+	"strings"
+	"time"
+)
+
+// --- 1. Tax-Loss Harvesting & IRS 30-Day Wash Sale Scanner ---
+
+type TaxHarvestCandidate struct {
+	LotID               string   `json:"lot_id"`
+	AccountID           string   `json:"account_id"`
+	AccountLabel        string   `json:"account_label"`
+	Broker              string   `json:"broker"`
+	Symbol              string   `json:"symbol"`
+	OpenDate            string   `json:"open_date"`
+	HoldingDays         int      `json:"holding_days"`
+	Term                string   `json:"term"` // SHORT | LONG
+	Quantity            float64  `json:"quantity"`
+	UnitCost            float64  `json:"unit_cost"`
+	CurrentPrice        float64  `json:"current_price"`
+	CostBasis           float64  `json:"cost_basis"`
+	MarketValue         float64  `json:"market_value"`
+	UnrealizedLoss      float64  `json:"unrealized_loss"` // negative number
+	LossPct             float64  `json:"loss_pct"`
+	EstTaxSavings       float64  `json:"est_tax_savings"`
+	WashSaleRisk        bool     `json:"wash_sale_risk"`
+	WashSaleReason      string   `json:"wash_sale_reason,omitempty"`
+	ReplacementTickers  []string `json:"replacement_tickers"`
+	FractionalSupported bool     `json:"fractional_supported"`
+}
+
+type TaxHarvestReport struct {
+	ShortTermRatePct  float64               `json:"short_term_rate_pct"`
+	LongTermRatePct   float64               `json:"long_term_rate_pct"`
+	TotalHarvestLoss  float64               `json:"total_harvest_loss"`
+	TotalEstSavings   float64               `json:"total_est_savings"`
+	CleanSavings      float64               `json:"clean_est_savings"`
+	WashSaleFlagged   int                   `json:"wash_sale_flagged"`
+	CandidateCount    int                   `json:"candidate_count"`
+	Candidates        []TaxHarvestCandidate `json:"candidates"`
+	Note              string                `json:"note"`
+}
+
+var proxyReplacements = map[string][]string{
+	"VOO":  {"IVV", "SPLG", "SCHX"},
+	"SPY":  {"IVV", "VOO", "SPLG"},
+	"IVV":  {"VOO", "SPLG", "SCHX"},
+	"VTI":  {"ITOT", "SCHB", "SPTM"},
+	"QQQ":  {"QQQM", "VGT", "SCHG"},
+	"QQQM": {"QQQ", "VGT", "IWF"},
+	"SCHD": {"VYM", "DGRO", "HDV"},
+	"VYM":  {"SCHD", "DGRO", "SPYD"},
+	"SMH":  {"SOXX", "PSI", "XLK"},
+	"SOXX": {"SMH", "XLK", "VGT"},
+	"XLK":  {"VGT", "IYW", "FTEC"},
+	"NVDA": {"SMH", "SOXX", "AVGO"},
+	"AAPL": {"XLK", "VGT", "QQQM"},
+	"MSFT": {"IGV", "XLK", "VGT"},
+	"AMZN": {"XLY", "VCR", "QQQM"},
+	"GOOGL": {"XLC", "VOX", "QQQM"},
+	"META": {"XLC", "VOX", "QQQM"},
+	"TSLA": {"XLY", "ARKK", "DRIV"},
+	"TLT":  {"VGLT", "SPTL", "IEF"},
+	"SGOV": {"BIL", "SHV", "USFR"},
+}
+
+func replacementFor(symbol, sector string) []string {
+	u := strings.ToUpper(strings.TrimSpace(symbol))
+	if r, ok := proxyReplacements[u]; ok {
+		return append([]string(nil), r...)
+	}
+	sec := strings.ToLower(sector)
+	switch {
+	case strings.Contains(sec, "tech") || strings.Contains(sec, "semi"):
+		return []string{"XLK", "VGT", "SMH"}
+	case strings.Contains(sec, "health"):
+		return []string{"XLV", "VHT"}
+	case strings.Contains(sec, "financ"):
+		return []string{"XLF", "VFH"}
+	case strings.Contains(sec, "energy"):
+		return []string{"XLE", "VDE"}
+	case strings.Contains(sec, "consumer"):
+		return []string{"XLY", "XLP"}
+	default:
+		return []string{"VTI", "ITOT", "SPLG"}
+	}
+}
+
+func positionSector(p AggregatedPosition) string {
+	if p.Fund != nil {
+		if s, ok := p.Fund["sector"].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func positionWeightVal(p AggregatedPosition) float64 {
+	if p.Weight != nil {
+		return *p.Weight
+	}
+	return 0
+}
+
+func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerTransaction, stRatePct, ltRatePct float64, now time.Time) TaxHarvestReport {
+	if stRatePct <= 0 || stRatePct > 60 {
+		stRatePct = 35.0
+	}
+	if ltRatePct <= 0 || ltRatePct > 40 {
+		ltRatePct = 15.0
+	}
+
+	priceBySym := map[string]float64{}
+	sectorBySym := map[string]string{}
+	for _, p := range pf.Positions {
+		u := strings.ToUpper(p.Symbol)
+		if p.LastPrice != nil && *p.LastPrice > 0 {
+			priceBySym[u] = *p.LastPrice
+		}
+		sectorBySym[u] = positionSector(p)
+	}
+
+	// Detect recent BUY / REINVEST transactions within past 30 days per symbol (IRS §1091 wash sale window)
+	recentBuyDates := map[string]string{}
+	cutoff := now.UTC().AddDate(0, 0, -30)
+	for _, tx := range txs {
+		side := strings.ToUpper(strings.TrimSpace(tx.Side))
+		if side != "BUY" && side != "REINVEST" {
+			continue
+		}
+		sym := strings.ToUpper(strings.TrimSpace(tx.Symbol))
+		if sym == "" {
+			continue
+		}
+		tt := parseTxTime(tx.TxTime, tx.TradeDate)
+		if !tt.IsZero() && tt.After(cutoff) {
+			d := tt.Format("2006-01-02")
+			if prev, ok := recentBuyDates[sym]; !ok || d > prev {
+				recentBuyDates[sym] = d
+			}
+		}
+	}
+
+	// Fallback: if no transaction-derived openLots exist (e.g. CSV-only mode), synthesize position-level lots
+	lots := openLots
+	if len(lots) == 0 {
+		for _, p := range pf.Positions {
+			if p.AvgCost > 0 && p.Quantity > 0 {
+				acctID := "portfolio"
+				acctLbl := "合并账户"
+				brk := "schwab"
+				if len(p.Lots) > 0 {
+					acctID = p.Lots[0].AccountID
+					acctLbl = p.Lots[0].Account
+					brk = p.Lots[0].Broker
+				}
+				lots = append(lots, OpenTaxLot{
+					LotID:        "pos:" + p.Symbol,
+					Broker:       brk,
+					AccountID:    acctID,
+					AccountLabel: acctLbl,
+					Symbol:       p.Symbol,
+					OpenDate:     now.AddDate(0, -4, 0).Format("2006-01-02"),
+					Quantity:     p.Quantity,
+					UnitCost:     p.AvgCost,
+					TotalCost:    p.CostBasis,
+					HoldingDays:  120,
+					Term:         "SHORT",
+				})
+			}
+		}
+	}
+
+	candidates := make([]TaxHarvestCandidate, 0)
+	totalLoss := 0.0
+	totalSav := 0.0
+	cleanSav := 0.0
+	washCount := 0
+
+	for _, l := range lots {
+		sym := strings.ToUpper(strings.TrimSpace(l.Symbol))
+		px := priceBySym[sym]
+		if px <= 0 || l.Quantity <= 0 || l.UnitCost <= 0 {
+			continue
+		}
+		mv := math.Round(px*l.Quantity*100) / 100
+		cb := math.Round(l.UnitCost*l.Quantity*100) / 100
+		unPL := math.Round((mv-cb)*100) / 100
+		if unPL >= -1.0 {
+			continue // Only unrealized losses >= $1
+		}
+		lossPct := math.Round(((px/l.UnitCost)-1)*10000) / 100
+		rate := stRatePct / 100.0
+		if strings.ToUpper(l.Term) == "LONG" {
+			rate = ltRatePct / 100.0
+		}
+		sav := math.Round(math.Abs(unPL)*rate*100) / 100
+
+		wash := false
+		washReason := ""
+		if dt, ok := recentBuyDates[sym]; ok {
+			wash = true
+			washReason = "过去 30 天内存在买入/DRIP 记录（" + dt + "），此时卖出可能触发 IRS 清洗交易规则"
+			washCount++
+		} else {
+			cleanSav += sav
+		}
+		totalLoss += unPL
+		totalSav += sav
+
+		caps := BrokerCapabilitiesFor(l.Broker)
+		candidates = append(candidates, TaxHarvestCandidate{
+			LotID:               l.LotID,
+			AccountID:           l.AccountID,
+			AccountLabel:        l.AccountLabel,
+			Broker:              l.Broker,
+			Symbol:              sym,
+			OpenDate:            l.OpenDate,
+			HoldingDays:         l.HoldingDays,
+			Term:                l.Term,
+			Quantity:            l.Quantity,
+			UnitCost:            l.UnitCost,
+			CurrentPrice:        px,
+			CostBasis:           cb,
+			MarketValue:         mv,
+			UnrealizedLoss:      unPL,
+			LossPct:             lossPct,
+			EstTaxSavings:       sav,
+			WashSaleRisk:        wash,
+			WashSaleReason:      washReason,
+			ReplacementTickers:  replacementFor(sym, sectorBySym[sym]),
+			FractionalSupported: caps.FractionalShares,
+		})
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].EstTaxSavings > candidates[j].EstTaxSavings
+	})
+
+	return TaxHarvestReport{
+		ShortTermRatePct: stRatePct,
+		LongTermRatePct:  ltRatePct,
+		TotalHarvestLoss: math.Round(totalLoss*100) / 100,
+		TotalEstSavings:  math.Round(totalSav*100) / 100,
+		CleanSavings:     math.Round(cleanSav*100) / 100,
+		WashSaleFlagged:  washCount,
+		CandidateCount:   len(candidates),
+		Candidates:       candidates,
+		Note:             "税损收割测算基于 HIFO 开放批次与近 30 天买单记录（IRS §1091 清洗交易窗口）；卖出后 30 天内避免购回同一证券，可用替代 ETF 保持敞口。",
+	}
+}
+
+// --- 2. Multi-Broker Target Weight Rebalancer ---
+
+type RebalanceTarget struct {
+	Symbol        string  `json:"symbol"`
+	TargetWeight  float64 `json:"target_weight"` // percentage 0..100
+	PreferredAcct string  `json:"preferred_account,omitempty"`
+}
+
+type RebalanceRequest struct {
+	Targets        []RebalanceTarget `json:"targets"`
+	ExtraCash      float64           `json:"extra_cash"`
+	DriftThreshold float64           `json:"drift_threshold"` // e.g. 1.0 (%)
+	PreferIBKRFrac bool              `json:"prefer_ibkr_fractional"`
+}
+
+type RebalanceAction struct {
+	Symbol          string  `json:"symbol"`
+	Action          string  `json:"action"` // BUY | SELL | HOLD
+	Broker          string  `json:"broker"`
+	AccountID       string  `json:"account_id"`
+	AccountLabel    string  `json:"account_label"`
+	OrderMode       string  `json:"order_mode"` // SHARES | DOLLARS
+	CurrentPrice    float64 `json:"current_price"`
+	CurrentWeight   float64 `json:"current_weight"`
+	TargetWeight    float64 `json:"target_weight"`
+	DriftPct        float64 `json:"drift_pct"`
+	DeltaValue      float64 `json:"delta_value"`
+	SuggestedShares float64 `json:"suggested_shares"`
+	SuggestedCash   float64 `json:"suggested_cash"`
+	AfterWeight     float64 `json:"after_weight"`
+	WholeShareOnly  bool    `json:"whole_share_only"`
+	Note            string  `json:"note,omitempty"`
+}
+
+type RebalancePlan struct {
+	TotalBaseAssets float64           `json:"total_base_assets"`
+	ExtraCash       float64           `json:"extra_cash"`
+	ProjectedTotal  float64           `json:"projected_total"`
+	TargetSumPct    float64           `json:"target_sum_pct"`
+	CashTargetPct   float64           `json:"cash_target_pct"`
+	TotalBuyValue   float64           `json:"total_buy_value"`
+	TotalSellValue  float64           `json:"total_sell_value"`
+	EstResidualCash float64           `json:"est_residual_cash"`
+	Actions         []RebalanceAction `json:"actions"`
+}
+
+func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
+	driftThr := req.DriftThreshold
+	if driftThr <= 0 {
+		driftThr = 1.0
+	}
+	extraCash := req.ExtraCash
+	if extraCash < 0 {
+		extraCash = 0
+	}
+	baseTotal := pf.TotalAssets
+	if baseTotal <= 0 {
+		baseTotal = pf.MarketValue + pf.Cash
+	}
+	projectedTotal := math.Round((baseTotal+extraCash)*100) / 100
+
+	// Pick default IBKR and Schwab accounts
+	var ibkrAcct, schwabAcct AccountSummary
+	for _, a := range pf.AccountDetails {
+		if a.Broker == "ibkr" && ibkrAcct.AccountID == "" {
+			ibkrAcct = a
+		}
+		if a.Broker == "schwab" && schwabAcct.AccountID == "" {
+			schwabAcct = a
+		}
+	}
+
+	posBySym := map[string]AggregatedPosition{}
+	for _, p := range pf.Positions {
+		posBySym[strings.ToUpper(p.Symbol)] = p
+	}
+
+	// If no targets provided, build sensible default balanced targets from current holdings
+	targets := req.Targets
+	if len(targets) == 0 && len(pf.Positions) > 0 {
+		eq := math.Round((90.0/float64(len(pf.Positions)))*10) / 10
+		for _, p := range pf.Positions {
+			targets = append(targets, RebalanceTarget{Symbol: p.Symbol, TargetWeight: eq})
+		}
+	}
+
+	targetSum := 0.0
+	actions := make([]RebalanceAction, 0, len(targets))
+	totalBuy := 0.0
+	totalSell := 0.0
+
+	for _, t := range targets {
+		sym := strings.ToUpper(strings.TrimSpace(t.Symbol))
+		if sym == "" {
+			continue
+		}
+		targetSum += t.TargetWeight
+		pos, held := posBySym[sym]
+		px := 0.0
+		if pos.LastPrice != nil && *pos.LastPrice > 0 {
+			px = *pos.LastPrice
+		} else if pos.AvgCost > 0 {
+			px = pos.AvgCost
+		}
+		curMV := 0.0
+		if pos.MarketValue != nil {
+			curMV = *pos.MarketValue
+		}
+		curW := 0.0
+		if projectedTotal > 0 {
+			curW = math.Round((curMV/projectedTotal)*10000) / 100
+		}
+		drift := math.Round((curW-t.TargetWeight)*100) / 100
+		targetVal := projectedTotal * (t.TargetWeight / 100.0)
+		deltaVal := math.Round((targetVal-curMV)*100) / 100
+
+		// Choose target broker account
+		chosen := schwabAcct
+		if req.PreferIBKRFrac && ibkrAcct.AccountID != "" {
+			chosen = ibkrAcct
+		}
+		if held && len(pos.Lots) > 0 {
+			// For sells, route to an account that actually holds the symbol
+			if deltaVal < 0 {
+				bestSub := pos.Lots[0]
+				for _, sub := range pos.Lots {
+					if sub.Quantity > bestSub.Quantity {
+						bestSub = sub
+					}
+				}
+				chosen = AccountSummary{
+					AccountID:    bestSub.AccountID,
+					Broker:       bestSub.Broker,
+					AccountLabel: bestSub.Account,
+					Capabilities: BrokerCapabilitiesFor(bestSub.Broker),
+				}
+			}
+		}
+		if t.PreferredAcct != "" {
+			for _, a := range pf.AccountDetails {
+				if a.AccountID == t.PreferredAcct || a.AccountLabel == t.PreferredAcct {
+					chosen = a
+					break
+				}
+			}
+		}
+		if chosen.AccountID == "" {
+			if ibkrAcct.AccountID != "" {
+				chosen = ibkrAcct
+			} else if len(pf.AccountDetails) > 0 {
+				chosen = pf.AccountDetails[0]
+			} else {
+				chosen = AccountSummary{AccountID: "default", Broker: "schwab", AccountLabel: "Schwab", Capabilities: BrokerCapabilitiesFor("schwab")}
+			}
+		}
+
+		wholeOnly := !chosen.Capabilities.FractionalShares
+		action := "HOLD"
+		shares := 0.0
+		cashAmt := 0.0
+		orderMode := "SHARES"
+		note := "偏离度在阈值内，无需调仓"
+
+		if math.Abs(drift) >= driftThr && math.Abs(deltaVal) >= 25 && px > 0 {
+			if deltaVal > 0 {
+				action = "BUY"
+				if wholeOnly {
+					shares = math.Floor(deltaVal / px)
+					cashAmt = math.Round(shares*px*100) / 100
+					if shares < 1 {
+						action = "HOLD"
+						note = "Schwab 仅支持整股，本次偏离额不足 1 股（可改走 IBKR 碎股）"
+					} else {
+						note = "Schwab 整股买入"
+					}
+				} else {
+					orderMode = "DOLLARS"
+					cashAmt = math.Round(deltaVal*100) / 100
+					shares = math.Round((cashAmt/px)*10000) / 10000
+					note = "IBKR 支持按金额/碎股精准对齐"
+				}
+			} else {
+				action = "SELL"
+				absDelta := math.Abs(deltaVal)
+				if wholeOnly {
+					shares = math.Floor(absDelta / px)
+					if shares > pos.Quantity {
+						shares = math.Floor(pos.Quantity)
+					}
+					cashAmt = math.Round(shares*px*100) / 100
+					if shares < 1 {
+						action = "HOLD"
+						note = "Schwab 仅支持整股，卖出额不足 1 股"
+					} else {
+						note = "Schwab 整股减仓（按 HIFO 扣减最高成本税批）"
+					}
+				} else {
+					shares = math.Round((absDelta/px)*10000) / 10000
+					if shares > pos.Quantity {
+						shares = math.Round(pos.Quantity*10000) / 10000
+					}
+					cashAmt = math.Round(shares*px*100) / 100
+					note = "IBKR 碎股精准减仓（按 HIFO 优先高成本税批）"
+				}
+			}
+		}
+
+		afterMV := curMV
+		if action == "BUY" {
+			afterMV += cashAmt
+			totalBuy += cashAmt
+		} else if action == "SELL" {
+			afterMV = math.Max(0, afterMV-cashAmt)
+			totalSell += cashAmt
+		}
+		afterW := 0.0
+		if projectedTotal > 0 {
+			afterW = math.Round((afterMV/projectedTotal)*10000) / 100
+		}
+
+		actions = append(actions, RebalanceAction{
+			Symbol:          sym,
+			Action:          action,
+			Broker:          chosen.Broker,
+			AccountID:       chosen.AccountID,
+			AccountLabel:    chosen.AccountLabel,
+			OrderMode:       orderMode,
+			CurrentPrice:    px,
+			CurrentWeight:   curW,
+			TargetWeight:    t.TargetWeight,
+			DriftPct:        drift,
+			DeltaValue:      deltaVal,
+			SuggestedShares: shares,
+			SuggestedCash:   cashAmt,
+			AfterWeight:     afterW,
+			WholeShareOnly:  wholeOnly,
+			Note:            note,
+		})
+	}
+
+	sort.Slice(actions, func(i, j int) bool {
+		return math.Abs(actions[i].DeltaValue) > math.Abs(actions[j].DeltaValue)
+	})
+
+	residualCash := math.Round((pf.Cash+extraCash+totalSell-totalBuy)*100) / 100
+	return RebalancePlan{
+		TotalBaseAssets: math.Round(baseTotal*100) / 100,
+		ExtraCash:       math.Round(extraCash*100) / 100,
+		ProjectedTotal:  projectedTotal,
+		TargetSumPct:    math.Round(targetSum*100) / 100,
+		CashTargetPct:   math.Round(math.Max(0, 100-targetSum)*100) / 100,
+		TotalBuyValue:   math.Round(totalBuy*100) / 100,
+		TotalSellValue:  math.Round(totalSell*100) / 100,
+		EstResidualCash: residualCash,
+		Actions:         actions,
+	}
+}
+
+// --- 3. Stress Testing & Monte Carlo Risk Simulator ---
+
+type StressScenario struct {
+	ID              string  `json:"id"`
+	Name            string  `json:"name"`
+	Description     string  `json:"description"`
+	MarketShockPct  float64 `json:"market_shock_pct"`
+	PortfolioImpact float64 `json:"portfolio_impact_pct"`
+	ImpactDollar    float64 `json:"impact_dollar"`
+	ProjectedNAV    float64 `json:"projected_nav"`
+	WorstSymbol     string  `json:"worst_symbol"`
+	WorstSymbolPct  float64 `json:"worst_symbol_pct"`
+	MarginCallRisk  bool    `json:"margin_call_risk"`
+}
+
+type MonteCarloPoint struct {
+	Month int     `json:"month"`
+	P10   float64 `json:"p10"`
+	P25   float64 `json:"p25"`
+	P50   float64 `json:"p50"`
+	P75   float64 `json:"p75"`
+	P90   float64 `json:"p90"`
+}
+
+type StressTestReport struct {
+	CurrentNAV        float64           `json:"current_nav"`
+	PortfolioBeta     float64           `json:"portfolio_beta"`
+	EstAnnualVolPct   float64           `json:"est_annual_vol_pct"`
+	DailyVaR95        float64           `json:"daily_var_95"`
+	MonthlyVaR95      float64           `json:"monthly_var_95"`
+	MonthlyCVaR95     float64           `json:"monthly_cvar_95"`
+	ConcentrationHHI  float64           `json:"concentration_hhi"`
+	Top3WeightPct     float64           `json:"top3_weight_pct"`
+	Scenarios         []StressScenario  `json:"scenarios"`
+	MonteCarlo        []MonteCarloPoint `json:"monte_carlo"`
+	MonteCarloNote    string            `json:"monte_carlo_note"`
+}
+
+func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTestReport {
+	nav := pf.TotalAssets
+	if nav <= 0 {
+		nav = pf.MarketValue + pf.Cash
+	}
+
+	// Estimate weighted beta, concentration HHI, top-3 weight
+	weightedBeta := 0.0
+	equityWeightSum := 0.0
+	hhi := 0.0
+	weights := make([]float64, 0, len(pf.Positions))
+	for _, p := range pf.Positions {
+		w := 0.0
+		if nav > 0 && p.MarketValue != nil {
+			w = *p.MarketValue / nav
+		}
+		weights = append(weights, w*100)
+		hhi += (w * 100) * (w * 100)
+		beta := estimateSymbolBeta(p.Symbol, positionSector(p), p.AssetType)
+		weightedBeta += w * beta
+		equityWeightSum += w
+	}
+	if equityWeightSum == 0 {
+		weightedBeta = 1.0
+	}
+	sort.Slice(weights, func(i, j int) bool { return weights[i] > weights[j] })
+	top3 := 0.0
+	for i := 0; i < len(weights) && i < 3; i++ {
+		top3 += weights[i]
+	}
+
+	// Aggregate margin maintenance requirement if available
+	totalMaint := 0.0
+	for _, m := range margins {
+		totalMaint += m.MaintenanceReq
+	}
+
+	type rawScenario struct {
+		id, name, desc string
+		spyShock       float64
+		techMult       float64
+		defMult        float64
+	}
+	rawScenarios := []rawScenario{
+		{"covid_2020", "2020 流动性熔断", "标普500一个月暴跌 -34%，全市场无差别抛售", -34.0, 1.05, 0.72},
+		{"rates_2022", "2022 激进加息科技杀估值", "标普 -25%，高估值科技与半导体回撤 -38%~-50%", -25.0, 1.48, 0.45},
+		{"gfc_2008", "2008 全球金融危机", "系统性信用紧缩，股市腰斩 -50%", -50.0, 1.12, 0.78},
+		{"flash_15", "突发地缘 / 闪崩 -15%", "短期避险情绪飙升，VIX 跃升至 45+", -15.0, 1.25, 0.60},
+		{"rate_spike", "美债收益率骤升 +100bp", "长久期成长股承压 -12%，高股息/价值相对抗跌", -8.0, 1.55, 0.35},
+	}
+
+	scenarios := make([]StressScenario, 0, len(rawScenarios))
+	for _, sc := range rawScenarios {
+		totalDollarLoss := 0.0
+		worstSym := ""
+		worstPct := 0.0
+		for _, p := range pf.Positions {
+			if p.MarketValue == nil || *p.MarketValue <= 0 {
+				continue
+			}
+			beta := estimateSymbolBeta(p.Symbol, positionSector(p), p.AssetType)
+			sec := strings.ToLower(positionSector(p))
+			mult := 1.0
+			if strings.Contains(sec, "tech") || strings.Contains(sec, "semi") || strings.Contains(sec, "comm") {
+				mult = sc.techMult
+			} else if strings.Contains(sec, "util") || strings.Contains(sec, "staple") || strings.Contains(sec, "health") {
+				mult = sc.defMult
+			}
+			symPct := math.Max(-85.0, sc.spyShock*beta*mult)
+			if symPct < worstPct {
+				worstPct = symPct
+				worstSym = p.Symbol
+			}
+			totalDollarLoss += (*p.MarketValue) * (symPct / 100.0)
+		}
+		projNAV := math.Max(0, nav+totalDollarLoss)
+		impPct := 0.0
+		if nav > 0 {
+			impPct = (totalDollarLoss / nav) * 100.0
+		}
+		scenarios = append(scenarios, StressScenario{
+			ID:              sc.id,
+			Name:            sc.name,
+			Description:     sc.desc,
+			MarketShockPct:  sc.spyShock,
+			PortfolioImpact: math.Round(impPct*100) / 100,
+			ImpactDollar:    math.Round(totalDollarLoss*100) / 100,
+			ProjectedNAV:    math.Round(projNAV*100) / 100,
+			WorstSymbol:     worstSym,
+			WorstSymbolPct:  math.Round(worstPct*100) / 100,
+			MarginCallRisk:  totalMaint > 0 && projNAV < totalMaint*1.15,
+		})
+	}
+
+	// Annualized portfolio volatility estimate based on beta + concentration penalty
+	annVol := math.Max(6.0, math.Min(55.0, 16.0*weightedBeta*(1.0+math.Max(0, (hhi-1200)/10000.0))))
+	dailyVol := (annVol / 100.0) / math.Sqrt(252.0)
+	monthlyVol := (annVol / 100.0) / math.Sqrt(12.0)
+	dailyVaR95 := math.Round(nav*1.645*dailyVol*100) / 100
+	monthlyVaR95 := math.Round(nav*1.645*monthlyVol*100) / 100
+	monthlyCVaR95 := math.Round(nav*2.063*monthlyVol*100) / 100
+
+	// Analytical log-normal GBM percentile fan over 12 months (deterministic, smooth, zero jitter)
+	muAnn := 0.085*weightedBeta + 0.04*(1.0-math.Min(1.0, equityWeightSum))
+	sigma := annVol / 100.0
+	mc := make([]MonteCarloPoint, 0, 13)
+	for m := 0; m <= 12; m++ {
+		t := float64(m) / 12.0
+		drift := (muAnn - 0.5*sigma*sigma) * t
+		sd := sigma * math.Sqrt(t)
+		mc = append(mc, MonteCarloPoint{
+			Month: m,
+			P10:   math.Round(nav*math.Exp(drift-1.2816*sd)*100) / 100,
+			P25:   math.Round(nav*math.Exp(drift-0.6745*sd)*100) / 100,
+			P50:   math.Round(nav*math.Exp(drift)*100) / 100,
+			P75:   math.Round(nav*math.Exp(drift+0.6745*sd)*100) / 100,
+			P90:   math.Round(nav*math.Exp(drift+1.2816*sd)*100) / 100,
+		})
+	}
+
+	return StressTestReport{
+		CurrentNAV:       math.Round(nav*100) / 100,
+		PortfolioBeta:    math.Round(weightedBeta*100) / 100,
+		EstAnnualVolPct:  math.Round(annVol*100) / 100,
+		DailyVaR95:       dailyVaR95,
+		MonthlyVaR95:     monthlyVaR95,
+		MonthlyCVaR95:    monthlyCVaR95,
+		ConcentrationHHI: math.Round(hhi),
+		Top3WeightPct:    math.Round(top3*100) / 100,
+		Scenarios:        scenarios,
+		MonteCarlo:       mc,
+		MonteCarloNote:   "基于组合加权 Beta 与集中度波动率构建 12 个月几何布朗运动（GBM）分位数预测带（P10–P90）与 95% VaR/CVaR 尾部风险估算。",
+	}
+}
+
+func estimateSymbolBeta(symbol, sector, assetType string) float64 {
+	u := strings.ToUpper(strings.TrimSpace(symbol))
+	switch u {
+	case "NVDA", "TSLA", "AMD", "PLTR", "COIN", "MSTR":
+		return 1.65
+	case "SMH", "SOXX", "QQQ", "QQQM", "AMZN", "META", "NFLX", "AVGO":
+		return 1.25
+	case "AAPL", "MSFT", "GOOGL", "GOOG", "VOO", "SPY", "IVV", "VTI":
+		return 1.02
+	case "SCHD", "VYM", "BRK.B", "JNJ", "PG", "KO", "COST", "WMT":
+		return 0.72
+	case "SGOV", "BIL", "SHV", "USFR":
+		return 0.02
+	case "TLT", "IEF", "BND", "AGG":
+		return 0.25
+	}
+	if strings.ToUpper(assetType) == "FIXED_INCOME" {
+		return 0.2
+	}
+	sec := strings.ToLower(sector)
+	switch {
+	case strings.Contains(sec, "tech") || strings.Contains(sec, "semi"):
+		return 1.28
+	case strings.Contains(sec, "util") || strings.Contains(sec, "staple"):
+		return 0.65
+	case strings.Contains(sec, "health"):
+		return 0.80
+	default:
+		return 1.0
+	}
+}
+
+// --- 4. Covered Call / Cash-Secured Put Yield & Black-Scholes Estimator ---
+
+type OptionOverlayRequest struct {
+	Symbol    string  `json:"symbol"`
+	Strategy  string  `json:"strategy"` // COVERED_CALL | CASH_SECURED_PUT
+	SpotPrice float64 `json:"spot_price"`
+	Strike    float64 `json:"strike"`
+	DTEDays   int     `json:"dte_days"`
+	IVPct     float64 `json:"iv_pct"` // implied vol %, e.g. 38
+	RiskFree  float64 `json:"risk_free_pct"`
+	Contracts int     `json:"contracts"`
+}
+
+type OptionOverlayResult struct {
+	Symbol             string  `json:"symbol"`
+	Strategy           string  `json:"strategy"`
+	SpotPrice          float64 `json:"spot_price"`
+	Strike             float64 `json:"strike"`
+	DTEDays            int     `json:"dte_days"`
+	IVPct              float64 `json:"iv_pct"`
+	Contracts          int     `json:"contracts"`
+	OptionPrice        float64 `json:"option_price"`
+	TotalPremium       float64 `json:"total_premium"`
+	CollateralRequired float64 `json:"collateral_required"`
+	PeriodReturnPct    float64 `json:"period_return_pct"`
+	AnnualizedYieldPct float64 `json:"annualized_yield_pct"`
+	BreakevenPrice     float64 `json:"breakeven_price"`
+	Delta              float64 `json:"delta"`
+	Gamma              float64 `json:"gamma"`
+	ThetaPerDay        float64 `json:"theta_per_day"`
+	AssignmentProbPct  float64 `json:"assignment_prob_pct"`
+}
+
+func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
+	s := req.SpotPrice
+	if s <= 0 {
+		s = 100
+	}
+	k := req.Strike
+	if k <= 0 {
+		k = math.Round(s*1.05*100) / 100
+	}
+	dte := req.DTEDays
+	if dte <= 0 {
+		dte = 30
+	}
+	iv := req.IVPct
+	if iv <= 0 {
+		iv = 35
+	}
+	rf := req.RiskFree
+	if rf <= 0 {
+		rf = 4.3
+	}
+	contracts := req.Contracts
+	if contracts <= 0 {
+		contracts = 1
+	}
+	strat := strings.ToUpper(strings.TrimSpace(req.Strategy))
+	if strat != "CASH_SECURED_PUT" {
+		strat = "COVERED_CALL"
+	}
+
+	t := float64(dte) / 365.0
+	sigma := iv / 100.0
+	r := rf / 100.0
+	sqrtT := math.Sqrt(t)
+	d1 := (math.Log(s/k) + (r+0.5*sigma*sigma)*t) / (sigma * sqrtT)
+	d2 := d1 - sigma*sqrtT
+
+	nd1 := normCDF(d1)
+	nd2 := normCDF(d2)
+	pdfD1 := normPDF(d1)
+
+	var optPx, delta, theta, assignProb, collateral, breakeven float64
+	if strat == "COVERED_CALL" {
+		optPx = s*nd1 - k*math.Exp(-r*t)*nd2
+		delta = nd1
+		theta = (-(s*pdfD1*sigma)/(2*sqrtT) - r*k*math.Exp(-r*t)*nd2) / 365.0
+		assignProb = nd2 * 100.0
+		collateral = s * 100.0 * float64(contracts)
+		breakeven = s - optPx
+	} else {
+		optPx = k*math.Exp(-r*t)*normCDF(-d2) - s*normCDF(-d1)
+		delta = nd1 - 1.0
+		theta = (-(s*pdfD1*sigma)/(2*sqrtT) + r*k*math.Exp(-r*t)*normCDF(-d2)) / 365.0
+		assignProb = normCDF(-d2) * 100.0
+		collateral = k * 100.0 * float64(contracts)
+		breakeven = k - optPx
+	}
+	if optPx < 0.01 {
+		optPx = 0.01
+	}
+	gamma := pdfD1 / (s * sigma * sqrtT)
+	totalPrem := optPx * 100.0 * float64(contracts)
+	periodRet := 0.0
+	if collateral > 0 {
+		periodRet = (totalPrem / collateral) * 100.0
+	}
+	annYield := periodRet * (365.0 / float64(dte))
+
+	return OptionOverlayResult{
+		Symbol:             strings.ToUpper(strings.TrimSpace(req.Symbol)),
+		Strategy:           strat,
+		SpotPrice:          math.Round(s*100) / 100,
+		Strike:             math.Round(k*100) / 100,
+		DTEDays:            dte,
+		IVPct:              math.Round(iv*100) / 100,
+		Contracts:          contracts,
+		OptionPrice:        math.Round(optPx*100) / 100,
+		TotalPremium:       math.Round(totalPrem*100) / 100,
+		CollateralRequired: math.Round(collateral*100) / 100,
+		PeriodReturnPct:    math.Round(periodRet*100) / 100,
+		AnnualizedYieldPct: math.Round(annYield*100) / 100,
+		BreakevenPrice:     math.Round(breakeven*100) / 100,
+		Delta:              math.Round(delta*1000) / 1000,
+		Gamma:              math.Round(gamma*10000) / 10000,
+		ThetaPerDay:        math.Round(theta*1000) / 1000,
+		AssignmentProbPct:  math.Round(assignProb*10) / 10,
+	}
+}
+
+func normCDF(x float64) float64 {
+	return 0.5 * (1.0 + math.Erf(x/math.Sqrt2))
+}
+
+func normPDF(x float64) float64 {
+	return math.Exp(-0.5*x*x) / math.Sqrt(2.0*math.Pi)
+}
+
+// --- 5. Cross-Currency FX Attribution & Multi-Currency Conversion ---
+
+type FXCurrencyView struct {
+	Code        string  `json:"code"`
+	Symbol      string  `json:"symbol"`
+	RatePerUSD  float64 `json:"rate_per_usd"`
+	TotalNAV    float64 `json:"total_nav"`
+	CashValue   float64 `json:"cash_value"`
+	FXShock5Pct float64 `json:"fx_shock_5pct_impact"`
+}
+
+func ComputeFXExposure(pf PortfolioSummary) []FXCurrencyView {
+	nav := pf.TotalAssets
+	if nav <= 0 {
+		nav = pf.MarketValue + pf.Cash
+	}
+	specs := []struct {
+		code, sym string
+		rate      float64
+	}{
+		{"USD", "$", 1.0},
+		{"CNY", "¥", 7.24},
+		{"HKD", "HK$", 7.78},
+		{"JPY", "JP¥", 152.5},
+		{"EUR", "€", 0.92},
+	}
+	out := make([]FXCurrencyView, 0, len(specs))
+	for _, sp := range specs {
+		conv := math.Round(nav*sp.rate*100) / 100
+		shock := 0.0
+		if sp.code != "USD" {
+			shock = math.Round(conv*0.05*100) / 100
+		}
+		out = append(out, FXCurrencyView{
+			Code:        sp.code,
+			Symbol:      sp.sym,
+			RatePerUSD:  sp.rate,
+			TotalNAV:    conv,
+			CashValue:   math.Round(pf.Cash*sp.rate*100) / 100,
+			FXShock5Pct: shock,
+		})
+	}
+	return out
+}
+
+// --- 6. Sanitized Read-Only Share Card (Zero Dollar Amounts!) ---
+
+type ShareCardWeight struct {
+	Name      string  `json:"name"`
+	WeightPct float64 `json:"weight_pct"`
+	ReturnPct float64 `json:"return_pct,omitempty"`
+}
+
+type SharePerformanceCard struct {
+	GeneratedAt      string            `json:"generated_at"`
+	Range            string            `json:"range"`
+	TWRPct           float64           `json:"twr_pct"`
+	AlphaPct         *float64          `json:"alpha_pct,omitempty"`
+	BenchmarkSymbol  string            `json:"benchmark_symbol"`
+	MaxDrawdownPct   float64           `json:"max_drawdown_pct"`
+	WinRatePct       float64           `json:"win_rate_pct"`
+	AnnualizedVolPct float64           `json:"annualized_vol_pct"`
+	HoldingCount     int               `json:"holding_count"`
+	CashRatioPct     float64           `json:"cash_ratio_pct"`
+	TopHoldings      []ShareCardWeight `json:"top_holdings"`
+	TopSectors       []ShareCardWeight `json:"top_sectors"`
+	PrivacyNote      string            `json:"privacy_note"`
+}
+
+func BuildShareCard(pf PortfolioSummary, metrics *EquityMetrics, rangeKey string) SharePerformanceCard {
+	nav := pf.TotalAssets
+	if nav <= 0 {
+		nav = pf.MarketValue + pf.Cash
+	}
+	cashRatio := 0.0
+	if nav > 0 {
+		cashRatio = math.Round((pf.Cash/nav)*10000) / 100
+	}
+
+	posCopy := append([]AggregatedPosition(nil), pf.Positions...)
+	sort.Slice(posCopy, func(i, j int) bool { return positionWeightVal(posCopy[i]) > positionWeightVal(posCopy[j]) })
+	topHoldings := make([]ShareCardWeight, 0, 6)
+	secMap := map[string]float64{}
+	for idx, p := range posCopy {
+		w := positionWeightVal(p)
+		sec := positionSector(p)
+		if strings.TrimSpace(sec) == "" {
+			sec = "其他 / ETF"
+		}
+		secMap[sec] += w
+		if idx < 6 {
+			ret := 0.0
+			if p.UnrealizedPct != nil {
+				ret = *p.UnrealizedPct
+			}
+			topHoldings = append(topHoldings, ShareCardWeight{
+				Name:      p.Symbol,
+				WeightPct: math.Round(w*100) / 100,
+				ReturnPct: math.Round(ret*100) / 100,
+			})
+		}
+	}
+	topSectors := make([]ShareCardWeight, 0, len(secMap))
+	for k, v := range secMap {
+		topSectors = append(topSectors, ShareCardWeight{Name: k, WeightPct: math.Round(v*100) / 100})
+	}
+	sort.Slice(topSectors, func(i, j int) bool { return topSectors[i].WeightPct > topSectors[j].WeightPct })
+	if len(topSectors) > 5 {
+		topSectors = topSectors[:5]
+	}
+
+	card := SharePerformanceCard{
+		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
+		Range:           rangeKey,
+		BenchmarkSymbol: "SPY",
+		HoldingCount:    len(pf.Positions),
+		CashRatioPct:    cashRatio,
+		TopHoldings:     topHoldings,
+		TopSectors:      topSectors,
+		PrivacyNote:     "已严格脱敏：仅包含百分比收益、风险指标与权重结构，不含任何绝对金额、股数或券商账号。",
+	}
+	if metrics != nil {
+		card.TWRPct = metrics.TWRPct
+		card.AlphaPct = metrics.AlphaPct
+		if metrics.BenchmarkSymbol != "" {
+			card.BenchmarkSymbol = metrics.BenchmarkSymbol
+		}
+		card.MaxDrawdownPct = metrics.MaxDrawdownPct
+		if metrics.WinRatePct != nil {
+			card.WinRatePct = *metrics.WinRatePct
+		}
+		if metrics.AnnualizedVolatility != nil {
+			card.AnnualizedVolPct = *metrics.AnnualizedVolatility
+		}
+	}
+	return card
+}

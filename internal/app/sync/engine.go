@@ -13,6 +13,7 @@ import (
 	"folio/internal/app/demo"
 	"folio/internal/app/insights"
 	"folio/internal/app/ledger"
+	"folio/internal/app/metrics"
 	"folio/internal/app/quotes"
 	"folio/internal/app/stream"
 	"folio/internal/broker"
@@ -20,7 +21,10 @@ import (
 	"folio/internal/domain"
 	"folio/internal/storage/sqlite"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
+
+const portfolioCacheTTL = 3 * time.Second
 
 type Engine struct {
 	cfgMgr    *config.Manager
@@ -33,6 +37,7 @@ type Engine struct {
 	insightSv *insights.Service
 	ledgerSvc *ledger.Service
 	hub       *stream.Hub
+	metrics   *metrics.Collector
 
 	mu               sync.RWMutex
 	lastPosSync      map[string]any
@@ -42,6 +47,15 @@ type Engine struct {
 	lastWatchReconAt time.Time
 	lastError        string
 	moomooGroups     []string
+
+	cacheMu         sync.RWMutex
+	cacheVersion    int64
+	fullCacheVer    int64
+	fullCacheAt     time.Time
+	fullCache       domain.PortfolioSummary
+	liteCacheVer    int64
+	liteCacheAt     time.Time
+	liteCache       domain.PortfolioSummary
 }
 
 func NewEngine(
@@ -80,9 +94,64 @@ func (e *Engine) ModeName() string {
 	return "csv"
 }
 
+func (e *Engine) SetMetrics(m *metrics.Collector) {
+	e.metrics = m
+}
+
+// InvalidateCache bumps the portfolio read-model version so the next read rebuilds from SQLite.
+func (e *Engine) InvalidateCache() {
+	e.cacheMu.Lock()
+	e.cacheVersion++
+	e.fullCacheAt = time.Time{}
+	e.liteCacheAt = time.Time{}
+	e.cacheMu.Unlock()
+}
+
+// HeldSymbols returns the current unique held ticker set without replaying HIFO lots or decoding fundamentals.
+func (e *Engine) HeldSymbols(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	if pos, err := e.store.GetAccountPositions(ctx); err == nil {
+		for _, p := range pos {
+			u := strings.ToUpper(strings.TrimSpace(p.Symbol))
+			if u != "" {
+				out[u] = true
+			}
+		}
+	}
+	return out
+}
+
 // PortfolioSummary returns the authoritative multi-broker read-model from SQLite,
-// enriched with AccountDetails (Capabilities) and per-symbol HifoNextCost.
+// enriched with AccountDetails (Capabilities) and per-symbol HifoNextCost, using a short-TTL versioned cache.
 func (e *Engine) PortfolioSummary(ctx context.Context) (domain.PortfolioSummary, error) {
+	return e.portfolioSummary(ctx, false)
+}
+
+// PortfolioSummaryLite skips heavy fundamentals blobs (div_history, etf_holdings, splits, buybacks)
+// for ultra-fast slim polling while preserving all prices, weights, cash, accounts, and HIFO hints.
+func (e *Engine) PortfolioSummaryLite(ctx context.Context) (domain.PortfolioSummary, error) {
+	return e.portfolioSummary(ctx, true)
+}
+
+func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.PortfolioSummary, error) {
+	now := time.Now()
+	e.cacheMu.RLock()
+	ver := e.cacheVersion
+	if lite && e.liteCacheVer == ver && !e.liteCacheAt.IsZero() && now.Sub(e.liteCacheAt) < portfolioCacheTTL {
+		cached := clonePortfolioSummary(e.liteCache)
+		e.cacheMu.RUnlock()
+		e.metrics.RecordPortfolioCache(true)
+		return cached, nil
+	}
+	if !lite && e.fullCacheVer == ver && !e.fullCacheAt.IsZero() && now.Sub(e.fullCacheAt) < portfolioCacheTTL {
+		cached := clonePortfolioSummary(e.fullCache)
+		e.cacheMu.RUnlock()
+		e.metrics.RecordPortfolioCache(true)
+		return cached, nil
+	}
+	e.cacheMu.RUnlock()
+	e.metrics.RecordPortfolioCache(false)
+
 	pos, err := e.store.GetAccountPositions(ctx)
 	if err != nil {
 		return domain.PortfolioSummary{}, err
@@ -91,7 +160,12 @@ func (e *Engine) PortfolioSummary(ctx context.Context) (domain.PortfolioSummary,
 	if err != nil {
 		return domain.PortfolioSummary{}, err
 	}
-	fMap, err := e.store.GetFundamentals(ctx)
+	var fMap map[string]domain.FundamentalData
+	if lite {
+		fMap, err = e.store.GetFundamentalsLite(ctx)
+	} else {
+		fMap, err = e.store.GetFundamentals(ctx)
+	}
 	if err != nil {
 		return domain.PortfolioSummary{}, err
 	}
@@ -156,7 +230,29 @@ func (e *Engine) PortfolioSummary(ctx context.Context) (domain.PortfolioSummary,
 		}
 	}
 
+	e.cacheMu.Lock()
+	if e.cacheVersion == ver {
+		if lite {
+			e.liteCache = clonePortfolioSummary(summary)
+			e.liteCacheVer = ver
+			e.liteCacheAt = time.Now()
+		} else {
+			e.fullCache = clonePortfolioSummary(summary)
+			e.fullCacheVer = ver
+			e.fullCacheAt = time.Now()
+		}
+	}
+	e.cacheMu.Unlock()
+
 	return summary, nil
+}
+
+func clonePortfolioSummary(src domain.PortfolioSummary) domain.PortfolioSummary {
+	dst := src
+	dst.Positions = append([]domain.AggregatedPosition(nil), src.Positions...)
+	dst.Accounts = append([]string(nil), src.Accounts...)
+	dst.AccountDetails = append([]domain.AccountSummary(nil), src.AccountDetails...)
+	return dst
 }
 
 // FullSync performs a coordinated position -> quotes -> transactions -> benchmarks -> watchlist sync.
@@ -309,9 +405,28 @@ func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[strin
 			countByBroker[strings.ToLower(p.Broker)]++
 		}
 
-		for _, ad := range adapters {
+		type brokerFetchOut struct {
+			ad  broker.Adapter
+			res broker.PortfolioResult
+			err error
+		}
+		results := make([]brokerFetchOut, len(adapters))
+		var g errgroup.Group
+		g.SetLimit(4)
+		for i, ad := range adapters {
+			i, ad := i, ad
+			g.Go(func() error {
+				bRes, err := ad.FetchPortfolio(ctx)
+				results[i] = brokerFetchOut{ad: ad, res: bRes, err: err}
+				return nil
+			})
+		}
+		_ = g.Wait()
+
+		for _, item := range results {
+			ad := item.ad
 			brk := ad.ID()
-			bRes, err := ad.FetchPortfolio(ctx)
+			bRes, err := item.res, item.err
 			if err != nil {
 				msg := fmt.Sprintf("%s 同步失败: %v", ad.Label(), err)
 				errs = append(errs, msg)
@@ -342,6 +457,7 @@ func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[strin
 				mergedDiff.Changed = true
 			}
 		}
+		e.InvalidateCache()
 
 		if mergedDiff.Changed {
 			e.markWatchDirty()
@@ -438,6 +554,7 @@ func (e *Engine) ImportCSV(ctx context.Context, text, filename string) (map[stri
 		map[string]any{"file": filename, "warnings": parsed.Warnings})
 
 	qRes := e.RefreshQuotes(ctx)
+	e.InvalidateCache()
 	wRes := e.SyncWatchlist(ctx, true)
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	posSync := map[string]any{
@@ -468,6 +585,7 @@ func (e *Engine) RefreshQuotes(ctx context.Context) quotes.RefreshResult {
 		syms = append(syms, p.Symbol)
 	}
 	res := e.quoteSvc.Refresh(ctx, syms, false)
+	e.InvalidateCache()
 	e.recordCoverageGuardedSnapshot(ctx)
 	return res
 }

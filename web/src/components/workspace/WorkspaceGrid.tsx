@@ -28,6 +28,7 @@ import {
 } from '../../context/WorkspaceLayoutContext';
 import { usePreferences } from '../../context/PreferencesContext';
 import { Button, EmptyState } from '../ui/Primitives';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
 
 const SPAN_CHOICES: WidgetSpan[] = [3, 4, 6, 8, 9, 12];
 const ALL_SPANS: WidgetSpan[] = [3, 4, 5, 6, 7, 8, 9, 12];
@@ -614,7 +615,9 @@ const WidgetFrame: React.FC<{
             ...(accentStyle ? { borderRadius: '14px', ...accentStyle } : undefined),
           }}
         >
-          {children}
+          <ErrorBoundary compact title={displayName}>
+            {children}
+          </ErrorBoundary>
         </div>
       )}
 

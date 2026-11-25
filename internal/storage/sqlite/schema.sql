@@ -318,3 +318,42 @@ CREATE TABLE IF NOT EXISTS research_cache (
     expires_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(symbol, section)
 );
+
+-- v3 Tables: Cloud-Synced Workspace Layouts, Multi-Channel Alert Rules & Trigger History
+
+CREATE TABLE IF NOT EXISTS user_workspace_layouts (
+    layout_key TEXT PRIMARY KEY,
+    layout_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS alert_rules (
+    id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    threshold REAL NOT NULL DEFAULT 0,
+    channel TEXT NOT NULL DEFAULT 'in_app',
+    webhook_url TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    cooldown_sec INTEGER NOT NULL DEFAULT 1800,
+    last_triggered_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_rules_enabled ON alert_rules(enabled, symbol);
+
+CREATE TABLE IF NOT EXISTS alert_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    triggered_value REAL NOT NULL DEFAULT 0,
+    delivered INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_events_created ON alert_events(id DESC);

@@ -5,14 +5,27 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"folio/internal/adapters/moomoo"
 	"folio/internal/app/demo"
 	"folio/internal/domain"
+	"golang.org/x/sync/errgroup"
 )
 
 const radarCacheTTL = 10 * time.Minute
+
+var (
+	watchMembersMu    sync.RWMutex
+	watchMembersCache map[string]struct {
+		at      time.Time
+		members []string
+	} = map[string]struct {
+		at      time.Time
+		members []string
+	}{}
+)
 
 // RadarFeed aggregates holding news, insider/ARK smart-money signals, and US macro focus.
 func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary, watchlist []string, force, isDemo bool) map[string]any {
@@ -35,71 +48,118 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 	macroFocus := []map[string]any{}
 
 	cfg := s.cfgMgr.Current()
+	var dataMu sync.Mutex
 	seenNews := map[string]bool{}
+	var movers map[string]any
+	var spxGainers, spxLosers []map[string]any
+
+	var g errgroup.Group
+	g.SetLimit(4)
+
 	if s.moomooCli != nil && s.moomooCli.Enabled() {
 		for _, sym := range symbols {
+			sym := sym
 			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-			if nr, err := s.ResearchNews(ctx, sym, force, false); err == nil {
-				if rows, ok := nr["items"].([]map[string]any); ok {
-					for _, row := range rows {
+			g.Go(func() error {
+				if nr, err := s.ResearchNews(ctx, sym, force, false); err == nil {
+					var extracted []map[string]any
+					if rows, ok := nr["items"].([]map[string]any); ok {
+						extracted = rows
+					} else if rowsAny, ok := nr["items"].([]any); ok {
+						for _, raw := range rowsAny {
+							if row, ok := raw.(map[string]any); ok {
+								extracted = append(extracted, row)
+							}
+						}
+					}
+					dataMu.Lock()
+					for _, row := range extracted {
+						if len(news) >= 24 {
+							break
+						}
 						k := cleanStr(row["title"])
 						if k != "" && !seenNews[k] {
 							seenNews[k] = true
 							news = append(news, row)
 						}
-						if len(news) >= 24 {
+					}
+					dataMu.Unlock()
+				}
+				return nil
+			})
+			g.Go(func() error {
+				if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
+					norm := normalizeInsiders(it)
+					dataMu.Lock()
+					for _, ins := range norm {
+						if len(smartAlerts) >= 12 {
+							break
+						}
+						ins["symbol"] = sym
+						ins["kind"] = "INSIDER"
+						smartAlerts = append(smartAlerts, ins)
+					}
+					dataMu.Unlock()
+				}
+				return nil
+			})
+		}
+		g.Go(func() error {
+			if mf, err := s.moomooCli.MacroFocus(ctx); err == nil {
+				if rows, ok := mf["items"].([]any); ok {
+					var local []map[string]any
+					for _, r := range rows {
+						if m, ok := r.(map[string]any); ok {
+							local = append(local, m)
+						}
+						if len(local) >= 6 {
 							break
 						}
 					}
-				} else if rowsAny, ok := nr["items"].([]any); ok {
-					for _, raw := range rowsAny {
-						if row, ok := raw.(map[string]any); ok {
-							k := cleanStr(row["title"])
-							if k != "" && !seenNews[k] {
-								seenNews[k] = true
-								news = append(news, row)
-							}
-						}
-					}
+					dataMu.Lock()
+					macroFocus = local
+					dataMu.Unlock()
 				}
 			}
-			if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
-				for _, ins := range normalizeInsiders(it) {
-					ins["symbol"] = sym
-					ins["kind"] = "INSIDER"
-					smartAlerts = append(smartAlerts, ins)
-					if len(smartAlerts) >= 12 {
-						break
-					}
-				}
-			}
-			if len(news) >= 24 {
-				break
-			}
-		}
-		if mf, err := s.moomooCli.MacroFocus(ctx); err == nil {
-			if rows, ok := mf["items"].([]any); ok {
-				for _, r := range rows {
-					if m, ok := r.(map[string]any); ok {
-						macroFocus = append(macroFocus, m)
-					}
-					if len(macroFocus) >= 6 {
-						break
-					}
-				}
-			}
-		}
+			return nil
+		})
 	}
 
-	movers := s.Movers(ctx, summary, force, false)
+	g.Go(func() error {
+		m := s.Movers(ctx, summary, force, false)
+		dataMu.Lock()
+		movers = m
+		dataMu.Unlock()
+		return nil
+	})
+
 	if s.schwabCli != nil && s.schwabCli.Enabled() {
-		gainers, _ := s.schwabCli.GetMarketMovers(ctx, "$SPX", "up")
-		losers, _ := s.schwabCli.GetMarketMovers(ctx, "$SPX", "down")
-		if len(gainers) > 0 || len(losers) > 0 {
-			movers["spx_movers"] = map[string]any{
-				"gainers": normalizeSchwabScreener(gainers),
-				"losers":  normalizeSchwabScreener(losers),
+		g.Go(func() error {
+			if gUp, err := s.schwabCli.GetMarketMovers(ctx, "$SPX", "up"); err == nil {
+				dataMu.Lock()
+				spxGainers = gUp
+				dataMu.Unlock()
 			}
+			return nil
+		})
+		g.Go(func() error {
+			if gDn, err := s.schwabCli.GetMarketMovers(ctx, "$SPX", "down"); err == nil {
+				dataMu.Lock()
+				spxLosers = gDn
+				dataMu.Unlock()
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	if movers == nil {
+		movers = map[string]any{}
+	}
+	if len(spxGainers) > 0 || len(spxLosers) > 0 {
+		movers["spx_movers"] = map[string]any{
+			"gainers": normalizeSchwabScreener(spxGainers),
+			"losers":  normalizeSchwabScreener(spxLosers),
 		}
 	}
 
@@ -150,10 +210,29 @@ func (s *Service) USWatchlist(ctx context.Context, summary domain.PortfolioSumma
 			}
 		}
 		if s.moomooCli != nil && s.moomooCli.Enabled() {
-			if members, err := s.moomooCli.GetUSGroupMembers(ctx, cfg.Moomoo.Group); err == nil {
-				for _, code := range members {
-					addSym(code)
+			var members []string
+			cacheHit := false
+			if !force {
+				watchMembersMu.RLock()
+				if ent, ok := watchMembersCache[cfg.Moomoo.Group]; ok && time.Since(ent.at) < 3*time.Minute {
+					members = ent.members
+					cacheHit = true
 				}
+				watchMembersMu.RUnlock()
+			}
+			if !cacheHit {
+				if fetched, err := s.moomooCli.GetUSGroupMembers(ctx, cfg.Moomoo.Group); err == nil {
+					members = fetched
+					watchMembersMu.Lock()
+					watchMembersCache[cfg.Moomoo.Group] = struct {
+						at      time.Time
+						members []string
+					}{at: time.Now(), members: fetched}
+					watchMembersMu.Unlock()
+				}
+			}
+			for _, code := range members {
+				addSym(code)
 			}
 		}
 	}

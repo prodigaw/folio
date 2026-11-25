@@ -20,10 +20,13 @@ import (
 	"folio/internal/adapters/ibkr"
 	"folio/internal/adapters/moomoo"
 	"folio/internal/adapters/schwab"
+	"folio/internal/app/alerts"
 	"folio/internal/app/auth"
 	"folio/internal/app/demo"
 	"folio/internal/app/insights"
+	"folio/internal/app/lab"
 	"folio/internal/app/ledger"
+	"folio/internal/app/metrics"
 	"folio/internal/app/quotes"
 	"folio/internal/app/scheduler"
 	"folio/internal/app/stream"
@@ -48,13 +51,17 @@ type runtimeBundle struct {
 	moomooCli *moomoo.RestClient
 	registry  *broker.Registry
 	hub       *stream.Hub
+	metrics   *metrics.Collector
 	authSvc   *auth.Service
 	demoSvc   *demo.Service
 	quoteSvc  *quotes.Service
+	coalescer *quotes.Coalescer
 	insightSv *insights.Service
 	ledgerSvc *ledger.Service
 	engine    *syncengine.Engine
 	tradeSvc  *trading.Service
+	alertSvc  *alerts.Service
+	labSvc    *lab.Service
 	streamer  *schwab.Streamer
 	sched     *scheduler.Scheduler
 }
@@ -90,6 +97,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	moomooCli := moomoo.NewRestClient(cfgMgr)
 	registry := broker.NewRegistry(schwabCli, ibkrCli)
 	hub := stream.NewHub()
+	col := metrics.New()
 
 	authSvc := auth.NewService(cfgMgr, store)
 	demoSvc := demo.NewService(cfgMgr, clock, moomooCli)
@@ -97,7 +105,14 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	insightSv := insights.NewService(cfgMgr, store, clock, moomooCli, schwabCli)
 	ledgerSvc := ledger.NewService(cfgMgr, store, clock, registry)
 	engine := syncengine.NewEngine(cfgMgr, store, clock, registry, schwabCli, moomooCli, quoteSvc, insightSv, ledgerSvc, hub)
+	engine.SetMetrics(col)
 	tradeSvc := trading.NewService(cfgMgr, store, registry, schwabCli, quoteSvc, engine, ledgerSvc, hub)
+	alertSvc := alerts.NewService(store, hub, col)
+	labSvc := lab.NewService(store, clock, demoSvc, engine, ledgerSvc)
+	coalescer := quotes.NewCoalescer(store, col, 3*time.Second, func() {
+		engine.InvalidateCache()
+	})
+	coalescer.Start()
 
 	streamer := schwab.NewStreamer(schwabCli, schwab.StreamCallbacks{
 		Symbols: func(ctx context.Context) []string {
@@ -117,18 +132,18 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 		OnQuoteTick: func(tick schwab.QuoteTick) {
 			if tick.LastPrice != nil && *tick.LastPrice > 0 {
 				px := domain.Q6(decimal.NewFromFloat(*tick.LastPrice))
-				_ = store.UpsertQuotes(context.Background(), []domain.Quote{{
+				coalescer.Enqueue(domain.Quote{
 					Symbol:    tick.Symbol,
 					LastPrice: &px,
 					Session:   clock.EffectiveSession(time.Now()),
 					Source:    "schwab-wss",
 					AsOf:      time.Now().UTC().Format(time.RFC3339),
-				}})
+				})
 			}
-			hub.Broadcast("quote_tick", tick)
+			hub.BroadcastOwner("quote_tick", tick)
 		},
 		OnOrderEvent: func(msgType string) {
-			hub.Broadcast("order_update", map[string]any{"event": msgType, "ts": time.Now().UTC().Format(time.RFC3339)})
+			hub.BroadcastOwner("order_update", map[string]any{"event": msgType, "ts": time.Now().UTC().Format(time.RFC3339)})
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
@@ -138,6 +153,8 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	})
 
 	sched := scheduler.New(cfgMgr, store, clock, engine, insightSv, ledgerSvc, quoteSvc, schwabCli, streamer)
+	sched.AttachIBKR(ibkrCli)
+	sched.AttachAlerts(alertSvc)
 
 	return &runtimeBundle{
 		cfgMgr:    cfgMgr,
@@ -149,13 +166,17 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 		moomooCli: moomooCli,
 		registry:  registry,
 		hub:       hub,
+		metrics:   col,
 		authSvc:   authSvc,
 		demoSvc:   demoSvc,
 		quoteSvc:  quoteSvc,
+		coalescer: coalescer,
 		insightSv: insightSv,
 		ledgerSvc: ledgerSvc,
 		engine:    engine,
 		tradeSvc:  tradeSvc,
+		alertSvc:  alertSvc,
+		labSvc:    labSvc,
 		streamer:  streamer,
 		sched:     sched,
 	}, nil
@@ -163,6 +184,12 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 
 func (b *runtimeBundle) Close() {
 	b.sched.Stop()
+	if b.coalescer != nil {
+		b.coalescer.Stop()
+	}
+	if b.hub != nil {
+		b.hub.CloseAll()
+	}
 	_ = b.store.Close()
 }
 
@@ -257,10 +284,13 @@ func cmdServe(args []string) error {
 		bundle.insightSv, bundle.ledgerSvc, bundle.hub, bundle.engine,
 		bundle.tradeSvc, bundle.sched, bundle.schwabCli,
 	)
+	apiSrv.AttachServices(bundle.metrics, bundle.labSvc, bundle.alertSvc)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	errCh := make(chan error, 1)
@@ -274,6 +304,7 @@ func cmdServe(args []string) error {
 	select {
 	case <-ctx.Done():
 		slog.Info("shutting down Folio server...")
+		bundle.hub.CloseAll()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return httpSrv.Shutdown(shutCtx)

@@ -16,6 +16,14 @@ import (
 // --- Live SSE & Benchmarks ---
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	ip := s.authSvc.ClientIP(r)
+	if !s.acquireSSEIP(ip) {
+		WriteError(w, http.StatusTooManyRequests, "sse_limit_exceeded", "同一客户端实时流连接数已达上限")
+		return
+	}
+	defer s.releaseSSEIP(ip)
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		WriteError(w, http.StatusInternalServerError, "stream_unsupported", "当前连接不支持服务器推送流")
@@ -33,7 +41,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, ": connected\n\n")
 	if s.quoteSvc != nil {
 		pulse := s.quoteSvc.GetPulse(r.Context())
-		if GetIdentity(r).IsDemo {
+		if id.IsDemo {
 			pulse = quotes.GenerateMockPulse()
 		}
 		_, _ = w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: pulse}))
@@ -45,10 +53,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ch, unsub := s.hub.Subscribe()
+	ch, unsub := s.hub.Subscribe(id.IsDemo)
 	defer unsub()
 
-	id := GetIdentity(r)
 	pingTicker := time.NewTicker(20 * time.Second)
 	defer pingTicker.Stop()
 
@@ -65,8 +72,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			// Visitor Demo never sees owner live order updates
-			if id.IsDemo && evt.Type == "order_update" {
+			// Double-guard: Demo visitors NEVER receive private owner events
+			if id.IsDemo && evt.Type != "pulse" {
 				continue
 			}
 			if _, err := w.Write(stream.EncodeSSE(evt)); err != nil {
@@ -265,7 +272,12 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo {
 		pf = s.demoSvc.PortfolioSummary(ctx)
 	} else {
-		pf, _ = s.engine.PortfolioSummary(ctx)
+		// Lightweight held-symbol snapshot without replaying HIFO lots or decoding fundamentals per keystroke
+		held := s.engine.HeldSymbols(ctx)
+		pf.Positions = make([]domain.AggregatedPosition, 0, len(held))
+		for sym := range held {
+			pf.Positions = append(pf.Positions, domain.AggregatedPosition{Symbol: sym})
+		}
 	}
 	items := s.insightSv.SearchSymbols(ctx, q, pf, limit, id.IsDemo)
 	WriteOK(w, http.StatusOK, map[string]any{
@@ -286,11 +298,13 @@ func (s *Server) handleRadarFeed(w http.ResponseWriter, r *http.Request) {
 		pf, _ = s.engine.PortfolioSummary(ctx)
 	}
 	var watchSyms []string
-	cfg := s.cfgMgr.Current()
-	if items, err := s.store.ListWatchlistItems(ctx, "moomoo", cfg.Moomoo.Group); err == nil {
-		for sym, it := range items {
-			if it.Present {
-				watchSyms = append(watchSyms, sym)
+	if !id.IsDemo {
+		cfg := s.cfgMgr.Current()
+		if items, err := s.store.ListWatchlistItems(ctx, "moomoo", cfg.Moomoo.Group); err == nil {
+			for sym, it := range items {
+				if it.Present {
+					watchSyms = append(watchSyms, sym)
+				}
 			}
 		}
 	}

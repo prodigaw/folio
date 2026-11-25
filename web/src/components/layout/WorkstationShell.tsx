@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FlaskConical,
   LayoutGrid,
   LogIn,
   LogOut,
@@ -89,7 +90,10 @@ export const WorkstationShell: React.FC<{
   const topBar = layout.features.topBar;
   const sidebarW = liveSidebarW ?? layout.appearance.sidebarWidth;
 
-  const isCustomizableRoute = !location.pathname.startsWith('/settings') && location.pathname !== '/login';
+  const isCustomizableRoute =
+    !location.pathname.startsWith('/settings') &&
+    !location.pathname.startsWith('/lab') &&
+    location.pathname !== '/login';
 
   const canvasMaxWClass =
     layout.appearance.canvasWidth === 'full'
@@ -212,6 +216,28 @@ export const WorkstationShell: React.FC<{
               </NavLink>
             );
           })}
+
+          <NavLink
+            to="/lab"
+            title={sidebarCollapsed ? '策略实验室' : undefined}
+            style={
+              location.pathname.startsWith('/lab')
+                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                : { color: 'var(--text-secondary)' }
+            }
+            className={`relative flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--surface-hover)] ${
+              sidebarCollapsed ? 'justify-center' : ''
+            }`}
+          >
+            {location.pathname.startsWith('/lab') && (
+              <span
+                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
+                style={{ backgroundColor: 'var(--accent)' }}
+              />
+            )}
+            <FlaskConical className="h-4 w-4 shrink-0" />
+            {!sidebarCollapsed && <span className="truncate">策略实验室</span>}
+          </NavLink>
         </nav>
 
         <div className="p-2.5 space-y-1" style={{ borderTop: '1px solid var(--border)' }}>
@@ -479,7 +505,15 @@ export const WorkstationShell: React.FC<{
               </button>
             )}
 
-            {/* Mobile settings quick icon */}
+            {/* Mobile lab & settings quick icons */}
+            <NavLink
+              to="/lab"
+              aria-label="策略实验室"
+              className="md:hidden rounded-lg p-1.5 hover:bg-[var(--surface-hover)]"
+              style={{ color: location.pathname.startsWith('/lab') ? 'var(--accent)' : 'var(--text-secondary)' }}
+            >
+              <FlaskConical className="h-4 w-4" />
+            </NavLink>
             <NavLink
               to="/settings"
               aria-label="系统设置"

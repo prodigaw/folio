@@ -107,7 +107,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				continue
 			}
 			ratio := decimal.NewFromFloat(tx.Quantity)
-			if ratio.GreaterThan(decimal.NewFromInt(1)) {
+			if ratio.GreaterThan(Zero) && !ratio.Equal(decimal.NewFromInt(1)) {
 				for _, l := range lots {
 					l.qty = Q4(l.qty.Mul(ratio))
 					l.unitCost = Q6(l.unitCost.Div(ratio))

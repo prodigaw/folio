@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -16,15 +18,18 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const CurrentSchemaVersion = 2
+const CurrentSchemaVersion = 3
 
 // Store manages a normalized WAL SQLite database with concurrent read connections
 // and a serialized writer handle (preventing SQLITE_BUSY under WAL without blocking reads!).
 type Store struct {
-	path    string
-	writer  *sql.DB
-	reader  *sql.DB
-	writeMu sync.Mutex
+	path        string
+	writer      *sql.DB
+	reader      *sql.DB
+	writeMu     sync.Mutex
+	writeCount  atomic.Int64
+	writeErrors atomic.Int64
+	writeNanos  atomic.Int64
 }
 
 // Open opens (or creates) the SQLite database at dbPath and applies migrations.
@@ -35,21 +40,31 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	dsn := dbPath
+	writerDSN := dbPath
+	readerDSN := dbPath
 	if dbPath != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_txlock=immediate", filepath.ToSlash(dbPath))
+		slashed := filepath.ToSlash(dbPath)
+		writerDSN = fmt.Sprintf(
+			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_txlock=immediate",
+			slashed,
+		)
+		readerDSN = fmt.Sprintf(
+			"file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=query_only(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)",
+			slashed,
+		)
 	} else {
-		dsn = "file::memory:?cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)&_txlock=immediate"
+		writerDSN = "file::memory:?cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)&_txlock=immediate"
+		readerDSN = "file::memory:?cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)"
 	}
 
-	writer, err := sql.Open("sqlite", dsn)
+	writer, err := sql.Open("sqlite", writerDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open writer sqlite: %w", err)
 	}
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
 
-	reader, err := sql.Open("sqlite", dsn)
+	reader, err := sql.Open("sqlite", readerDSN)
 	if err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("open reader sqlite: %w", err)
@@ -77,8 +92,18 @@ func (s *Store) Path() string {
 	return s.path
 }
 
+// WriteMetrics returns cumulative SQLite write transaction statistics for telemetry.
+func (s *Store) WriteMetrics() (count, errs, totalNanos int64) {
+	return s.writeCount.Load(), s.writeErrors.Load(), s.writeNanos.Load()
+}
+
 func (s *Store) Close() error {
 	var err1, err2 error
+	if s.writer != nil {
+		s.writeMu.Lock()
+		_, _ = s.writer.Exec("PRAGMA optimize")
+		s.writeMu.Unlock()
+	}
 	if s.reader != nil {
 		err1 = s.reader.Close()
 	}
@@ -147,16 +172,26 @@ func (s *Store) tableColumns(table string) (map[string]bool, error) {
 
 // WithTx executes fn inside a serialized BEGIN IMMEDIATE transaction.
 func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	started := time.Now()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	sqlTx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
+		s.writeErrors.Add(1)
 		return err
 	}
 	if err := fn(sqlTx); err != nil {
 		_ = sqlTx.Rollback()
+		s.writeErrors.Add(1)
+		s.writeNanos.Add(time.Since(started).Nanoseconds())
 		return err
 	}
-	return sqlTx.Commit()
+	err = sqlTx.Commit()
+	s.writeCount.Add(1)
+	if err != nil {
+		s.writeErrors.Add(1)
+	}
+	s.writeNanos.Add(time.Since(started).Nanoseconds())
+	return err
 }

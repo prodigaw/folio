@@ -1,0 +1,226 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"time"
+)
+
+// AlertRuleRecord stores a user-configured real-time price/portfolio/margin alert rule.
+type AlertRuleRecord struct {
+	ID              string  `json:"id"`
+	Symbol          string  `json:"symbol"`
+	Kind            string  `json:"kind"` // PRICE_ABOVE | PRICE_BELOW | DAY_CHG_ABOVE | DAY_CHG_BELOW | DRAWDOWN_EXCEEDS | MARGIN_BUFFER_BELOW
+	Threshold       float64 `json:"threshold"`
+	Channel         string  `json:"channel"` // in_app | webhook | telegram | bark
+	WebhookURL      string  `json:"webhook_url,omitempty"`
+	Note            string  `json:"note,omitempty"`
+	Enabled         bool    `json:"enabled"`
+	CooldownSec     int     `json:"cooldown_sec"`
+	LastTriggeredAt string  `json:"last_triggered_at,omitempty"`
+	CreatedAt       string  `json:"created_at"`
+	UpdatedAt       string  `json:"updated_at"`
+}
+
+// AlertEventRecord stores an audit log of a triggered alert notification.
+type AlertEventRecord struct {
+	ID             int64   `json:"id"`
+	RuleID         string  `json:"rule_id"`
+	Symbol         string  `json:"symbol"`
+	Kind           string  `json:"kind"`
+	Message        string  `json:"message"`
+	TriggeredValue float64 `json:"triggered_value"`
+	Delivered      bool    `json:"delivered"`
+	Error          string  `json:"error,omitempty"`
+	CreatedAt      string  `json:"created_at"`
+}
+
+// --- Cloud-Synced Workspace Layouts ---
+
+func (s *Store) GetWorkspaceLayout(ctx context.Context, key string) (string, string, bool, error) {
+	if strings.TrimSpace(key) == "" {
+		key = "default"
+	}
+	var raw, upd string
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT layout_json, updated_at FROM user_workspace_layouts WHERE layout_key = ?
+	`, key).Scan(&raw, &upd)
+	if err == sql.ErrNoRows {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return raw, upd, true, nil
+}
+
+func (s *Store) SaveWorkspaceLayout(ctx context.Context, key, layoutJSON string) (string, error) {
+	if strings.TrimSpace(key) == "" {
+		key = "default"
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO user_workspace_layouts (layout_key, layout_json, updated_at)
+			VALUES (?, ?, ?)
+			ON CONFLICT(layout_key) DO UPDATE SET
+				layout_json = excluded.layout_json,
+				updated_at = excluded.updated_at
+		`, key, layoutJSON, nowISO)
+		return err
+	})
+	return nowISO, err
+}
+
+// --- Alert Rules & History ---
+
+func (s *Store) ListAlertRules(ctx context.Context) ([]AlertRuleRecord, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, symbol, kind, threshold, channel, webhook_url, note, enabled, cooldown_sec, last_triggered_at, created_at, updated_at
+		FROM alert_rules ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AlertRuleRecord, 0)
+	for rows.Next() {
+		var r AlertRuleRecord
+		var en int
+		if err := rows.Scan(&r.ID, &r.Symbol, &r.Kind, &r.Threshold, &r.Channel, &r.WebhookURL, &r.Note, &en, &r.CooldownSec, &r.LastTriggeredAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		r.Enabled = en != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertAlertRule(ctx context.Context, r AlertRuleRecord) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if r.CreatedAt == "" {
+		r.CreatedAt = nowISO
+	}
+	r.UpdatedAt = nowISO
+	if r.CooldownSec <= 0 {
+		r.CooldownSec = 1800
+	}
+	en := 0
+	if r.Enabled {
+		en = 1
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO alert_rules
+				(id, symbol, kind, threshold, channel, webhook_url, note, enabled, cooldown_sec, last_triggered_at, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				symbol = excluded.symbol,
+				kind = excluded.kind,
+				threshold = excluded.threshold,
+				channel = excluded.channel,
+				webhook_url = excluded.webhook_url,
+				note = excluded.note,
+				enabled = excluded.enabled,
+				cooldown_sec = excluded.cooldown_sec,
+				updated_at = excluded.updated_at
+		`, r.ID, strings.ToUpper(strings.TrimSpace(r.Symbol)), strings.ToUpper(strings.TrimSpace(r.Kind)),
+			r.Threshold, r.Channel, r.WebhookURL, r.Note, en, r.CooldownSec, r.LastTriggeredAt, r.CreatedAt, r.UpdatedAt)
+		return err
+	})
+}
+
+func (s *Store) DeleteAlertRule(ctx context.Context, id string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM alert_rules WHERE id = ?`, id)
+		return err
+	})
+}
+
+func (s *Store) MarkAlertTriggered(ctx context.Context, ruleID, tsISO string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE alert_rules SET last_triggered_at = ?, updated_at = ? WHERE id = ?`, tsISO, tsISO, ruleID)
+		return err
+	})
+}
+
+func (s *Store) RecordAlertEvent(ctx context.Context, ev AlertEventRecord) error {
+	if ev.CreatedAt == "" {
+		ev.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	deliv := 0
+	if ev.Delivered {
+		deliv = 1
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO alert_events (rule_id, symbol, kind, message, triggered_value, delivered, error, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, ev.RuleID, ev.Symbol, ev.Kind, ev.Message, ev.TriggeredValue, deliv, ev.Error, ev.CreatedAt); err != nil {
+			return err
+		}
+		_, _ = tx.ExecContext(ctx, `
+			DELETE FROM alert_events WHERE id NOT IN (SELECT id FROM alert_events ORDER BY id DESC LIMIT 500)
+		`)
+		return nil
+	})
+}
+
+func (s *Store) ListAlertEvents(ctx context.Context, limit int) ([]AlertEventRecord, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 40
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, rule_id, symbol, kind, message, triggered_value, delivered, error, created_at
+		FROM alert_events ORDER BY id DESC LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AlertEventRecord, 0, limit)
+	for rows.Next() {
+		var ev AlertEventRecord
+		var deliv int
+		if err := rows.Scan(&ev.ID, &ev.RuleID, &ev.Symbol, &ev.Kind, &ev.Message, &ev.TriggeredValue, &deliv, &ev.Error, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		ev.Delivered = deliv != 0
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// --- Periodic Database Housekeeping (P1 Storage Hygiene) ---
+
+type HousekeepingStats struct {
+	ExpiredResearch int64 `json:"expired_research"`
+	ExpiredInsights int64 `json:"expired_insights"`
+	ExpiredSessions int64 `json:"expired_sessions"`
+	OldAuditEvents  int64 `json:"old_audit_events"`
+}
+
+func (s *Store) PurgeExpiredCaches(ctx context.Context) (HousekeepingStats, error) {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	revokedCutoff := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	var st HousekeepingStats
+
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if res, err := tx.ExecContext(ctx, `DELETE FROM research_cache WHERE expires_at <> '' AND expires_at < ?`, nowISO); err == nil {
+			st.ExpiredResearch, _ = res.RowsAffected()
+		}
+		if res, err := tx.ExecContext(ctx, `DELETE FROM insight_cache WHERE expires_at <> '' AND expires_at < ?`, nowISO); err == nil {
+			st.ExpiredInsights, _ = res.RowsAffected()
+		}
+		if res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR (revoked_at <> '' AND revoked_at < ?)`, nowISO, revokedCutoff); err == nil {
+			st.ExpiredSessions, _ = res.RowsAffected()
+		}
+		if res, err := tx.ExecContext(ctx, `DELETE FROM order_audit_events WHERE id NOT IN (SELECT id FROM order_audit_events ORDER BY id DESC LIMIT 2000)`); err == nil {
+			st.OldAuditEvents, _ = res.RowsAffected()
+		}
+		_, _ = tx.ExecContext(ctx, `PRAGMA optimize`)
+		return nil
+	})
+	return st, err
+}

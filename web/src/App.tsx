@@ -1,25 +1,44 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler } from './api/client';
 import { usePreferences } from './context/PreferencesContext';
-import { useInvalidatePortfolio, useSessionQuery, useStateQuery } from './hooks/useAppQueries';
+import { clearCachedState, useInvalidatePortfolio, useSessionQuery, useStateQuery } from './hooks/useAppQueries';
 import { useLiveStream } from './hooks/useLiveStream';
 import { useGlobalHotkeys } from './hooks/useHotkeys';
 import { WorkstationShell } from './components/layout/WorkstationShell';
-import { OrderTicketDrawer, type TradeDraft } from './components/drawers/OrderTicketDrawer';
-import { QuickPeekDrawer } from './components/drawers/QuickPeekDrawer';
-import { CommandPalette } from './components/modals/CommandPalette';
-import { ImportCsvModal } from './components/modals/ImportCsvModal';
-import { WorkspaceStudioModals } from './components/workspace/WorkspaceStudioModals';
+import type { TradeDraft } from './components/drawers/OrderTicketDrawer';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
-import { CockpitPage } from './pages/CockpitPage';
-import { PortfolioPage } from './pages/PortfolioPage';
-import { ResearchPage } from './pages/ResearchPage';
-import { LedgerPage } from './pages/LedgerPage';
-import { RadarPage } from './pages/RadarPage';
-import { LoginPage } from './pages/LoginPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
+
+// Route-level & heavy modal/drawer code splitting (P2: dramatic initial bundle reduction)
+const CockpitPage = lazy(() => import('./pages/CockpitPage').then((m) => ({ default: m.CockpitPage })));
+const PortfolioPage = lazy(() => import('./pages/PortfolioPage').then((m) => ({ default: m.PortfolioPage })));
+const ResearchPage = lazy(() => import('./pages/ResearchPage').then((m) => ({ default: m.ResearchPage })));
+const LedgerPage = lazy(() => import('./pages/LedgerPage').then((m) => ({ default: m.LedgerPage })));
+const RadarPage = lazy(() => import('./pages/RadarPage').then((m) => ({ default: m.RadarPage })));
+const LabPage = lazy(() => import('./pages/LabPage').then((m) => ({ default: m.LabPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+
+const OrderTicketDrawer = lazy(() =>
+  import('./components/drawers/OrderTicketDrawer').then((m) => ({ default: m.OrderTicketDrawer }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/modals/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ImportCsvModal = lazy(() =>
+  import('./components/modals/ImportCsvModal').then((m) => ({ default: m.ImportCsvModal }))
+);
+const WorkspaceStudioModals = lazy(() =>
+  import('./components/workspace/WorkspaceStudioModals').then((m) => ({ default: m.WorkspaceStudioModals }))
+);
+
+const PageFallback: React.FC = () => (
+  <div className="py-16 flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
+    正在加载工作台模块…
+  </div>
+);
 
 export const App: React.FC = () => {
   const location = useLocation();
@@ -32,25 +51,32 @@ export const App: React.FC = () => {
   const canLoadPortfolio = Boolean(
     session && (session.authenticated || session.is_demo) && location.pathname !== '/login'
   );
-  const { data: state, isLoading: stateLoading } = useStateQuery(canLoadPortfolio, Boolean(session?.is_demo));
   const { connected: sseConnected, livePulse } = useLiveStream(canLoadPortfolio, Boolean(session?.is_demo));
+  const { data: state, isLoading: stateLoading } = useStateQuery(
+    canLoadPortfolio,
+    Boolean(session?.is_demo),
+    sseConnected
+  );
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [tradeDraft, setTradeDraft] = useState<TradeDraft | null>(null);
   const [tradeOpen, setTradeOpen] = useState(false);
-  const [peekSymbol, setPeekSymbol] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
     if (!session) return;
     if (location.pathname !== '/login' && (session.mode === 'expired' || session.mode === 'anonymous')) {
+      if (session.mode === 'expired') {
+        clearCachedState();
+      }
       navigate('/login', { replace: true });
     }
   }, [session, location.pathname, navigate]);
 
   useEffect(() => {
     registerSessionExpiredHandler((_code, msg) => {
+      clearCachedState();
       toast(msg || '登录会话已过期，请重新登录', 'warning');
       void qc.invalidateQueries({ queryKey: ['session'] });
       navigate('/login', { replace: true });
@@ -69,6 +95,8 @@ export const App: React.FC = () => {
       document.title = '账本与 HIFO 税批 · Folio';
     } else if (p.startsWith('/radar')) {
       document.title = '市场雷达 · Folio';
+    } else if (p.startsWith('/lab')) {
+      document.title = '策略与风控实验室 · Folio';
     } else if (p.startsWith('/settings')) {
       document.title = '系统设置 · Folio';
     } else if (p === '/login') {
@@ -80,7 +108,7 @@ export const App: React.FC = () => {
 
   useGlobalHotkeys(
     useCallback(() => setPaletteOpen((o) => !o), []),
-    paletteOpen || importOpen || tradeOpen || Boolean(peekSymbol)
+    paletteOpen || importOpen || tradeOpen
   );
 
   const handleSync = useCallback(
@@ -110,6 +138,7 @@ export const App: React.FC = () => {
     try {
       await api.logout();
     } finally {
+      clearCachedState();
       qc.clear();
       toast('已安全退出并吊销本次会话', 'info');
       navigate('/login', { replace: true });
@@ -132,10 +161,12 @@ export const App: React.FC = () => {
 
   if (location.pathname === '/login') {
     return (
-      <>
-        <LoginPage publicDemo={session?.public_demo ?? true} />
+      <ErrorBoundary>
+        <Suspense fallback={<PageFallback />}>
+          <LoginPage publicDemo={session?.public_demo ?? true} />
+        </Suspense>
         <ToastHost />
-      </>
+      </ErrorBoundary>
     );
   }
 
@@ -151,10 +182,9 @@ export const App: React.FC = () => {
   const canTrade = !isDemo && Boolean(state?.status?.trading?.can_trade);
   const isCsvMode = state?.status?.mode === 'csv';
   const positions = state?.portfolio?.positions ?? [];
-  const peekPosition = peekSymbol ? positions.find((p) => p.symbol === peekSymbol.toUpperCase()) : undefined;
 
   return (
-    <>
+    <ErrorBoundary>
       <WorkstationShell
         session={session}
         state={state}
@@ -167,138 +197,150 @@ export const App: React.FC = () => {
         onOpenTrade={() => handleOpenTrade()}
         onLogout={() => void handleLogout()}
       >
-        <Routes>
-          <Route path="/" element={<Navigate to="/cockpit" replace />} />
-          <Route path="/overview" element={<Navigate to="/cockpit" replace />} />
-          <Route path="/positions" element={<Navigate to="/portfolio" replace />} />
-          <Route path="/holdings" element={<Navigate to="/portfolio" replace />} />
-          <Route path="/insights" element={<Navigate to="/radar" replace />} />
-          <Route path="/insight/*" element={<Navigate to="/radar" replace />} />
-          <Route path="/s/:symbol" element={<LegacySymbolRedirect />} />
+        <Suspense fallback={<PageFallback />}>
+          <Routes>
+            <Route path="/" element={<Navigate to="/cockpit" replace />} />
+            <Route path="/overview" element={<Navigate to="/cockpit" replace />} />
+            <Route path="/positions" element={<Navigate to="/portfolio" replace />} />
+            <Route path="/holdings" element={<Navigate to="/portfolio" replace />} />
+            <Route path="/insights" element={<Navigate to="/radar" replace />} />
+            <Route path="/insight/*" element={<Navigate to="/radar" replace />} />
+            <Route path="/s/:symbol" element={<LegacySymbolRedirect />} />
 
-          <Route
-            path="/cockpit"
-            element={
-              <CockpitPage
-                state={state}
-                canTrade={canTrade}
-                onQuickPeek={handleOpenResearch}
-                onOpenTrade={handleOpenTrade}
-                onSync={() => void handleSync('full')}
-              />
-            }
-          />
-          <Route
-            path="/portfolio"
-            element={
-              <PortfolioPage
-                state={state}
-                canTrade={canTrade}
-                onQuickPeek={handleOpenResearch}
-                onOpenTrade={handleOpenTrade}
-                onSync={() => void handleSync('full')}
-              />
-            }
-          />
-          <Route
-            path="/research"
-            element={
-              <ResearchPage
-                state={state}
-                canTrade={canTrade}
-                onOpenTrade={handleOpenTrade}
-                onSync={() => void handleSync('full')}
-              />
-            }
-          />
-          <Route
-            path="/research/:symbol"
-            element={
-              <ResearchPage
-                state={state}
-                canTrade={canTrade}
-                onOpenTrade={handleOpenTrade}
-                onSync={() => void handleSync('full')}
-              />
-            }
-          />
-          <Route
-            path="/ledger"
-            element={
-              <LedgerPage
-                state={state}
-                isDemo={isDemo}
-                canTrade={canTrade}
-                onOpenTrade={handleOpenTrade}
-                onSync={() => void handleSync('full')}
-              />
-            }
-          />
-          <Route
-            path="/radar"
-            element={
-              <RadarPage
-                state={state}
-                canTrade={canTrade}
-                onQuickPeek={handleOpenResearch}
-                onOpenTrade={handleOpenTrade}
-                onSync={() => void handleSync('full')}
-              />
-            }
-          />
-          <Route
-            path="/settings"
-            element={
-              <SettingsPage
-                session={session}
-                state={state}
-                isDemo={isDemo}
-                sseConnected={sseConnected}
-                onSync={handleSync}
-                onExportCsv={handleExportCsv}
-                onOpenImportCsv={() => setImportOpen(true)}
-                onLogout={() => void handleLogout()}
-              />
-            }
-          />
-          <Route path="*" element={<Navigate to="/cockpit" replace />} />
-        </Routes>
+            <Route
+              path="/cockpit"
+              element={
+                <CockpitPage
+                  state={state}
+                  canTrade={canTrade}
+                  onQuickPeek={handleOpenResearch}
+                  onOpenTrade={handleOpenTrade}
+                  onSync={() => void handleSync('full')}
+                />
+              }
+            />
+            <Route
+              path="/portfolio"
+              element={
+                <PortfolioPage
+                  state={state}
+                  canTrade={canTrade}
+                  onQuickPeek={handleOpenResearch}
+                  onOpenTrade={handleOpenTrade}
+                  onSync={() => void handleSync('full')}
+                />
+              }
+            />
+            <Route
+              path="/research"
+              element={
+                <ResearchPage
+                  state={state}
+                  canTrade={canTrade}
+                  onOpenTrade={handleOpenTrade}
+                  onSync={() => void handleSync('full')}
+                />
+              }
+            />
+            <Route
+              path="/research/:symbol"
+              element={
+                <ResearchPage
+                  state={state}
+                  canTrade={canTrade}
+                  onOpenTrade={handleOpenTrade}
+                  onSync={() => void handleSync('full')}
+                />
+              }
+            />
+            <Route
+              path="/ledger"
+              element={
+                <LedgerPage
+                  state={state}
+                  isDemo={isDemo}
+                  canTrade={canTrade}
+                  onOpenTrade={handleOpenTrade}
+                  onSync={() => void handleSync('full')}
+                />
+              }
+            />
+            <Route
+              path="/radar"
+              element={
+                <RadarPage
+                  state={state}
+                  canTrade={canTrade}
+                  onQuickPeek={handleOpenResearch}
+                  onOpenTrade={handleOpenTrade}
+                  onSync={() => void handleSync('full')}
+                />
+              }
+            />
+            <Route
+              path="/lab"
+              element={
+                <LabPage
+                  state={state}
+                  isDemo={isDemo}
+                  canTrade={canTrade}
+                  onOpenTrade={handleOpenTrade}
+                />
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                <SettingsPage
+                  session={session}
+                  state={state}
+                  isDemo={isDemo}
+                  sseConnected={sseConnected}
+                  onSync={handleSync}
+                  onExportCsv={handleExportCsv}
+                  onOpenImportCsv={() => setImportOpen(true)}
+                  onLogout={() => void handleLogout()}
+                />
+              }
+            />
+            <Route path="*" element={<Navigate to="/cockpit" replace />} />
+          </Routes>
+        </Suspense>
       </WorkstationShell>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        positions={positions}
-        isDemo={isDemo}
-        canTrade={canTrade}
-        isCsvMode={isCsvMode}
-        onSync={() => void handleSync('full')}
-        onExportCsv={handleExportCsv}
-        onOpenImportCsv={() => setImportOpen(true)}
-        onOpenTrade={handleOpenTrade}
-      />
+      <Suspense fallback={null}>
+        {paletteOpen && (
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            positions={positions}
+            isDemo={isDemo}
+            canTrade={canTrade}
+            isCsvMode={isCsvMode}
+            onSync={() => void handleSync('full')}
+            onExportCsv={handleExportCsv}
+            onOpenImportCsv={() => setImportOpen(true)}
+            onOpenTrade={handleOpenTrade}
+          />
+        )}
 
-      <ImportCsvModal open={importOpen} onClose={() => setImportOpen(false)} />
+        {importOpen && <ImportCsvModal open={importOpen} onClose={() => setImportOpen(false)} />}
 
-      <QuickPeekDrawer
-        symbol={peekSymbol}
-        position={peekPosition}
-        canTrade={canTrade}
-        onClose={() => setPeekSymbol(null)}
-        onOpenTrade={handleOpenTrade}
-      />
+        {tradeOpen && (
+          <OrderTicketDrawer
+            open={tradeOpen}
+            draft={tradeDraft}
+            state={state}
+            onClose={() => setTradeOpen(false)}
+          />
+        )}
 
-      <OrderTicketDrawer
-        open={tradeOpen}
-        draft={tradeDraft}
-        state={state}
-        onClose={() => setTradeOpen(false)}
-      />
+        <WorkspaceStudioModals />
+      </Suspense>
 
-      <WorkspaceStudioModals />
       <ConfirmDialogHost />
       <ToastHost />
-    </>
+    </ErrorBoundary>
   );
 };
 

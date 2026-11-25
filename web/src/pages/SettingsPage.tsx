@@ -31,7 +31,7 @@ import {
   type DensityMode,
   type FontScaleMode,
 } from '../context/WorkspaceLayoutContext';
-import { useInvalidatePortfolio, useSettingsQuery } from '../hooks/useAppQueries';
+import { useInvalidatePortfolio, useMetricsQuery, useSettingsQuery } from '../hooks/useAppQueries';
 import type { CostBasisMethod, HotSettings, SessionInfo, StateResponse } from '../types/api';
 import { fmtMoney, fmtRelativeTime } from '../utils/format';
 import { Badge, Button, Card, PageHeaderCard, SegmentedControl, Switch } from '../components/ui/Primitives';
@@ -76,6 +76,7 @@ export const SettingsPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
   const { data: settingsData } = useSettingsQuery(true);
+  const { data: metricsData } = useMetricsQuery(tab === 'system' && !isDemo);
   const [form, setForm] = useState<HotSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState('');
@@ -627,6 +628,41 @@ export const SettingsPage: React.FC<{
                 <div className="num font-bold mt-0.5">v{state?.server?.version || '4.0.0'}</div>
               </div>
             </div>
+
+            {metricsData && (
+              <div className="mb-4 rounded-xl p-3 space-y-2 text-xs" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold">实时遥测与存储性能 (Telemetry)</span>
+                  <a
+                    href="/api/v1/metrics?format=prometheus"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline text-[11px]"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Prometheus /metrics ↗
+                  </a>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 num">
+                  <div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>HTTP 请求 / 平均耗时</div>
+                    <div className="font-bold">{metricsData.http_requests_total} · {metricsData.http_avg_latency_ms}ms</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>读模型缓存命中率</div>
+                    <div className="font-bold" style={{ color: 'var(--status-success)' }}>{metricsData.portfolio_hit_rate_pct}%</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>SQLite 写入 / 均耗</div>
+                    <div className="font-bold">{metricsData.sqlite_writes_total} · {metricsData.sqlite_avg_write_ms}ms</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Go 堆内存 / 协程</div>
+                    <div className="font-bold">{metricsData.heap_alloc_mb} MB · {metricsData.goroutines} G</div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="text-xs font-semibold mb-2" style={{ color: 'var(--text-muted)' }}>最近 10 条系统审计事件</div>
             <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>

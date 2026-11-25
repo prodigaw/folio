@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,10 +73,15 @@ func (s *Streamer) Run(ctx context.Context) {
 			}
 		}
 
+		startedAt := time.Now()
 		err := s.connectOnce(ctx)
 		s.connected.Store(false)
 		if ctx.Err() != nil {
 			return
+		}
+		// Reset backoff if the previous streaming session stayed healthy for >30s
+		if time.Since(startedAt) > 30*time.Second {
+			backoff = 5 * time.Second
 		}
 		if err != nil {
 			s.setErr(err.Error())
@@ -106,6 +113,14 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 12 * time.Second,
+		Proxy:            http.ProxyFromEnvironment,
+	}
+	if s.cli != nil && s.cli.cfgMgr != nil {
+		if proxyRaw := strings.TrimSpace(s.cli.cfgMgr.Current().Schwab.Proxy); proxyRaw != "" {
+			if pu, pErr := url.Parse(proxyRaw); pErr == nil {
+				dialer.Proxy = http.ProxyURL(pu)
+			}
+		}
 	}
 	conn, _, err := dialer.DialContext(ctx, pref.SocketURL, nil)
 	if err != nil {

@@ -18,11 +18,30 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv_deploy() -> None:
+    env_file = ROOT / ".env.deploy"
+    if not env_file.is_file():
+        return
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv_deploy()
+
 HOST = os.environ.get("DEPLOY_HOST", "203.0.113.10")
 PORT = os.environ.get("DEPLOY_PORT", "22")
 USER = os.environ.get("DEPLOY_USER", "folio")
 KEY = os.environ.get("DEPLOY_KEY", r"/path/to/vps-key.pem")
 REMOTE_DIR = os.environ.get("DEPLOY_DIR", "/opt/folio-v3")
+PUBLIC_URL = os.environ.get("DEPLOY_PUBLIC_URL", "https://folio.example.com")
+KEEP_RELEASES = int(os.environ.get("DEPLOY_KEEP_RELEASES", "5"))
+KEEP_BACKUPS = int(os.environ.get("DEPLOY_KEEP_BACKUPS", "10"))
 LEGACY_DIR = "/opt/stockpanel"
 SOCKS_HELPER = (ROOT / "scripts" / "socks5_dial.py").as_posix()
 PYTHON_POSIX = Path(sys.executable).as_posix()
@@ -158,13 +177,24 @@ def cmd_deploy(args) -> int:
     arch = ssh("uname -m", proxy=proxy).stdout.strip()
     print(f"[INFO] Remote architecture: {arch}")
 
-    # 2. Run local Go tests + build Linux bundle
+    # 2. Run local frontend & backend test/build gates
     if not args.skip_tests:
-        print("[INFO] Running Go backend tests...")
+        print("[INFO] Running frontend typecheck, tests, and production build...")
+        npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
+        for script_name in ("typecheck", "test", "build"):
+            rf = subprocess.run([npm_cmd, "run", script_name], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if rf.returncode != 0:
+                raise RuntimeError(f"Frontend npm run {script_name} failed:\n{rf.stdout}\n{rf.stderr}")
+        print("[ OK ] Frontend typecheck + tests + build passed")
+
+        print("[INFO] Running Go vet & backend tests...")
+        rv = subprocess.run(["go", "vet", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if rv.returncode != 0:
+            raise RuntimeError(f"go vet failed:\n{rv.stdout}\n{rv.stderr}")
         r = subprocess.run(["go", "test", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode != 0:
             raise RuntimeError(f"Go tests failed:\n{r.stdout}\n{r.stderr}")
-        print("[ OK ] All Go tests passed")
+        print("[ OK ] All Go vet & tests passed")
 
     bundle = build_linux_bundle(arch, tag)
 
@@ -321,6 +351,10 @@ ExecStart={REMOTE_DIR}/current/folio serve --config {REMOTE_DIR}/config.yaml
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths={REMOTE_DIR}/data {REMOTE_DIR}/backups
+MemoryMax=512M
 LimitNOFILE=65536
 
 [Install]
@@ -383,6 +417,11 @@ fi
 
 echo "{tag}" > {REMOTE_DIR}/VERSION
 echo "[ OK ] Folio Workstation v4 (folio-v3.service) is LIVE and HEALTHY on 127.0.0.1:8787"
+
+# 10. Prune old releases & DB backups to prevent VPS disk exhaustion
+ls -1dt {REMOTE_DIR}/releases/* 2>/dev/null | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
+ls -1t {REMOTE_DIR}/backups/folio-db-pre-*.db 2>/dev/null | tail -n +{KEEP_BACKUPS + 1} | xargs -r rm -f || true
+echo "[ OK ] Retained latest {KEEP_RELEASES} releases & {KEEP_BACKUPS} DB backups"
 set +eo pipefail
 echo "--- DOCTOR ---"
 {REMOTE_DIR}/current/folio doctor --config {REMOTE_DIR}/config.yaml

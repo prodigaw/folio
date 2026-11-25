@@ -111,7 +111,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	s.authSvc.Logout(r.Context(), r)
-	auth.ClearSessionCookie(w)
+	auth.ClearSessionCookie(w, r)
 	WriteOK(w, http.StatusOK, map[string]any{"logged_out": true})
 }
 
@@ -168,7 +168,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pf, err := s.engine.PortfolioSummary(ctx)
+	var pf domain.PortfolioSummary
+	var err error
+	if slim {
+		pf, err = s.engine.PortfolioSummaryLite(ctx)
+	} else {
+		pf, err = s.engine.PortfolioSummary(ctx)
+	}
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "portfolio_error", err.Error())
 		return

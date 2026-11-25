@@ -859,6 +859,259 @@ export interface HotSettings {
   sync_dry_run: boolean;
 }
 
+// --- P3: Telemetry Metrics ---
+
+export interface MetricsSnapshot {
+  uptime_seconds: number;
+  http_requests_total: number;
+  http_errors_4xx: number;
+  http_errors_5xx: number;
+  http_avg_latency_ms: number;
+  latency_buckets: Record<string, number>;
+  portfolio_cache_hits: number;
+  portfolio_cache_misses: number;
+  portfolio_hit_rate_pct: number;
+  wss_ticks_received: number;
+  wss_batch_flushes: number;
+  alerts_triggered: number;
+  sse_clients_owner: number;
+  sse_clients_demo: number;
+  sqlite_writes_total: number;
+  sqlite_write_errors: number;
+  sqlite_avg_write_ms: number;
+  goroutines: number;
+  heap_alloc_mb: number;
+  sys_mem_mb: number;
+  num_gc: number;
+}
+
+// --- P4: Strategy & Risk Lab Types ---
+
+export interface TaxHarvestCandidate {
+  lot_id: string;
+  account_id: string;
+  account_label: string;
+  broker: string;
+  symbol: string;
+  open_date: string;
+  holding_days: number;
+  term: 'SHORT' | 'LONG' | string;
+  quantity: number;
+  unit_cost: number;
+  current_price: number;
+  cost_basis: number;
+  market_value: number;
+  unrealized_loss: number;
+  loss_pct: number;
+  est_tax_savings: number;
+  wash_sale_risk: boolean;
+  wash_sale_reason?: string;
+  replacement_tickers: string[];
+  fractional_supported: boolean;
+}
+
+export interface TaxHarvestReport {
+  short_term_rate_pct: number;
+  long_term_rate_pct: number;
+  total_harvest_loss: number;
+  total_est_savings: number;
+  clean_est_savings: number;
+  wash_sale_flagged: number;
+  candidate_count: number;
+  candidates: TaxHarvestCandidate[];
+  note: string;
+}
+
+export interface RebalanceTarget {
+  symbol: string;
+  target_weight: number;
+  preferred_account?: string;
+}
+
+export interface RebalanceRequest {
+  targets: RebalanceTarget[];
+  extra_cash: number;
+  drift_threshold: number;
+  prefer_ibkr_fractional: boolean;
+}
+
+export interface RebalanceAction {
+  symbol: string;
+  action: 'BUY' | 'SELL' | 'HOLD';
+  broker: string;
+  account_id: string;
+  account_label: string;
+  order_mode: 'SHARES' | 'DOLLARS';
+  current_price: number;
+  current_weight: number;
+  target_weight: number;
+  drift_pct: number;
+  delta_value: number;
+  suggested_shares: number;
+  suggested_cash: number;
+  after_weight: number;
+  whole_share_only: boolean;
+  note?: string;
+}
+
+export interface RebalancePlan {
+  total_base_assets: number;
+  extra_cash: number;
+  projected_total: number;
+  target_sum_pct: number;
+  cash_target_pct: number;
+  total_buy_value: number;
+  total_sell_value: number;
+  est_residual_cash: number;
+  actions: RebalanceAction[];
+}
+
+export interface StressScenario {
+  id: string;
+  name: string;
+  description: string;
+  market_shock_pct: number;
+  portfolio_impact_pct: number;
+  impact_dollar: number;
+  projected_nav: number;
+  worst_symbol: string;
+  worst_symbol_pct: number;
+  margin_call_risk: boolean;
+}
+
+export interface MonteCarloPoint {
+  month: number;
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+}
+
+export interface StressTestReport {
+  current_nav: number;
+  portfolio_beta: number;
+  est_annual_vol_pct: number;
+  daily_var_95: number;
+  monthly_var_95: number;
+  monthly_cvar_95: number;
+  concentration_hhi: number;
+  top3_weight_pct: number;
+  scenarios: StressScenario[];
+  monte_carlo: MonteCarloPoint[];
+  monte_carlo_note: string;
+}
+
+export interface OptionOverlayRequest {
+  symbol: string;
+  strategy: 'COVERED_CALL' | 'CASH_SECURED_PUT';
+  spot_price: number;
+  strike: number;
+  dte_days: number;
+  iv_pct: number;
+  risk_free_pct?: number;
+  contracts: number;
+}
+
+export interface OptionOverlayResult {
+  symbol: string;
+  strategy: string;
+  spot_price: number;
+  strike: number;
+  dte_days: number;
+  iv_pct: number;
+  contracts: number;
+  option_price: number;
+  total_premium: number;
+  collateral_required: number;
+  period_return_pct: number;
+  annualized_yield_pct: number;
+  breakeven_price: number;
+  delta: number;
+  gamma: number;
+  theta_per_day: number;
+  assignment_prob_pct: number;
+}
+
+export interface FXCurrencyView {
+  code: string;
+  symbol: string;
+  rate_per_usd: number;
+  total_nav: number;
+  cash_value: number;
+  fx_shock_5pct_impact: number;
+}
+
+export interface PortfolioBriefing {
+  generated_at: string;
+  market_session: string;
+  headline: string;
+  ai_narrative?: string;
+  ai_provider: string;
+  sections: Array<{ title: string; severity: 'info' | 'success' | 'warning' | 'danger'; bullets: string[] }>;
+  fx_exposure: FXCurrencyView[];
+  mcp_context: Record<string, unknown>;
+}
+
+export interface SharePerformanceCard {
+  generated_at: string;
+  range: string;
+  twr_pct: number;
+  alpha_pct?: number | null;
+  benchmark_symbol: string;
+  max_drawdown_pct: number;
+  win_rate_pct: number;
+  annualized_vol_pct: number;
+  holding_count: number;
+  cash_ratio_pct: number;
+  top_holdings: Array<{ name: string; weight_pct: number; return_pct?: number }>;
+  top_sectors: Array<{ name: string; weight_pct: number }>;
+  privacy_note: string;
+}
+
+export type AlertRuleKind =
+  | 'PRICE_ABOVE'
+  | 'PRICE_BELOW'
+  | 'DAY_CHG_ABOVE'
+  | 'DAY_CHG_BELOW'
+  | 'DRAWDOWN_EXCEEDS'
+  | 'MARGIN_BUFFER_BELOW';
+
+export type AlertChannel = 'in_app' | 'webhook' | 'telegram' | 'bark';
+
+export interface AlertRule {
+  id: string;
+  symbol: string;
+  kind: AlertRuleKind;
+  threshold: number;
+  channel: AlertChannel;
+  webhook_url?: string;
+  note?: string;
+  enabled: boolean;
+  cooldown_sec: number;
+  last_triggered_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AlertEvent {
+  id: number;
+  rule_id: string;
+  symbol: string;
+  kind: string;
+  message: string;
+  triggered_value: number;
+  delivered: boolean;
+  error?: string;
+  created_at: string;
+}
+
+export interface AlertsResponse {
+  rules: AlertRule[];
+  events: AlertEvent[];
+  readonly: boolean;
+}
+
 export interface SettingsResponse {
   readonly: boolean;
   values: HotSettings;

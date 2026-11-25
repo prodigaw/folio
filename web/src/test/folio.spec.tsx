@@ -16,8 +16,11 @@ import { WorkspaceStudioModals } from '../components/workspace/WorkspaceStudioMo
 import { ResearchPage } from '../pages/ResearchPage';
 import { CockpitPage } from '../pages/CockpitPage';
 import { RadarPage } from '../pages/RadarPage';
+import { LabPage } from '../pages/LabPage';
+import { ErrorBoundary } from '../components/ui/ErrorBoundary';
+import { applyLiveQuotesToState } from '../hooks/useLiveStream';
 import { api } from '../api/client';
-import type { EquityMetrics, EquitySnapshot, KlineBar, TradeAccount } from '../types/api';
+import type { EquityMetrics, EquitySnapshot, KlineBar, StateResponse, TradeAccount } from '../types/api';
 
 function makeBars(n: number): KlineBar[] {
   return Array.from({ length: n }, (_, i) => {
@@ -622,6 +625,137 @@ describe('ResearchPage tabbed stock view', () => {
     fireEvent.click(screen.getByRole('tab', { name: '自选监控' }));
     expect(screen.getByText('美股与 ETF 专精自选池 (US-Only)')).toBeInTheDocument();
 
+    vi.restoreAllMocks();
+  });
+
+  it('recomputes full portfolio NAV, day change, and weights on SSE quote_batch updates', () => {
+    const baseState = {
+      is_demo: false,
+      portfolio: {
+        count: 2,
+        priced_count: 2,
+        coverage_ratio: 1,
+        market_value: 2000,
+        cost_basis: 1500,
+        priced_cost_basis: 1500,
+        unrealized_pl: 500,
+        unrealized_pct: 33.33,
+        day_change: 0,
+        day_change_pct: 0,
+        cash: 500,
+        cash_detail: { total: 500, by_account: {}, source: 'mock', as_of: '', stale: false },
+        total_assets: 2500,
+        annual_dividend: 0,
+        portfolio_yield: 0,
+        monthly_dividend: 0,
+        top5_concentration: 100,
+        accounts: ['a1'],
+        positions: [
+          {
+            symbol: 'NVDA',
+            asset_type: 'EQUITY',
+            description: 'NVIDIA',
+            currency: 'USD',
+            account: 'a1',
+            quantity: 10,
+            quantity_text: '10',
+            avg_cost: 100,
+            cost_basis: 1000,
+            last_price: 100,
+            prev_close: 100,
+            market_value: 1000,
+            unrealized_pl: 0,
+            unrealized_pct: 0,
+            day_change: 0,
+            day_change_pct: 0,
+            weight: 50,
+            annual_dividend: 0,
+            dividend_yield: 0,
+            quote_source: 'moomoo',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [],
+            fund: {},
+          },
+          {
+            symbol: 'AAPL',
+            asset_type: 'EQUITY',
+            description: 'Apple',
+            currency: 'USD',
+            account: 'a1',
+            quantity: 5,
+            quantity_text: '5',
+            avg_cost: 100,
+            cost_basis: 500,
+            last_price: 200,
+            prev_close: 200,
+            market_value: 1000,
+            unrealized_pl: 500,
+            unrealized_pct: 100,
+            day_change: 0,
+            day_change_pct: 0,
+            weight: 50,
+            annual_dividend: 0,
+            dividend_yield: 0,
+            quote_source: 'moomoo',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [],
+            fund: {},
+          },
+        ],
+      },
+      status: {} as StateResponse['status'],
+      events: [],
+      server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 5, time: '' },
+    } as StateResponse;
+
+    const updated = applyLiveQuotesToState(baseState, [{ symbol: 'NVDA', last_price: 120, source: 'schwab-wss' }]);
+    expect(updated?.portfolio.market_value).toBe(2200);
+    expect(updated?.portfolio.total_assets).toBe(2700);
+    expect(updated?.portfolio.day_change).toBe(200);
+    expect(updated?.portfolio.unrealized_pl).toBe(700);
+    expect(updated?.portfolio.positions[0].weight).toBeCloseTo(54.55, 1);
+  });
+
+  it('catches widget crashes cleanly inside compact ErrorBoundary and renders Strategy Lab tabs', () => {
+    const Boom: React.FC = () => {
+      throw new Error('simulated chart crash');
+    };
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(
+      <ErrorBoundary compact title="净值曲线">
+        <Boom />
+      </ErrorBoundary>
+    );
+    expect(screen.getByText('净值曲线 渲染异常')).toBeInTheDocument();
+    errSpy.mockRestore();
+
+    vi.spyOn(api, 'labTaxHarvest').mockResolvedValue({
+      short_term_rate_pct: 35,
+      long_term_rate_pct: 15,
+      total_harvest_loss: 0,
+      total_est_savings: 0,
+      clean_est_savings: 0,
+      wash_sale_flagged: 0,
+      candidate_count: 0,
+      candidates: [],
+      note: 'test',
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/lab']}>
+          <PreferencesProvider>
+            <LabPage isDemo={true} canTrade={false} onOpenTrade={() => {}} />
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByText('策略、风控与 AI 实验室')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '税损收割' })).toHaveAttribute('aria-selected', 'true');
     vi.restoreAllMocks();
   });
 });

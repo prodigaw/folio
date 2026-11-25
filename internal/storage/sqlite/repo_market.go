@@ -266,6 +266,58 @@ func (s *Store) GetFundamentals(ctx context.Context) (map[string]domain.Fundamen
 	return out, rows.Err()
 }
 
+// GetFundamentalsLite fetches only lightweight classification/style fields, skipping heavy
+// ETF holdings, dividend histories, splits, and buyback blobs for fast slim polling.
+func (s *Store) GetFundamentalsLite(ctx context.Context) (map[string]domain.FundamentalData, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT symbol, sector, industry, style_json, dividends_json, updated_at
+		FROM fundamentals
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]domain.FundamentalData{}
+	for rows.Next() {
+		var f domain.FundamentalData
+		var styleS, divS string
+		if err := rows.Scan(&f.Symbol, &f.Sector, &f.Industry, &styleS, &divS, &f.UpdatedAt); err != nil {
+			return nil, err
+		}
+		var styleObj struct {
+			Style     string `json:"style"`
+			StyleCode int    `json:"style_code"`
+			StyleSize string `json:"style_size"`
+			StyleTone string `json:"style_tone"`
+		}
+		if json.Unmarshal([]byte(styleS), &styleObj) == nil {
+			f.Style = styleObj.Style
+			f.StyleCode = styleObj.StyleCode
+			f.StyleSize = styleObj.StyleSize
+			f.StyleTone = styleObj.StyleTone
+		}
+		var divObj struct {
+			DivPsTTM        float64 `json:"div_ps_ttm"`
+			DivCount        int     `json:"div_count"`
+			LastEx          string  `json:"last_ex"`
+			NextEx          string  `json:"next_ex"`
+			NextPs          float64 `json:"next_ps"`
+			EstimatedNextPs float64 `json:"estimated_next_ps"`
+		}
+		if json.Unmarshal([]byte(divS), &divObj) == nil {
+			f.DivPsTTM = divObj.DivPsTTM
+			f.DivCount = divObj.DivCount
+			f.LastEx = divObj.LastEx
+			f.NextEx = divObj.NextEx
+			f.NextPs = divObj.NextPs
+			f.EstimatedNextPs = divObj.EstimatedNextPs
+		}
+		out[f.Symbol] = f
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) PruneFundamentals(ctx context.Context, keepSymbols map[string]struct{}) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT symbol FROM fundamentals`)

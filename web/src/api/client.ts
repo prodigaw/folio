@@ -1,4 +1,7 @@
 import type {
+  AlertEvent,
+  AlertRule,
+  AlertsResponse,
   ApiEnvelope,
   BrokerTransaction,
   CalendarResponse,
@@ -9,10 +12,16 @@ import type {
   HotSettings,
   KlineResponse,
   LedgerSummary,
+  MetricsSnapshot,
   MoversResponse,
+  OptionOverlayRequest,
+  OptionOverlayResult,
   OrderInput,
+  PortfolioBriefing,
   PulseItem,
   RadarFeedResponse,
+  RebalancePlan,
+  RebalanceRequest,
   ResearchFinancialsResponse,
   ResearchNewsResponse,
   ResearchOrderBookResponse,
@@ -20,10 +29,13 @@ import type {
   ResearchSmartMoneyResponse,
   SessionInfo,
   SettingsResponse,
+  SharePerformanceCard,
   StateResponse,
+  StressTestReport,
   SymbolDetailResponse,
   SymbolExecutionsResponse,
   SymbolSearchResponse,
+  TaxHarvestReport,
   TaxLotsReport,
   TradeAccount,
   TradeOrder,
@@ -283,6 +295,34 @@ export const api = {
     request<{ values: HotSettings }>('/api/v1/settings', { method: 'POST', body: { values } }),
   resetSettings: () =>
     request<{ reset: boolean; values: HotSettings }>('/api/v1/settings', { method: 'POST', body: { reset: true } }),
+
+  // P3 Telemetry & P2 Cloud Workspace Layout
+  metrics: () => request<MetricsSnapshot>('/api/v1/metrics'),
+  getWorkspaceLayout: () =>
+    request<{ synced: boolean; readonly: boolean; layout: unknown; updated_at?: string }>('/api/v1/workspace/layout'),
+  saveWorkspaceLayout: (layout: unknown) =>
+    request<{ saved: boolean; updated_at: string }>('/api/v1/workspace/layout', { method: 'PUT', body: { layout } }),
+
+  // P4 Strategy & Risk Lab
+  labTaxHarvest: (stRate = 35, ltRate = 15) =>
+    request<TaxHarvestReport>(`/api/v1/lab/tax-harvest?st_rate=${stRate}&lt_rate=${ltRate}`),
+  labRebalance: (req: RebalanceRequest) =>
+    request<RebalancePlan>('/api/v1/lab/rebalance', { method: 'POST', body: req }),
+  labStressTest: () => request<StressTestReport>('/api/v1/lab/stress-test'),
+  labOptionOverlay: (req: OptionOverlayRequest) =>
+    request<OptionOverlayResult>('/api/v1/lab/option-overlay', { method: 'POST', body: req }),
+  labBriefing: (llm = false) => request<PortfolioBriefing>(`/api/v1/lab/briefing?llm=${llm ? 1 : 0}`),
+  shareCard: (range: CurveRange = '1m') =>
+    request<SharePerformanceCard>(`/api/v1/share/card?range=${encodeURIComponent(range)}`),
+
+  // P4 Multi-Channel Real-Time Alerts
+  alertsList: () => request<AlertsResponse>('/api/v1/alerts'),
+  alertSave: (rule: Partial<AlertRule>) =>
+    request<{ rule: AlertRule }>('/api/v1/alerts', { method: 'POST', body: rule }),
+  alertDelete: (id: string) =>
+    request<{ deleted: string }>(`/api/v1/alerts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  alertEvaluate: () =>
+    request<{ triggered: AlertEvent[]; count: number }>('/api/v1/alerts/evaluate', { method: 'POST' }),
 };
 
 export async function downloadEndpointFile(url: string, fallbackName: string): Promise<void> {

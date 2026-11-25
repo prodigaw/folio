@@ -2,11 +2,14 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
+	"folio/internal/adapters/ibkr"
 	"folio/internal/adapters/schwab"
+	"folio/internal/app/alerts"
 	"folio/internal/app/insights"
 	"folio/internal/app/ledger"
 	"folio/internal/app/quotes"
@@ -35,6 +38,8 @@ type Scheduler struct {
 	ledgerSvc *ledger.Service
 	quoteSvc  *quotes.Service
 	schwabCli *schwab.Client
+	ibkrCli   *ibkr.Client
+	alertSvc  *alerts.Service
 	streamer  *schwab.Streamer
 
 	mu       sync.RWMutex
@@ -70,6 +75,14 @@ func New(
 	}
 }
 
+func (s *Scheduler) AttachIBKR(cli *ibkr.Client) {
+	s.ibkrCli = cli
+}
+
+func (s *Scheduler) AttachAlerts(svc *alerts.Service) {
+	s.alertSvc = svc
+}
+
 func (s *Scheduler) Start(parentCtx context.Context) {
 	s.mu.Lock()
 	if s.started {
@@ -89,10 +102,15 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 		}()
 	}
 
-	// Coordinated sequential warmup before spawning periodic timers
+	// Coordinated sequential warmup tracked by s.wg so Stop() never races with spawn()!
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
 		slog.Info("scheduler warmup started", "mode", s.engine.ModeName())
 		s.engine.FullSync(ctx, "startup")
+		if ctx.Err() != nil {
+			return
+		}
 		slog.Info("scheduler warmup complete")
 
 		s.spawn(ctx, "positions", 5*time.Second, s.runPositions, func() time.Duration {
@@ -153,6 +171,21 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 		s.spawn(ctx, "oauth_keepalive", 3*time.Hour, s.runKeepalive, func() time.Duration {
 			return 3 * time.Hour
 		})
+
+		s.spawn(ctx, "ibkr_tickle", 45*time.Second, s.runIBKRTickle, func() time.Duration {
+			return 55 * time.Second
+		})
+
+		s.spawn(ctx, "alerts_eval", 20*time.Second, s.runAlertsEval, func() time.Duration {
+			if s.clock.IsActiveHours(time.Now()) {
+				return 30 * time.Second
+			}
+			return 3 * time.Minute
+		})
+
+		s.spawn(ctx, "db_housekeeping", 5*time.Minute, s.runHousekeeping, func() time.Duration {
+			return 6 * time.Hour
+		})
 	}()
 }
 
@@ -198,13 +231,20 @@ func (s *Scheduler) Status() map[string]any {
 }
 
 func (s *Scheduler) spawn(ctx context.Context, name string, initialDelay time.Duration, fn func(context.Context) error, nextInterval func() time.Duration) {
+	if ctx.Err() != nil {
+		return
+	}
 	wake := make(chan struct{}, 1)
 	s.mu.Lock()
+	if !s.started {
+		s.mu.Unlock()
+		return
+	}
 	s.wakeChs = append(s.wakeChs, wake)
 	s.statuses[name] = &WorkerStatus{Name: name, Running: true}
+	s.wg.Add(1)
 	s.mu.Unlock()
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer func() {
@@ -257,7 +297,12 @@ func (s *Scheduler) spawn(ctx context.Context, name string, initialDelay time.Du
 }
 
 func (s *Scheduler) runPositions(ctx context.Context) error {
-	s.engine.RefreshPositions(ctx, "schedule")
+	res := s.engine.RefreshPositions(ctx, "schedule")
+	if ok, exists := res["ok"].(bool); exists && !ok {
+		if msg, _ := res["error"].(string); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+	}
 	return nil
 }
 
@@ -268,18 +313,29 @@ func (s *Scheduler) runFills(ctx context.Context) error {
 
 func (s *Scheduler) runTransactions(ctx context.Context) error {
 	if s.ledgerSvc != nil {
-		s.ledgerSvc.SyncTransactions(ctx, 90)
+		res := s.ledgerSvc.SyncTransactions(ctx, 90)
+		if errs, ok := res["errors"].([]string); ok && len(errs) > 0 {
+			return fmt.Errorf("%s", errs[0])
+		}
 	}
 	return nil
 }
 
 func (s *Scheduler) runWatchlist(ctx context.Context) error {
-	s.engine.SyncWatchlist(ctx, false)
+	res := s.engine.SyncWatchlist(ctx, false)
+	if ok, exists := res["ok"].(bool); exists && !ok {
+		if msg, _ := res["error"].(string); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+	}
 	return nil
 }
 
 func (s *Scheduler) runQuotes(ctx context.Context) error {
-	s.engine.RefreshQuotes(ctx)
+	res := s.engine.RefreshQuotes(ctx)
+	if len(res.Errors) > 0 {
+		return fmt.Errorf("%s", res.Errors[0])
+	}
 	return nil
 }
 
@@ -326,6 +382,46 @@ func (s *Scheduler) runKeepalive(ctx context.Context) error {
 	if _, err := s.schwabCli.Keepalive(ctx); err != nil {
 		s.store.AddSystemEvent(ctx, "warn", "auth", "Schwab OAuth 保活续期失败: "+err.Error(), nil)
 		return err
+	}
+	return nil
+}
+
+func (s *Scheduler) runIBKRTickle(ctx context.Context) error {
+	if s.cfgMgr.IsMock() || s.ibkrCli == nil || !s.ibkrCli.Enabled() {
+		return nil
+	}
+	return s.ibkrCli.Tickle(ctx)
+}
+
+func (s *Scheduler) runAlertsEval(ctx context.Context) error {
+	if s.alertSvc == nil {
+		return nil
+	}
+	pf, err := s.engine.PortfolioSummaryLite(ctx)
+	if err != nil {
+		return err
+	}
+	qMap, _ := s.store.GetQuotes(ctx)
+	margins, _ := s.store.ListMarginSnapshots(ctx)
+	_, err = s.alertSvc.Evaluate(ctx, pf, qMap, margins)
+	return err
+}
+
+func (s *Scheduler) runHousekeeping(ctx context.Context) error {
+	if s.store == nil {
+		return nil
+	}
+	st, err := s.store.PurgeExpiredCaches(ctx)
+	if err != nil {
+		return err
+	}
+	if st.ExpiredResearch+st.ExpiredInsights+st.ExpiredSessions+st.OldAuditEvents > 0 {
+		slog.Info("sqlite housekeeping complete",
+			"research", st.ExpiredResearch,
+			"insights", st.ExpiredInsights,
+			"sessions", st.ExpiredSessions,
+			"audits", st.OldAuditEvents,
+		)
 	}
 	return nil
 }

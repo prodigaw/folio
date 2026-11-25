@@ -26,6 +26,14 @@ function writeCachedState(isDemo: boolean, data: StateResponse) {
   }
 }
 
+export function clearCachedState() {
+  try {
+    localStorage.removeItem(SNAPSHOT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function useSessionQuery() {
   return useQuery({
     queryKey: ['session'],
@@ -35,14 +43,14 @@ export function useSessionQuery() {
   });
 }
 
-export function useStateQuery(enabled = true, isDemo = false) {
+export function useStateQuery(enabled = true, isDemo = false, sseConnected = false) {
   const { refreshSec } = usePreferences();
   return useQuery({
     queryKey: ['state', isDemo ? 'demo' : 'live'],
     enabled,
     placeholderData: () => readCachedState(isDemo),
     queryFn: async () => {
-      const data = await api.state(false);
+      const data = await api.state(sseConnected);
       writeCachedState(isDemo, data);
       return data;
     },
@@ -50,7 +58,9 @@ export function useStateQuery(enabled = true, isDemo = false) {
       if (query.state.errorUpdateCount > 0) {
         return Math.min(refreshSec * 1000 * Math.pow(2, query.state.errorUpdateCount), 120_000);
       }
-      return refreshSec * 1000;
+      // Relax full polling when SSE live push is actively streaming ticks & batches
+      const effectiveSec = sseConnected ? Math.max(refreshSec, 25) : refreshSec;
+      return effectiveSec * 1000;
     },
     refetchIntervalInBackground: false,
     staleTime: 2500,
@@ -257,6 +267,62 @@ export function useTradeOrdersQuery(days: number, enabled: boolean) {
       return hasActive ? 8_000 : false;
     },
     refetchIntervalInBackground: false,
+  });
+}
+
+export function useMetricsQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['metrics'],
+    enabled,
+    queryFn: () => api.metrics(),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+    staleTime: 5_000,
+  });
+}
+
+export function useTaxHarvestQuery(stRate: number, ltRate: number, enabled = true) {
+  return useQuery({
+    queryKey: ['lab-tax-harvest', stRate, ltRate],
+    enabled,
+    queryFn: () => api.labTaxHarvest(stRate, ltRate),
+    staleTime: 60_000,
+  });
+}
+
+export function useStressTestQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['lab-stress-test'],
+    enabled,
+    queryFn: () => api.labStressTest(),
+    staleTime: 60_000,
+  });
+}
+
+export function useBriefingQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['lab-briefing'],
+    enabled,
+    queryFn: () => api.labBriefing(false),
+    staleTime: 60_000,
+  });
+}
+
+export function useShareCardQuery(range: CurveRange = '1m', enabled = true) {
+  return useQuery({
+    queryKey: ['share-card', range],
+    enabled,
+    queryFn: () => api.shareCard(range),
+    staleTime: 60_000,
+  });
+}
+
+export function useAlertsQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['alerts'],
+    enabled,
+    queryFn: () => api.alertsList(),
+    staleTime: 20_000,
   });
 }
 
