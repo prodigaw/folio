@@ -6,6 +6,7 @@ import {
   CandlestickChart,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ClipboardList,
   Coins,
   Layers,
@@ -13,6 +14,7 @@ import {
   Plus,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
@@ -63,6 +65,64 @@ type PositionSortKey =
   | 'dividend_yield'
   | 'annual_dividend';
 type SortDir = 'asc' | 'desc';
+
+type MobileColId =
+  | 'last_price'
+  | 'day_change_pct'
+  | 'unrealized_pl'
+  | 'market_value'
+  | 'avg_cost'
+  | 'hifo_next_cost'
+  | 'mom_5d'
+  | 'mom_20d'
+  | 'pe'
+  | 'dividend_yield';
+
+const MOBILE_COL_STORAGE_KEY = 'folio.mobile.portfolioCols.v1';
+
+const DEFAULT_MOBILE_COLS: Record<MobileColGroup, MobileColId[]> = {
+  pl: ['last_price', 'day_change_pct', 'unrealized_pl', 'market_value'],
+  hifo: ['last_price', 'avg_cost', 'hifo_next_cost', 'market_value'],
+  momentum: ['day_change_pct', 'mom_5d', 'mom_20d', 'market_value'],
+  valuation: ['last_price', 'pe', 'dividend_yield', 'market_value'],
+};
+
+const MOBILE_COL_META: Record<MobileColId, { label: string; sortKey: PositionSortKey }> = {
+  last_price: { label: '现价', sortKey: 'last_price' },
+  day_change_pct: { label: '今日', sortKey: 'day_change_pct' },
+  unrealized_pl: { label: '浮盈', sortKey: 'unrealized_pl' },
+  market_value: { label: '市值', sortKey: 'market_value' },
+  avg_cost: { label: '均价', sortKey: 'avg_cost' },
+  hifo_next_cost: { label: 'HIFO批', sortKey: 'hifo_next_cost' },
+  mom_5d: { label: '5日', sortKey: 'mom_5d' },
+  mom_20d: { label: '20日', sortKey: 'mom_20d' },
+  pe: { label: 'PE', sortKey: 'pe' },
+  dividend_yield: { label: '股息率', sortKey: 'dividend_yield' },
+};
+
+function loadMobileColOrder(): Record<MobileColGroup, MobileColId[]> {
+  try {
+    if (typeof window === 'undefined') return { ...DEFAULT_MOBILE_COLS };
+    const raw = window.localStorage.getItem(MOBILE_COL_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_MOBILE_COLS };
+    const parsed = JSON.parse(raw) as Partial<Record<MobileColGroup, unknown>>;
+    const result: Record<MobileColGroup, MobileColId[]> = { ...DEFAULT_MOBILE_COLS };
+    (['pl', 'hifo', 'momentum', 'valuation'] as MobileColGroup[]).forEach((group) => {
+      const def = DEFAULT_MOBILE_COLS[group];
+      const saved = parsed[group];
+      if (
+        Array.isArray(saved) &&
+        saved.length === def.length &&
+        def.every((id) => saved.includes(id))
+      ) {
+        result[group] = saved as MobileColId[];
+      }
+    });
+    return result;
+  } catch {
+    return { ...DEFAULT_MOBILE_COLS };
+  }
+}
 
 const TickerBadge: React.FC<{ symbol: string; isEtf?: boolean }> = ({ symbol, isEtf = false }) => (
   <span
@@ -118,6 +178,9 @@ export const PortfolioPage: React.FC<{
   const [brokerFilter, setBrokerFilter] = useState<'ALL' | 'schwab' | 'ibkr'>('ALL');
   const [viewMode, setViewMode] = useState<MatrixView>('overview');
   const [mobileColGroup, setMobileColGroup] = useState<MobileColGroup>('pl');
+  const [mobileColOrder, setMobileColOrder] = useState<Record<MobileColGroup, MobileColId[]>>(loadMobileColOrder);
+  const [colOrderOpen, setColOrderOpen] = useState(false);
+  const [mobileScrolledX, setMobileScrolledX] = useState(false);
   const [sortKey, setSortKey] = useState<PositionSortKey>('market_value');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [peekSymbol, setPeekSymbol] = useState<string | null>(null);
@@ -160,6 +223,36 @@ export const PortfolioPage: React.FC<{
       setSortKey(key);
       setSortDir(key === 'symbol' ? 'asc' : 'desc');
     }
+  };
+
+  const activeMobileCols = mobileColOrder[mobileColGroup] ?? DEFAULT_MOBILE_COLS[mobileColGroup];
+
+  const moveMobileCol = (group: MobileColGroup, idx: number, delta: -1 | 1) => {
+    setMobileColOrder((prev) => {
+      const current = [...(prev[group] ?? DEFAULT_MOBILE_COLS[group])];
+      const target = idx + delta;
+      if (target < 0 || target >= current.length) return prev;
+      [current[idx], current[target]] = [current[target], current[idx]];
+      const next = { ...prev, [group]: current };
+      try {
+        window.localStorage.setItem(MOBILE_COL_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const resetMobileCols = (group: MobileColGroup) => {
+    setMobileColOrder((prev) => {
+      const next = { ...prev, [group]: [...DEFAULT_MOBILE_COLS[group]] };
+      try {
+        window.localStorage.setItem(MOBILE_COL_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
   };
 
   const sortedPositions = useMemo(() => {
@@ -216,6 +309,91 @@ export const PortfolioPage: React.FC<{
     });
     return list;
   }, [filteredPositions, sortKey, sortDir]);
+
+  const renderMobileCell = (colId: MobileColId, p: (typeof sortedPositions)[number]) => {
+    switch (colId) {
+      case 'last_price':
+        return <div className="text-right text-[12.5px] font-semibold truncate">{fmtPrice(p.last_price)}</div>;
+      case 'market_value':
+        return <div className="text-right text-[12.5px] font-semibold truncate">{fmtCompactMoney(p.market_value, privacy)}</div>;
+      case 'day_change_pct':
+        return (
+          <div
+            className="text-right text-[12px] font-semibold truncate"
+            style={{ color: directionColor(p.day_change_pct) }}
+          >
+            {fmtPct(p.day_change_pct)}
+          </div>
+        );
+      case 'unrealized_pl':
+        return (
+          <div className="text-right min-w-0">
+            <div
+              className="text-[12px] font-semibold truncate"
+              style={{ color: directionColor(p.unrealized_pl) }}
+            >
+              {fmtCompactMoney(p.unrealized_pl, privacy, true)}
+            </div>
+            <div
+              className="text-[10px] truncate"
+              style={{ color: directionColor(p.unrealized_pct) }}
+            >
+              {fmtPct(p.unrealized_pct)}
+            </div>
+          </div>
+        );
+      case 'avg_cost':
+        return (
+          <div className="text-right text-[12px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+            {fmtPrice(p.avg_cost)}
+          </div>
+        );
+      case 'hifo_next_cost':
+        return (
+          <div
+            className="text-right text-[12px] font-semibold truncate"
+            style={{ color: p.hifo_next_cost ? 'var(--status-warning)' : 'var(--text-muted)' }}
+          >
+            {p.hifo_next_cost ? fmtPrice(p.hifo_next_cost) : '—'}
+          </div>
+        );
+      case 'mom_5d':
+        return (
+          <div
+            className="text-right text-[12px] font-semibold truncate"
+            style={{ color: directionColor(p.momentum?.['5d']) }}
+          >
+            {fmtPct(p.momentum?.['5d'])}
+          </div>
+        );
+      case 'mom_20d':
+        return (
+          <div
+            className="text-right text-[12px] font-semibold truncate"
+            style={{ color: directionColor(p.momentum?.['20d']) }}
+          >
+            {fmtPct(p.momentum?.['20d'])}
+          </div>
+        );
+      case 'pe':
+        return (
+          <div className="text-right text-[12px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+            {p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}
+          </div>
+        );
+      case 'dividend_yield':
+        return (
+          <div className="text-right min-w-0">
+            <div className="text-[12px] font-semibold truncate" style={{ color: 'var(--accent)' }}>
+              {p.dividend_yield !== null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
+            </div>
+            <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+              {fmtCompactMoney(p.annual_dividend, privacy)}
+            </div>
+          </div>
+        );
+    }
+  };
 
   const renderSortBtn = (key: PositionSortKey, label: string, align: 'left' | 'right' = 'right') => {
     const active = sortKey === key;
@@ -500,6 +678,26 @@ export const PortfolioPage: React.FC<{
                   >
                     {brokerFilter === 'ALL' ? '全券商' : brokerFilter.toUpperCase()}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setColOrderOpen((v) => !v)}
+                    aria-label="自定义列顺序"
+                    aria-expanded={colOrderOpen}
+                    className="press shrink-0 h-8 rounded-full px-2.5 inline-flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer"
+                    style={
+                      colOrderOpen
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-secondary)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    <span>列序</span>
+                  </button>
                 </div>
 
                 <SegmentedControl<MobileColGroup>
@@ -514,6 +712,89 @@ export const PortfolioPage: React.FC<{
                     { value: 'valuation', label: '估值' },
                   ]}
                 />
+
+                {colOrderOpen && (
+                  <div
+                    data-testid="mobile-col-order-panel"
+                    className="rounded-2xl p-2.5 space-y-2 text-xs"
+                    style={{
+                      backgroundColor: 'var(--surface-subtle)',
+                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        调整右侧 4 列顺序（前 3 列默认显示，第 4 列横滑可见）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => resetMobileCols(mobileColGroup)}
+                        className="text-[11px] font-semibold shrink-0 cursor-pointer hover:underline"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      {activeMobileCols.map((colId, idx) => (
+                        <div
+                          key={colId}
+                          className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5"
+                          style={{
+                            backgroundColor: 'var(--surface)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="num inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10.5px] font-bold"
+                              style={
+                                idx < 3
+                                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                                  : { backgroundColor: 'var(--surface-inset)', color: 'var(--text-muted)' }
+                              }
+                            >
+                              {idx + 1}
+                            </span>
+                            <span className="font-semibold text-[12px]">{MOBILE_COL_META[colId].label}</span>
+                            <span
+                              className="text-[10px] rounded-full px-1.5 py-0.5"
+                              style={
+                                idx < 3
+                                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                                  : { backgroundColor: 'var(--surface-inset)', color: 'var(--text-muted)' }
+                              }
+                            >
+                              {idx < 3 ? '默认显示' : '滑动可见'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              aria-label={`上移${MOBILE_COL_META[colId].label}`}
+                              onClick={() => moveMobileCol(mobileColGroup, idx, -1)}
+                              className="press inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer disabled:opacity-30 disabled:cursor-default"
+                              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text)' }}
+                            >
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === activeMobileCols.length - 1}
+                              aria-label={`下移${MOBILE_COL_META[colId].label}`}
+                              onClick={() => moveMobileCol(mobileColGroup, idx, 1)}
+                              className="press inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer disabled:opacity-30 disabled:cursor-default"
+                              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text)' }}
+                            >
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {filteredPositions.length === 0 ? (
@@ -546,177 +827,109 @@ export const PortfolioPage: React.FC<{
                   />
                 </div>
               ) : (
-                <div>
-                  {/* High-Density Sortable 5-Column Table Header */}
-                  <div
-                    className="grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.78fr)_minmax(0,0.82fr)_minmax(0,0.78fr)_minmax(0,0.88fr)] gap-1 px-3 py-1.5 text-[10.5px] font-semibold"
-                    style={{
-                      backgroundColor: 'var(--surface-inset)',
-                      color: 'var(--text-muted)',
-                      borderBottom: '1px solid var(--border)',
-                    }}
-                  >
-                    {renderSortBtn('symbol', '标的', 'left')}
-                    {renderSortBtn('market_value', '市值')}
-                    {mobileColGroup === 'momentum'
-                      ? renderSortBtn('day_change_pct', '今日')
-                      : renderSortBtn('last_price', '现价')}
-                    {mobileColGroup === 'pl'
-                      ? renderSortBtn('day_change_pct', '今日')
-                      : mobileColGroup === 'hifo'
-                      ? renderSortBtn('avg_cost', '均价')
-                      : mobileColGroup === 'momentum'
-                      ? renderSortBtn('mom_5d', '5日')
-                      : renderSortBtn('pe', 'PE')}
-                    {mobileColGroup === 'pl'
-                      ? renderSortBtn('unrealized_pl', '浮盈')
-                      : mobileColGroup === 'hifo'
-                      ? renderSortBtn('hifo_next_cost', 'HIFO批')
-                      : mobileColGroup === 'momentum'
-                      ? renderSortBtn('mom_20d', '20日')
-                      : renderSortBtn('dividend_yield', '股息率')}
-                  </div>
+                <div
+                  data-testid="mobile-portfolio-scroller"
+                  className="w-full overflow-x-auto no-scrollbar overscroll-x-contain"
+                  onScroll={(e) => setMobileScrolledX(e.currentTarget.scrollLeft > 4)}
+                >
+                  <div className="w-[122%] min-w-[390px]">
+                    {/* Sticky-Left + Scrollable-Right 4-Column Table Header (3 visible + 1 revealed on swipe) */}
+                    <div
+                      data-testid="mobile-portfolio-header"
+                      className="grid grid-cols-[40fr_20fr_19fr_21fr_22fr] items-center text-[10.5px] font-semibold"
+                      style={{
+                        backgroundColor: 'var(--surface-inset)',
+                        color: 'var(--text-muted)',
+                        borderBottom: '1px solid var(--border)',
+                      }}
+                    >
+                      <div
+                        className="sticky left-0 z-10 pl-3 pr-2 py-1.5"
+                        style={{
+                          backgroundColor: 'var(--surface-inset)',
+                          boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
+                          borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
+                        }}
+                      >
+                        {renderSortBtn('symbol', '标的', 'left')}
+                      </div>
+                      {activeMobileCols.map((colId, idx) => (
+                        <div key={colId} className={`py-1.5 px-1 ${idx >= 2 ? 'pr-3' : ''}`}>
+                          {renderSortBtn(MOBILE_COL_META[colId].sortKey, MOBILE_COL_META[colId].label)}
+                        </div>
+                      ))}
+                    </div>
 
-                  {/* Compact Financial Rows — tap to open QuickPeek Half-Sheet */}
-                  <div>
-                    {sortedPositions.map((p) => {
-                      const activeRow = peekSymbol === p.symbol;
-                      const displayName = p.cn_name || p.description || '';
-                      return (
-                        <button
-                          key={p.symbol}
-                          type="button"
-                          onClick={() => setPeekSymbol(p.symbol)}
-                          className="row-hover w-full grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.78fr)_minmax(0,0.82fr)_minmax(0,0.78fr)_minmax(0,0.88fr)] gap-1 items-center px-3 py-2 text-left cursor-pointer num"
-                          style={{
-                            borderBottom: '1px solid var(--border)',
-                            backgroundColor: activeRow ? 'var(--accent-soft)' : undefined,
-                          }}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1">
-                              <span className="text-[12.5px] font-bold tracking-tight truncate">{p.symbol}</span>
-                              {p.asset_type === 'ETF' ? (
-                                <span
-                                  className="rounded px-1 text-[9px] font-bold leading-[14px] shrink-0"
-                                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                                >
-                                  ETF
-                                </span>
-                              ) : p.lots.length > 1 ? (
-                                <span
-                                  className="rounded px-1 text-[9px] font-semibold leading-[14px] shrink-0"
-                                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                                >
-                                  {p.lots.length}户
-                                </span>
-                              ) : p.brokers?.[0] === 'ibkr' ? (
-                                <span
-                                  className="rounded px-1 text-[9px] font-semibold leading-[14px] shrink-0"
-                                  style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
-                                >
-                                  IB
-                                </span>
-                              ) : null}
+                    {/* Compact Financial Rows — sticky symbol column + horizontally scrollable right metrics */}
+                    <div>
+                      {sortedPositions.map((p) => {
+                        const activeRow = peekSymbol === p.symbol;
+                        const displayName = p.cn_name || p.description || '';
+                        return (
+                          <div
+                            key={p.symbol}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => setPeekSymbol(p.symbol)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setPeekSymbol(p.symbol);
+                              }
+                            }}
+                            className="row-hover w-full grid grid-cols-[40fr_20fr_19fr_21fr_22fr] items-center text-left cursor-pointer num"
+                            style={{
+                              borderBottom: '1px solid var(--border)',
+                              backgroundColor: activeRow ? 'var(--accent-soft)' : undefined,
+                            }}
+                          >
+                            <div
+                              className="sticky left-0 z-10 min-w-0 pl-3 pr-2 py-2.5"
+                              style={{
+                                backgroundColor: activeRow ? 'var(--surface-raised)' : 'var(--bg)',
+                                boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
+                                borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
+                              }}
+                            >
+                              <div className="flex items-center gap-1">
+                                <span className="text-[13px] font-bold tracking-tight truncate">{p.symbol}</span>
+                                {p.asset_type === 'ETF' ? (
+                                  <span
+                                    className="rounded px-1 text-[9.5px] font-bold leading-[15px] shrink-0"
+                                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                  >
+                                    ETF
+                                  </span>
+                                ) : p.lots.length > 1 ? (
+                                  <span
+                                    className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
+                                    style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                                  >
+                                    {p.lots.length}户
+                                  </span>
+                                ) : p.brokers?.[0] === 'ibkr' ? (
+                                  <span
+                                    className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
+                                    style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
+                                  >
+                                    IB
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="text-[11px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                {displayName || '—'}
+                              </div>
                             </div>
-                            <div className="text-[10.5px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {displayName || '—'}
-                            </div>
+
+                            {activeMobileCols.map((colId, idx) => (
+                              <div key={colId} className={`min-w-0 py-2.5 px-1 ${idx >= 2 ? 'pr-3' : ''}`}>
+                                {renderMobileCell(colId, p)}
+                              </div>
+                            ))}
                           </div>
-
-                          <div className="text-right text-[12px] font-semibold truncate">
-                            {fmtCompactMoney(p.market_value, privacy)}
-                          </div>
-
-                          {mobileColGroup === 'pl' && (
-                            <>
-                              <div className="text-right text-[12px] font-semibold truncate">
-                                {fmtPrice(p.last_price)}
-                              </div>
-                              <div
-                                className="text-right text-[11.5px] font-semibold truncate"
-                                style={{ color: directionColor(p.day_change_pct) }}
-                              >
-                                {fmtPct(p.day_change_pct)}
-                              </div>
-                              <div className="text-right min-w-0">
-                                <div
-                                  className="text-[11.5px] font-semibold truncate"
-                                  style={{ color: directionColor(p.unrealized_pl) }}
-                                >
-                                  {fmtCompactMoney(p.unrealized_pl, privacy, true)}
-                                </div>
-                                <div
-                                  className="text-[10px] truncate"
-                                  style={{ color: directionColor(p.unrealized_pct) }}
-                                >
-                                  {fmtPct(p.unrealized_pct)}
-                                </div>
-                              </div>
-                            </>
-                          )}
-
-                          {mobileColGroup === 'hifo' && (
-                            <>
-                              <div className="text-right text-[12px] font-semibold truncate">
-                                {fmtPrice(p.last_price)}
-                              </div>
-                              <div className="text-right text-[11.5px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-                                {fmtPrice(p.avg_cost)}
-                              </div>
-                              <div
-                                className="text-right text-[11.5px] font-semibold truncate"
-                                style={{ color: p.hifo_next_cost ? 'var(--status-warning)' : 'var(--text-muted)' }}
-                              >
-                                {p.hifo_next_cost ? fmtPrice(p.hifo_next_cost) : '—'}
-                              </div>
-                            </>
-                          )}
-
-                          {mobileColGroup === 'momentum' && (
-                            <>
-                              <div
-                                className="text-right text-[11.5px] font-semibold truncate"
-                                style={{ color: directionColor(p.day_change_pct) }}
-                              >
-                                {fmtPct(p.day_change_pct)}
-                              </div>
-                              <div
-                                className="text-right text-[11.5px] font-semibold truncate"
-                                style={{ color: directionColor(p.momentum?.['5d']) }}
-                              >
-                                {fmtPct(p.momentum?.['5d'])}
-                              </div>
-                              <div
-                                className="text-right text-[11.5px] font-semibold truncate"
-                                style={{ color: directionColor(p.momentum?.['20d']) }}
-                              >
-                                {fmtPct(p.momentum?.['20d'])}
-                              </div>
-                            </>
-                          )}
-
-                          {mobileColGroup === 'valuation' && (
-                            <>
-                              <div className="text-right text-[12px] font-semibold truncate">
-                                {fmtPrice(p.last_price)}
-                              </div>
-                              <div className="text-right text-[11.5px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-                                {p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}
-                              </div>
-                              <div className="text-right min-w-0">
-                                <div className="text-[11.5px] font-semibold truncate" style={{ color: 'var(--accent)' }}>
-                                  {p.dividend_yield !== null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
-                                </div>
-                                <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                                  {fmtCompactMoney(p.annual_dividend, privacy)}
-                                </div>
-                              </div>
-                            </>
-                          )}
-                        </button>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}

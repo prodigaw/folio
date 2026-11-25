@@ -1081,7 +1081,7 @@ describe('ResearchPage tabbed stock view', () => {
     expect(matrix).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'HIFO成本' }));
     expect(screen.getByText('HIFO批')).toBeInTheDocument();
-    const nvdaRow = matrix.querySelector('button.row-hover');
+    const nvdaRow = matrix.querySelector('.row-hover');
     expect(nvdaRow).not.toBeNull();
     fireEvent.click(nvdaRow!);
     expect(screen.getByTestId('quick-peek-drawer')).toBeInTheDocument();
@@ -1216,9 +1216,25 @@ describe('ResearchPage tabbed stock view', () => {
 
     const matrix = screen.getByTestId('mobile-portfolio-matrix');
     const rowSymbols = () =>
-      Array.from(matrix.querySelectorAll('button.row-hover')).map((el) =>
+      Array.from(matrix.querySelectorAll('.row-hover')).map((el) =>
         el.querySelector('span.font-bold')?.textContent?.trim()
       );
+    const headerLabels = () =>
+      Array.from(screen.getByTestId('mobile-portfolio-header').querySelectorAll('button')).map((btn) =>
+        btn.querySelector('span')?.textContent?.trim()
+      );
+
+    // Default column order: sticky 标的 + 3 default visible (现价, 今日, 浮盈) + 4th swipe-to-reveal (市值)
+    expect(headerLabels()).toEqual(['标的', '现价', '今日', '浮盈', '市值']);
+
+    // Custom column reordering: open 列序 panel and move 市值 up into the first 3 columns
+    fireEvent.click(screen.getByRole('button', { name: '自定义列顺序' }));
+    expect(screen.getByTestId('mobile-col-order-panel')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '上移市值' }));
+    expect(headerLabels()).toEqual(['标的', '现价', '今日', '市值', '浮盈']);
+    // Restore default order
+    fireEvent.click(screen.getByText('恢复默认'));
+    expect(headerLabels()).toEqual(['标的', '现价', '今日', '浮盈', '市值']);
 
     // Default sort: 市值 desc -> NVDA ($10K) before AAPL ($5K)
     expect(rowSymbols()).toEqual(['NVDA', 'AAPL']);
@@ -1246,7 +1262,7 @@ describe('ResearchPage tabbed stock view', () => {
     expect(rowSymbols()).toEqual(['AAPL', 'NVDA']);
 
     // Tap first row (AAPL) -> QuickPeekDrawer mounts as a portal directly under document.body (outside container)
-    const firstRow = matrix.querySelector('button.row-hover') as HTMLButtonElement;
+    const firstRow = matrix.querySelector('.row-hover') as HTMLElement;
     fireEvent.click(firstRow);
     const drawer = screen.getByTestId('quick-peek-drawer');
     expect(drawer).toBeInTheDocument();
