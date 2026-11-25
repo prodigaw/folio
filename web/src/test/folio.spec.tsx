@@ -9,6 +9,7 @@ import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute }
 import { fuzzyMatchScore } from '../utils/fuzzySearch';
 import { EmptyState, Button } from '../components/ui/Primitives';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
+import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import { PreferencesProvider } from '../context/PreferencesContext';
 import { buildPresetPages, LAYOUT_PRESETS, useWorkspaceLayout, WorkspaceLayoutProvider, type PageKey } from '../context/WorkspaceLayoutContext';
 import { WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
@@ -78,6 +79,111 @@ describe('Squarified Treemap layout', () => {
       expect(r.w).toBeGreaterThan(0);
       expect(r.h).toBeGreaterThan(0);
     }
+  });
+
+  it('preserves trailing order when preserveOrder is enabled so tail buckets stay at bottom-right', () => {
+    const rects = layoutTreemap(
+      [
+        { id: 'BIG1', value: 12000, data: null },
+        { id: 'BIG2', value: 10000, data: null },
+        { id: 'SMALL1', value: 5000, data: null },
+        { id: '__OTHER__', value: 25000, data: null },
+      ],
+      600,
+      300,
+      { preserveOrder: true }
+    );
+    expect(rects.map((r) => r.id)).toEqual(['BIG1', 'BIG2', 'SMALL1', '__OTHER__']);
+    const first = rects[0];
+    const other = rects[rects.length - 1];
+    expect(first.x).toBe(0);
+    expect(first.y).toBe(0);
+    expect(other.x + other.w).toBeCloseTo(600, 1);
+    expect(other.y + other.h).toBeCloseTo(300, 1);
+  });
+});
+
+describe('HoldingsHeatmap rendering & micro-tail drill-down', () => {
+  const makePos = (symbol: string, marketValue: number, weight: number, dayPct: number) => ({
+    symbol,
+    asset_type: 'EQUITY',
+    description: symbol,
+    currency: 'USD',
+    account: 'IBKR',
+    quantity: 10,
+    quantity_text: '10',
+    avg_cost: 100,
+    cost_basis: marketValue,
+    last_price: marketValue / 10,
+    prev_close: (marketValue / 10) / (1 + dayPct / 100),
+    market_value: marketValue,
+    unrealized_pl: 0,
+    unrealized_pct: 0,
+    day_change: marketValue - marketValue / (1 + dayPct / 100),
+    day_change_pct: dayPct,
+    weight,
+    annual_dividend: 0,
+    dividend_yield: 0,
+    quote_source: 'test',
+    quote_as_of: '2026-11-25T15:00:00Z',
+    position_as_of: '2026-11-25T15:00:00Z',
+    last_verified_at: '2026-11-25T15:00:00Z',
+    lots: [],
+    fund: {},
+  });
+
+  it('renders all 42 evenly distributed holdings directly without collapsing into an opaque 其他 bucket', () => {
+    const positions = Array.from({ length: 42 }, (_, i) => {
+      const mv = 5000 - i * 80; // ~5000 down to ~1720 (all well above micro-tile threshold)
+      return makePos(`SYM${i + 1}`, mv, (mv / 141120) * 100, i % 2 === 0 ? -1.5 : 1.8);
+    });
+
+    render(
+      <MemoryRouter>
+        <PreferencesProvider>
+          <HoldingsHeatmap positions={positions} height={360} />
+        </PreferencesProvider>
+      </MemoryRouter>
+    );
+
+    expect(screen.queryByText(/^其他/)).not.toBeInTheDocument();
+    expect(screen.getByText('SYM1')).toBeInTheDocument();
+    expect(screen.getByText('SYM25')).toBeInTheDocument();
+    expect(screen.getByText('SYM42')).toBeInTheDocument();
+    expect(screen.getByText(/共 42 只持仓/)).toBeInTheDocument();
+  });
+
+  it('folds only truly microscopic dust positions into a weighted-color clickable 其他 tile with drill-down', () => {
+    const main = Array.from({ length: 24 }, (_, i) => makePos(`CORE${i + 1}`, 10000, 4.15, -1.2));
+    // 4 tiny $50 dust positions (<0.02% each -> <50px^2 on 640x300 canvas)
+    const dust = [
+      makePos('DUST1', 50, 0.02, 2.5),
+      makePos('DUST2', 50, 0.02, 1.5),
+      makePos('DUST3', 50, 0.02, 2.0),
+      makePos('DUST4', 50, 0.02, 2.0),
+    ];
+
+    render(
+      <MemoryRouter>
+        <PreferencesProvider>
+          <HoldingsHeatmap positions={[...main, ...dust]} height={300} />
+        </PreferencesProvider>
+      </MemoryRouter>
+    );
+
+    const otherBtn = screen.getByTitle(/其他 \(4\).*点击展开/);
+    expect(otherBtn).toBeInTheDocument();
+    expect(otherBtn.getAttribute('title')).toMatch(/加权今日 \+2\.0\d%/);
+    expect(screen.queryByText('DUST1')).not.toBeInTheDocument();
+
+    fireEvent.click(otherBtn);
+    expect(screen.getByText('DUST1')).toBeInTheDocument();
+    expect(screen.getByText('DUST4')).toBeInTheDocument();
+    expect(screen.getByText(/返回全部持仓 \(28\)/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/返回全部持仓 \(28\)/));
+    expect(screen.getByText('CORE1')).toBeInTheDocument();
+    expect(screen.getByTitle(/其他 \(4\).*点击展开/)).toBeInTheDocument();
   });
 });
 

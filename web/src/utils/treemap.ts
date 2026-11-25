@@ -14,15 +14,21 @@ export interface TreemapRect<T = unknown> {
   data: T;
 }
 
+export interface TreemapOptions {
+  preserveOrder?: boolean;
+}
+
 /**
  * Bruls-Huizing-van Wijk Squarified Treemap layout algorithm.
  */
 export function layoutTreemap<T>(
   items: Array<TreemapInput<T>>,
   width: number,
-  height: number
+  height: number,
+  options?: TreemapOptions
 ): Array<TreemapRect<T>> {
-  const valid = items.filter((it) => it.value > 0).sort((a, b) => b.value - a.value);
+  const filtered = items.filter((it) => it.value > 0);
+  const valid = options?.preserveOrder ? filtered : filtered.sort((a, b) => b.value - a.value);
   if (!valid.length || width <= 0 || height <= 0) return [];
 
   const total = valid.reduce((acc, it) => acc + it.value, 0);
