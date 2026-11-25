@@ -1043,7 +1043,7 @@ describe('ResearchPage tabbed stock view', () => {
       status: { market_label: '盘中', market_session: 'regular' } as StateResponse['status'],
       events: [],
       server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 5, time: '' },
-    } as StateResponse;
+    } as unknown as StateResponse;
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -1111,5 +1111,152 @@ describe('ResearchPage tabbed stock view', () => {
     c3.unmount();
 
     vi.restoreAllMocks();
+  });
+
+  it('supports mobile portfolio Chinese name + shares/weight, dedicated market value column, column sorting, and portal trade entry', () => {
+    const onOpenTrade = vi.fn();
+    const state = {
+      is_demo: false,
+      portfolio: {
+        count: 2,
+        priced_count: 2,
+        coverage_ratio: 1,
+        market_value: 15000,
+        cost_basis: 14000,
+        priced_cost_basis: 14000,
+        unrealized_pl: 1000,
+        unrealized_pct: 7.14,
+        day_change: 150,
+        day_change_pct: 1.01,
+        cash: 1000,
+        total_assets: 16000,
+        annual_dividend: 100,
+        portfolio_yield: 0.67,
+        top5_concentration: 100,
+        positions: [
+          {
+            symbol: 'NVDA',
+            asset_type: 'EQUITY',
+            description: 'NVIDIA Corp',
+            cn_name: '英伟达',
+            currency: 'USD',
+            account: 'IBKR',
+            brokers: ['ibkr'],
+            quantity: 10,
+            quantity_text: '10',
+            avg_cost: 120,
+            cost_basis: 1200,
+            last_price: 150,
+            prev_close: 145,
+            market_value: 10000,
+            unrealized_pl: 200,
+            unrealized_pct: 2.0,
+            day_change: 50,
+            day_change_pct: 3.45,
+            weight: 66.7,
+            annual_dividend: 10,
+            dividend_yield: 0.1,
+            hifo_next_cost: 130,
+            quote_source: 'mock',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [{ account_id: 'ibkr:1', broker: 'ibkr', account: 'IBKR', quantity: 10, quantity_text: '10', avg_cost: 120, cost_basis: 1200, market_value: 10000, share_pct: 100 }],
+            fund: { pe: 45 },
+          },
+          {
+            symbol: 'AAPL',
+            asset_type: 'EQUITY',
+            description: 'Apple Inc',
+            cn_name: '苹果',
+            currency: 'USD',
+            account: 'Schwab',
+            brokers: ['schwab'],
+            quantity: 5,
+            quantity_text: '5',
+            avg_cost: 200,
+            cost_basis: 1000,
+            last_price: 250,
+            prev_close: 255,
+            market_value: 5000,
+            unrealized_pl: 800,
+            unrealized_pct: 19.0,
+            day_change: -25,
+            day_change_pct: -1.96,
+            weight: 33.3,
+            annual_dividend: 20,
+            dividend_yield: 0.4,
+            hifo_next_cost: 200,
+            quote_source: 'mock',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [{ account_id: 'schwab:1', broker: 'schwab', account: 'Schwab', quantity: 5, quantity_text: '5', avg_cost: 200, cost_basis: 1000, market_value: 5000, share_pct: 100 }],
+            fund: { pe: 30 },
+          },
+        ],
+      },
+      status: { market_label: '盘中', market_session: 'regular' } as StateResponse['status'],
+      events: [],
+      server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 5, time: '' },
+    } as unknown as StateResponse;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container, unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/portfolio']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <PortfolioPage state={state} canTrade={true} onQuickPeek={() => {}} onOpenTrade={onOpenTrade} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const matrix = screen.getByTestId('mobile-portfolio-matrix');
+    const rowSymbols = () =>
+      Array.from(matrix.querySelectorAll('button.row-hover')).map((el) =>
+        el.querySelector('span.font-bold')?.textContent?.trim()
+      );
+
+    // Default sort: 市值 desc -> NVDA ($10K) before AAPL ($5K)
+    expect(rowSymbols()).toEqual(['NVDA', 'AAPL']);
+    // Chinese name + preserved shares & weight
+    expect(matrix.textContent).toContain('英伟达');
+    expect(matrix.textContent).toContain('10股 · 66.7%');
+    expect(matrix.textContent).toContain('苹果');
+    expect(matrix.textContent).toContain('5股 · 33.3%');
+
+    // Click 市值 header -> toggles to asc (AAPL before NVDA)
+    const mvBtn = matrix.querySelector('button[aria-label="按市值排序"]') as HTMLButtonElement;
+    fireEvent.click(mvBtn);
+    expect(rowSymbols()).toEqual(['AAPL', 'NVDA']);
+
+    // Click 现价 header -> desc (AAPL $250 before NVDA $150), click again -> asc
+    const priceBtn = matrix.querySelector('button[aria-label="按现价排序"]') as HTMLButtonElement;
+    fireEvent.click(priceBtn);
+    expect(rowSymbols()).toEqual(['AAPL', 'NVDA']);
+    fireEvent.click(priceBtn);
+    expect(rowSymbols()).toEqual(['NVDA', 'AAPL']);
+
+    // Click 浮盈 header -> desc (AAPL +$800 before NVDA +$200)
+    const plBtn = matrix.querySelector('button[aria-label="按浮盈排序"]') as HTMLButtonElement;
+    fireEvent.click(plBtn);
+    expect(rowSymbols()).toEqual(['AAPL', 'NVDA']);
+
+    // Tap first row (AAPL) -> QuickPeekDrawer mounts as a portal directly under document.body (outside container)
+    const firstRow = matrix.querySelector('button.row-hover') as HTMLButtonElement;
+    fireEvent.click(firstRow);
+    const drawer = screen.getByTestId('quick-peek-drawer');
+    expect(drawer).toBeInTheDocument();
+    expect(container.contains(drawer)).toBe(false);
+    expect(document.body.contains(drawer)).toBe(true);
+
+    // Clicking 买入 inside QuickPeekDrawer invokes onOpenTrade
+    fireEvent.click(screen.getByRole('button', { name: '买入' }));
+    expect(onOpenTrade).toHaveBeenCalledWith({ symbol: 'AAPL', side: 'BUY' });
+
+    unmount();
   });
 });

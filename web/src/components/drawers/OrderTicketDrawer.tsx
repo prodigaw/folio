@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -215,10 +216,10 @@ export const OrderTicketDrawer: React.FC<{
 
   const invalidatePrev = () => setPreview(null);
 
-  return (
+  const drawer = (
     <div
-      className="anim-fade fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-black/60 backdrop-blur-sm"
-      onMouseDown={(e) => {
+      className="anim-fade fixed inset-0 z-[60] flex items-end sm:items-stretch sm:justify-end bg-black/60 backdrop-blur-sm"
+      onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -908,4 +909,6 @@ export const OrderTicketDrawer: React.FC<{
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer;
 };

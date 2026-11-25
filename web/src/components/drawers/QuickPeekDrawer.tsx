@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { ArrowUpRight, ExternalLink, Layers, Newspaper, ShieldCheck, X } from 'lucide-react';
 import { usePreferences } from '../../context/PreferencesContext';
@@ -60,10 +61,10 @@ export const QuickPeekDrawer: React.FC<{
       ? asks[0].price - bids[0].price
       : null;
 
-  return (
+  const drawer = (
     <div
-      className="anim-fade fixed inset-0 z-40 flex items-end sm:items-stretch sm:justify-end bg-black/60 backdrop-blur-sm"
-      onMouseDown={(e) => {
+      className="anim-fade fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-black/60 backdrop-blur-sm"
+      onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -84,7 +85,14 @@ export const QuickPeekDrawer: React.FC<{
           className="shrink-0 px-5 py-3.5 flex items-center justify-between gap-3"
           style={{ borderBottom: '1px solid var(--border)' }}
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              navigate(`/research/${encodeURIComponent(sym)}`);
+            }}
+            className="flex items-center gap-3 min-w-0 text-left cursor-pointer hover:opacity-85 transition-opacity"
+          >
             <span
               className="num inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-xs font-bold tracking-tight"
               style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
@@ -105,7 +113,7 @@ export const QuickPeekDrawer: React.FC<{
                 {position?.cn_name || position?.description || '美股 / ETF 标的高密速览'}
               </p>
             </div>
-          </div>
+          </button>
           <IconButton label="关闭速览" size="sm" onClick={onClose}>
             <X className="h-4 w-4" />
           </IconButton>
@@ -544,4 +552,6 @@ export const QuickPeekDrawer: React.FC<{
       </aside>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer;
 };

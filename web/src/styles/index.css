@@ -470,7 +470,8 @@ textarea:focus-visible {
 .anim-fade { animation: fadeIn 180ms ease-out both; }
 .anim-sheet { animation: sheetUp 260ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
 .anim-pop { animation: popIn 200ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
-.anim-page { animation: popIn 260ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+/* Opacity-only page transition: avoids leaving a transform containing block on <main> that traps fixed drawers/bars */
+.anim-page { animation: fadeIn 180ms ease-out; }
 
 @media (prefers-reduced-motion: reduce) {
   .anim-fade, .anim-sheet, .anim-pop, .anim-page, .pulse-dot { animation: none !important; }

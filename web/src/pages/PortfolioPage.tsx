@@ -46,6 +46,23 @@ type PortfolioTab = 'holdings' | 'xray' | 'dividends' | 'orders';
 const PORTFOLIO_TABS: PortfolioTab[] = ['holdings', 'xray', 'dividends', 'orders'];
 type MatrixView = 'overview' | 'momentum' | 'valuation';
 type MobileColGroup = 'pl' | 'hifo' | 'momentum' | 'valuation';
+type PositionSortKey =
+  | 'symbol'
+  | 'quantity'
+  | 'avg_cost'
+  | 'hifo_next_cost'
+  | 'last_price'
+  | 'market_value'
+  | 'day_change_pct'
+  | 'unrealized_pl'
+  | 'weight'
+  | 'mom_5d'
+  | 'mom_20d'
+  | 'mom_ytd'
+  | 'pe'
+  | 'dividend_yield'
+  | 'annual_dividend';
+type SortDir = 'asc' | 'desc';
 
 const TickerBadge: React.FC<{ symbol: string; isEtf?: boolean }> = ({ symbol, isEtf = false }) => (
   <span
@@ -101,6 +118,8 @@ export const PortfolioPage: React.FC<{
   const [brokerFilter, setBrokerFilter] = useState<'ALL' | 'schwab' | 'ibkr'>('ALL');
   const [viewMode, setViewMode] = useState<MatrixView>('overview');
   const [mobileColGroup, setMobileColGroup] = useState<MobileColGroup>('pl');
+  const [sortKey, setSortKey] = useState<PositionSortKey>('market_value');
+  const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [peekSymbol, setPeekSymbol] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [remoteSuggestions, setRemoteSuggestions] = useState<SymbolSearchItem[]>([]);
@@ -133,6 +152,90 @@ export const PortfolioPage: React.FC<{
       return matchesPositionFuzzy(p, search);
     });
   }, [positions, acctQuery, brokerFilter, search]);
+
+  const toggleSort = (key: PositionSortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'symbol' ? 'asc' : 'desc');
+    }
+  };
+
+  const sortedPositions = useMemo(() => {
+    const getNumericVal = (p: (typeof filteredPositions)[number], key: PositionSortKey): number | null => {
+      switch (key) {
+        case 'quantity':
+          return Number.isFinite(p.quantity) ? p.quantity : null;
+        case 'avg_cost':
+          return Number.isFinite(p.avg_cost) ? p.avg_cost : null;
+        case 'hifo_next_cost':
+          return p.hifo_next_cost ?? null;
+        case 'last_price':
+          return p.last_price ?? null;
+        case 'market_value':
+          return p.market_value ?? null;
+        case 'day_change_pct':
+          return p.day_change_pct ?? null;
+        case 'unrealized_pl':
+          return p.unrealized_pl ?? null;
+        case 'weight':
+          return p.weight ?? null;
+        case 'mom_5d':
+          return p.momentum?.['5d'] ?? null;
+        case 'mom_20d':
+          return p.momentum?.['20d'] ?? null;
+        case 'mom_ytd':
+          return p.momentum?.['ytd'] ?? null;
+        case 'pe': {
+          const raw = p.fund?.pe;
+          return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Number(raw) : null;
+        }
+        case 'dividend_yield':
+          return p.dividend_yield ?? null;
+        case 'annual_dividend':
+          return Number.isFinite(p.annual_dividend) ? p.annual_dividend : null;
+        default:
+          return null;
+      }
+    };
+
+    const list = [...filteredPositions];
+    list.sort((a, b) => {
+      if (sortKey === 'symbol') {
+        const cmp = a.symbol.localeCompare(b.symbol);
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      const av = getNumericVal(a, sortKey);
+      const bv = getNumericVal(b, sortKey);
+      if (av === null && bv === null) return a.symbol.localeCompare(b.symbol);
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      const diff = sortDir === 'desc' ? bv - av : av - bv;
+      return diff !== 0 ? diff : a.symbol.localeCompare(b.symbol);
+    });
+    return list;
+  }, [filteredPositions, sortKey, sortDir]);
+
+  const renderSortBtn = (key: PositionSortKey, label: string, align: 'left' | 'right' = 'right') => {
+    const active = sortKey === key;
+    return (
+      <button
+        type="button"
+        onClick={() => toggleSort(key)}
+        aria-label={`按${label}排序`}
+        className={`inline-flex items-center gap-0.5 cursor-pointer select-none transition-colors hover:opacity-90 ${
+          align === 'right' ? 'justify-end w-full' : 'justify-start'
+        }`}
+        style={{ color: active ? 'var(--accent)' : 'inherit' }}
+      >
+        <span>{label}</span>
+        <span aria-hidden="true" className="text-[9.5px] leading-none opacity-80">
+          {active ? (sortDir === 'desc' ? '↓' : '↑') : '⇅'}
+        </span>
+      </button>
+    );
+  };
 
   const filteredStats = useMemo(() => {
     const isFiltered = Boolean(acctQuery || brokerFilter !== 'ALL' || search.trim());
@@ -444,49 +547,47 @@ export const PortfolioPage: React.FC<{
                 </div>
               ) : (
                 <div>
-                  {/* High-Density Table Header */}
+                  {/* High-Density Sortable 5-Column Table Header */}
                   <div
-                    className="grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,0.9fr)_minmax(0,0.95fr)] gap-1 px-3 py-1.5 text-[10.5px] font-semibold"
+                    className="grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.78fr)_minmax(0,0.82fr)_minmax(0,0.78fr)_minmax(0,0.88fr)] gap-1 px-3 py-1.5 text-[10.5px] font-semibold"
                     style={{
                       backgroundColor: 'var(--surface-inset)',
                       color: 'var(--text-muted)',
                       borderBottom: '1px solid var(--border)',
                     }}
                   >
-                    <span>标的 / 仓位</span>
-                    <span className="text-right">
-                      {mobileColGroup === 'momentum' ? '今日' : '现价'}
-                    </span>
-                    <span className="text-right">
-                      {mobileColGroup === 'pl'
-                        ? '今日'
-                        : mobileColGroup === 'hifo'
-                        ? '均价'
-                        : mobileColGroup === 'momentum'
-                        ? '5日'
-                        : 'PE'}
-                    </span>
-                    <span className="text-right">
-                      {mobileColGroup === 'pl'
-                        ? '浮盈'
-                        : mobileColGroup === 'hifo'
-                        ? 'HIFO批'
-                        : mobileColGroup === 'momentum'
-                        ? '20日'
-                        : '股息率'}
-                    </span>
+                    {renderSortBtn('symbol', '标的 / 仓位', 'left')}
+                    {renderSortBtn('market_value', '市值')}
+                    {mobileColGroup === 'momentum'
+                      ? renderSortBtn('day_change_pct', '今日')
+                      : renderSortBtn('last_price', '现价')}
+                    {mobileColGroup === 'pl'
+                      ? renderSortBtn('day_change_pct', '今日')
+                      : mobileColGroup === 'hifo'
+                      ? renderSortBtn('avg_cost', '均价')
+                      : mobileColGroup === 'momentum'
+                      ? renderSortBtn('mom_5d', '5日')
+                      : renderSortBtn('pe', 'PE')}
+                    {mobileColGroup === 'pl'
+                      ? renderSortBtn('unrealized_pl', '浮盈')
+                      : mobileColGroup === 'hifo'
+                      ? renderSortBtn('hifo_next_cost', 'HIFO批')
+                      : mobileColGroup === 'momentum'
+                      ? renderSortBtn('mom_20d', '20日')
+                      : renderSortBtn('dividend_yield', '股息率')}
                   </div>
 
                   {/* Compact Financial Rows — tap to open QuickPeek Half-Sheet */}
                   <div>
-                    {filteredPositions.map((p) => {
+                    {sortedPositions.map((p) => {
                       const activeRow = peekSymbol === p.symbol;
+                      const displayName = p.cn_name || p.description || '';
                       return (
                         <button
                           key={p.symbol}
                           type="button"
                           onClick={() => setPeekSymbol(p.symbol)}
-                          className="row-hover w-full grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,0.9fr)_minmax(0,0.95fr)] gap-1 items-center px-3 py-2 text-left cursor-pointer num"
+                          className="row-hover w-full grid grid-cols-[minmax(0,1.35fr)_minmax(0,0.78fr)_minmax(0,0.82fr)_minmax(0,0.78fr)_minmax(0,0.88fr)] gap-1 items-center px-3 py-2 text-left cursor-pointer num"
                           style={{
                             borderBottom: '1px solid var(--border)',
                             backgroundColor: activeRow ? 'var(--accent-soft)' : undefined,
@@ -494,52 +595,58 @@ export const PortfolioPage: React.FC<{
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1">
-                              <span className="text-[13px] font-bold tracking-tight truncate">{p.symbol}</span>
+                              <span className="text-[12.5px] font-bold tracking-tight truncate">{p.symbol}</span>
                               {p.asset_type === 'ETF' ? (
                                 <span
-                                  className="rounded px-1 text-[9.5px] font-bold leading-[15px]"
+                                  className="rounded px-1 text-[9px] font-bold leading-[14px] shrink-0"
                                   style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                                 >
                                   ETF
                                 </span>
                               ) : p.lots.length > 1 ? (
                                 <span
-                                  className="rounded px-1 text-[9.5px] font-semibold leading-[15px]"
+                                  className="rounded px-1 text-[9px] font-semibold leading-[14px] shrink-0"
                                   style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
                                 >
                                   {p.lots.length}户
                                 </span>
                               ) : p.brokers?.[0] === 'ibkr' ? (
                                 <span
-                                  className="rounded px-1 text-[9.5px] font-semibold leading-[15px]"
+                                  className="rounded px-1 text-[9px] font-semibold leading-[14px] shrink-0"
                                   style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
                                 >
                                   IB
                                 </span>
                               ) : null}
                             </div>
-                            <div className="text-[10.5px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {displayName && (
+                              <div className="text-[10.5px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                                {displayName}
+                              </div>
+                            )}
+                            <div className="text-[9.5px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
                               {fmtQty(p.quantity)}股 · {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
                             </div>
                           </div>
 
+                          <div className="text-right text-[12px] font-semibold truncate">
+                            {fmtCompactMoney(p.market_value, privacy)}
+                          </div>
+
                           {mobileColGroup === 'pl' && (
                             <>
-                              <div className="text-right min-w-0">
-                                <div className="text-[12.5px] font-semibold truncate">{fmtPrice(p.last_price)}</div>
-                                <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                                  {fmtCompactMoney(p.market_value, privacy)}
-                                </div>
+                              <div className="text-right text-[12px] font-semibold truncate">
+                                {fmtPrice(p.last_price)}
                               </div>
                               <div
-                                className="text-right text-[12px] font-semibold truncate"
+                                className="text-right text-[11.5px] font-semibold truncate"
                                 style={{ color: directionColor(p.day_change_pct) }}
                               >
                                 {fmtPct(p.day_change_pct)}
                               </div>
                               <div className="text-right min-w-0">
                                 <div
-                                  className="text-[12px] font-semibold truncate"
+                                  className="text-[11.5px] font-semibold truncate"
                                   style={{ color: directionColor(p.unrealized_pl) }}
                                 >
                                   {fmtCompactMoney(p.unrealized_pl, privacy, true)}
@@ -556,14 +663,14 @@ export const PortfolioPage: React.FC<{
 
                           {mobileColGroup === 'hifo' && (
                             <>
-                              <div className="text-right text-[12.5px] font-semibold truncate">
+                              <div className="text-right text-[12px] font-semibold truncate">
                                 {fmtPrice(p.last_price)}
                               </div>
-                              <div className="text-right text-[12px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+                              <div className="text-right text-[11.5px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
                                 {fmtPrice(p.avg_cost)}
                               </div>
                               <div
-                                className="text-right text-[12px] font-semibold truncate"
+                                className="text-right text-[11.5px] font-semibold truncate"
                                 style={{ color: p.hifo_next_cost ? 'var(--status-warning)' : 'var(--text-muted)' }}
                               >
                                 {p.hifo_next_cost ? fmtPrice(p.hifo_next_cost) : '—'}
@@ -574,19 +681,19 @@ export const PortfolioPage: React.FC<{
                           {mobileColGroup === 'momentum' && (
                             <>
                               <div
-                                className="text-right text-[12px] font-semibold truncate"
+                                className="text-right text-[11.5px] font-semibold truncate"
                                 style={{ color: directionColor(p.day_change_pct) }}
                               >
                                 {fmtPct(p.day_change_pct)}
                               </div>
                               <div
-                                className="text-right text-[12px] font-semibold truncate"
+                                className="text-right text-[11.5px] font-semibold truncate"
                                 style={{ color: directionColor(p.momentum?.['5d']) }}
                               >
                                 {fmtPct(p.momentum?.['5d'])}
                               </div>
                               <div
-                                className="text-right text-[12px] font-semibold truncate"
+                                className="text-right text-[11.5px] font-semibold truncate"
                                 style={{ color: directionColor(p.momentum?.['20d']) }}
                               >
                                 {fmtPct(p.momentum?.['20d'])}
@@ -596,14 +703,14 @@ export const PortfolioPage: React.FC<{
 
                           {mobileColGroup === 'valuation' && (
                             <>
-                              <div className="text-right text-[12.5px] font-semibold truncate">
+                              <div className="text-right text-[12px] font-semibold truncate">
                                 {fmtPrice(p.last_price)}
                               </div>
-                              <div className="text-right text-[12px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+                              <div className="text-right text-[11.5px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
                                 {p.fund?.pe ? Number(p.fund.pe).toFixed(1) : '—'}
                               </div>
                               <div className="text-right min-w-0">
-                                <div className="text-[12px] font-semibold truncate" style={{ color: 'var(--accent)' }}>
+                                <div className="text-[11.5px] font-semibold truncate" style={{ color: 'var(--accent)' }}>
                                   {p.dividend_yield !== null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
                                 </div>
                                 <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
@@ -802,32 +909,32 @@ export const PortfolioPage: React.FC<{
                   <table className="w-full dense-table text-left">
                     <thead>
                       <tr>
-                        <th>标的</th>
+                        <th>{renderSortBtn('symbol', '标的', 'left')}</th>
                         <th>券商账户</th>
-                        <th className="text-right">数量</th>
-                        <th className="text-right">均价 / HIFO首批</th>
-                        <th className="text-right">现价</th>
+                        <th className="text-right">{renderSortBtn('quantity', '数量')}</th>
+                        <th className="text-right">{renderSortBtn('avg_cost', '均价 / HIFO首批')}</th>
+                        <th className="text-right">{renderSortBtn('last_price', '现价')}</th>
                         {viewMode === 'overview' && (
                           <>
-                            <th className="text-right">市值</th>
-                            <th className="text-right">当日涨跌</th>
-                            <th className="text-right">总浮盈</th>
-                            <th className="text-right">权重</th>
+                            <th className="text-right">{renderSortBtn('market_value', '市值')}</th>
+                            <th className="text-right">{renderSortBtn('day_change_pct', '当日涨跌')}</th>
+                            <th className="text-right">{renderSortBtn('unrealized_pl', '总浮盈')}</th>
+                            <th className="text-right">{renderSortBtn('weight', '权重')}</th>
                           </>
                         )}
                         {viewMode === 'momentum' && (
                           <>
-                            <th className="text-right">今日</th>
-                            <th className="text-right">5日</th>
-                            <th className="text-right">20日</th>
-                            <th className="text-right">YTD</th>
+                            <th className="text-right">{renderSortBtn('day_change_pct', '今日')}</th>
+                            <th className="text-right">{renderSortBtn('mom_5d', '5日')}</th>
+                            <th className="text-right">{renderSortBtn('mom_20d', '20日')}</th>
+                            <th className="text-right">{renderSortBtn('mom_ytd', 'YTD')}</th>
                           </>
                         )}
                         {viewMode === 'valuation' && (
                           <>
-                            <th className="text-right">PE (TTM)</th>
-                            <th className="text-right">股息率</th>
-                            <th className="text-right">年化派息</th>
+                            <th className="text-right">{renderSortBtn('pe', 'PE (TTM)')}</th>
+                            <th className="text-right">{renderSortBtn('dividend_yield', '股息率')}</th>
+                            <th className="text-right">{renderSortBtn('annual_dividend', '年化派息')}</th>
                             <th className="text-right">融券状态</th>
                           </>
                         )}
@@ -835,7 +942,7 @@ export const PortfolioPage: React.FC<{
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredPositions.map((p) => {
+                      {sortedPositions.map((p) => {
                         const isExp = Boolean(expanded[p.symbol]);
                         const multiLots = p.lots.length > 1;
                         return (
