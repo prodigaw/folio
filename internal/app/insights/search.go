@@ -185,7 +185,9 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 	}
 
 	// 2. Search local SQLite quotes & instruments cache (previously synced moomoo CN names!)
+	// Only attach LastPrice / DayChangePct if the cached quote is fresh so sold/stale symbols never display outdated prices.
 	if !isDemo && s.store != nil {
+		_, dbTTL := s.quoteTTLs()
 		if quotesMap, err := s.store.GetQuotes(ctx); err == nil {
 			for sym, qt := range quotesMap {
 				var aliases []string
@@ -194,19 +196,24 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 				}
 				sc := domain.ScoreSymbolMatch(q, sym, qt.CNName, qt.Name, aliases)
 				if sc > 0 {
-					var lp *float64
-					if qt.LastPrice != nil {
+					var lp, pct *float64
+					if s.isQuoteFresh(qt, dbTTL) {
 						v := domain.Float64(*qt.LastPrice, 4)
 						lp = &v
+						if qt.PrevClose != nil && qt.PrevClose.GreaterThan(domain.Zero) {
+							p := domain.Float64(qt.LastPrice.Sub(*qt.PrevClose).Div(*qt.PrevClose).Mul(domain.Hundred), 2)
+							pct = &p
+						}
 					}
 					upsert(domain.SearchResult{
-						Symbol:    sym,
-						Name:      qt.Name,
-						CNName:    qt.CNName,
-						AssetType: "EQUITY",
-						Source:    "local",
-						LastPrice: lp,
-						Score:     sc + 10,
+						Symbol:       sym,
+						Name:         qt.Name,
+						CNName:       qt.CNName,
+						AssetType:    "EQUITY",
+						Source:       "local",
+						LastPrice:    lp,
+						DayChangePct: pct,
+						Score:        sc + 10,
 					})
 				}
 			}
@@ -264,7 +271,40 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 		}
 	}
 
-	return finalizeSearchResults(bySym, limit)
+	out := finalizeSearchResults(bySym, limit)
+
+	// Enrich top unpriced non-held search hits with live quotes (bounded 1.2s timeout, cached in liveQuoteCache)
+	// so searching MU/SNDK/etc. immediately shows accurate prices in the dropdown and warms the research view.
+	if !isDemo && !s.cfgMgr.IsMock() && len(out) > 0 {
+		var needQuotes []string
+		for i := range out {
+			if out[i].LastPrice == nil && len(needQuotes) < 6 {
+				needQuotes = append(needQuotes, out[i].Symbol)
+			}
+		}
+		if len(needQuotes) > 0 {
+			qctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+			liveMap := s.fetchLiveQuotesBatch(qctx, needQuotes, false)
+			cancel()
+			for i := range out {
+				if qItem, ok := liveMap[out[i].Symbol]; ok && qItem.LastPrice != nil && qItem.LastPrice.GreaterThan(domain.Zero) {
+					v := domain.Float64(*qItem.LastPrice, 4)
+					out[i].LastPrice = &v
+					if qItem.PrevClose != nil && qItem.PrevClose.GreaterThan(domain.Zero) {
+						p := domain.Float64(qItem.LastPrice.Sub(*qItem.PrevClose).Div(*qItem.PrevClose).Mul(domain.Hundred), 2)
+						out[i].DayChangePct = &p
+					}
+					if out[i].CNName == "" && qItem.CNName != "" {
+						out[i].CNName = qItem.CNName
+					}
+					if out[i].Name == "" && qItem.Name != "" {
+						out[i].Name = qItem.Name
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 func finalizeSearchResults(bySym map[string]*domain.SearchResult, limit int) []domain.SearchResult {

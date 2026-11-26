@@ -136,3 +136,99 @@ func TestKlinesUsesSchwabPrimaryAndFallsBackToMoomoo(t *testing.T) {
 		t.Fatalf("expected schwab attempted then moomoo called once, got schwab=%d moomoo=%d", schwabCalls, moomooCalls)
 	}
 }
+
+func TestMockPulseUsesNDXIndexScale(t *testing.T) {
+	items := GenerateMockPulse()
+	found := false
+	for _, it := range items {
+		if it.Symbol == "SPY" || it.Symbol == "QQQ" {
+			t.Fatalf("did not expect ETF %q in GenerateMockPulse, got %+v", it.Symbol, items)
+		}
+		if it.Label == "纳指100" {
+			found = true
+			if it.Symbol != ".NDX" {
+				t.Fatalf("expected 纳指100 symbol to be .NDX, got %q", it.Symbol)
+			}
+			if it.Price < 10000 {
+				t.Fatalf("expected .NDX index-level price > 10000, got %.2f", it.Price)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected 纳指100 item in GenerateMockPulse, got %+v", items)
+	}
+}
+
+func TestRefreshBenchmarksExcludesSPYAndUsesNDX(t *testing.T) {
+	schwabIncludeNDX := true
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/marketdata/v1/quotes" {
+			resp := map[string]any{
+				"$SPX": map[string]any{"quote": map[string]any{"lastPrice": 6000.5, "closePrice": 5980.0}},
+				"$VIX": map[string]any{"quote": map[string]any{"lastPrice": 15.2, "closePrice": 15.8}},
+			}
+			if schwabIncludeNDX {
+				resp["$NDX"] = map[string]any{"quote": map[string]any{"lastPrice": 21500.25, "closePrice": 21300.0}}
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"empty": true, "candles": []any{}})
+	}))
+	defer schwabSrv.Close()
+
+	moomooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ret_code": 0,
+			"data": map[string]any{
+				"snapshot_list": []map[string]any{
+					{"code": "US..NDX", "last_price": 21610.5, "prev_close_price": 21400.0},
+				},
+			},
+		})
+	}))
+	defer moomooSrv.Close()
+
+	dir := t.TempDir()
+	pemPath := writeTempEd25519Key(t, dir)
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfg.Moomoo.Enabled = true
+	cfg.Moomoo.BaseURL = moomooSrv.URL
+	cfg.Moomoo.AppKeyID = "test-app-key"
+	cfg.Moomoo.AppKeyPEM = pemPath
+
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("sqlite open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
+		AccessToken: "tok", RefreshToken: "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+	}); err != nil {
+		t.Fatalf("save tokens: %v", err)
+	}
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), moomoo.NewRestClient(cfgMgr), sc, nil)
+
+	// 1. Schwab returns $SPX, $NDX, $VIX -> pulse contains exactly 3 indices (no SPY)
+	items := svc.RefreshBenchmarks(context.Background())
+	if len(items) != 3 || items[0].Symbol != "$SPX" || items[1].Symbol != ".NDX" || items[2].Symbol != "$VIX" {
+		t.Fatalf("expected [$SPX, .NDX, $VIX], got %+v", items)
+	}
+
+	// 2. Schwab omits $NDX -> supplemented from moomoo US..NDX right after $SPX (still no SPY)
+	schwabIncludeNDX = false
+	items2 := svc.RefreshBenchmarks(context.Background())
+	if len(items2) != 3 || items2[0].Symbol != "$SPX" || items2[1].Symbol != ".NDX" || items2[1].Source != "moomoo" || items2[2].Symbol != "$VIX" {
+		t.Fatalf("expected moomoo-supplemented [$SPX, .NDX, $VIX], got %+v", items2)
+	}
+}

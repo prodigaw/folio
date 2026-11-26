@@ -458,6 +458,11 @@ func (c *RestClient) Snapshot(ctx context.Context, codes []string) (map[string]d
 			putOpt("night_vol", "overnight_volume", false)
 			putOpt("aum", "trust_aum", false)
 			putOpt("premium", "trust_premium", true)
+			if secType := strings.ToUpper(safeStr(item["sec_type"])); secType != "" {
+				metrics["sec_type"] = secType
+			} else if secType := strings.ToUpper(safeStr(item["stock_type"])); secType != "" {
+				metrics["sec_type"] = secType
+			}
 
 			// Multi-period historical closes embedded in moomoo 105-field snapshot response
 			putFirst("c5d", false, "close_price_5day", "close_5day", "day5_close_price")

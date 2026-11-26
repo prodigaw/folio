@@ -266,7 +266,7 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 	return res
 }
 
-// RefreshBenchmarks updates SPX/QQQ/VIX global pulse and caches SPY/QQQ daily bars in SQLite.
+// RefreshBenchmarks updates SPX/.NDX/VIX global pulse and caches SPY/QQQ daily bars in SQLite.
 func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 	if s.cfgMgr.IsMock() {
 		pulse := GenerateMockPulse()
@@ -286,17 +286,24 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 	}
 
 	var pulse []PulseItem
+	hasNDX := false
 	if s.schwabCli != nil && s.schwabCli.Enabled() {
-		if qs, err := s.schwabCli.GetMarketQuotes(ctx, []string{"$SPX", "SPY", "QQQ", "$VIX"}); err == nil {
-			specs := []struct{ sym, label string }{
-				{"$SPX", "标普500"},
-				{"QQQ", "纳指100"},
-				{"$VIX", "VIX恐慌"},
-				{"SPY", "SPY"},
+		if qs, err := s.schwabCli.GetMarketQuotes(ctx, []string{"$SPX", "$NDX", "$VIX"}); err == nil {
+			specs := []struct{ reqSym, outSym, label string }{
+				{"$SPX", "$SPX", "标普500"},
+				{"$NDX", ".NDX", "纳指100"},
+				{"$VIX", "$VIX", "VIX恐慌"},
 			}
 			for _, sp := range specs {
-				if q, ok := qs[sp.sym]; ok && q.LastPrice != nil {
-					p := domain.Float64(*q.LastPrice, 2)
+				if q, ok := qs[sp.reqSym]; ok {
+					pricePtr := q.LastPrice
+					if pricePtr == nil {
+						pricePtr = q.PrevClose
+					}
+					if pricePtr == nil {
+						continue
+					}
+					p := domain.Float64(*pricePtr, 2)
 					prev := p
 					if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
 						prev = domain.Float64(*q.PrevClose, 2)
@@ -306,21 +313,56 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 					if prev > 0 {
 						chgPct = math.Round(((p/prev)-1)*10000) / 100
 					}
+					if sp.outSym == ".NDX" {
+						hasNDX = true
+					}
 					pulse = append(pulse, PulseItem{
-						Symbol: sp.sym, Label: sp.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "schwab",
+						Symbol: sp.outSym, Label: sp.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "schwab",
 					})
 				}
 			}
+		} else {
+			slog.Warn("schwab benchmark pulse failed", "err", err)
+		}
+	}
+
+	// If Schwab returned pulse items without $NDX, supplement .NDX from moomoo US..NDX
+	if len(pulse) > 0 && !hasNDX && s.moomooCli != nil && s.moomooCli.Enabled() {
+		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US..NDX"}); err == nil {
+			if q, ok := snap["US..NDX"]; ok && q.LastPrice != nil {
+				p := domain.Float64(*q.LastPrice, 2)
+				prev := p
+				if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
+					prev = domain.Float64(*q.PrevClose, 2)
+				}
+				chg := math.Round((p-prev)*100) / 100
+				chgPct := 0.0
+				if prev > 0 {
+					chgPct = math.Round(((p/prev)-1)*10000) / 100
+				}
+				ndxItem := PulseItem{
+					Symbol: ".NDX", Label: "纳指100", Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "moomoo",
+				}
+				// Insert right after $SPX (index 1) so display order matches 标普500 / 纳指100 / VIX
+				if len(pulse) >= 1 && pulse[0].Symbol == "$SPX" {
+					pulse = append(pulse[:1], append([]PulseItem{ndxItem}, pulse[1:]...)...)
+				} else {
+					pulse = append(pulse, ndxItem)
+				}
+			} else {
+				slog.Warn("moomoo .NDX pulse supplement missing US..NDX", "count", len(snap))
+			}
+		} else {
+			slog.Warn("moomoo .NDX pulse supplement failed", "err", err)
 		}
 	}
 
 	// Fallback pulse via moomoo snapshot if Schwab unavailable
 	if len(pulse) == 0 && s.moomooCli != nil && s.moomooCli.Enabled() {
-		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US..SPX", "US.QQQ", "US.SPY"}); err == nil {
+		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US..SPX", "US..NDX"}); err == nil {
 			for _, spec := range []struct{ code, sym, label string }{
 				{"US..SPX", "$SPX", "标普500"},
-				{"US.QQQ", "QQQ", "纳指100"},
-				{"US.SPY", "SPY", "SPY"},
+				{"US..NDX", ".NDX", "纳指100"},
 			} {
 				if q, ok := snap[spec.code]; ok && q.LastPrice != nil {
 					p := domain.Float64(*q.LastPrice, 2)
@@ -338,6 +380,8 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 					})
 				}
 			}
+		} else {
+			slog.Warn("moomoo benchmark pulse fallback failed", "err", err)
 		}
 	}
 
@@ -381,6 +425,11 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 	}
 
 	if len(pulse) > 0 {
+		summary := make([]string, 0, len(pulse))
+		for _, it := range pulse {
+			summary = append(summary, fmt.Sprintf("%s=%.2f(%s)", it.Symbol, it.Price, it.Source))
+		}
+		slog.Info("benchmarks pulse refreshed", "items", strings.Join(summary, ", "))
 		s.mu.Lock()
 		s.pulseCache = pulse
 		s.pulseAt = time.Now()
@@ -665,10 +714,12 @@ func GenerateMockPulse() []PulseItem {
 			})
 		}
 		if q.Symbol == "QQQ" {
+			ndx := math.Round(p*41.05*100) / 100
+			ndxPrev := math.Round(prev*41.05*100) / 100
 			out = append(out, PulseItem{
-				Symbol: "QQQ", Label: "纳指100", Price: p, PrevClose: prev,
-				Change: math.Round((p-prev)*100) / 100,
-				ChangePct: math.Round(((p/prev)-1)*10000) / 100,
+				Symbol: ".NDX", Label: "纳指100", Price: ndx, PrevClose: ndxPrev,
+				Change: math.Round((ndx-ndxPrev)*100) / 100,
+				ChangePct: math.Round(((ndx/ndxPrev)-1)*10000) / 100,
 				Source: "mock",
 			})
 		}

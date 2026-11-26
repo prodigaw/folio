@@ -92,15 +92,17 @@ export const ResearchPage: React.FC<{
 
   const isETF = useMemo(() => {
     return (
+      Boolean(overview?.is_etf) ||
       (fund?.holdings && fund.holdings.length > 0) ||
       heldPos?.asset_type === 'ETF' ||
       Boolean(fund?.style) ||
+      Boolean(fund?.aum) ||
       symbol === 'VOO' ||
       symbol === 'SCHD' ||
       symbol === 'QQQ' ||
       symbol === 'SPY'
     );
-  }, [fund?.holdings, fund?.style, heldPos?.asset_type, symbol]);
+  }, [overview?.is_etf, fund?.holdings, fund?.style, fund?.aum, heldPos?.asset_type, symbol]);
 
   // Natively fetch complete historical K-lines (num=0 -> all history via Schwab primary, moomoo fallback).
   const { data: klinesData, isLoading: klineLoading } = useKlinesQuery(
@@ -136,8 +138,13 @@ export const ResearchPage: React.FC<{
     activeSection === 'news' || editMode
   );
 
-  const lastPx = q?.last ?? heldPos?.last_price ?? null;
-  const prevPx = q?.prev_close ?? heldPos?.prev_close ?? null;
+  const dailyFallbackBars = ktype === 2 ? klinesData?.bars ?? [] : [];
+  const klineLastClose =
+    dailyFallbackBars.length > 0 ? dailyFallbackBars[dailyFallbackBars.length - 1].c : null;
+  const klinePrevClose =
+    dailyFallbackBars.length > 1 ? dailyFallbackBars[dailyFallbackBars.length - 2].c : null;
+  const lastPx = q?.last ?? heldPos?.last_price ?? klineLastClose ?? null;
+  const prevPx = q?.prev_close ?? heldPos?.prev_close ?? klinePrevClose ?? null;
   const dayPct = lastPx && prevPx && prevPx > 0 ? ((lastPx / prevPx) - 1) * 100 : heldPos?.day_change_pct ?? null;
 
   const w52L = Number(fund?.w52l || 0);
@@ -232,7 +239,7 @@ export const ResearchPage: React.FC<{
     switch (widget.type) {
       case 'research_chart': {
         const klineH = resolveWidgetChartHeight(widget, { sm: 250, md: 320, lg: 385, xl: 490, auto: 372 });
-        const mcapVal = isETF ? fund?.aum : fund?.mv || fund?.mcap;
+        const mcapVal = isETF ? fund?.aum : fund?.mcap || fund?.mv;
         const peVal = overview?.valuation?.current ?? (fund?.pe ? Number(fund.pe) : null);
         const divyVal = fund?.divy ? Number(fund.divy) : heldPos?.dividend_yield ?? null;
 
@@ -272,9 +279,11 @@ export const ResearchPage: React.FC<{
           coreQuoteStats.length > 0 || extraQuoteStats.length > 0 || momentumItems.length > 0 || w52Pct !== null;
 
         return (
-          <Card title={widget.title || '交互 K 线与盘中动量'} subtitle={widget.subtitle}>
+          <Card>
             {/* Chart FIRST — immediately visible above the fold on mobile & desktop */}
             <KlineChart
+              title={widget.title || '交互 K 线与盘中动量'}
+              subtitle={widget.subtitle}
               symbol={symbol}
               bars={klinesData?.bars ?? []}
               source={klinesData?.source}
@@ -752,7 +761,7 @@ export const ResearchPage: React.FC<{
                       总市值 / 流通市值
                     </div>
                     <div className="num text-[14px] font-semibold mt-1 truncate">
-                      {fund?.mv || fund?.mcap ? fmtCompactMoney(Number(fund.mv || fund.mcap), false) : '—'}
+                      {fund?.mcap || fund?.mv ? fmtCompactMoney(Number(fund.mcap || fund.mv), false) : '—'}
                       {fund?.cmcap ? ` / ${fmtCompactMoney(Number(fund.cmcap), false)}` : ''}
                     </div>
                   </div>

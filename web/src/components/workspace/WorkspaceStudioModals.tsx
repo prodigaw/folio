@@ -1107,7 +1107,7 @@ const FeatureManagerModal: React.FC = () => {
                 }}
               >
                 <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-                  <span>大盘实时指数脉冲条 (SPY / QQQ / VIX)</span>
+                  <span>大盘实时指数脉冲条 (标普500 / 纳指100 / VIX)</span>
                   <Switch
                     checked={layout.features.topBar.showMarketIndices}
                     onChange={(v) => updateTopBar({ showMarketIndices: v })}

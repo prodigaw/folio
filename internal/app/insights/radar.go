@@ -237,16 +237,32 @@ func (s *Service) USWatchlist(ctx context.Context, summary domain.PortfolioSumma
 		}
 	}
 
-	var quotes map[string]domain.Quote
+	var qMap map[string]domain.Quote
 	if isDemo || s.cfgMgr.IsMock() {
-		quotes = demoQuotes
+		qMap = demoQuotes
 	} else {
-		quotes, _ = s.store.GetQuotes(ctx)
+		qMap, _ = s.store.GetQuotes(ctx)
+		if qMap == nil {
+			qMap = map[string]domain.Quote{}
+		}
+		_, dbTTL := s.quoteTTLs()
+		var missing []string
+		for _, sym := range syms {
+			q, ok := qMap[sym]
+			if !ok || !s.isQuoteFresh(q, dbTTL) {
+				missing = append(missing, sym)
+			}
+		}
+		if len(missing) > 0 {
+			for sym, fresh := range s.fetchLiveQuotesBatch(ctx, missing, force) {
+				qMap[sym] = fresh
+			}
+		}
 	}
 
 	items := make([]map[string]any, 0, len(syms))
 	for _, sym := range syms {
-		q := quotes[sym]
+		q := qMap[sym]
 		pos, held := heldSet[sym]
 		var last, dayPct float64
 		if q.LastPrice != nil {
@@ -257,9 +273,17 @@ func (s *Service) USWatchlist(ctx context.Context, summary domain.PortfolioSumma
 		} else if q.LastPrice != nil && q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
 			dayPct = domain.Float64(q.LastPrice.Sub(*q.PrevClose).Div(*q.PrevClose).Mul(domain.Hundred), 2)
 		}
+		mv := q.Metrics["mcap"]
+		if mv == nil {
+			mv = q.Metrics["mv"]
+		}
+		name := q.CNName
+		if name == "" {
+			name = q.Name
+		}
 		items = append(items, map[string]any{
 			"symbol":       sym,
-			"name":         q.Name,
+			"name":         name,
 			"in_portfolio": held,
 			"quantity":     pos.Quantity,
 			"weight_pct":   pos.Weight,
@@ -269,7 +293,7 @@ func (s *Service) USWatchlist(ctx context.Context, summary domain.PortfolioSumma
 			"chg_20d":      q.Metrics["chg_20d"],
 			"chg_ytd":      q.Metrics["chg_ytd"],
 			"pe":           q.Metrics["pe"],
-			"mv":           q.Metrics["mv"],
+			"mv":           mv,
 			"is_shortable": q.Metrics["is_shortable"],
 			"is_htb":       q.Metrics["is_htb"],
 		})

@@ -181,7 +181,9 @@ export function useResearchOverviewQuery(symbol: string, enabled = true) {
     queryKey: ['research-overview', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
     queryFn: () => api.researchOverview(symbol, false),
-    staleTime: 3 * 60_000,
+    staleTime: 20_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   });
 }
 

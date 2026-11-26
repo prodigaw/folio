@@ -125,7 +125,7 @@ export const ResearchHeroHeader: React.FC<{
     },
   ];
 
-  const mcapVal = isETF ? fund?.aum : fund?.mv || fund?.mcap;
+  const mcapVal = isETF ? fund?.aum : fund?.mcap || fund?.mv;
   const peVal = overview?.valuation?.current ?? (fund?.pe ? Number(fund.pe) : null);
   const divyVal = fund?.divy ? Number(fund.divy) : heldPos?.dividend_yield ?? null;
   const hasExtendedQuotes = Boolean(q?.pre || q?.post || q?.night);
@@ -145,7 +145,12 @@ export const ResearchHeroHeader: React.FC<{
       ? 'var(--market-down-soft)'
       : 'var(--accent-soft)';
 
-  const companyDisplayName = overview?.profile?.name || heldPos?.cn_name || heldPos?.description || '';
+  const cnLabel = overview?.quote?.cn_name || heldPos?.cn_name || '';
+  const enLabel = overview?.profile?.name || overview?.quote?.name || heldPos?.description || '';
+  const companyDisplayName =
+    cnLabel && enLabel && cnLabel.toLowerCase() !== enLabel.toLowerCase()
+      ? `${cnLabel} · ${enLabel}`
+      : cnLabel || enLabel || '';
   const sectorLabel = overview?.profile?.sector || fund?.sector || '';
   const industryLabel = overview?.profile?.industry || fund?.industry || '';
 
@@ -644,7 +649,7 @@ export const ResearchHeroHeader: React.FC<{
       <div
         role="tablist"
         aria-label="个股视图切换"
-        className="sticky top-[var(--topbar-h)] z-10 -mx-3 md:mx-0 px-3 md:px-0 py-0 md:py-1 flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar glass-topbar border-b border-[var(--border)] md:border-b-0"
+        className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 md:mx-0 px-3 md:px-0 py-0 md:py-1 flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar glass-topbar border-b border-[var(--border)] md:border-b-0"
       >
         {tabs.map((t) => {
           const Icon = t.icon;

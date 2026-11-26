@@ -206,8 +206,8 @@ func (s *Service) ResearchOrderBook(ctx context.Context, symbol string, isDemo b
 			}
 		}
 	}
-	// Fallback: top-of-book NBBO from local quote / Schwab metrics.
-	q, ok, _ := s.store.GetQuote(ctx, sym)
+	// Fallback: top-of-book NBBO from live quote (Moomoo Snapshot / Schwab Market Data / fresh SQLite).
+	q, ok := s.resolveLiveQuote(ctx, sym, false)
 	bids, asks := []map[string]any{}, []map[string]any{}
 	if ok {
 		bid := domain.Float64(domain.D(q.Metrics["bid"]), 2)
@@ -298,9 +298,25 @@ func mergeSchwabFundamentals(dst, sf map[string]any) {
 			d := domain.D(v)
 			if !d.IsZero() {
 				val := domain.Float64(d, 4)
-				// Filter out bogus ETF margin numbers (> 300%) from Schwab fundamental projection
+				// Filter out bogus ETF margin numbers (> 250%) from Schwab fundamental projection
 				if (dstKey == "operating_margin" || dstKey == "net_margin" || dstKey == "gross_margin") && (val > 250 || val < -250) {
 					continue
+				}
+				// Schwab /instruments?projection=fundamental returns marketCap in millions of USD
+				// while Moomoo total_market_val (mcap) & UI expect raw USD dollars.
+				if dstKey == "mv" && val > 0 && val < 1e8 {
+					val = val * 1e6
+				}
+				// Do not overwrite fresher live snapshot values for pe/div/divy/mv when already populated
+				if dstKey == "pe" || dstKey == "div" || dstKey == "divy" || dstKey == "mv" {
+					if cur, exists := dst[dstKey]; exists && !domain.D(cur).IsZero() {
+						continue
+					}
+					if dstKey == "mv" {
+						if curMcap, exists := dst["mcap"]; exists && !domain.D(curMcap).IsZero() {
+							continue
+						}
+					}
 				}
 				dst[dstKey] = val
 			}

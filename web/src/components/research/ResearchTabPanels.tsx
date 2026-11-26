@@ -495,13 +495,13 @@ export const FundamentalsPanel: React.FC<{
             })()}
 
             <div
-              className="overflow-x-auto rounded-2xl"
+              className="isolate overflow-x-auto rounded-2xl"
               style={{ boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
               <table className="w-full dense-table text-left">
                 <thead>
                   <tr>
-                    <th className="sticky left-0 z-10" style={{ backgroundColor: 'var(--surface)' }}>
+                    <th className="sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
                       报告期
                     </th>
                     <th className="text-right">营业总收入</th>
@@ -518,7 +518,7 @@ export const FundamentalsPanel: React.FC<{
                     const opVal = st.operating_profit ?? st.fcf ?? 0;
                     return (
                       <tr key={i}>
-                        <td className="font-semibold whitespace-nowrap sticky left-0 z-10" style={{ backgroundColor: 'var(--surface)' }}>
+                        <td className="font-semibold whitespace-nowrap sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
                           {st.period}
                         </td>
                         <td className="num text-right whitespace-nowrap">{fmtCompactMoney(st.revenue, false)}</td>
@@ -636,13 +636,13 @@ export const FundamentalsPanel: React.FC<{
 
             {finData.estimates.historical.length > 0 && (
               <div
-                className="overflow-x-auto rounded-2xl"
+                className="isolate overflow-x-auto rounded-2xl"
                 style={{ boxShadow: 'inset 0 0 0 1px var(--border)' }}
               >
                 <table className="w-full dense-table text-left">
                   <thead>
                     <tr>
-                      <th className="sticky left-0 z-10" style={{ backgroundColor: 'var(--surface)' }}>
+                      <th className="sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
                         历史季度
                       </th>
                       <th>覆盖规模 / 日期</th>
@@ -654,7 +654,7 @@ export const FundamentalsPanel: React.FC<{
                   <tbody>
                     {finData.estimates.historical.map((e, i) => (
                       <tr key={i}>
-                        <td className="font-semibold whitespace-nowrap sticky left-0 z-10" style={{ backgroundColor: 'var(--surface)' }}>
+                        <td className="font-semibold whitespace-nowrap sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
                           {e.period}
                         </td>
                         <td className="num whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>

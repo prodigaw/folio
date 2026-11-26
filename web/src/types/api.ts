@@ -443,6 +443,7 @@ export interface MoversResponse {
 export interface SymbolDetailResponse {
   symbol: string;
   code: string;
+  is_etf?: boolean;
   quote: {
     last: number | null;
     prev_close: number | null;
@@ -453,6 +454,8 @@ export interface SymbolDetailResponse {
     source: string;
     as_of: string;
     error: string;
+    name?: string;
+    cn_name?: string;
   };
   fund: PositionFund;
   valuation: {
@@ -1011,6 +1014,7 @@ export interface OptionOverlayRequest {
   iv_pct: number;
   risk_free_pct?: number;
   contracts: number;
+  cost_basis?: number;
 }
 
 export interface OptionOverlayResult {
@@ -1027,9 +1031,13 @@ export interface OptionOverlayResult {
   period_return_pct: number;
   annualized_yield_pct: number;
   breakeven_price: number;
+  cost_basis_breakeven?: number | null;
+  max_profit: number;
+  upside_cap_price?: number;
   delta: number;
   gamma: number;
   theta_per_day: number;
+  theta_total_per_day: number;
   assignment_prob_pct: number;
 }
 
