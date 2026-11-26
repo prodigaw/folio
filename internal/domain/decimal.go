@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -31,6 +32,8 @@ func ParseDecimal(raw any) (decimal.Decimal, bool) {
 			return Zero, false
 		}
 		return decimal.NewFromFloat(v), true
+	case json.Number:
+		return parseDecimalString(string(v))
 	case string:
 		return parseDecimalString(v)
 	default:

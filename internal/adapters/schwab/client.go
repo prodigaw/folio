@@ -529,7 +529,7 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 		return broker.PortfolioResult{}, err
 	}
 	var rawAccounts []map[string]any
-	if err := json.Unmarshal(b, &rawAccounts); err != nil {
+	if err := decodeJSONUseNumber(b, &rawAccounts); err != nil {
 		return broker.PortfolioResult{}, err
 	}
 
@@ -749,7 +749,7 @@ func (c *Client) GetOrders(ctx context.Context, accountHash string, daysBack int
 		return nil, err
 	}
 	var rows []map[string]any
-	if err := json.Unmarshal(b, &rows); err != nil {
+	if err := decodeJSONUseNumber(b, &rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -780,7 +780,7 @@ func (c *Client) PreviewRawOrder(ctx context.Context, accountHash string, payloa
 		return nil, err
 	}
 	var out map[string]any
-	_ = json.Unmarshal(b, &out)
+	_ = decodeJSONUseNumber(b, &out)
 	return out, nil
 }
 
@@ -810,7 +810,7 @@ func (c *Client) PlaceRawOrder(ctx context.Context, accountHash string, payload 
 	oid := orderIDFromLocation(hdr.Get("Location"))
 	if oid == "" {
 		var m map[string]any
-		if json.Unmarshal(b, &m) == nil {
+		if decodeJSONUseNumber(b, &m) == nil {
 			oid = strField(m, "orderId")
 		}
 	}
@@ -826,6 +826,7 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 }
 
 func (c *Client) ReplaceRawOrder(ctx context.Context, accountHash, orderID string, payload map[string]any) (string, error) {
+	orderID = normalizeSchwabOrderID(orderID)
 	path := fmt.Sprintf("/trader/v1/accounts/%s/orders/%s", url.PathEscape(accountHash), url.PathEscape(orderID))
 	_, hdr, err := c.doJSON(ctx, http.MethodPut, path, nil, payload, false)
 	if err != nil {
@@ -843,6 +844,7 @@ func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, sp
 }
 
 func (c *Client) CancelOrder(ctx context.Context, accountHash, orderID string) error {
+	orderID = normalizeSchwabOrderID(orderID)
 	path := fmt.Sprintf("/trader/v1/accounts/%s/orders/%s", url.PathEscape(accountHash), url.PathEscape(orderID))
 	_, _, err := c.doJSON(ctx, http.MethodDelete, path, nil, nil, false)
 	return err
@@ -1009,6 +1011,26 @@ func collectMsgStrings(raw any) []string {
 	return out
 }
 
+func decodeJSONUseNumber(b []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
+func normalizeSchwabOrderID(orderID string) string {
+	s := strings.TrimSpace(orderID)
+	if s == "" {
+		return ""
+	}
+	// Defensive fallback for any cached client sending scientific notation (e.g. "1.008814696768e+12").
+	if strings.ContainsAny(s, "eE") {
+		if d, err := decimal.NewFromString(s); err == nil && d.IsInteger() && d.IsPositive() {
+			return d.StringFixed(0)
+		}
+	}
+	return s
+}
+
 func strField(m map[string]any, key string) string {
 	if m == nil {
 		return ""
@@ -1016,6 +1038,26 @@ func strField(m map[string]any, key string) string {
 	v, ok := m[key]
 	if !ok || v == nil {
 		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case json.Number:
+		return strings.TrimSpace(x.String())
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return ""
+		}
+		if math.Trunc(x) == x {
+			return strconv.FormatFloat(x, 'f', 0, 64)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case uint64:
+		return strconv.FormatUint(x, 10)
 	}
 	s := strings.TrimSpace(fmt.Sprint(v))
 	if s == "<nil>" {

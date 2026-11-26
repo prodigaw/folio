@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -163,5 +164,76 @@ func TestLedgerTablesMarginBenchmarksAndOrdersV2(t *testing.T) {
 	ord, found, err := st.GetTradeOrder(ctx, "MOCK-IBKR-1")
 	if err != nil || !found || ord.Broker != "ibkr" || ord.OrderMode != "DOLLARS" || ord.CashAmount == nil || *ord.CashAmount != 250 {
 		t.Fatalf("GetTradeOrder v2 fields unexpected: %+v found=%v err=%v", ord, found, err)
+	}
+}
+
+func TestMigrateScientificBrokerIDs(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "folio.db")
+
+	st, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.UpsertBrokerTransactions(ctx, []domain.BrokerTransaction{
+		{
+			TxID:       "schwab:1.37362789402e+11",
+			Broker:     "schwab",
+			AccountID:  "h1",
+			TxType:     "TRADE",
+			Symbol:     "COHR",
+			Side:       "BUY",
+			Quantity:   0.01,
+			Price:      125,
+			NetAmount:  -1.25,
+			OrderID:    "1.00880595253e+12",
+			TradeDate:  "2026-11-25",
+			TxTime:     "2026-11-25T15:00:00Z",
+		},
+		{
+			TxID:       "schwab:1.37362788452e+11",
+			Broker:     "schwab",
+			AccountID:  "h1",
+			TxType:     "TRADE",
+			Symbol:     "LRCX",
+			Side:       "BUY",
+			Quantity:   0.006,
+			Price:      80,
+			NetAmount:  -0.48,
+			OrderID:    "1.008805952399e+12",
+			TradeDate:  "2026-11-25",
+			TxTime:     "2026-11-25T15:01:00Z",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open triggers migrateScientificBrokerIDs()
+	st2, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	txs, err := st2.ListBrokerTransactions(ctx, sqlite.TransactionFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(txs) != 2 {
+		t.Fatalf("expected 2 migrated txs, got %d", len(txs))
+	}
+	gotBySym := map[string]domain.BrokerTransaction{}
+	for _, tx := range txs {
+		gotBySym[tx.Symbol] = tx
+	}
+	if gotBySym["COHR"].TxID != "schwab:137362789402" || gotBySym["COHR"].OrderID != "1008805952530" {
+		t.Fatalf("unexpected COHR migrated tx: %+v", gotBySym["COHR"])
+	}
+	if gotBySym["LRCX"].TxID != "schwab:137362788452" || gotBySym["LRCX"].OrderID != "1008805952399" {
+		t.Fatalf("unexpected LRCX migrated tx: %+v", gotBySym["LRCX"])
 	}
 }

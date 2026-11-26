@@ -41,7 +41,7 @@ func (c *Client) FetchTransactions(ctx context.Context, accountHash string, star
 			return out, err
 		}
 		var rows []map[string]any
-		if err := json.Unmarshal(b, &rows); err != nil {
+		if err := decodeJSONUseNumber(b, &rows); err != nil {
 			return out, err
 		}
 		for _, r := range rows {

@@ -335,7 +335,7 @@ func (s *Service) ListOrders(ctx context.Context, days int, statusFilter, accoun
 				return nil, mapBrokerErr(a.Broker, err)
 			}
 			for i := range bOrders {
-				if bOrders[i].Account == "" {
+				if a.Account != "" {
 					bOrders[i].Account = a.Account
 				}
 				if bOrders[i].Broker == "" {
@@ -1116,7 +1116,13 @@ func mapBrokerErr(brk string, err error) error {
 	}
 	var apiErr *schwab.APIError
 	if errors.As(err, &apiErr) {
-		return &TradeError{Status: 502, Code: "schwab_api_error", Message: apiErr.Error()}
+		status := 502
+		if apiErr.Status == 429 {
+			status = 429
+		} else if apiErr.Status >= 400 && apiErr.Status < 500 {
+			status = 400
+		}
+		return &TradeError{Status: status, Code: "schwab_api_error", Message: apiErr.Error()}
 	}
 	if brk == "ibkr" {
 		return &TradeError{Status: 502, Code: "ibkr_api_error", Message: err.Error()}

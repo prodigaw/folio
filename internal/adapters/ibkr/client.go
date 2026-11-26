@@ -362,7 +362,7 @@ func (c *Client) FetchTransactions(ctx context.Context, accountID string, start,
 		return nil, err
 	}
 	var rows []map[string]any
-	if err := json.Unmarshal(b, &rows); err != nil {
+	if err := decodeJSONUseNumber(b, &rows); err != nil {
 		return nil, err
 	}
 	label := maskIBKR(accountID)
@@ -435,7 +435,7 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 	var payload struct {
 		Orders []map[string]any `json:"orders"`
 	}
-	if err := json.Unmarshal(b, &payload); err != nil {
+	if err := decodeJSONUseNumber(b, &payload); err != nil {
 		return nil, err
 	}
 	label := maskIBKR(accountID)
@@ -602,7 +602,7 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 		return "", "", err
 	}
 	var replies []map[string]any
-	if err := json.Unmarshal(b, &replies); err == nil && len(replies) > 0 {
+	if err := decodeJSONUseNumber(b, &replies); err == nil && len(replies) > 0 {
 		if oid := strOr(replies[0], "order_id"); oid != "" {
 			return oid, mapIBKRStatus(strOr(replies[0], "order_status")), nil
 		}
@@ -610,7 +610,7 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 			rb, rErr := c.doJSON(ctx, http.MethodPost, "/iserver/reply/"+url.PathEscape(replyID), map[string]any{"confirmed": true})
 			if rErr == nil {
 				var confirmed []map[string]any
-				if json.Unmarshal(rb, &confirmed) == nil && len(confirmed) > 0 {
+				if decodeJSONUseNumber(rb, &confirmed) == nil && len(confirmed) > 0 {
 					return strOr(confirmed[0], "order_id"), "ACCEPTED", nil
 				}
 			}
@@ -632,7 +632,7 @@ func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, sp
 		return "", err
 	}
 	var replies []map[string]any
-	if json.Unmarshal(b, &replies) == nil && len(replies) > 0 {
+	if decodeJSONUseNumber(b, &replies) == nil && len(replies) > 0 {
 		if nid := strOr(replies[0], "order_id"); nid != "" {
 			return nid, nil
 		}
@@ -676,6 +676,12 @@ func summaryAmt(sum map[string]map[string]any, key string) decimal.Decimal {
 	return d
 }
 
+func decodeJSONUseNumber(b []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
 func strOr(m map[string]any, key string) string {
 	if m == nil {
 		return ""
@@ -683,6 +689,26 @@ func strOr(m map[string]any, key string) string {
 	v, ok := m[key]
 	if !ok || v == nil {
 		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case json.Number:
+		return strings.TrimSpace(x.String())
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return ""
+		}
+		if math.Trunc(x) == x {
+			return strconv.FormatFloat(x, 'f', 0, 64)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case uint64:
+		return strconv.FormatUint(x, 10)
 	}
 	s := strings.TrimSpace(fmt.Sprint(v))
 	if s == "<nil>" {

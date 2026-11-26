@@ -106,6 +106,7 @@ func (s *Server) handleTradeCancelOrder(w http.ResponseWriter, r *http.Request) 
 
 func writeTradeErr(w http.ResponseWriter, err error) {
 	if te, ok := err.(*trading.TradeError); ok {
+		slog.Warn("trade request rejected", "status", te.Status, "code", te.Code, "message", te.Message)
 		WriteError(w, te.Status, te.Code, te.Message)
 		return
 	}

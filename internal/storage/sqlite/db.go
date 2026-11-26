@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/shopspring/decimal"
 	_ "modernc.org/sqlite"
 )
 
@@ -148,10 +149,102 @@ func (s *Store) migrate() error {
 		}
 	}
 
+	if err := s.migrateScientificBrokerIDs(); err != nil {
+		return fmt.Errorf("normalize broker transaction scientific IDs: %w", err)
+	}
+
 	if _, err := s.writer.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
 	return nil
+}
+
+// migrateScientificBrokerIDs repairs legacy rows where 64-bit integer Schwab activityId / orderId
+// values were formatted as float64 scientific notation (e.g. "schwab:1.37362789402e+11").
+func (s *Store) migrateScientificBrokerIDs() error {
+	rows, err := s.writer.Query(`
+		SELECT tx_id, order_id
+		FROM broker_transactions
+		WHERE tx_id LIKE 'schwab:%e+%' OR tx_id LIKE 'schwab:%E+%'
+		   OR order_id LIKE '%e+%' OR order_id LIKE '%E+%'
+	`)
+	if err != nil {
+		return err
+	}
+	type pair struct {
+		oldTxID    string
+		newTxID    string
+		oldOrderID string
+		newOrderID string
+	}
+	var pending []pair
+	for rows.Next() {
+		var txID, orderID string
+		if err := rows.Scan(&txID, &orderID); err != nil {
+			rows.Close()
+			return err
+		}
+		newTxID := txID
+		if strings.HasPrefix(txID, "schwab:") {
+			rawID := strings.TrimPrefix(txID, "schwab:")
+			if norm := normalizeSciIntString(rawID); norm != rawID {
+				newTxID = "schwab:" + norm
+			}
+		}
+		newOrderID := normalizeSciIntString(orderID)
+		if newTxID != txID || newOrderID != orderID {
+			pending = append(pending, pair{
+				oldTxID:    txID,
+				newTxID:    newTxID,
+				oldOrderID: orderID,
+				newOrderID: newOrderID,
+			})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	tx, err := s.writer.Begin()
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if p.newTxID != p.oldTxID {
+			var exists int
+			_ = tx.QueryRow(`SELECT COUNT(1) FROM broker_transactions WHERE tx_id = ?`, p.newTxID).Scan(&exists)
+			if exists > 0 {
+				if _, err := tx.Exec(`DELETE FROM broker_transactions WHERE tx_id = ?`, p.oldTxID); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+				continue
+			}
+		}
+		if _, err := tx.Exec(
+			`UPDATE broker_transactions SET tx_id = ?, order_id = ? WHERE tx_id = ?`,
+			p.newTxID, p.newOrderID, p.oldTxID,
+		); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func normalizeSciIntString(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || !strings.ContainsAny(trimmed, "eE") {
+		return s
+	}
+	d, err := decimal.NewFromString(trimmed)
+	if err != nil || !d.IsInteger() || !d.IsPositive() {
+		return s
+	}
+	return d.StringFixed(0)
 }
 
 func (s *Store) tableColumns(table string) (map[string]bool, error) {

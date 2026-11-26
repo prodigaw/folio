@@ -916,7 +916,7 @@ func (c *Client) fetchTransactionsMCP(ctx context.Context, accountID string) ([]
 	var resp struct {
 		Trades []map[string]any `json:"trades"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := decodeJSONUseNumber(raw, &resp); err != nil {
 		return nil, err
 	}
 	acctID := accountID
@@ -991,7 +991,7 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 	var resp struct {
 		Orders []map[string]any `json:"orders"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := decodeJSONUseNumber(raw, &resp); err != nil {
 		return nil, err
 	}
 	out := make([]domain.TradeOrder, 0, len(resp.Orders))
@@ -1220,7 +1220,7 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 		return "", "", err
 	}
 	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
+	_ = decodeJSONUseNumber(raw, &out)
 	oid := strOr(out, "order_id")
 	st := mapIBKRStatus(strOr(out, "order_status"))
 	if st == "" {
