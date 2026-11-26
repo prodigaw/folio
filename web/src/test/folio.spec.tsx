@@ -352,6 +352,82 @@ describe('UI Primitives regression fixes', () => {
     expect(screen.getByText('区间高 / 低净值')).toBeInTheDocument();
     expect(screen.getByText('最大回撤')).toBeInTheDocument();
   });
+
+  it('renders 1D EquityCurveChart as initial-point-anchored percentage curve with amplified intraday contrast', () => {
+    const intradayRows: EquitySnapshot[] = [
+      {
+        granularity: 'intraday',
+        bucket_key: '1795600000',
+        day: '2026-11-26',
+        ts: 1795600000,
+        market_value: 85,
+        cost_basis: 80,
+        unrealized_pl: 5,
+        day_change: 0,
+        cash: 15,
+        total: 100,
+        priced_count: 10,
+        total_count: 10,
+        coverage_ratio: 1,
+        net_cash_flow: 0,
+      },
+      {
+        granularity: 'intraday',
+        bucket_key: '1795600600',
+        day: '2026-11-26',
+        ts: 1795600600,
+        market_value: 86.5,
+        cost_basis: 80,
+        unrealized_pl: 6.5,
+        day_change: 1.5,
+        cash: 15,
+        total: 101.5,
+        priced_count: 10,
+        total_count: 10,
+        coverage_ratio: 1,
+        net_cash_flow: 0,
+      },
+      {
+        granularity: 'intraday',
+        bucket_key: '1795601200',
+        day: '2026-11-26',
+        ts: 1795601200,
+        market_value: 84.5,
+        cost_basis: 80,
+        unrealized_pl: 4.5,
+        day_change: -0.5,
+        cash: 15,
+        total: 99.5,
+        priced_count: 10,
+        total_count: 10,
+        coverage_ratio: 1,
+        net_cash_flow: 0,
+      },
+    ];
+
+    const { container } = render(
+      <EquityCurveChart
+        rows={intradayRows}
+        metrics={null}
+        range="1d"
+        onRangeChange={() => {}}
+        benchmark=""
+        onBenchmarkChange={() => {}}
+        privacy={false}
+      />
+    );
+
+    expect(screen.getByText('日内涨跌幅 (%)')).toBeInTheDocument();
+    expect(screen.getByText('日内涨跌 (%)')).toBeInTheDocument();
+    expect(screen.getByText('0.00%')).toBeInTheDocument();
+    expect(screen.getByText('最高 +1.50%')).toBeInTheDocument();
+    expect(screen.getByText('最低 -0.50%')).toBeInTheDocument();
+    expect(screen.queryByText('持仓/现金')).not.toBeInTheDocument();
+    expect(screen.queryByText('成本线')).not.toBeInTheDocument();
+    expect(screen.getByText('极值')).toBeInTheDocument();
+    // Dual-zone clip paths split above/below 0.00%
+    expect(container.querySelectorAll('clipPath').length).toBe(2);
+  });
 });
 
 const StudioTestHarness: React.FC = () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDownRight,
@@ -14,7 +14,7 @@ import { DeltaPill } from '../ui/Primitives';
 import { fmtCompactMoney, fmtMoney, fmtPct } from '../../utils/format';
 
 const RANGES: Array<{ key: CurveRange; label: string; desc: string }> = [
-  { key: '1d', label: '1日', desc: '盘中 10 分钟级净值快照' },
+  { key: '1d', label: '1日', desc: '盘中 10 分钟级涨跌幅（期初基准）' },
   { key: '1w', label: '1周', desc: '近 7 日含现金总资产轨迹' },
   { key: '1m', label: '1月', desc: '近 30 日含现金总资产轨迹' },
   { key: '3m', label: '3月', desc: '近 1 季度含现金总资产轨迹' },
@@ -52,6 +52,7 @@ interface ChartPoint {
   yCost: number;
   yPortPct: number;
   yBenchPct: number;
+  yIntradayPct: number;
   label: string;
   shortLabel: string;
   day: string;
@@ -210,6 +211,14 @@ export const EquityCurveChart: React.FC<{
   showAttribution = true,
   mobileStream = false,
 }) => {
+  const uid = useId().replace(/:/g, '');
+  const gradTotalId = `folioTotalAssetGrad-${uid}`;
+  const gradCashId = `folioCashBandGrad-${uid}`;
+  const gradIntradayUpId = `folioIntradayUpGrad-${uid}`;
+  const gradIntradayDownId = `folioIntradayDownGrad-${uid}`;
+  const clipUpId = `folioIntradayUpClip-${uid}`;
+  const clipDownId = `folioIntradayDownClip-${uid}`;
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [boxWidth, setBoxWidth] = useState<number>(960);
@@ -267,6 +276,7 @@ export const EquityCurveChart: React.FC<{
 
   const benchSeries = metrics?.benchmark_series ?? [];
   const compareMode = Boolean(benchmark && benchSeries.length >= 2);
+  const intradayPctMode = range === '1d' && !compareMode;
   const activeBenchSym = benchmark || metrics?.benchmark_symbol || 'SPY';
   const isSubAccountScoped = Boolean(liveSummary?.accountScope && liveSummary.accountScope !== 'ALL');
 
@@ -392,6 +402,24 @@ export const EquityCurveChart: React.FC<{
     }
     const pctSpan = Math.max(0.1, maxPct - minPct);
 
+    // 1D intraday percentage-change scale anchored at initial point (0.00%) with tight
+    // vertical padding so subtle intraday fluctuations fill ~85% of the plot height.
+    const intradayPcts = series.map((r) => (startTotal > 0 ? ((r.total / startTotal) - 1) * 100 : 0));
+    const rawMinIntraPct = Math.min(...intradayPcts);
+    const rawMaxIntraPct = Math.max(...intradayPcts);
+    const rawIntraSpan = rawMaxIntraPct - rawMinIntraPct;
+    let minIntraPct: number;
+    let maxIntraPct: number;
+    if (rawIntraSpan < 0.02) {
+      minIntraPct = -0.15;
+      maxIntraPct = 0.15;
+    } else {
+      const margin = Math.max(rawIntraSpan * 0.09, 0.02);
+      minIntraPct = rawMinIntraPct - margin;
+      maxIntraPct = rawMaxIntraPct + margin;
+    }
+    const intraPctSpan = Math.max(0.04, maxIntraPct - minIntraPct);
+
     const toYDollar = (v: number) => {
       const clamped = Math.max(minDollar, Math.min(maxDollar, v));
       return padT + (1 - (clamped - minDollar) / dollarSpan) * plotH;
@@ -399,6 +427,10 @@ export const EquityCurveChart: React.FC<{
     const toYPct = (v: number) => {
       const clamped = Math.max(minPct, Math.min(maxPct, v));
       return padT + (1 - (clamped - minPct) / pctSpan) * plotH;
+    };
+    const toYIntraPct = (v: number) => {
+      const clamped = Math.max(minIntraPct, Math.min(maxIntraPct, v));
+      return padT + (1 - (clamped - minIntraPct) / intraPctSpan) * plotH;
     };
 
     const pts: ChartPoint[] = series.map((r, i) => {
@@ -433,6 +465,7 @@ export const EquityCurveChart: React.FC<{
         yCost: toYDollar(totalCostWithCash),
         yPortPct: toYPct(portPct),
         yBenchPct: toYPct(benchPct),
+        yIntradayPct: toYIntraPct(periodDeltaPct),
         label: lbl.full,
         shortLabel: lbl.short,
         day: r.day,
@@ -475,10 +508,22 @@ export const EquityCurveChart: React.FC<{
     const zeroPctY = toYPct(0);
     const portPctAreaPath = `${portPctPath} L${pts[pts.length - 1].x.toFixed(1)},${zeroPctY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroPctY.toFixed(1)} Z`;
 
+    const intradayPctLinePath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yIntradayPct })));
+    const zeroIntraPctY = toYIntraPct(0);
+    const intradayPctAreaPath = `${intradayPctLinePath} L${pts[pts.length - 1].x.toFixed(1)},${zeroIntraPctY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroIntraPctY.toFixed(1)} Z`;
+
     const lastPt = pts[pts.length - 1];
     const firstPt = pts[0];
-    const isUp = compareMode ? lastPt.portPct >= 0 : lastPt.total >= firstPt.total;
-    const startBaselineY = compareMode ? zeroPctY : toYDollar(firstPt.total);
+    const isUp = compareMode
+      ? lastPt.portPct >= 0
+      : intradayPctMode
+      ? lastPt.periodDeltaPct >= 0
+      : lastPt.total >= firstPt.total;
+    const startBaselineY = compareMode
+      ? zeroPctY
+      : intradayPctMode
+      ? zeroIntraPctY
+      : toYDollar(firstPt.total);
 
     const tickCount = isMobile ? 3 : 5;
     const xTicks: ChartPoint[] = [];
@@ -505,6 +550,9 @@ export const EquityCurveChart: React.FC<{
       minPct,
       maxPct,
       pctSpan,
+      minIntraPct,
+      maxIntraPct,
+      intraPctSpan,
       totalLinePath,
       totalAreaPath,
       mvLinePath,
@@ -514,8 +562,11 @@ export const EquityCurveChart: React.FC<{
       portPctPath,
       portPctAreaPath,
       benchPctPath,
+      intradayPctLinePath,
+      intradayPctAreaPath,
       startBaselineY,
       zeroPctY,
+      zeroIntraPctY,
       isUp,
       xTicks,
       minDD,
@@ -524,7 +575,7 @@ export const EquityCurveChart: React.FC<{
       minCashPct,
       avgCashPct,
     };
-  }, [rows, benchSeries, compareMode, liveSummary, isSubAccountScoped, range, showComposition, showCostLine, padL, padT, plotW, plotH, isMobile]);
+  }, [rows, benchSeries, compareMode, intradayPctMode, liveSummary, isSubAccountScoped, range, showComposition, showCostLine, padL, padT, plotW, plotH, isMobile]);
 
   const handlePointer = (clientX: number) => {
     if (!svgRef.current || !computed) return;
@@ -546,6 +597,12 @@ export const EquityCurveChart: React.FC<{
   const isHovering = hoverIdx !== null && Boolean(computed?.pts[hoverIdx]);
   const strokeColor = computed?.isUp ? 'var(--market-up)' : 'var(--market-down)';
   const softFillColor = computed?.isUp ? 'var(--market-up-soft)' : 'var(--market-down-soft)';
+  const activePointUp = intradayPctMode
+    ? (activePt?.periodDeltaPct ?? 0) >= 0
+    : Boolean(computed?.isUp);
+  const activePointColor = activePointUp ? 'var(--market-up)' : 'var(--market-down)';
+  const activePointSoftFill = activePointUp ? 'var(--market-up-soft)' : 'var(--market-down-soft)';
+  const getPointY = (p: ChartPoint) => (compareMode ? p.yPortPct : intradayPctMode ? p.yIntradayPct : p.yTotal);
 
   const periodReturnAmt = computed ? computed.lastPt.periodDeltaAmt : (metrics?.total_return_amt ?? 0);
   const periodReturnPct = computed ? computed.lastPt.periodDeltaPct : (metrics?.total_return_pct ?? 0);
@@ -802,7 +859,7 @@ export const EquityCurveChart: React.FC<{
                     }
                     className="press rounded-full px-3 h-7 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
                   >
-                    {m.shortLabel}
+                    {m.key === '' && range === '1d' ? '日内涨跌 (%)' : m.shortLabel}
                   </button>
                 );
               })}
@@ -811,42 +868,46 @@ export const EquityCurveChart: React.FC<{
 
           {!compareMode && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowComposition(!showComposition)}
-                style={
-                  showComposition
-                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                    : {
-                        backgroundColor: 'var(--surface-subtle)',
-                        color: 'var(--text-muted)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }
-                }
-                className="press inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
-                title="叠加展示持仓市值曲线与现金安全垫分层"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                <span>持仓/现金</span>
-              </button>
+              {!intradayPctMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowComposition(!showComposition)}
+                    style={
+                      showComposition
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-muted)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                    className="press inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
+                    title="叠加展示持仓市值曲线与现金安全垫分层"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>持仓/现金</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setShowCostLine(!showCostLine)}
-                style={
-                  showCostLine
-                    ? { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }
-                    : {
-                        backgroundColor: 'var(--surface-subtle)',
-                        color: 'var(--text-muted)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }
-                }
-                className="press inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
-                title="叠加展示含现金总成本基准线"
-              >
-                <span>成本线</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCostLine(!showCostLine)}
+                    style={
+                      showCostLine
+                        ? { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-muted)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                    className="press inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
+                    title="叠加展示含现金总成本基准线"
+                  >
+                    <span>成本线</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -897,7 +958,7 @@ export const EquityCurveChart: React.FC<{
       ) : (
         <div className={`relative ${mobileStream ? 'space-y-2' : 'space-y-3'}`}>
           {/* Minimal Inline Legend */}
-          {(!mobileStream || compareMode) && (
+          {(!mobileStream || compareMode || intradayPctMode) && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--text-muted)' }}>
             {compareMode ? (
               <>
@@ -908,6 +969,20 @@ export const EquityCurveChart: React.FC<{
                 <span className="inline-flex items-center gap-1.5">
                   <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: 'var(--text-muted)' }} />
                   {benchmark} 基准
+                </span>
+              </>
+            ) : intradayPctMode ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="inline-flex items-center gap-0.5">
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: 'var(--market-up)' }} />
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: 'var(--market-down)' }} />
+                  </span>
+                  日内涨跌幅 (%)
+                </span>
+                <span className="inline-flex items-center gap-1.5 num">
+                  <span className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: 'var(--text-secondary)' }} />
+                  0.00% 期初基准 ({computed.firstPt.shortLabel})
                 </span>
               </>
             ) : (
@@ -966,15 +1041,50 @@ export const EquityCurveChart: React.FC<{
             }}
           >
             <defs>
-              <linearGradient id="folioTotalAssetGrad" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={gradTotalId} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={strokeColor} stopOpacity="0.26" />
                 <stop offset="68%" stopColor={strokeColor} stopOpacity="0.06" />
                 <stop offset="100%" stopColor={strokeColor} stopOpacity="0.00" />
               </linearGradient>
-              <linearGradient id="folioCashBandGrad" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={gradCashId} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
                 <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.05" />
               </linearGradient>
+              <linearGradient
+                id={gradIntradayUpId}
+                gradientUnits="userSpaceOnUse"
+                x1="0"
+                y1={padT}
+                x2="0"
+                y2={Math.max(padT + 1, computed.zeroIntraPctY)}
+              >
+                <stop offset="0%" stopColor="var(--market-up)" stopOpacity="0.38" />
+                <stop offset="65%" stopColor="var(--market-up)" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="var(--market-up)" stopOpacity="0.04" />
+              </linearGradient>
+              <linearGradient
+                id={gradIntradayDownId}
+                gradientUnits="userSpaceOnUse"
+                x1="0"
+                y1={computed.zeroIntraPctY}
+                x2="0"
+                y2={Math.max(computed.zeroIntraPctY + 1, padT + plotH)}
+              >
+                <stop offset="0%" stopColor="var(--market-down)" stopOpacity="0.04" />
+                <stop offset="35%" stopColor="var(--market-down)" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="var(--market-down)" stopOpacity="0.38" />
+              </linearGradient>
+              <clipPath id={clipUpId}>
+                <rect x={padL - 4} y={0} width={plotW + 8} height={Math.max(0, computed.zeroIntraPctY)} />
+              </clipPath>
+              <clipPath id={clipDownId}>
+                <rect
+                  x={padL - 4}
+                  y={computed.zeroIntraPctY}
+                  width={plotW + 8}
+                  height={Math.max(0, height - computed.zeroIntraPctY)}
+                />
+              </clipPath>
             </defs>
 
             {/* Horizontal Grid Lines & Right Y-Axis Labels */}
@@ -982,7 +1092,18 @@ export const EquityCurveChart: React.FC<{
               const y = padT + t * plotH;
               const val = compareMode
                 ? computed.maxPct - t * computed.pctSpan
+                : intradayPctMode
+                ? computed.maxIntraPct - t * computed.intraPctSpan
                 : computed.maxDollar - t * computed.dollarSpan;
+              const labelColor = intradayPctMode
+                ? val > 0.005
+                  ? 'var(--market-up)'
+                  : val < -0.005
+                  ? 'var(--market-down)'
+                  : 'var(--text-muted)'
+                : 'var(--text-muted)';
+              const hideNearZeroBadge =
+                intradayPctMode && Math.abs(y - computed.zeroIntraPctY) < 15;
               return (
                 <g key={idx}>
                   <line
@@ -994,15 +1115,17 @@ export const EquityCurveChart: React.FC<{
                     strokeDasharray={idx === 3 ? undefined : '3 5'}
                     strokeWidth="1"
                   />
-                  <text
-                    x={padL + plotW + 8}
-                    y={y + 4}
-                    fontSize={isMobile ? '11' : '11.5'}
-                    fill="var(--text-muted)"
-                    className="num"
-                  >
-                    {compareMode ? fmtPct(val) : formatAxisDollar(val, computed.dollarSpan, privacy)}
-                  </text>
+                  {!hideNearZeroBadge && (
+                    <text
+                      x={padL + plotW + 8}
+                      y={y + 4}
+                      fontSize={isMobile ? '11' : '11.5'}
+                      fill={labelColor}
+                      className="num"
+                    >
+                      {compareMode || intradayPctMode ? fmtPct(val) : formatAxisDollar(val, computed.dollarSpan, privacy)}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -1038,21 +1161,49 @@ export const EquityCurveChart: React.FC<{
 
             {/* Period Start Baseline Reference */}
             {computed.startBaselineY >= padT && computed.startBaselineY <= padT + plotH && (
-              <line
-                x1={padL}
-                x2={padL + plotW}
-                y1={computed.startBaselineY}
-                y2={computed.startBaselineY}
-                stroke="var(--border-strong)"
-                strokeDasharray="4 4"
-                strokeWidth="1.2"
-              />
+              <g>
+                <line
+                  x1={padL}
+                  x2={padL + plotW}
+                  y1={computed.startBaselineY}
+                  y2={computed.startBaselineY}
+                  stroke={intradayPctMode ? 'var(--text-secondary)' : 'var(--border-strong)'}
+                  strokeDasharray={intradayPctMode ? '4 3' : '4 4'}
+                  strokeWidth={intradayPctMode ? '1.35' : '1.2'}
+                  opacity={intradayPctMode ? '0.85' : '1'}
+                />
+                {intradayPctMode && (
+                  <g>
+                    <rect
+                      x={padL + plotW + 4}
+                      y={computed.startBaselineY - 9}
+                      width={isMobile ? 44 : 48}
+                      height={18}
+                      rx={9}
+                      fill="var(--surface-raised)"
+                      stroke="var(--border-strong)"
+                      strokeWidth="1"
+                    />
+                    <text
+                      x={padL + plotW + (isMobile ? 26 : 28)}
+                      y={computed.startBaselineY + 3.5}
+                      textAnchor="middle"
+                      fontSize="10.5"
+                      fontWeight="700"
+                      fill="var(--text-secondary)"
+                      className="num"
+                    >
+                      0.00%
+                    </text>
+                  </g>
+                )}
+              </g>
             )}
 
             {/* Main Curves */}
             {compareMode ? (
               <>
-                <path d={computed.portPctAreaPath} fill="url(#folioTotalAssetGrad)" />
+                <path d={computed.portPctAreaPath} fill={`url(#${gradTotalId})`} />
                 <path
                   d={computed.benchPctPath}
                   fill="none"
@@ -1071,13 +1222,107 @@ export const EquityCurveChart: React.FC<{
                   strokeLinejoin="round"
                 />
               </>
+            ) : intradayPctMode ? (
+              <>
+                {/* Dual-zone area fill split at 0.00% baseline for strong intraday visual contrast */}
+                <path
+                  d={computed.intradayPctAreaPath}
+                  fill={`url(#${gradIntradayUpId})`}
+                  clipPath={`url(#${clipUpId})`}
+                />
+                <path
+                  d={computed.intradayPctAreaPath}
+                  fill={`url(#${gradIntradayDownId})`}
+                  clipPath={`url(#${clipDownId})`}
+                />
+
+                {/* Dual-colored smooth curve split at 0.00% */}
+                <path
+                  d={computed.intradayPctLinePath}
+                  fill="none"
+                  stroke="var(--market-up)"
+                  strokeWidth={isMobile ? '2.8' : '3.2'}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  clipPath={`url(#${clipUpId})`}
+                />
+                <path
+                  d={computed.intradayPctLinePath}
+                  fill="none"
+                  stroke="var(--market-down)"
+                  strokeWidth={isMobile ? '2.8' : '3.2'}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  clipPath={`url(#${clipDownId})`}
+                />
+
+                {/* Initial 0.00% anchor marker */}
+                <circle
+                  cx={computed.firstPt.x}
+                  cy={computed.zeroIntraPctY}
+                  r="3.2"
+                  fill="var(--surface)"
+                  stroke="var(--text-secondary)"
+                  strokeWidth="1.6"
+                />
+
+                {showExtrema && computed.peakPt.idx !== computed.troughPt.idx && (
+                  <>
+                    {(() => {
+                      const p = computed.peakPt;
+                      const clampX = Math.max(padL + 48, Math.min(padL + plotW - 48, p.x));
+                      const badgeY = Math.max(padT + 12, p.yIntradayPct - 12);
+                      const col = p.periodDeltaPct >= 0 ? 'var(--market-up)' : 'var(--market-down)';
+                      return (
+                        <g>
+                          <circle cx={p.x} cy={p.yIntradayPct} r="4" fill={col} stroke="var(--surface)" strokeWidth="1.8" />
+                          <text
+                            x={clampX}
+                            y={badgeY}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fontWeight="600"
+                            fill={col}
+                            className="num"
+                          >
+                            最高 {fmtPct(p.periodDeltaPct)}
+                          </text>
+                        </g>
+                      );
+                    })()}
+
+                    {(() => {
+                      const p = computed.troughPt;
+                      const clampX = Math.max(padL + 48, Math.min(padL + plotW - 48, p.x));
+                      const badgeY = Math.min(padT + plotH - 4, p.yIntradayPct + 17);
+                      const col = p.periodDeltaPct >= 0 ? 'var(--market-up)' : 'var(--market-down)';
+                      return (
+                        <g>
+                          <circle cx={p.x} cy={p.yIntradayPct} r="4" fill={col} stroke="var(--surface)" strokeWidth="1.8" />
+                          <text
+                            x={clampX}
+                            y={badgeY}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fontWeight="600"
+                            fill={col}
+                            className="num"
+                          >
+                            最低 {fmtPct(p.periodDeltaPct)}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </>
+                )}
+              </>
             ) : (
               <>
-                <path d={computed.totalAreaPath} fill="url(#folioTotalAssetGrad)" />
+                <path d={computed.totalAreaPath} fill={`url(#${gradTotalId})`} />
 
                 {showComposition && (
                   <>
-                    <path d={computed.cashBandPath} fill="url(#folioCashBandGrad)" />
+                    <path d={computed.cashBandPath} fill={`url(#${gradCashId})`} />
                     <path
                       d={computed.mvLinePath}
                       fill="none"
@@ -1167,13 +1412,13 @@ export const EquityCurveChart: React.FC<{
               <g>
                 <circle
                   cx={computed.lastPt.x}
-                  cy={compareMode ? computed.lastPt.yPortPct : computed.lastPt.yTotal}
+                  cy={getPointY(computed.lastPt)}
                   r="9"
                   fill={softFillColor}
                 />
                 <circle
                   cx={computed.lastPt.x}
-                  cy={compareMode ? computed.lastPt.yPortPct : computed.lastPt.yTotal}
+                  cy={getPointY(computed.lastPt)}
                   r="4.5"
                   fill={strokeColor}
                   stroke="var(--surface)"
@@ -1197,8 +1442,8 @@ export const EquityCurveChart: React.FC<{
                 <line
                   x1={padL}
                   x2={padL + plotW}
-                  y1={compareMode ? activePt.yPortPct : activePt.yTotal}
-                  y2={compareMode ? activePt.yPortPct : activePt.yTotal}
+                  y1={getPointY(activePt)}
+                  y2={getPointY(activePt)}
                   stroke="var(--text-muted)"
                   strokeDasharray="2 4"
                   strokeWidth="1"
@@ -1215,6 +1460,7 @@ export const EquityCurveChart: React.FC<{
                     strokeWidth="1.8"
                   />
                 ) : (
+                  !intradayPctMode &&
                   showComposition && (
                     <circle
                       cx={activePt.x}
@@ -1229,15 +1475,15 @@ export const EquityCurveChart: React.FC<{
 
                 <circle
                   cx={activePt.x}
-                  cy={compareMode ? activePt.yPortPct : activePt.yTotal}
+                  cy={getPointY(activePt)}
                   r="11"
-                  fill={softFillColor}
+                  fill={activePointSoftFill}
                 />
                 <circle
                   cx={activePt.x}
-                  cy={compareMode ? activePt.yPortPct : activePt.yTotal}
+                  cy={getPointY(activePt)}
                   r="5"
-                  fill={strokeColor}
+                  fill={activePointColor}
                   stroke="var(--surface)"
                   strokeWidth="2.2"
                 />
