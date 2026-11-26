@@ -14,10 +14,10 @@ import (
 // Coalescer buffers high-frequency WSS quote ticks in memory and flushes them
 // in batched SQLite transactions every flushInterval, preventing write-lock storms.
 type Coalescer struct {
-	store      *sqlite.Store
-	metrics    *metrics.Collector
-	onFlush    func()
-	interval   time.Duration
+	store    *sqlite.Store
+	metrics  *metrics.Collector
+	onFlush  func()
+	interval time.Duration
 
 	mu      sync.Mutex
 	pending map[string]domain.Quote

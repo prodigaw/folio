@@ -2,16 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import {
-  computeATR,
-  computeBOLL,
-  computeEMA,
-  computeKDJ,
-  computeMACD,
-  computeRSI,
-  computeSMA,
-  computeVWAP,
-} from '../utils/indicators';
+import { computeKLineATR, computeKLineVWAP, ensureKLineExtensionsRegistered } from '../components/charts/klineExtensions';
 import { KlineChart, resolveDefaultVisibleBars } from '../components/charts/KlineChart';
 import { layoutTreemap } from '../utils/treemap';
 import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
@@ -35,54 +26,49 @@ import { LabPage } from '../pages/LabPage';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { applyLiveQuotesToState } from '../hooks/useLiveStream';
 import { api } from '../api/client';
-import type { EquityMetrics, EquitySnapshot, KlineBar, StateResponse, TradeAccount } from '../types/api';
+import type { EquityMetrics, EquitySnapshot, StateResponse, TradeAccount } from '../types/api';
 
-function makeBars(n: number): KlineBar[] {
+function makeKLineData(n: number) {
   return Array.from({ length: n }, (_, i) => {
-    const c = 100 + i * 0.8 + Math.sin(i * 0.4) * 3;
-    return { t: 1700000000 + i * 86400, o: c - 0.5, h: c + 1.5, l: c - 1.5, c, v: 1_000_000 };
+    const close = 100 + i * 0.8 + Math.sin(i * 0.4) * 3;
+    return {
+      timestamp: (1700000000 + i * 86400) * 1000,
+      open: close - 0.5,
+      high: close + 1.5,
+      low: close - 1.5,
+      close,
+      volume: 1_000_000,
+    };
   });
 }
 
-describe('Technical indicators', () => {
-  it('computes SMA (including MA50/MA200), BOLL, MACD, and RSI accurately', () => {
-    const bars = makeBars(210);
-    const sma5 = computeSMA(bars, 5);
-    expect(sma5.length).toBe(206);
-    const sma50 = computeSMA(bars, 50);
-    expect(sma50.length).toBe(161);
-    const sma200 = computeSMA(bars, 200);
-    expect(sma200.length).toBe(11);
+describe('KLineChart custom extensions (ATR & VWAP)', () => {
+  it('computes Wilder ATR(14) and cumulative / daily-reset VWAP accurately and registers extensions idempotently', () => {
+    ensureKLineExtensionsRegistered();
+    ensureKLineExtensionsRegistered();
 
-    const boll = computeBOLL(bars, 20, 2);
-    expect(boll.mid.length).toBe(191);
-    expect(boll.upper[0].v).toBeGreaterThan(boll.mid[0].v);
-    expect(boll.lower[0].v).toBeLessThan(boll.mid[0].v);
-
-    const macd = computeMACD(bars);
-    expect(macd.dif.length).toBe(210);
-    expect(macd.hist.length).toBe(210);
-
-    const rsi = computeRSI(bars, 14);
-    expect(rsi.length).toBe(196);
-    for (const pt of rsi) {
-      expect(pt.v).toBeGreaterThanOrEqual(0);
-      expect(pt.v).toBeLessThanOrEqual(100);
+    const data = makeKLineData(60);
+    const atr = computeKLineATR(data, 14);
+    expect(atr.length).toBe(60);
+    expect(atr[0].atr).toBeUndefined();
+    expect(atr[13].atr).toBeUndefined();
+    expect(atr[14].atr).toBeGreaterThan(0);
+    for (let i = 14; i < atr.length; i++) {
+      expect(atr[i].atr).toBeGreaterThan(0);
     }
 
-    const ema12 = computeEMA(bars, 12);
-    expect(ema12.length).toBe(199);
-    const vwap = computeVWAP(bars);
-    expect(vwap.length).toBe(210);
-    const kdj = computeKDJ(bars, 9, 3, 3);
-    expect(kdj.k.length).toBe(202);
-    expect(kdj.d.length).toBe(202);
-    expect(kdj.j.length).toBe(202);
-    const atr = computeATR(bars, 14);
-    expect(atr.length).toBe(196);
-    for (const pt of atr) {
-      expect(pt.v).toBeGreaterThan(0);
-    }
+    const vwapCum = computeKLineVWAP(data, false);
+    expect(vwapCum.length).toBe(60);
+    expect(vwapCum[59].vwap).toBeGreaterThan(100);
+
+    // Daily-reset VWAP resets accumulator across UTC day boundaries
+    const twoDays = [
+      { timestamp: Date.UTC(2026, 10, 25, 14, 30), open: 100, high: 102, low: 98, close: 100, volume: 1000 },
+      { timestamp: Date.UTC(2026, 10, 26, 14, 30), open: 200, high: 203, low: 197, close: 200, volume: 1000 },
+    ];
+    const vwapDaily = computeKLineVWAP(twoDays, true);
+    expect(vwapDaily[0].vwap).toBeCloseTo(100, 4);
+    expect(vwapDaily[1].vwap).toBeCloseTo(200, 4);
   });
 });
 

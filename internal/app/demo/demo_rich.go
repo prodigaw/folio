@@ -227,9 +227,9 @@ func DemoSmartMoney(sym string) map[string]any {
 			"insider_pct":       4.12,
 		},
 		"changes": map[string]any{
-			"increased_count": 1820,
-			"decreased_count": 1140,
-			"held_count":      880,
+			"increased_count":   1820,
+			"decreased_count":   1140,
+			"held_count":        880,
 			"net_change_shares": 26300000,
 		},
 		"insiders": []map[string]any{
@@ -262,12 +262,12 @@ func DemoSignals(sym string) map[string]any {
 			"forecast":   "+6.8%",
 		},
 		"backtest": map[string]any{
-			"indicator":        "MACD 金叉信号",
-			"occurs_total":     64,
-			"probability_up":   62.5,
-			"avg_change_pct":   3.42,
-			"max_up_pct":       14.80,
-			"max_down_pct":     -7.20,
+			"indicator":      "MACD 金叉信号",
+			"occurs_total":   64,
+			"probability_up": 62.5,
+			"avg_change_pct": 3.42,
+			"max_up_pct":     14.80,
+			"max_down_pct":   -7.20,
 		},
 		"chains": []map[string]any{
 			{"name": "美股 AI 算力与数据中心基础设施", "role": "核心芯片与系统环节", "change_pct": 2.84},

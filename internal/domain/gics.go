@@ -77,7 +77,7 @@ var gicsRules = []gicsRule{
 		),
 	},
 	{
-		Sector: "Real Estate",
+		Sector:   "Real Estate",
 		Patterns: compilePatterns(`\breit\b`, `\breal estate`, `\bproperty\b`, `\brealty\b`),
 	},
 	{

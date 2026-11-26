@@ -7,21 +7,21 @@ import (
 
 // TradingDayInfo describes a single market trading day from dynamic calendar.
 type TradingDayInfo struct {
-	Date         string `json:"date"`           // YYYY-MM-DD
-	DayType      string `json:"trade_date_type"`// WHOLE | MORNING | AFTERNOON
-	TradeSeconds int    `json:"trade_second"`   // 23400 (6.5h) or 12600 (3.5h half-day)
+	Date         string `json:"date"`            // YYYY-MM-DD
+	DayType      string `json:"trade_date_type"` // WHOLE | MORNING | AFTERNOON
+	TradeSeconds int    `json:"trade_second"`    // 23400 (6.5h) or 12600 (3.5h half-day)
 }
 
 // MarketClock computes US equity trading sessions with dynamic calendar support
 // plus an algorithmic NYSE holiday fallback (no hardcoded 2027 expiry!).
 type MarketClock struct {
-	mu           sync.RWMutex
-	etLoc        *time.Location
-	dynamicDays  map[string]TradingDayInfo
-	calendarSrc  string
-	calendarUpd  string
-	calendarMin  string
-	calendarMax  string
+	mu          sync.RWMutex
+	etLoc       *time.Location
+	dynamicDays map[string]TradingDayInfo
+	calendarSrc string
+	calendarUpd string
+	calendarMin string
+	calendarMax string
 }
 
 func NewMarketClock() *MarketClock {

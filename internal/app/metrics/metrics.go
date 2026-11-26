@@ -24,9 +24,9 @@ type Collector struct {
 	portfolioCacheHits   atomic.Int64
 	portfolioCacheMisses atomic.Int64
 
-	wssTicksReceived  atomic.Int64
-	wssFlushesTotal   atomic.Int64
-	alertsTriggered   atomic.Int64
+	wssTicksReceived atomic.Int64
+	wssFlushesTotal  atomic.Int64
+	alertsTriggered  atomic.Int64
 }
 
 func New() *Collector {
@@ -87,27 +87,27 @@ func (c *Collector) RecordAlertTriggered() {
 }
 
 type Snapshot struct {
-	UptimeSeconds      int64   `json:"uptime_seconds"`
-	HTTPRequestsTotal  int64   `json:"http_requests_total"`
-	HTTPErrors4xx      int64   `json:"http_errors_4xx"`
-	HTTPErrors5xx      int64   `json:"http_errors_5xx"`
-	HTTPAvgLatencyMs   float64 `json:"http_avg_latency_ms"`
+	UptimeSeconds      int64            `json:"uptime_seconds"`
+	HTTPRequestsTotal  int64            `json:"http_requests_total"`
+	HTTPErrors4xx      int64            `json:"http_errors_4xx"`
+	HTTPErrors5xx      int64            `json:"http_errors_5xx"`
+	HTTPAvgLatencyMs   float64          `json:"http_avg_latency_ms"`
 	LatencyBuckets     map[string]int64 `json:"latency_buckets"`
-	PortfolioCacheHits int64   `json:"portfolio_cache_hits"`
-	PortfolioCacheMiss int64   `json:"portfolio_cache_misses"`
-	PortfolioHitRate   float64 `json:"portfolio_hit_rate_pct"`
-	WSSTicksReceived   int64   `json:"wss_ticks_received"`
-	WSSBatchFlushes    int64   `json:"wss_batch_flushes"`
-	AlertsTriggered    int64   `json:"alerts_triggered"`
-	SSEClientsOwner    int     `json:"sse_clients_owner"`
-	SSEClientsDemo     int     `json:"sse_clients_demo"`
-	SQLiteWritesTotal  int64   `json:"sqlite_writes_total"`
-	SQLiteWriteErrors  int64   `json:"sqlite_write_errors"`
-	SQLiteAvgWriteMs   float64 `json:"sqlite_avg_write_ms"`
-	Goroutines         int     `json:"goroutines"`
-	HeapAllocMB        float64 `json:"heap_alloc_mb"`
-	SysMemMB           float64 `json:"sys_mem_mb"`
-	NumGC              uint32  `json:"num_gc"`
+	PortfolioCacheHits int64            `json:"portfolio_cache_hits"`
+	PortfolioCacheMiss int64            `json:"portfolio_cache_misses"`
+	PortfolioHitRate   float64          `json:"portfolio_hit_rate_pct"`
+	WSSTicksReceived   int64            `json:"wss_ticks_received"`
+	WSSBatchFlushes    int64            `json:"wss_batch_flushes"`
+	AlertsTriggered    int64            `json:"alerts_triggered"`
+	SSEClientsOwner    int              `json:"sse_clients_owner"`
+	SSEClientsDemo     int              `json:"sse_clients_demo"`
+	SQLiteWritesTotal  int64            `json:"sqlite_writes_total"`
+	SQLiteWriteErrors  int64            `json:"sqlite_write_errors"`
+	SQLiteAvgWriteMs   float64          `json:"sqlite_avg_write_ms"`
+	Goroutines         int              `json:"goroutines"`
+	HeapAllocMB        float64          `json:"heap_alloc_mb"`
+	SysMemMB           float64          `json:"sys_mem_mb"`
+	NumGC              uint32           `json:"num_gc"`
 }
 
 func (c *Collector) Snapshot(sseOwner, sseDemo int, sqlWrites, sqlErrs, sqlNanos int64) Snapshot {
@@ -130,11 +130,11 @@ func (c *Collector) Snapshot(sseOwner, sseDemo int, sqlWrites, sqlErrs, sqlNanos
 		avgSQL = float64(sqlNanos) / float64(sqlWrites) / 1e6
 	}
 	return Snapshot{
-		UptimeSeconds:      int64(time.Since(c.startedAt).Seconds()),
-		HTTPRequestsTotal:  reqTotal,
-		HTTPErrors4xx:      c.httpErrors4xx.Load(),
-		HTTPErrors5xx:      c.httpErrors5xx.Load(),
-		HTTPAvgLatencyMs:   round2(avgLat),
+		UptimeSeconds:     int64(time.Since(c.startedAt).Seconds()),
+		HTTPRequestsTotal: reqTotal,
+		HTTPErrors4xx:     c.httpErrors4xx.Load(),
+		HTTPErrors5xx:     c.httpErrors5xx.Load(),
+		HTTPAvgLatencyMs:  round2(avgLat),
 		LatencyBuckets: map[string]int64{
 			"lt_25ms":  c.httpLatLT25ms.Load(),
 			"lt_100ms": c.httpLatLT100ms.Load(),

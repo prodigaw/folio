@@ -460,7 +460,7 @@ type BrokerTransaction struct {
 	Broker         string  `json:"broker"`
 	AccountID      string  `json:"account_id"`
 	AccountLabel   string  `json:"account_label"`
-	TxType         string  `json:"tx_type"`  // TRADE | DIVIDEND | DEPOSIT | WITHDRAWAL | INTEREST | JOURNAL | SPLIT
+	TxType         string  `json:"tx_type"` // TRADE | DIVIDEND | DEPOSIT | WITHDRAWAL | INTEREST | JOURNAL | SPLIT
 	SubType        string  `json:"sub_type"`
 	Symbol         string  `json:"symbol"`
 	AssetType      string  `json:"asset_type"`

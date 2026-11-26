@@ -48,14 +48,14 @@ type Engine struct {
 	lastError        string
 	moomooGroups     []string
 
-	cacheMu         sync.RWMutex
-	cacheVersion    int64
-	fullCacheVer    int64
-	fullCacheAt     time.Time
-	fullCache       domain.PortfolioSummary
-	liteCacheVer    int64
-	liteCacheAt     time.Time
-	liteCache       domain.PortfolioSummary
+	cacheMu      sync.RWMutex
+	cacheVersion int64
+	fullCacheVer int64
+	fullCacheAt  time.Time
+	fullCache    domain.PortfolioSummary
+	liteCacheVer int64
+	liteCacheAt  time.Time
+	liteCache    domain.PortfolioSummary
 }
 
 func NewEngine(

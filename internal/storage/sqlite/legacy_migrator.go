@@ -14,12 +14,12 @@ import (
 
 // LegacyMigrationReport summarizes a read-only non-destructive import from an old state.db.
 type LegacyMigrationReport struct {
-	PositionsImported   int `json:"positions_imported"`
-	QuotesImported      int `json:"quotes_imported"`
-	WatchlistImported   int `json:"watchlist_imported"`
-	SnapshotsImported   int `json:"snapshots_imported"`
-	FundamentalsImported int `json:"fundamentals_imported"`
-	CashImported        bool `json:"cash_imported"`
+	PositionsImported    int  `json:"positions_imported"`
+	QuotesImported       int  `json:"quotes_imported"`
+	WatchlistImported    int  `json:"watchlist_imported"`
+	SnapshotsImported    int  `json:"snapshots_imported"`
+	FundamentalsImported int  `json:"fundamentals_imported"`
+	CashImported         bool `json:"cash_imported"`
 }
 
 // MigrateFromLegacySQLite opens an old-project state.db strictly in READ-ONLY mode (?mode=ro)

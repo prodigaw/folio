@@ -36,7 +36,22 @@ try {
         if (-not $spaResp.Headers["Content-Security-Policy"]) {
             throw "Missing CSP header on SPA response"
         }
-        Write-Host "    SPA History Route (/cockpit) + CSP header OK"
+        if ($spaResp.Headers["X-Robots-Tag"] -notmatch 'noindex') {
+            throw "Missing X-Robots-Tag noindex header on SPA response"
+        }
+        $robotsResp = Invoke-WebRequest -Uri "$base/robots.txt" -UseBasicParsing
+        if ($robotsResp.StatusCode -ne 200 -or $robotsResp.Content -notmatch 'Disallow:\s*/') {
+            throw "robots.txt check failed"
+        }
+        try {
+            $null = Invoke-WebRequest -Uri "$base/assets/nonexistent-chunk.js" -UseBasicParsing
+            throw "Missing static asset should have returned 404"
+        } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 404) {
+                throw "Expected 404 for missing /assets/*.js, got $($_.Exception.Response.StatusCode)"
+            }
+        }
+        Write-Host "    SPA History Route (/cockpit) + CSP/X-Robots-Tag/robots.txt + missing asset 404 OK"
 
         # Verify legacy /api/v1/unusual is completely removed (HTTP 404)
         try {
@@ -94,6 +109,31 @@ try {
             if (-not $res.ok) { throw "Endpoint $ep returned ok=false" }
         }
         Write-Host "    All $($endpoints.Count) API v4 endpoints returned ok=true"
+
+        # Verify Benchmark Pulse uses index scale (.NDX, no SPY/QQQ ETFs)
+        $pulse = Invoke-RestMethod -Uri "$base/api/v1/benchmarks/pulse"
+        $pulseSyms = @($pulse.data.items | ForEach-Object { $_.symbol })
+        if ($pulseSyms -notcontains ".NDX" -or $pulseSyms -contains "SPY" -or $pulseSyms -contains "QQQ") {
+            throw "Unexpected benchmark pulse symbols: $($pulseSyms -join ', ')"
+        }
+        Write-Host "    Benchmark pulse indices OK ($($pulseSyms -join ', '))"
+
+        # Verify Option Overlay estimator returns unit-clarified metrics
+        $optBody = @{
+            symbol = "NVDA"
+            strategy = "COVERED_CALL"
+            spot_price = 140
+            strike = 150
+            dte_days = 30
+            iv_pct = 45
+            contracts = 2
+            cost_basis = 125
+        } | ConvertTo-Json
+        $optRes = Invoke-RestMethod -Method Post -Uri "$base/api/v1/lab/option-overlay" -ContentType "application/json" -Body $optBody
+        if (-not $optRes.ok -or $null -eq $optRes.data.max_profit -or $null -eq $optRes.data.theta_total_per_day -or $null -eq $optRes.data.cost_basis_breakeven) {
+            throw "Option overlay response missing expected fields"
+        }
+        Write-Host "    Lab option-overlay Black-Scholes metrics OK"
 
         # Verify 1m curve returns benchmark alpha + metrics
         $c1m = Invoke-RestMethod -Uri "$base/api/v1/equity-curve?range=1m&benchmark=SPY"

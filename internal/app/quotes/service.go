@@ -708,9 +708,9 @@ func GenerateMockPulse() []PulseItem {
 			spxPrev := math.Round(prev*10.02*100) / 100
 			out = append(out, PulseItem{
 				Symbol: "$SPX", Label: "标普500", Price: spx, PrevClose: spxPrev,
-				Change: math.Round((spx-spxPrev)*100) / 100,
+				Change:    math.Round((spx-spxPrev)*100) / 100,
 				ChangePct: math.Round(((spx/spxPrev)-1)*10000) / 100,
-				Source: "mock",
+				Source:    "mock",
 			})
 		}
 		if q.Symbol == "QQQ" {
@@ -718,9 +718,9 @@ func GenerateMockPulse() []PulseItem {
 			ndxPrev := math.Round(prev*41.05*100) / 100
 			out = append(out, PulseItem{
 				Symbol: ".NDX", Label: "纳指100", Price: ndx, PrevClose: ndxPrev,
-				Change: math.Round((ndx-ndxPrev)*100) / 100,
+				Change:    math.Round((ndx-ndxPrev)*100) / 100,
 				ChangePct: math.Round(((ndx/ndxPrev)-1)*10000) / 100,
-				Source: "mock",
+				Source:    "mock",
 			})
 		}
 	}
@@ -728,9 +728,9 @@ func GenerateMockPulse() []PulseItem {
 	vix := math.Round((vixPrev+math.Sin(tMin*0.05)*0.65)*100) / 100
 	out = append(out, PulseItem{
 		Symbol: "$VIX", Label: "VIX恐慌", Price: vix, PrevClose: vixPrev,
-		Change: math.Round((vix-vixPrev)*100) / 100,
+		Change:    math.Round((vix-vixPrev)*100) / 100,
 		ChangePct: math.Round(((vix/vixPrev)-1)*10000) / 100,
-		Source: "mock",
+		Source:    "mock",
 	})
 	return out
 }
@@ -821,7 +821,7 @@ func GenerateMockQuotes(symbols []string, session string) []domain.Quote {
 				"ask":          math.Round((last+0.02)*100) / 100,
 				"bidv":         float64(400 + (seed % 1200)),
 				"askv":         float64(300 + (seed % 1000)),
-				"vol":          float64(1_200_000 + (seed%18_000_000)),
+				"vol":          float64(1_200_000 + (seed % 18_000_000)),
 				"amp":          math.Round((math.Abs(dayDeltaPct)*100+1.15)*100) / 100,
 				"pe":           pe,
 				"pb":           pb,

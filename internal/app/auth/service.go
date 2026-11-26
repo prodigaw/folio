@@ -25,14 +25,14 @@ const (
 )
 
 type Identity struct {
-	Mode          IdentityMode `json:"mode"`
-	Username      string       `json:"username"`
-	AuthEnabled   bool         `json:"auth_enabled"`
-	IsDemo        bool         `json:"is_demo"`
-	HasAuthHint   bool         `json:"has_auth_hint"`
-	SessionID     string       `json:"-"`
-	TokenHash     string       `json:"-"`
-	ExpiresAt     time.Time    `json:"-"`
+	Mode        IdentityMode `json:"mode"`
+	Username    string       `json:"username"`
+	AuthEnabled bool         `json:"auth_enabled"`
+	IsDemo      bool         `json:"is_demo"`
+	HasAuthHint bool         `json:"has_auth_hint"`
+	SessionID   string       `json:"-"`
+	TokenHash   string       `json:"-"`
+	ExpiresAt   time.Time    `json:"-"`
 }
 
 type Service struct {

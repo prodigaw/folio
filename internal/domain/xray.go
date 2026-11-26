@@ -18,16 +18,16 @@ type XRayViaSource struct {
 }
 
 type XRayStock struct {
-	Symbol     string          `json:"symbol"`
-	Name       string          `json:"name"`
-	Kind       string          `json:"kind"` // direct | via | mixed | residual
-	Sector     string          `json:"sector"`
-	Direct     float64         `json:"direct"`
-	Indirect   float64         `json:"indirect"`
-	Total      float64         `json:"total"`
-	WeightPct  float64         `json:"weight_pct"`
-	Via        []XRayViaSource `json:"via"`
-	ByAccount  map[string]float64 `json:"by_account"`
+	Symbol    string             `json:"symbol"`
+	Name      string             `json:"name"`
+	Kind      string             `json:"kind"` // direct | via | mixed | residual
+	Sector    string             `json:"sector"`
+	Direct    float64            `json:"direct"`
+	Indirect  float64            `json:"indirect"`
+	Total     float64            `json:"total"`
+	WeightPct float64            `json:"weight_pct"`
+	Via       []XRayViaSource    `json:"via"`
+	ByAccount map[string]float64 `json:"by_account"`
 }
 
 type XRaySector struct {

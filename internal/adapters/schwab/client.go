@@ -121,11 +121,11 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 
 // StreamerInfo holds Schwab Trader WSS connection & login metadata from /trader/v1/userPreference.
 type StreamerInfo struct {
-	SocketURL    string `json:"streamerSocketUrl"`
-	CustomerID   string `json:"schwabClientCustomerId"`
-	CorrelID     string `json:"schwabClientCorrelId"`
-	Channel      string `json:"schwabClientChannel"`
-	FunctionID   string `json:"schwabClientFunctionId"`
+	SocketURL  string `json:"streamerSocketUrl"`
+	CustomerID string `json:"schwabClientCustomerId"`
+	CorrelID   string `json:"schwabClientCorrelId"`
+	Channel    string `json:"schwabClientChannel"`
+	FunctionID string `json:"schwabClientFunctionId"`
 }
 
 // Client implements Charles Schwab Trader & Market Data API v1 + broker.Adapter.

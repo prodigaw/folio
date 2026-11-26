@@ -641,7 +641,7 @@ func cmdMigrateLegacy(args []string) error {
 	}
 
 	b, _ := json.MarshalIndent(map[string]any{
-		"database_migration": rep,
+		"database_migration":             rep,
 		"schwab_tokens_encrypted_import": tokensImported,
 	}, "", "  ")
 	fmt.Println("已完成只读无损迁移（未修改源文件）：")

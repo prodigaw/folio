@@ -164,12 +164,12 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 	}
 
 	payload := map[string]any{
-		"news":         news,
-		"smart_money":  smartAlerts,
-		"macro_focus":  macroFocus,
-		"movers":       movers,
-		"symbols":      symbols,
-		"updated_at":   time.Now().UTC().Format(time.RFC3339),
+		"news":        news,
+		"smart_money": smartAlerts,
+		"macro_focus": macroFocus,
+		"movers":      movers,
+		"symbols":     symbols,
+		"updated_at":  time.Now().UTC().Format(time.RFC3339),
 	}
 	_ = s.store.SaveInsightCache(ctx, "radar_feed", payload, radarCacheTTL)
 	return payload

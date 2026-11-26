@@ -30,7 +30,7 @@ var (
 		"etf": "ETF", "etfs": "ETF", "exchange traded fund": "ETF",
 		"etfs & closed end funds": "ETF", "etfs and closed end funds": "ETF",
 		"closed end funds": "ETF",
-		"mutual fund": "MUTUAL_FUND", "mutual funds": "MUTUAL_FUND",
+		"mutual fund":      "MUTUAL_FUND", "mutual funds": "MUTUAL_FUND",
 		"fund": "MUTUAL_FUND", "基金": "MUTUAL_FUND",
 		"option": "OPTION", "期权": "OPTION",
 		"cash": "CASH", "cash & cash investments": "CASH",

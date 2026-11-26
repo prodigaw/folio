@@ -19,6 +19,58 @@ export interface ExecMarkerExtendData {
   textColor?: string;
 }
 
+export function computeKLineATR(dataList: KLineData[], period = 14): Array<{ atr?: number }> {
+  const out: Array<{ atr?: number }> = [];
+  if (dataList.length === 0 || period <= 0) return out;
+  const trs: number[] = [0];
+  out.push({});
+  for (let i = 1; i < dataList.length; i++) {
+    const cur = dataList[i];
+    const prevClose = dataList[i - 1].close;
+    const tr = Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prevClose),
+      Math.abs(cur.low - prevClose)
+    );
+    trs.push(tr);
+    if (i < period) {
+      out.push({});
+    } else if (i === period) {
+      let sum = 0;
+      for (let j = 1; j <= period; j++) sum += trs[j];
+      out.push({ atr: sum / period });
+    } else {
+      const prevAtr = out[i - 1].atr ?? tr;
+      out.push({ atr: (prevAtr * (period - 1) + tr) / period });
+    }
+  }
+  return out;
+}
+
+export function computeKLineVWAP(dataList: KLineData[], resetDaily = false): Array<{ vwap?: number }> {
+  const out: Array<{ vwap?: number }> = [];
+  let cumPV = 0;
+  let cumV = 0;
+  let lastDayKey = '';
+  for (const bar of dataList) {
+    if (resetDaily) {
+      const d = new Date(bar.timestamp);
+      const dayKey = `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}`;
+      if (dayKey !== lastDayKey) {
+        cumPV = 0;
+        cumV = 0;
+        lastDayKey = dayKey;
+      }
+    }
+    const typical = (bar.high + bar.low + bar.close) / 3;
+    const vol = bar.volume && bar.volume > 0 ? bar.volume : 0;
+    cumPV += typical * vol;
+    cumV += vol;
+    out.push({ vwap: cumV > 0 ? cumPV / cumV : typical });
+  }
+  return out;
+}
+
 /**
  * Registers Folio's custom KLineChart v10 indicators (ATR, VWAP) and locked overlays
  * (position cost lines, HIFO next-lot cost, analyst target, and BUY/SELL execution markers).
@@ -35,34 +87,7 @@ export function ensureKLineExtensionsRegistered(): void {
     precision: 2,
     calcParams: [14],
     figures: [{ key: 'atr', title: 'ATR: ', type: 'line' }],
-    calc: (dataList: KLineData[], indicator) => {
-      const period = Number(indicator.calcParams[0] ?? 14);
-      const out: Array<{ atr?: number }> = [];
-      if (dataList.length === 0) return out;
-      const trs: number[] = [0];
-      out.push({});
-      for (let i = 1; i < dataList.length; i++) {
-        const cur = dataList[i];
-        const prevClose = dataList[i - 1].close;
-        const tr = Math.max(
-          cur.high - cur.low,
-          Math.abs(cur.high - prevClose),
-          Math.abs(cur.low - prevClose)
-        );
-        trs.push(tr);
-        if (i < period) {
-          out.push({});
-        } else if (i === period) {
-          let sum = 0;
-          for (let j = 1; j <= period; j++) sum += trs[j];
-          out.push({ atr: sum / period });
-        } else {
-          const prevAtr = out[i - 1].atr ?? tr;
-          out.push({ atr: (prevAtr * (period - 1) + tr) / period });
-        }
-      }
-      return out;
-    },
+    calc: (dataList: KLineData[], indicator) => computeKLineATR(dataList, Number(indicator.calcParams[0] ?? 14)),
   });
 
   // 2. Custom VWAP main-pane overlay (resets daily when extendData === true for intraday charts)
@@ -73,30 +98,7 @@ export function ensureKLineExtensionsRegistered(): void {
     precision: 2,
     calcParams: [],
     figures: [{ key: 'vwap', title: 'VWAP: ', type: 'line' }],
-    calc: (dataList: KLineData[], indicator) => {
-      const resetDaily = Boolean(indicator.extendData);
-      const out: Array<{ vwap?: number }> = [];
-      let cumPV = 0;
-      let cumV = 0;
-      let lastDayKey = '';
-      for (const bar of dataList) {
-        if (resetDaily) {
-          const d = new Date(bar.timestamp);
-          const dayKey = `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}`;
-          if (dayKey !== lastDayKey) {
-            cumPV = 0;
-            cumV = 0;
-            lastDayKey = dayKey;
-          }
-        }
-        const typical = (bar.high + bar.low + bar.close) / 3;
-        const vol = bar.volume && bar.volume > 0 ? bar.volume : 0;
-        cumPV += typical * vol;
-        cumV += vol;
-        out.push({ vwap: cumV > 0 ? cumPV / cumV : typical });
-      }
-      return out;
-    },
+    calc: (dataList: KLineData[], indicator) => computeKLineVWAP(dataList, Boolean(indicator.extendData)),
   });
 
   // 3. Locked horizontal cost / target line with right-axis price badge & left pill label

@@ -116,14 +116,14 @@ type BriefingSection struct {
 }
 
 type PortfolioBriefing struct {
-	GeneratedAt   string                 `json:"generated_at"`
-	MarketSession string                 `json:"market_session"`
-	Headline      string                 `json:"headline"`
-	AINarrative   string                 `json:"ai_narrative,omitempty"`
-	AIProvider    string                 `json:"ai_provider"`
-	Sections      []BriefingSection      `json:"sections"`
+	GeneratedAt   string                  `json:"generated_at"`
+	MarketSession string                  `json:"market_session"`
+	Headline      string                  `json:"headline"`
+	AINarrative   string                  `json:"ai_narrative,omitempty"`
+	AIProvider    string                  `json:"ai_provider"`
+	Sections      []BriefingSection       `json:"sections"`
 	FXExposure    []domain.FXCurrencyView `json:"fx_exposure"`
-	MCPContext    map[string]any         `json:"mcp_context"`
+	MCPContext    map[string]any          `json:"mcp_context"`
 }
 
 func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (PortfolioBriefing, error) {

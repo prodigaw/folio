@@ -234,7 +234,7 @@ tar xzf {remote_tgz} -C {REMOTE_DIR}/releases/{tag}
 chmod +x {REMOTE_DIR}/releases/{tag}/folio
 rm -f {remote_tgz}
 
-# 2a. Hot-backup existing live folio.db BEFORE schema v1->v2 upgrade!
+# 2a. Hot-backup existing live folio.db BEFORE atomic release upgrade
 if [ -f {REMOTE_DIR}/data/folio.db ]; then
   python3 -c "import sqlite3; s=sqlite3.connect('{REMOTE_DIR}/data/folio.db', timeout=15); d=sqlite3.connect('{REMOTE_DIR}/backups/folio-db-pre-{tag}.db'); s.backup(d); d.close(); s.close()"
   chmod 600 {REMOTE_DIR}/backups/folio-db-pre-{tag}.db
@@ -289,10 +289,15 @@ out = {{
         "poll_seconds_market": schwab_s.get("poll_seconds_market", 30),
         "poll_seconds_offhours": schwab_s.get("poll_seconds_offhours", 300),
         "orders_poll_seconds": schwab_s.get("orders_poll_seconds", 20),
-        "stream_enabled": True,
     }},
     "ibkr": {{
         "enabled": False,
+        "mode": "mcp",
+        "mcp_url": "https://api.ibkr.com/v1/api/mcp-public",
+        "oauth_redirect_uri": "",
+        "oauth_scope": "mcp.read mcp.write mcp.orders.stage",
+        "currencies": ["USD"],
+        "keepalive_seconds": 180,
         "base_url": "https://127.0.0.1:5000/v1/api",
         "verify_ssl": False,
         "account_ids": [],

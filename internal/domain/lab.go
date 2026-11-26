@@ -33,38 +33,38 @@ type TaxHarvestCandidate struct {
 }
 
 type TaxHarvestReport struct {
-	ShortTermRatePct  float64               `json:"short_term_rate_pct"`
-	LongTermRatePct   float64               `json:"long_term_rate_pct"`
-	TotalHarvestLoss  float64               `json:"total_harvest_loss"`
-	TotalEstSavings   float64               `json:"total_est_savings"`
-	CleanSavings      float64               `json:"clean_est_savings"`
-	WashSaleFlagged   int                   `json:"wash_sale_flagged"`
-	CandidateCount    int                   `json:"candidate_count"`
-	Candidates        []TaxHarvestCandidate `json:"candidates"`
-	Note              string                `json:"note"`
+	ShortTermRatePct float64               `json:"short_term_rate_pct"`
+	LongTermRatePct  float64               `json:"long_term_rate_pct"`
+	TotalHarvestLoss float64               `json:"total_harvest_loss"`
+	TotalEstSavings  float64               `json:"total_est_savings"`
+	CleanSavings     float64               `json:"clean_est_savings"`
+	WashSaleFlagged  int                   `json:"wash_sale_flagged"`
+	CandidateCount   int                   `json:"candidate_count"`
+	Candidates       []TaxHarvestCandidate `json:"candidates"`
+	Note             string                `json:"note"`
 }
 
 var proxyReplacements = map[string][]string{
-	"VOO":  {"IVV", "SPLG", "SCHX"},
-	"SPY":  {"IVV", "VOO", "SPLG"},
-	"IVV":  {"VOO", "SPLG", "SCHX"},
-	"VTI":  {"ITOT", "SCHB", "SPTM"},
-	"QQQ":  {"QQQM", "VGT", "SCHG"},
-	"QQQM": {"QQQ", "VGT", "IWF"},
-	"SCHD": {"VYM", "DGRO", "HDV"},
-	"VYM":  {"SCHD", "DGRO", "SPYD"},
-	"SMH":  {"SOXX", "PSI", "XLK"},
-	"SOXX": {"SMH", "XLK", "VGT"},
-	"XLK":  {"VGT", "IYW", "FTEC"},
-	"NVDA": {"SMH", "SOXX", "AVGO"},
-	"AAPL": {"XLK", "VGT", "QQQM"},
-	"MSFT": {"IGV", "XLK", "VGT"},
-	"AMZN": {"XLY", "VCR", "QQQM"},
+	"VOO":   {"IVV", "SPLG", "SCHX"},
+	"SPY":   {"IVV", "VOO", "SPLG"},
+	"IVV":   {"VOO", "SPLG", "SCHX"},
+	"VTI":   {"ITOT", "SCHB", "SPTM"},
+	"QQQ":   {"QQQM", "VGT", "SCHG"},
+	"QQQM":  {"QQQ", "VGT", "IWF"},
+	"SCHD":  {"VYM", "DGRO", "HDV"},
+	"VYM":   {"SCHD", "DGRO", "SPYD"},
+	"SMH":   {"SOXX", "PSI", "XLK"},
+	"SOXX":  {"SMH", "XLK", "VGT"},
+	"XLK":   {"VGT", "IYW", "FTEC"},
+	"NVDA":  {"SMH", "SOXX", "AVGO"},
+	"AAPL":  {"XLK", "VGT", "QQQM"},
+	"MSFT":  {"IGV", "XLK", "VGT"},
+	"AMZN":  {"XLY", "VCR", "QQQM"},
 	"GOOGL": {"XLC", "VOX", "QQQM"},
-	"META": {"XLC", "VOX", "QQQM"},
-	"TSLA": {"XLY", "ARKK", "DRIV"},
-	"TLT":  {"VGLT", "SPTL", "IEF"},
-	"SGOV": {"BIL", "SHV", "USFR"},
+	"META":  {"XLC", "VOX", "QQQM"},
+	"TSLA":  {"XLY", "ARKK", "DRIV"},
+	"TLT":   {"VGLT", "SPTL", "IEF"},
+	"SGOV":  {"BIL", "SHV", "USFR"},
 }
 
 func replacementFor(symbol, sector string) []string {
@@ -540,17 +540,17 @@ type MonteCarloPoint struct {
 }
 
 type StressTestReport struct {
-	CurrentNAV        float64           `json:"current_nav"`
-	PortfolioBeta     float64           `json:"portfolio_beta"`
-	EstAnnualVolPct   float64           `json:"est_annual_vol_pct"`
-	DailyVaR95        float64           `json:"daily_var_95"`
-	MonthlyVaR95      float64           `json:"monthly_var_95"`
-	MonthlyCVaR95     float64           `json:"monthly_cvar_95"`
-	ConcentrationHHI  float64           `json:"concentration_hhi"`
-	Top3WeightPct     float64           `json:"top3_weight_pct"`
-	Scenarios         []StressScenario  `json:"scenarios"`
-	MonteCarlo        []MonteCarloPoint `json:"monte_carlo"`
-	MonteCarloNote    string            `json:"monte_carlo_note"`
+	CurrentNAV       float64           `json:"current_nav"`
+	PortfolioBeta    float64           `json:"portfolio_beta"`
+	EstAnnualVolPct  float64           `json:"est_annual_vol_pct"`
+	DailyVaR95       float64           `json:"daily_var_95"`
+	MonthlyVaR95     float64           `json:"monthly_var_95"`
+	MonthlyCVaR95    float64           `json:"monthly_cvar_95"`
+	ConcentrationHHI float64           `json:"concentration_hhi"`
+	Top3WeightPct    float64           `json:"top3_weight_pct"`
+	Scenarios        []StressScenario  `json:"scenarios"`
+	MonteCarlo       []MonteCarloPoint `json:"monte_carlo"`
+	MonteCarloNote   string            `json:"monte_carlo_note"`
 }
 
 func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTestReport {

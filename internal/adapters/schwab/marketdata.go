@@ -111,15 +111,15 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 			}
 
 			out[sym] = domain.Quote{
-				Symbol:     sym,
-				LastPrice:  lastPtr,
-				PrevClose:  prevPtr,
-				PrePrice:   extPtr,
-				PostPrice:  extPtr,
-				Source:     "schwab",
-				AsOf:       nowISO,
-				Name:       strField(refSec, "description"),
-				Metrics:    metrics,
+				Symbol:    sym,
+				LastPrice: lastPtr,
+				PrevClose: prevPtr,
+				PrePrice:  extPtr,
+				PostPrice: extPtr,
+				Source:    "schwab",
+				AsOf:      nowISO,
+				Name:      strField(refSec, "description"),
+				Metrics:   metrics,
 			}
 		}
 	}

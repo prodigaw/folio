@@ -27,18 +27,18 @@ import (
 // - mode="mcp": Official IBKR Remote MCP (OAuth 2.1 DCR + PKCE + rotating refresh keepalive, zero local gateway)
 // - mode="gateway": Legacy local Client Portal Web API (/v1/api) with fractional & cashQty order support.
 type Client struct {
-	cfgMgr  *config.Manager
-	store   *sqlite.Store
-	keys    *security.KeyRing
-	tokenMu sync.Mutex
-	oauthMu sync.Mutex
+	cfgMgr       *config.Manager
+	store        *sqlite.Store
+	keys         *security.KeyRing
+	tokenMu      sync.Mutex
+	oauthMu      sync.Mutex
 	pendingOAuth map[string]pendingMCPOAuth
-	eventMu    sync.Mutex
-	lastWarnAt time.Time
-	httpMu  sync.Mutex
-	httpCli *http.Client
-	conidMu sync.RWMutex
-	conids  map[string]int64
+	eventMu      sync.Mutex
+	lastWarnAt   time.Time
+	httpMu       sync.Mutex
+	httpCli      *http.Client
+	conidMu      sync.RWMutex
+	conids       map[string]int64
 }
 
 var _ broker.Adapter = (*Client)(nil)
@@ -535,12 +535,12 @@ func (c *Client) buildIBKROrderBody(ctx context.Context, acctID string, spec dom
 		tif = "GTC"
 	}
 	ord := map[string]any{
-		"acctId":      acctID,
-		"conid":       conid,
-		"orderType":   ot,
-		"side":        spec.Side,
-		"tif":         tif,
-		"outsideRTH":  spec.Session != "NORMAL",
+		"acctId":     acctID,
+		"conid":      conid,
+		"orderType":  ot,
+		"side":       spec.Side,
+		"tif":        tif,
+		"outsideRTH": spec.Session != "NORMAL",
 	}
 	if spec.OrderMode == "DOLLARS" && spec.CashAmount != nil {
 		ord["cashQty"] = *spec.CashAmount

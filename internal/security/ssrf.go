@@ -15,28 +15,28 @@ var blockedCIDRs []*net.IPNet
 
 func init() {
 	cidrs := []string{
-		"0.0.0.0/8",          // RFC 1122 "This" network
-		"10.0.0.0/8",         // RFC 1918 Private-Use
-		"100.64.0.0/10",      // RFC 6598 Shared Address Space (CGNAT)
-		"127.0.0.0/8",        // RFC 1122 Loopback
-		"169.254.0.0/16",     // RFC 3927 Link-Local & Cloud IMDS (169.254.169.254)
-		"172.16.0.0/12",      // RFC 1918 Private-Use
-		"192.0.0.0/24",       // RFC 6890 IETF Protocol Assignments
-		"192.0.2.0/24",       // TEST-NET-1
-		"192.168.0.0/16",     // RFC 1918 Private-Use
-		"198.18.0.0/15",      // RFC 2544 Benchmarking
-		"198.51.100.0/24",    // TEST-NET-2
-		"203.0.113.0/24",     // TEST-NET-3
-		"224.0.0.0/4",        // Multicast
-		"240.0.0.0/4",        // Reserved / Broadcast
-		"::/128",             // Unspecified
-		"::1/128",            // Loopback
-		"::ffff:0:0/96",      // IPv4-mapped IPv6 (checked via To4 too)
-		"64:ff9b::/96",       // NAT64
-		"100::/64",           // Discard-Only
-		"fc00::/7",           // Unique Local Address
-		"fe80::/10",          // Link-Local
-		"ff00::/8",           // Multicast
+		"0.0.0.0/8",       // RFC 1122 "This" network
+		"10.0.0.0/8",      // RFC 1918 Private-Use
+		"100.64.0.0/10",   // RFC 6598 Shared Address Space (CGNAT)
+		"127.0.0.0/8",     // RFC 1122 Loopback
+		"169.254.0.0/16",  // RFC 3927 Link-Local & Cloud IMDS (169.254.169.254)
+		"172.16.0.0/12",   // RFC 1918 Private-Use
+		"192.0.0.0/24",    // RFC 6890 IETF Protocol Assignments
+		"192.0.2.0/24",    // TEST-NET-1
+		"192.168.0.0/16",  // RFC 1918 Private-Use
+		"198.18.0.0/15",   // RFC 2544 Benchmarking
+		"198.51.100.0/24", // TEST-NET-2
+		"203.0.113.0/24",  // TEST-NET-3
+		"224.0.0.0/4",     // Multicast
+		"240.0.0.0/4",     // Reserved / Broadcast
+		"::/128",          // Unspecified
+		"::1/128",         // Loopback
+		"::ffff:0:0/96",   // IPv4-mapped IPv6 (checked via To4 too)
+		"64:ff9b::/96",    // NAT64
+		"100::/64",        // Discard-Only
+		"fc00::/7",        // Unique Local Address
+		"fe80::/10",       // Link-Local
+		"ff00::/8",        // Multicast
 	}
 	for _, raw := range cidrs {
 		if _, cidr, err := net.ParseCIDR(raw); err == nil {

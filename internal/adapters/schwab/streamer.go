@@ -27,9 +27,9 @@ type QuoteTick struct {
 
 // StreamCallbacks receives live quote ticks and account order fill/change notifications.
 type StreamCallbacks struct {
-	Symbols       func(context.Context) []string
-	OnQuoteTick   func(QuoteTick)
-	OnOrderEvent  func(messageType string)
+	Symbols      func(context.Context) []string
+	OnQuoteTick  func(QuoteTick)
+	OnOrderEvent func(messageType string)
 }
 
 // Streamer maintains a resilient Schwab WSS streaming connection when schwab.mode == "api".
@@ -132,9 +132,9 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 	reqID := 1
 	loginReq := map[string]any{
 		"requests": []map[string]any{{
-			"service":               "ADMIN",
-			"requestid":             fmt.Sprintf("%d", reqID),
-			"command":               "LOGIN",
+			"service":                "ADMIN",
+			"requestid":              fmt.Sprintf("%d", reqID),
+			"command":                "LOGIN",
 			"SchwabClientCustomerId": pref.CustomerID,
 			"SchwabClientCorrelId":   pref.CorrelID,
 			"parameters": map[string]any{

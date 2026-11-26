@@ -21,10 +21,10 @@ import (
 )
 
 const (
-	logoCacheTTL      = 30 * 24 * time.Hour
-	logoMissTTL       = 6 * time.Hour
-	logoMaxBodyBytes  = 512 * 1024
-	logoFetchTimeout  = 6 * time.Second
+	logoCacheTTL     = 30 * 24 * time.Hour
+	logoMissTTL      = 6 * time.Hour
+	logoMaxBodyBytes = 512 * 1024
+	logoFetchTimeout = 6 * time.Second
 )
 
 var validLogoSymbolRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.-]{0,9}$`)

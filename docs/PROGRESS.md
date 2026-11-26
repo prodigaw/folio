@@ -11,6 +11,8 @@
 | **v4.1–4.3 全栈性能、实验室与 MCP**<br>`2026-11-24 ~ 11-25` | P1–P4 全栈升级：WSS 报价 3s `Coalescer` 批量写库、对象池化 GZip、Prometheus 遥测（`/api/v1/metrics`）、SQLite 升至 **Schema v3（25 表）**、云端工作台布局同步、**策略与风控实验室（`/lab`）**、多通道告警（含抗 DNS 重绑定 SSRF 防护）与只读远程 MCP 服务端（`POST /mcp`） | 已上线 | 后端安全/MCP/实验室单测与前端组件安全测试全通过 |
 | **v4.4–4.5 Nova 视觉重构与移动端精修**<br>`2026-11-25 ~ 11-26` | Nova 双主题设计系统与顶栏日夜一键切换；移动端驾驶舱流式卡片、持仓组合固定首列 + 横滑 + 自定义列序高密矩阵（含市值与成本价列、表头排序、中文名展示）、`QuickPeekDrawer` Portal 半屏速览、投研底栏交易条；全量持仓热力图（微仓纯色块展示）；1D 净值曲线初始点百分比放大对比与 5 区间（`1D/1W/1M/6M/YTD`）精简 | 已上线 | `npm run typecheck`、`vitest` 23/23、`vite build` 与线上验收通过 |
 | **股票 Logo 同源代理与工程规范化整理**<br>`2026-11-26` | 新增 `/api/v1/logo/{symbol}` 同源磁盘缓存代理及纯白透明单色 PNG 自动着色修正；接入跨项目 `SHARED_INFRA.md` 硬链接与本地 `PERSONAL_TAX_RULES.md` 税务规则；开启前端 `noUnusedLocals`/`noUnusedParameters` 严格门禁、清零测试 `act` 警告、补充 `deploy.py` 本地发版包自动轮转并统一全仓文档 | 已上线 | 前后端门禁零警告全绿、`verify-live.ps1` 37 项接口与风控流全通过、生产环境同步部署 |
+| **IBKR 远程 MCP、品牌升级与 KLineChart v10 迁移**<br>`2026-11-26` | 集成 IBKR 远程 MCP（OAuth 2.1 + 自动保活）与设置页联调界面；全站接入 Swiss Grid (Scheme E) 品牌图标与版本化 APK 下载防 CDN 缓存；全量迁移 K 线工作台至 **KLineChart v10**（还原 Nova 配色、自定义 ATR/VWAP/成本线/成交锚点、消除移动端双指缩放抖动）；修复 64 位大整数券商订单/流水 ID 精度保真 | 已上线 | 前后端单测与线上健康检查全绿 |
+| **非持仓实时投研、实验室精修与全面工程整理**<br>`2026-11-26` | 非持仓个股/ETF 按需实时行情与基本面补全（过期快照自动刷新、Schwab 百万市值归一化、`.NDX` 指数脉冲、搜索即时报价）；策略实验室强化参数校验、总资产口径再平衡、洗售术语统一与期权覆盖完整指标；移动端仅驾驶舱保留顶栏、`/theme-init.js` 反闪屏联动 Android 状态栏、退出登录二次确认、`X-Robots-Tag`/`robots.txt`/缺失资源 `404 no-store` 加固；清理遗留 `lightweight-charts` 依赖与废弃 `indicators.ts`，全仓 `gofmt`、补齐 `.gitattributes`、同步 `deploy.py`/`verify-live.ps1` 与工程文档 | 已上线 | `go vet` / `go test` / `typecheck` / `vitest` 27/27 / `verify-live.ps1` 全绿并原子上线 |
 
 ---
 
