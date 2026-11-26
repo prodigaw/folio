@@ -1,39 +1,60 @@
 # Folio Workstation v4 · 多券商美股投研与交易终端架构
 
-## 架构概览
+## 1. 架构概览
 
-本项目是专注于**美股与 ETF（纯正股 + 碎股，零期权、零非美标的）**的个人跨境资产驾驶舱与交易终端 **Folio Workstation v4**，严格遵循 Clean / Hexagonal Architecture。
+本项目是专注于**美股与 ETF（纯正股 + 碎股，零期权交易、零非美标的、零新浪行情、零 `/api/v1/unusual`）**的自托管个人跨境资产驾驶舱与风控委托终端 **Folio Workstation v4**，严格遵循 Clean / Hexagonal Architecture（六边形分层架构）。
 
 ### 技术栈选型
 
-| 层级 | 技术选型 | 选型理由 |
+| 层级 | 技术选型 | 选型理由与职责 |
 | :--- | :--- | :--- |
-| **后端服务与 CLI** | **Go 1.26** (`net/http` + `shopspring/decimal` + `gorilla/websocket` + `golang.org/x/crypto` + `gopkg.in/yaml.v3`) | 单静态二进制、低内存占用、原生 Goroutine 并发与 WebSocket 流、标准库原生 Ed25519 与 AES-256-GCM |
-| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **22 张关系表**（Schema v2）、独立读池 + 串行写事务、多券商持仓/流水隔离 |
-| **前端 SPA** | **React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + Lightweight Charts v5** | 5 大高密工作台（驾驶舱 / 持仓组合 / 个股投研 / 账本与分红 / 市场雷达）+ 双抽屉工单 + SSE 实时行情与委托推送 |
-| **测试体系** | Go `testing` + `httptest`（后端单元测试与集成契约测试） + Vitest + React Testing Library | 前后端全自动端到端回归 |
+| **后端服务与 CLI** | **Go 1.26** (`net/http` + `shopspring/decimal` + `gorilla/websocket` + `golang.org/x/crypto` + `golang.org/x/sync` + `gopkg.in/yaml.v3`) | 单静态二进制（内嵌 `time/tzdata` 与 `schema.sql`）、极低内存占用、原生并发调度、Ed25519 签名与 AES-256-GCM 令牌加密 |
+| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **25 张关系表**（Schema v3）、4 路并发只读池 + 串行 `BEGIN IMMEDIATE` 写连接、多券商持仓/流水物理隔离 |
+| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + Lightweight Charts v5** | Nova 日夜双主题、5 大可拖拽 12 列网格工作台 + 策略与风控实验室（`/lab`）、移动端高密矩阵与 Portal 抽屉、SSE 实时流、Hybrid Service Worker v4.5 |
+| **自动化验证** | Go `vet` + `testing` + `httptest` + Vitest + React Testing Library + `verify-live.ps1` | 后端单元/HTTP 契约测试、前端组件/安全回归测试与本地模拟进程全链路验收 |
 
-### 核心模块与多券商抽象 (`internal/broker`)
+---
 
-1. **`broker.Adapter` & `broker.Registry`**：
-   - **`schwab.Client` (`internal/adapters/schwab`)**：Trader API v1（OAuth AES-256-GCM 持久化 + 账户净值与保证金健康快照 + 60 天分段交易流水 `FetchTransactions` + Market Data API quotes/pricehistory/instruments/SPX movers）+ **`schwab.Streamer`**（WSS `LEVELONE_EQUITIES` 与 `ACCT_ACTIVITY` 实时推送）。嘉信官方 Trader API **严格限定整股委托**（`FractionalShares: false, DollarOrders: false`），同时兼容同步持仓中已存在的碎股与 DRIP 流水。
-   - **`ibkr.Client` (`internal/adapters/ibkr`)**：Interactive Brokers Client Portal Web API（`/v1/api/portfolio/*`, `/iserver/account/*`），原生支持**美股碎股**（最多 4 位小数）与**按金额下单**（`cashQty`）。
-2. **`ledger.Service` (`internal/app/ledger`) & `domain/lots.go`**：
-   - 分账户隔离的 **HIFO（最高成本优先，默认）** / FIFO / AVG 税务批次匹配引擎与售前预演 (`PreviewHIFOSell`)；
-   - 严格区分**已真实到账股息**与**未来 45 天预计除息**；
-   - K 线历史买卖点标记与 `hifo_next_cost` 成本参考线数据源。
-3. **`stream.Hub` (`internal/app/stream`) & `/api/v1/stream`**：
-   - SSE 广播 `pulse`、WSS `quote_tick`、`order_update`、`sync_complete`；
-   - `gzipMiddleware` 显式放行 `/api/v1/stream` 与 `text/event-stream` 防缓冲。
-4. **`insights` & `quotes`（已剔除 Sina 与 `/api/v1/unusual`）**：
-   - 行情采用 `moomoo REST -> Schwab Market Data API` 容灾链与 `research_cache`；
-   - 新增个股深度投研（财报超预期、营收构成、十大机构/Form 4 内幕/ARK、形态与指标回测、十档盘口）及美股专精自选池（自动过滤非美代码）。
+## 2. 后端核心分层与模块职责
 
-### 数据库规范化设计（22 张物理表，Schema v2）
+1. **多券商统一抽象与适配层 (`internal/broker`, `internal/adapters/*`)**
+   - **`schwab.Client` & `schwab.Streamer`**：对接 Charles Schwab Trader API v1 与 Market Data API（AES-256-GCM 持久化单次 `refresh_token`、账户净值与保证金健康快照、60 天分段交易流水、行情/K 线/`SPX` 异动广度）及 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时流；同时兼容嘉信导出 CSV 模式。官方交易通道严格限定整股（`FractionalShares: false, DollarOrders: false`），并兼容存量碎股与 DRIP 流水展示。
+   - **`ibkr.Client`**：对接 Interactive Brokers Client Portal Web API，原生支持**美股碎股**（最高 4 位小数）与**按金额下单**（`cashQty`）。
+   - **`moomoo.RestClient`**：基于 Ed25519 签名的官方 OpenAPI REST 客户端，提供美股深度投研（财报超预期、营收拆分、主力筹码/Form 4/ARK、形态信号、十档盘口）与自选分组镜像同步。
+2. **领域核心 (`internal/domain`)**
+   - **税务批次引擎 (`lots.go`)**：分账户隔离的 **HIFO（最高成本优先，默认）** / FIFO / AVG 批次计算与售前扣减预演 (`PreviewHIFOSell`)。
+   - **净值归因与实验室 (`analytics.go`, `lab.go`, `xray.go`, `search.go`)**：TWR 时间加权收益率、`SPY`/`QQQ` Alpha 对比、ETF X-Ray 底层穿透、HIFO 税损收割与 IRS 30 天 Wash Sale 扫描、跨券商目标权重再平衡、历史危机压测与蒙特卡洛模拟、中英/拼音/容错模糊检索。
+3. **应用服务编排 (`internal/app/*`)**
+   - **`quotes` + `Coalescer` + `stream.Hub`**：`moomoo -> schwab` 行情容灾链；WSS 高频 Tick 经 3 秒 `Coalescer` 合并批量落库并失效内存快照；SSE 网关按 Owner / Demo 角色隔离广播 `pulse`、`quote_tick`、`order_update`、`alert_triggered`、`sync_complete`。
+   - **`trading`**：五模式（`mock` / `disabled` / `unavailable` / `dry_run` / `live`）多层风控现货交易，含单笔金额上限、分账户防做空、购买力核验、180s 单次预检令牌与 600s 参数指纹幂等锁。
+   - **`alerts` & `metrics`**：后台周期巡检价格/涨跌/回撤/保证金缓冲阈值，支持站内与抗 SSRF Webhook 告警推送，以及 Prometheus 文本/JSON 双格式遥测指标。
+4. **HTTP 网关与安全边界 (`internal/httpapi`, `internal/security`)**
+   - **外到内安全中间件链**：`Recovery -> Metrics -> SecurityHeaders (CSP/HSTS/Frame) -> CORS -> Pooled GZip (SSE & 图片显式旁路) -> CacheHeaders -> CSRF Origin -> IdentityResolver -> DemoRateLimit`。
+   - **同源股票 Logo 代理 (`/api/v1/logo/{symbol}`)**：`singleflight` 并发去重 + 本地 `data/logos/` 30 天磁盘缓存 + ETag 协商缓存，并对上游纯白透明单色 PNG 自动重着色以保障浅色底板清晰可见。
+   - **只读远程 MCP 服务端 (`POST /mcp`)**：遵循 MCP Streamable HTTP (`2025-03-26`) JSON-RPC 2.0 规范，使用独立常量时间比对 Bearer Token 与限流器，向外部 AI 助手暴露 `get_today_asset_summary`、`get_holdings`、`get_daily_briefing`、`get_portfolio_xray` 四个纯只读工具。
 
-在 v3 原有 18 张表基础上（`accounts`, `instruments`, `account_positions`, `cash_balances`, `cash_ledger`, `quotes`, `fundamentals`, `watchlist_items`, `equity_snapshots`, `trade_orders` 扩展 `broker`/`order_mode`/`cash_amount`, `order_audit_events`, `seen_fills`, `sessions`, `broker_tokens`, `runtime_settings`, `insight_cache`, `trading_calendar_days`, `system_events`），新增：
+---
 
-19. `broker_transactions` — 标准化跨券商买卖成交、股息、出入金与融资利息流水
-20. `margin_snapshots` — 分账户权益、购买力、维持保证金、缓冲率与 Margin Call 状态快照
-21. `benchmark_bars` — 缓存 `SPY` / `QQQ` 日线与盘中基准 K 线用于 Alpha 归因对照
-22. `research_cache` — 个股投研（财报、主力筹码、信号、新闻）按 TTL 持久化缓存
+## 3. 前端工作台与语义视觉规范 (`web/src`)
+
+- **路由与懒加载分包**：`/` 自动导向 `/cockpit`，包含 `/cockpit`（驾驶舱）、`/portfolio`（持仓组合）、`/research/:symbol`（个股/ETF 投研）、`/ledger`（HIFO 账本与分红）、`/radar`（市场雷达）、`/lab`（策略与风控实验室）、`/settings`（系统设置）与 `/login`，页面级与重型抽屉/弹窗全部按需 `React.lazy` 切分，`lightweight-charts` 独立拆包。
+- **语义色彩严格解耦**：行情涨跌方向色（`--market-up` / `--market-down`，支持绿涨红跌与红涨绿跌切换）与系统状态色（`--status-success` / `--status-danger` / `--status-warning` / `--status-info`）完全独立，切换涨跌配色绝不污染系统健康与风控语义。
+- **桌面与移动双态体验**：桌面端支持侧栏宽度拖拽、顶栏日夜主题切换与 12 列网格组件自由编排（云端持久化至 `user_workspace_layouts`）；移动端提供精简流式驾驶舱、首列冻结 + 横滑自定义列序持仓矩阵、挂载至 `document.body` 的 `QuickPeekDrawer` 半屏速览与投研底栏快捷下单条。
+
+---
+
+## 4. 数据库规范化设计（25 张物理表，Schema v3）
+
+SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与单路串行写连接（`BEGIN IMMEDIATE`），当前 `PRAGMA user_version = 3`，共 **25 张物理表**：
+
+- **v1 核心账本、行情与安全基线（1–18）**：
+  `accounts`、`instruments`、`account_positions`、`cash_balances`、`cash_ledger`、`quotes`、`fundamentals`、`watchlist_items`、`equity_snapshots`、`trade_orders`、`order_audit_events`、`seen_fills`、`sessions`、`broker_tokens`、`runtime_settings`、`insight_cache`、`trading_calendar_days`、`system_events`
+- **v2 多券商流水、保证金与深度投研扩展（19–22）**：
+  19. `broker_transactions` — 标准化跨券商买卖成交、股息、出入金与融资利息流水
+  20. `margin_snapshots` — 分账户权益、购买力、维持保证金、缓冲率与 Margin Call 状态快照
+  21. `benchmark_bars` — 缓存 `SPY` / `QQQ` 日线与盘中基准 K 线用于 Alpha 归因对照
+  22. `research_cache` — 个股投研（财报、主力筹码、技术信号、舆情快讯）按 TTL 持久化缓存
+- **v3 云端工作台布局与多通道实时告警扩展（23–25）**：
+  23. `user_workspace_layouts` — 管理员自定义工作台网格布局、预设与组件配置云端同步存储
+  24. `alert_rules` — 价格、日内涨跌幅、组合回撤、保证金安全垫等多通道告警规则与冷却配置
+  25. `alert_events` — 告警触发历史、推送状态与投递错误审计记录

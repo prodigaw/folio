@@ -1,5 +1,5 @@
--- Folio Workstation Normalized Relational Schema (v2)
--- 22 dedicated physical tables. Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache.
+-- Folio Workstation Normalized Relational Schema (v3)
+-- 25 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, and multi-channel alerts.
 
 PRAGMA foreign_keys = ON;
 

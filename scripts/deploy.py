@@ -42,6 +42,7 @@ REMOTE_DIR = os.environ.get("DEPLOY_DIR", "/opt/folio-v3")
 PUBLIC_URL = os.environ.get("DEPLOY_PUBLIC_URL", "https://folio.example.com")
 KEEP_RELEASES = int(os.environ.get("DEPLOY_KEEP_RELEASES", "5"))
 KEEP_BACKUPS = int(os.environ.get("DEPLOY_KEEP_BACKUPS", "10"))
+KEEP_LOCAL_BUNDLES = int(os.environ.get("DEPLOY_KEEP_LOCAL_BUNDLES", "3"))
 LEGACY_DIR = "/opt/stockpanel"
 SOCKS_HELPER = (ROOT / "scripts" / "socks5_dial.py").as_posix()
 PYTHON_POSIX = Path(sys.executable).as_posix()
@@ -166,6 +167,9 @@ def build_linux_bundle(arch: str, tag: str) -> Path:
         tf.add(ROOT / "web" / "dist", arcname="web/dist")
         tf.add(ROOT / "config.example.yaml", arcname="config.example.yaml")
     print(f"[ OK ] Packed release bundle: {out_tgz.name} ({out_tgz.stat().st_size // 1024} KB)")
+    old_bundles = sorted(bin_path.parent.glob("folio-v4-*.tgz"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in old_bundles[KEEP_LOCAL_BUNDLES:]:
+        stale.unlink(missing_ok=True)
     return out_tgz
 
 

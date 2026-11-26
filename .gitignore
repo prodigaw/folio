@@ -6,6 +6,9 @@
 *.tgz
 web/dist/
 web/node_modules/
+web/.vite/
+coverage/
+*.log
 
 # Python Cache
 __pycache__/

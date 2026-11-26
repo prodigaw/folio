@@ -17,9 +17,10 @@ try {
     Pop-Location
 }
 
-Write-Host "==> 2/3 Running Go backend test suite..." -ForegroundColor Cyan
+Write-Host "==> 2/3 Running Go vet & backend test suite..." -ForegroundColor Cyan
 Push-Location $root
 try {
+    go vet ./...; Assert-ExitCode "backend go vet"
     go test ./...; Assert-ExitCode "backend go test"
     Write-Host "==> 3/3 Building folio.exe binary..." -ForegroundColor Cyan
     go build -trimpath -o folio.exe ./cmd/folio; Assert-ExitCode "backend go build"

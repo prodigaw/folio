@@ -1,6 +1,9 @@
 # Folio（schwab-sync）从零重建逆向分析文档集
 
-> **分析说明**：本目录全部文档基于对当前仓库源代码（后端 Python、前端 Vue 3 SPA、Android WebView 壳、自动化测试、部署与运维脚本）的逐行逆向工程生成。**本阶段未对原项目任何代码、配置、脚本或已有文档做任何修改。**
+> [!NOTE]
+> **历史归档说明**：本目录（`01`–`07`）保存的是 **v3 旧版 Python (FastAPI) + Vue 3 (`stockpanel`) 系统在重构为 Folio Workstation v4 (Go + React) 之前的逐行逆向工程基线归档**，仅供追溯历史业务逻辑与迁移对照。当前现行生产架构、25 表 SQLite Schema v3 与工程规范请查阅仓库根目录 [README.md](../../../README.md) 与 [docs/ARCHITECTURE.md](../../ARCHITECTURE.md)。
+
+> **原分析说明**：本目录全部文档基于对旧版仓库源代码（后端 Python、前端 Vue 3 SPA、Android WebView 壳、自动化测试、部署与运维脚本）的逐行逆向工程生成。**本阶段未对原项目任何代码、配置、脚本或已有文档做任何修改。**
 
 ---
 

@@ -235,17 +235,17 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`Folio · 个人跨境资产驾驶舱与交易终端 (Go + React 全新重建版)
+	fmt.Println(`Folio Workstation v4 · 多券商美股投研与交易终端
 
 用法:
   folio serve [--config config.yaml] [--mock] [--host 127.0.0.1] [--port 8787]
-  folio sync [--config config.yaml] [--mock] [--what full|positions|quotes|watchlist]
+  folio sync [--config config.yaml] [--mock] [--what full|positions|quotes|watchlist|transactions|benchmarks]
   folio auth [--config config.yaml] [--manual]
   folio doctor [--config config.yaml]
   folio import-csv <positions.csv> [--config config.yaml]
   folio export-watchlist [--config config.yaml] [--output watchlist.txt]
   folio hash-password <password>
-  folio migrate-legacy <old-state.db> [--config config.yaml]`)
+  folio migrate-legacy <old-state.db> [--config config.yaml] [--tokens schwab_tokens.json]`)
 }
 
 func cmdServe(args []string) error {
@@ -317,7 +317,7 @@ func cmdSync(args []string) error {
 	fs := flag.NewFlagSet("sync", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "YAML 配置文件路径")
 	mockMode := fs.Bool("mock", false, "模拟沙盒模式")
-	what := fs.String("what", "full", "同步范围: full|positions|quotes|watchlist")
+	what := fs.String("what", "full", "同步范围: full|positions|quotes|watchlist|transactions|benchmarks")
 	_ = fs.Parse(args)
 
 	bundle, err := buildRuntime(*cfgPath, *mockMode)

@@ -1,34 +1,38 @@
-# Folio Workstation v4 · 全新架构升级与验收记录
+# Folio Workstation v4 · 版本演进与发布验收记录
 
-> 最后更新时间：2026-11-25  
-> 工程目录：项目根目录（历史逆向分析文档已归档至 `docs/archive/rebuild-analysis/`）
+> 最后更新时间：2026-11-26  
+> 工程目录：项目根目录（v3 旧版 Python + Vue 逆向分析基线已归档至 [`docs/archive/rebuild-analysis/`](archive/rebuild-analysis/README.md)）
 
-## Workstation v4 演进验收总览
+## 1. Workstation v4 演进里程碑总览
 
-| 阶段 | 内容 | 状态 | 验收方式与结果 |
+| 阶段 / 日期 | 核心交付内容 | 状态 | 验收门禁与结果 |
 | :--- | :--- | :---: | :--- |
-| **v4 Phase 1** | 配置与领域核心升级：IBKR / HIFO 配置与迁移清理、`BrokerCapabilities`、碎股与按金额下单验证、`ComputeTaxLots` (HIFO/FIFO/AVG)、`BenchmarkSeriesPt`、Schema v2 22 表与多券商位置/现金隔离 | 已完成 | `go test ./internal/config/... ./internal/domain/... ./internal/storage/sqlite/...` 全通过 |
-| **v4 Phase 2** | 多券商适配与深度行情投研：`broker.Registry`、`ibkr.Client`（碎股+`cashQty`）、`schwab` 流水/保证金/MarketData/`Streamer` WSS、`moomoo/research.go`（零期权）+ 彻底删除 `adapters/sina` | 已完成 | `go test ./internal/broker/... ./internal/adapters/...` 全通过 |
-| **v4 Phase 3–5** | 应用层、SSE 网关与调度器：`stream.Hub`、Moomoo->Schwab K线/行情/基准、双券商 Demo 对等、`ledger.Service`、零 `/api/v1/unusual` 的 Research/Radar/Watchlist、Trading 按券商校验与 HIFO 卖单预演、全量 `httpapi` 集成测试 | 已完成 | `go test ./...` 全通过，`cmd/folio` 编译通过 |
-| **v4 Phase 6–8** | Workstation v4 React SPA：Meridian 高密主题、SSE `useLiveStream`、`WorkstationShell`（收起侧栏+40px 脉冲条+5 移动底栏）、`OrderTicketDrawer`（Schwab 整股计算器 vs IBKR 碎股/金额+HIFO 抵扣）、`QuickPeekDrawer`、K 线 B/S 标记、5 大工作台与精简 3Tab 设置 | 已完成 | `npm run typecheck`、`vitest run`、`vite build` 构建成功 |
-| **v4 Verification** | 本地端到端构建与实时 Mock 验证：`build.ps1` + `verify-live.ps1` | 已完成 | `build.ps1`（`tsc`、`vitest` 5/5、`vite build`、`go build`）、`go test -count=1 ./...`（5 包全绿）与 `verify-live.ps1`（28 项 v4 API、HIFO、Schwab 拒小数/IBKR 碎股预览撤单、`/api/v1/unusual` 404）全部通过 |
-| **v4 Production Deploy** | 香港生产 VPS（`https://folio.example.com`）热备数据库并原子升级至 v4（Release `20261123-163723`） | 已上线 | `folio-db-pre-20261123-163723.db` 热备份完成；SQLite 无损升至 Schema v2（22 表）；Schwab OAuth 令牌无感延续（50 实盘持仓、293 条真实流水、1 条保证金快照、520 条基准 K 线自动同步）；公网 HTTPS `/cockpit`、`version: 4.0.0`、`/api/v1/unusual` 404 与 `/api/v1/stream` SSE 实时无缓冲推送全绿 |
+| **v4.0 核心重建与首版上线**<br>`2026-11-23` | Go 1.26 + SQLite WAL + React 19 全新架构落地：Schwab + IBKR 双券商适配、HIFO/FIFO/AVG 税务批次引擎、SSE 实时推送、Moomoo -> Schwab 行情容灾、零期权/零新浪/零 `/api/v1/unusual`、中英/拼音容错搜索、香港 VPS 数据库无损迁移与原子上线 | 已上线 | `go test ./...`、`vitest`、`verify-live.ps1` 与公网 `https://folio.example.com` 全绿 |
+| **v4.1–4.3 全栈性能、实验室与 MCP**<br>`2026-11-24 ~ 11-25` | P1–P4 全栈升级：WSS 报价 3s `Coalescer` 批量写库、对象池化 GZip、Prometheus 遥测（`/api/v1/metrics`）、SQLite 升至 **Schema v3（25 表）**、云端工作台布局同步、**策略与风控实验室（`/lab`）**、多通道告警（含抗 DNS 重绑定 SSRF 防护）与只读远程 MCP 服务端（`POST /mcp`） | 已上线 | 后端安全/MCP/实验室单测与前端组件安全测试全通过 |
+| **v4.4–4.5 Nova 视觉重构与移动端精修**<br>`2026-11-25 ~ 11-26` | Nova 双主题设计系统与顶栏日夜一键切换；移动端驾驶舱流式卡片、持仓组合固定首列 + 横滑 + 自定义列序高密矩阵（含市值与成本价列、表头排序、中文名展示）、`QuickPeekDrawer` Portal 半屏速览、投研底栏交易条；全量持仓热力图（微仓纯色块展示）；1D 净值曲线初始点百分比放大对比与 5 区间（`1D/1W/1M/6M/YTD`）精简 | 已上线 | `npm run typecheck`、`vitest` 23/23、`vite build` 与线上验收通过 |
+| **股票 Logo 同源代理与工程规范化整理**<br>`2026-11-26` | 新增 `/api/v1/logo/{symbol}` 同源磁盘缓存代理及纯白透明单色 PNG 自动着色修正；接入跨项目 `SHARED_INFRA.md` 硬链接与本地 `PERSONAL_TAX_RULES.md` 税务规则；开启前端 `noUnusedLocals`/`noUnusedParameters` 严格门禁、清零测试 `act` 警告、补充 `deploy.py` 本地发版包自动轮转并统一全仓文档 | 已上线 | 前后端门禁零警告全绿、`verify-live.ps1` 37 项接口与风控流全通过、生产环境同步部署 |
 
 ---
 
-## 生产发布与回滚信息（Release `20261123-163723`）
+## 2. 生产运行与运维基线（香港 VPS）
 
-- **服务单元**：`folio-v3.service`（`active`，运行于 `127.0.0.1:8787`，RSS ~103 MB）
-- **版本目录**：`/opt/folio-v3/current -> /opt/folio-v3/releases/20261123-171633`（含中文/拼音/容错模糊搜索 `GET /api/v1/search` 与全站智能检索框）
-- **升库前热备份**：`/opt/folio-v3/backups/folio-db-pre-20261123-171633.db`（`chmod 600`）
-- **交易状态**：已开启实盘模式（`trading.enabled: true`、`dry_run: false`、`require_preview: true`、`max_order_notional: 25000`、`schwab.scope: api`；匿名公网访问 `/api/v1/trade/*` 返回 `401 auth_required`）
-- **上一个可用版本**：`/opt/folio-v3/releases/20261123-171419`（一键回滚：`python scripts/deploy.py rollback-prev`）
+- **公网域名**：`https://folio.example.com`（Cloudflare Edge -> Caddy `:80` -> 本机回环 `127.0.0.1:8787`）
+- **服务单元**：`folio-v3.service`（`active`，旧版 `stockpanel.service` 保持 `disabled` 仅作应急回滚，严禁并跑以免冲突单次 Schwab `refresh_token`）
+- **部署拓扑**：`/opt/folio-v3/current -> /opt/folio-v3/releases/<YYYYMMDD-HHMMSS>`
+- **自动备份与留存**：
+  - 每次执行 `python scripts/deploy.py deploy` 自动热备线上 SQLite 至 `/opt/folio-v3/backups/folio-db-pre-<tag>.db`（`chmod 600`），健康检查失败自动原子切回上一版；
+  - 远端自动保留最近 **5** 个版本目录与最近 **10** 份数据库热备份；本地 `build/` 自动保留最近 **3** 个 `.tgz` 发布包。
+- **常用运维命令**：
+  - 状态检查：`python scripts/deploy.py status`
+  - 只读巡检：`python scripts/deploy.py inspect`
+  - 标准发布：`python scripts/deploy.py deploy`
+  - 一键回滚：`python scripts/deploy.py rollback-prev`
 
 ---
 
-## v4 重点能力清单
+## 3. 核心架构不变量核查清单
 
-- [x] **无登录访客公开演示 100% 功能对等**：Demo 模式模拟双券商 (`Schwab · …4402` + `IBKR · U***8801`)、碎股持仓、120 天 HIFO 税务批次流水、真实 vs 45 天预计股息、保证金健康及 SPY/QQQ 基准 Alpha 曲线。
-- [x] **HIFO 默认税务批次引擎**：按分账户仓位池以最高成本优先（同价位优先旧仓）计算已实现盈亏，支持与 FIFO / AVG 实时切换对照，并在卖出预检展示拟扣减税批与预计盈亏。
-- [x] **按券商粒度约束的美股/碎股委托**：Schwab 账户严格拒绝小数/金额下单并内嵌整股计算器；IBKR 账户全面开放 `0.0001+` 碎股与 `cash_amount` 按金额委托。
-- [x] **零期权、零新浪、零 `/api/v1/unusual`**：全面删除期权相关接口与视图及过期接口，采用 Schwab Market Data API 作为行情/K线官方兜底并补充基本面、`SPX` 广度与可融券状态。
+- [x] **纯美股正股 + 碎股，零期权委托、零新浪行情、零 `/api/v1/unusual`（返回 `404`）**
+- [x] **多券商粒度风控**：Schwab 严格整股校验 + IBKR 开放 `0.0001+` 碎股与 `cashQty` 按金额委托；默认税务批次口径为 **HIFO**
+- [x] **语义色彩严格解耦**：行情涨跌色（`--market-up` / `--market-down`）与系统状态色（`--status-success` / `--status-danger` / `--status-warning`）互不干扰
+- [x] **无登录访客演示 100% 同构且与管理员状态严格隔离**：匿名访客进入双券商只读沙盒，过期会话严格返回 `401` 不降级泄露缓存
