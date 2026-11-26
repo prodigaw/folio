@@ -38,6 +38,9 @@ HOST = os.environ.get("DEPLOY_HOST", "203.0.113.10")
 PORT = os.environ.get("DEPLOY_PORT", "22")
 USER = os.environ.get("DEPLOY_USER", "folio")
 KEY = os.environ.get("DEPLOY_KEY", r"/path/to/vps-key.pem")
+JP_HOST = os.environ.get("DEPLOY_JP_HOST", "203.0.113.20")
+JP_USER = os.environ.get("DEPLOY_JP_USER", "ubuntu")
+JP_KEY = os.environ.get("DEPLOY_JP_KEY", r"/path/to/jump-key.key")
 REMOTE_DIR = os.environ.get("DEPLOY_DIR", "/opt/folio-v3")
 PUBLIC_URL = os.environ.get("DEPLOY_PUBLIC_URL", "https://folio.example.com")
 KEEP_RELEASES = int(os.environ.get("DEPLOY_KEEP_RELEASES", "5"))
@@ -50,6 +53,11 @@ PYTHON_POSIX = Path(sys.executable).as_posix()
 _PICKED: str | None = None
 
 
+def _jp_proxy_cmd() -> str:
+    jp_key_posix = Path(JP_KEY).as_posix()
+    return f"ssh -i {jp_key_posix} -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new {JP_USER}@{JP_HOST} -W %h:%p"
+
+
 def _base_ssh(proxy: str) -> list[str]:
     cmd = [
         "ssh", "-i", KEY, "-p", PORT,
@@ -60,6 +68,8 @@ def _base_ssh(proxy: str) -> list[str]:
     ]
     if proxy == "socks5":
         cmd += ["-o", f"ProxyCommand={PYTHON_POSIX} {SOCKS_HELPER} %h %p"]
+    elif proxy == "jp":
+        cmd += ["-o", f"ProxyCommand={_jp_proxy_cmd()}"]
     return cmd
 
 
@@ -67,6 +77,8 @@ def _base_scp(proxy: str) -> list[str]:
     cmd = ["scp", "-i", KEY, "-P", PORT, "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20"]
     if proxy == "socks5":
         cmd += ["-o", f"ProxyCommand={PYTHON_POSIX} {SOCKS_HELPER} %h %p"]
+    elif proxy == "jp":
+        cmd += ["-o", f"ProxyCommand={_jp_proxy_cmd()}"]
     return cmd
 
 
@@ -74,17 +86,18 @@ def pick_channel(force: str = "auto") -> str:
     global _PICKED
     if _PICKED:
         return _PICKED
-    order = ["none", "socks5"] if force == "auto" else [force]
+    order = ["none", "socks5", "jp"] if force == "auto" else [force]
+    labels = {"none": "direct", "socks5": "SOCKS5 proxy", "jp": "JP jump host"}
     for mode in order:
         try:
             r = subprocess.run(_base_ssh(mode) + [f"{USER}@{HOST}", "echo ok"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
             if r.returncode == 0 and "ok" in r.stdout:
                 _PICKED = mode
-                print(f"[INFO] SSH channel: {'direct' if mode == 'none' else 'SOCKS5 proxy'}")
+                print(f"[INFO] SSH channel: {labels.get(mode, mode)}")
                 return mode
         except Exception:
             pass
-    raise SystemExit("[FAIL] Cannot connect to VPS via direct or SOCKS5 proxy")
+    raise SystemExit("[FAIL] Cannot connect to VPS via direct, SOCKS5 proxy, or JP jump host")
 
 
 def ssh(cmd: str, *, proxy: str, check: bool = True, timeout: int = 180) -> subprocess.CompletedProcess:
@@ -523,7 +536,7 @@ def cmd_status(args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=["inspect", "deploy", "rollback-prev", "rollback-legacy", "status"])
-    ap.add_argument("--proxy", choices=["auto", "none", "socks5"], default="auto")
+    ap.add_argument("--proxy", choices=["auto", "none", "socks5", "jp"], default="auto")
     ap.add_argument("--skip-tests", action="store_true")
     args = ap.parse_args()
     return {

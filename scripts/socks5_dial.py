@@ -38,6 +38,11 @@ def pump_stdin(sock: socket.socket) -> None:
 
 
 def main() -> None:
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+
     host, port = sys.argv[1], int(sys.argv[2])
     s = socket.create_connection((PROXY_HOST, PROXY_PORT), timeout=25)
     s.sendall(b"\x05\x01\x00")
@@ -56,15 +61,19 @@ def main() -> None:
     else:
         recv_exact(s, 16)
     recv_exact(s, 2)
+    s.settimeout(None)
 
     threading.Thread(target=pump_stdin, args=(s,), daemon=True).start()
+    out_fd = sys.stdout.fileno()
     try:
         while True:
             data = s.recv(65536)
             if not data:
                 break
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
+            view = memoryview(data)
+            while view:
+                written = os.write(out_fd, view)
+                view = view[written:]
     except Exception:
         pass
 
