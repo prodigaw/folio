@@ -81,7 +81,7 @@ type MobileColId =
 const MOBILE_COL_STORAGE_KEY = 'folio.mobile.portfolioCols.v1';
 
 const DEFAULT_MOBILE_COLS: Record<MobileColGroup, MobileColId[]> = {
-  pl: ['last_price', 'day_change_pct', 'unrealized_pl', 'market_value'],
+  pl: ['last_price', 'day_change_pct', 'unrealized_pl', 'market_value', 'avg_cost'],
   hifo: ['last_price', 'avg_cost', 'hifo_next_cost', 'market_value'],
   momentum: ['day_change_pct', 'mom_5d', 'mom_20d', 'market_value'],
   valuation: ['last_price', 'pe', 'dividend_yield', 'market_value'],
@@ -92,7 +92,7 @@ const MOBILE_COL_META: Record<MobileColId, { label: string; sortKey: PositionSor
   day_change_pct: { label: '今日', sortKey: 'day_change_pct' },
   unrealized_pl: { label: '浮盈', sortKey: 'unrealized_pl' },
   market_value: { label: '市值', sortKey: 'market_value' },
-  avg_cost: { label: '均价', sortKey: 'avg_cost' },
+  avg_cost: { label: '成本价', sortKey: 'avg_cost' },
   hifo_next_cost: { label: 'HIFO批', sortKey: 'hifo_next_cost' },
   mom_5d: { label: '5日', sortKey: 'mom_5d' },
   mom_20d: { label: '20日', sortKey: 'mom_20d' },
@@ -116,6 +116,15 @@ function loadMobileColOrder(): Record<MobileColGroup, MobileColId[]> {
         def.every((id) => saved.includes(id))
       ) {
         result[group] = saved as MobileColId[];
+      } else if (
+        group === 'pl' &&
+        Array.isArray(saved) &&
+        saved.length === 4 &&
+        (['last_price', 'day_change_pct', 'unrealized_pl', 'market_value'] as MobileColId[]).every((id) =>
+          saved.includes(id)
+        )
+      ) {
+        result[group] = [...(saved as MobileColId[]), 'avg_cost'];
       }
     });
     return result;
@@ -724,7 +733,7 @@ export const PortfolioPage: React.FC<{
                   >
                     <div className="flex items-center justify-between gap-2 px-0.5">
                       <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                        调整右侧 4 列顺序（前 3 列默认显示，第 4 列横滑可见）
+                        调整右侧 {activeMobileCols.length} 列顺序（前 3 列默认显示，右侧列横滑可见）
                       </span>
                       <button
                         type="button"
@@ -832,11 +841,15 @@ export const PortfolioPage: React.FC<{
                   className="w-full overflow-x-auto no-scrollbar overscroll-x-contain"
                   onScroll={(e) => setMobileScrolledX(e.currentTarget.scrollLeft > 4)}
                 >
-                  <div className="w-[122%] min-w-[390px]">
-                    {/* Sticky-Left + Scrollable-Right 4-Column Table Header (3 visible + 1 revealed on swipe) */}
+                  <div className={activeMobileCols.length >= 5 ? 'w-[143%] min-w-[460px]' : 'w-[122%] min-w-[390px]'}>
+                    {/* Sticky-Left + Scrollable-Right Table Header (3 visible + remaining revealed on swipe) */}
                     <div
                       data-testid="mobile-portfolio-header"
-                      className="grid grid-cols-[40fr_20fr_19fr_21fr_22fr] items-center text-[10.5px] font-semibold"
+                      className={`grid ${
+                        activeMobileCols.length >= 5
+                          ? 'grid-cols-[40fr_20fr_19fr_21fr_22fr_21fr]'
+                          : 'grid-cols-[40fr_20fr_19fr_21fr_22fr]'
+                      } items-center text-[10.5px] font-semibold`}
                       style={{
                         backgroundColor: 'var(--surface-inset)',
                         color: 'var(--text-muted)',
@@ -854,7 +867,12 @@ export const PortfolioPage: React.FC<{
                         {renderSortBtn('symbol', '标的', 'left')}
                       </div>
                       {activeMobileCols.map((colId, idx) => (
-                        <div key={colId} className={`py-1.5 px-1 ${idx >= 2 ? 'pr-3' : ''}`}>
+                        <div
+                          key={colId}
+                          className={`py-1.5 px-1 ${
+                            idx === activeMobileCols.length - 1 ? 'pr-3' : idx === 2 ? 'pr-2' : ''
+                          }`}
+                        >
                           {renderSortBtn(MOBILE_COL_META[colId].sortKey, MOBILE_COL_META[colId].label)}
                         </div>
                       ))}
@@ -877,7 +895,11 @@ export const PortfolioPage: React.FC<{
                                 setPeekSymbol(p.symbol);
                               }
                             }}
-                            className="row-hover w-full grid grid-cols-[40fr_20fr_19fr_21fr_22fr] items-center text-left cursor-pointer num"
+                            className={`row-hover w-full grid ${
+                              activeMobileCols.length >= 5
+                                ? 'grid-cols-[40fr_20fr_19fr_21fr_22fr_21fr]'
+                                : 'grid-cols-[40fr_20fr_19fr_21fr_22fr]'
+                            } items-center text-left cursor-pointer num`}
                             style={{
                               borderBottom: '1px solid var(--border)',
                               backgroundColor: activeRow ? 'var(--accent-soft)' : undefined,
@@ -922,7 +944,12 @@ export const PortfolioPage: React.FC<{
                             </div>
 
                             {activeMobileCols.map((colId, idx) => (
-                              <div key={colId} className={`min-w-0 py-2.5 px-1 ${idx >= 2 ? 'pr-3' : ''}`}>
+                              <div
+                                key={colId}
+                                className={`min-w-0 py-2.5 px-1 ${
+                                  idx === activeMobileCols.length - 1 ? 'pr-3' : idx === 2 ? 'pr-2' : ''
+                                }`}
+                              >
                                 {renderMobileCell(colId, p)}
                               </div>
                             ))}
@@ -1120,7 +1147,7 @@ export const PortfolioPage: React.FC<{
                         <th>{renderSortBtn('symbol', '标的', 'left')}</th>
                         <th>券商账户</th>
                         <th className="text-right">{renderSortBtn('quantity', '数量')}</th>
-                        <th className="text-right">{renderSortBtn('avg_cost', '均价 / HIFO首批')}</th>
+                        <th className="text-right">{renderSortBtn('avg_cost', '成本价')}</th>
                         <th className="text-right">{renderSortBtn('last_price', '现价')}</th>
                         {viewMode === 'overview' && (
                           <>

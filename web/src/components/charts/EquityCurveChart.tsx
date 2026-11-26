@@ -805,7 +805,7 @@ export const EquityCurveChart: React.FC<{
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div className="flex items-center overflow-x-auto no-scrollbar -mx-1 px-1">
           <div
-            className="inline-flex items-center gap-[2px] rounded-full p-[3px] shrink-0"
+            className="grid grid-cols-5 sm:inline-flex items-center gap-1 rounded-full p-1 w-full sm:w-auto shrink-0"
             style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
             {RANGES.map((r) => {
@@ -824,7 +824,7 @@ export const EquityCurveChart: React.FC<{
                         }
                       : { color: 'var(--text-muted)' }
                   }
-                  className="press rounded-full px-3 h-7 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
+                  className="press rounded-full px-4 sm:px-4.5 min-w-[54px] h-8 text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
                 >
                   {r.label}
                 </button>
@@ -1545,8 +1545,8 @@ export const EquityCurveChart: React.FC<{
           {/* Mobile Stream Sleek Range & Benchmark Strip directly beneath the curve */}
           {mobileStream && (
             <div className="space-y-2 pt-0.5">
-              <div className="flex items-center justify-between gap-1 overflow-x-auto no-scrollbar">
-                <div className="flex items-center gap-0.5 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex-1 min-w-0 grid grid-cols-5 gap-1">
                   {RANGES.map((r) => {
                     const active = r.key === range;
                     return (
@@ -1554,7 +1554,7 @@ export const EquityCurveChart: React.FC<{
                         key={r.key}
                         type="button"
                         onClick={() => onRangeChange(r.key)}
-                        className="press rounded-full px-2.5 h-7 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                        className="press rounded-full px-1.5 h-8 text-[12.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors text-center"
                         style={
                           active
                             ? {
@@ -1573,7 +1573,7 @@ export const EquityCurveChart: React.FC<{
                   <button
                     type="button"
                     onClick={() => onBenchmarkChange(benchmark === '' ? 'SPY' : benchmark === 'SPY' ? 'QQQ' : '')}
-                    className="press shrink-0 rounded-full px-2.5 h-7 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                    className="press shrink-0 rounded-full px-3 h-8 text-[12px] font-semibold cursor-pointer whitespace-nowrap"
                     style={
                       benchmark
                         ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }

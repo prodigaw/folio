@@ -119,7 +119,13 @@ export const CockpitPage: React.FC<{
       mv += lotMV;
       cost += lotCost;
       dayChg += (p.day_change ?? 0) * ratio;
-      filtered.push({ ...p, quantity: lotQty, market_value: lotMV, cost_basis: lotCost });
+      filtered.push({
+        ...p,
+        quantity: lotQty,
+        market_value: lotMV,
+        cost_basis: lotCost,
+        avg_cost: lotQty > 0 ? lotCost / lotQty : p.avg_cost,
+      });
     }
     const cash = portfolio.cash_detail?.by_account?.[accountScope] ?? 0;
     const total = mv + cash;
@@ -914,7 +920,7 @@ export const CockpitPage: React.FC<{
                           )}
                         </div>
                         <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                          现价 {fmtPrice(p.last_price)} · 浮盈{' '}
+                          成本 {fmtPrice(p.avg_cost)} · 现价 {fmtPrice(p.last_price)} · 浮盈{' '}
                           <span style={{ color: directionColor(p.unrealized_pl) }}>
                             {fmtMoney(p.unrealized_pl, privacy, true)}
                           </span>
@@ -940,6 +946,7 @@ export const CockpitPage: React.FC<{
                     <thead className="sticky top-0 z-10">
                       <tr>
                         <th>标的</th>
+                        <th className="text-right">成本价</th>
                         <th className="text-right">现价</th>
                         <th className="text-right">今日</th>
                         <th className="text-right">市值</th>
@@ -963,6 +970,9 @@ export const CockpitPage: React.FC<{
                                 </span>
                               )}
                             </div>
+                          </td>
+                          <td className="num text-right font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            {fmtPrice(p.avg_cost)}
                           </td>
                           <td className="num text-right font-medium">{fmtPrice(p.last_price)}</td>
                           <td className="num text-right">

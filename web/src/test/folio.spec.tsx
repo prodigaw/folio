@@ -1308,17 +1308,28 @@ describe('ResearchPage tabbed stock view', () => {
         btn.querySelector('span')?.textContent?.trim()
       );
 
-    // Default column order: sticky 标的 + 3 default visible (现价, 今日, 浮盈) + 4th swipe-to-reveal (市值)
-    expect(headerLabels()).toEqual(['标的', '现价', '今日', '浮盈', '市值']);
+    // Default column order: sticky 标的 + 3 default visible (现价, 今日, 浮盈) + swipe-to-reveal (市值, 成本价)
+    expect(headerLabels()).toEqual(['标的', '现价', '今日', '浮盈', '市值', '成本价']);
 
     // Custom column reordering: open 列序 panel and move 市值 up into the first 3 columns
     fireEvent.click(screen.getByRole('button', { name: '自定义列顺序' }));
     expect(screen.getByTestId('mobile-col-order-panel')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '上移市值' }));
-    expect(headerLabels()).toEqual(['标的', '现价', '今日', '市值', '浮盈']);
+    expect(headerLabels()).toEqual(['标的', '现价', '今日', '市值', '浮盈', '成本价']);
     // Restore default order
     fireEvent.click(screen.getByText('恢复默认'));
-    expect(headerLabels()).toEqual(['标的', '现价', '今日', '浮盈', '市值']);
+    expect(headerLabels()).toEqual(['标的', '现价', '今日', '浮盈', '市值', '成本价']);
+
+    // Average cost values are displayed and sortable by 成本价
+    expect(matrix.textContent).toContain('$120.00');
+    expect(matrix.textContent).toContain('$200.00');
+    const costBtn = matrix.querySelector('button[aria-label="按成本价排序"]') as HTMLButtonElement;
+    fireEvent.click(costBtn);
+    expect(rowSymbols()).toEqual(['AAPL', 'NVDA']);
+    // Restore 市值 desc before remaining checks
+    const resetMvBtn = matrix.querySelector('button[aria-label="按市值排序"]') as HTMLButtonElement;
+    fireEvent.click(resetMvBtn);
+    expect(rowSymbols()).toEqual(['NVDA', 'AAPL']);
 
     // Default sort: 市值 desc -> NVDA ($10K) before AAPL ($5K)
     expect(rowSymbols()).toEqual(['NVDA', 'AAPL']);
