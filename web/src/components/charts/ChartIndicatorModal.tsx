@@ -15,11 +15,10 @@ import {
   usePreferences,
   type KlineChartSettings,
   type KlineIndicatorPreset,
-  type KlineRange,
   type SubIndicator,
 } from '../../context/PreferencesContext';
 import { fmtPrice } from '../../utils/format';
-import { Badge, Button, Modal, SegmentedControl, Switch } from '../ui/Primitives';
+import { Badge, Button, Modal, Switch } from '../ui/Primitives';
 
 export type OverlayLineKey =
   | 'ma5'
@@ -176,7 +175,6 @@ export const ChartIndicatorModal: React.FC<{
   const {
     privacy,
     klineRange,
-    setKlineRange,
     klineSettings,
     updateKlineSettings,
     resetKlineSettings,
@@ -226,40 +224,20 @@ export const ChartIndicatorModal: React.FC<{
   return (
     <Modal open={open} onClose={onClose} title="K 线图表指标与参考线管理" maxWidth="max-w-2xl">
       <div className="space-y-5">
-        {/* K-Line Period / Timeframe */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+        {/* Extended Hours Toggle (intraday only) */}
+        {isIntraday && onToggleExtendedHours && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              className="inline-flex items-center gap-2 rounded-full px-3 h-8 text-xs font-medium"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
               <Clock className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-              <span>K 线周期</span>
+              <span style={{ color: 'var(--text-secondary)' }}>盘前盘后</span>
+              <Switch checked={extendedHours} onChange={() => onToggleExtendedHours()} label="盘前盘后" />
             </div>
             <Badge tone="accent">已启用 {enabledCount} 项</Badge>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <SegmentedControl<KlineRange>
-              size="sm"
-              value={klineRange}
-              onChange={setKlineRange}
-              options={[
-                { value: 'day', label: '日' },
-                { value: 'week', label: '周' },
-                { value: 'month', label: '月' },
-                { value: 'quarter', label: '季' },
-                { value: 'year', label: '年' },
-                { value: '5m', label: '5分' },
-              ]}
-            />
-            {isIntraday && onToggleExtendedHours && (
-              <div
-                className="inline-flex items-center gap-2 rounded-full px-3 h-8 text-xs font-medium"
-                style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-              >
-                <span style={{ color: 'var(--text-secondary)' }}>盘前盘后</span>
-                <Switch checked={extendedHours} onChange={() => onToggleExtendedHours()} label="盘前盘后" />
-              </div>
-            )}
-          </div>
-        </section>
+        )}
 
         {/* Preset Quick Schemes */}
         <section className="space-y-2.5">
@@ -268,6 +246,9 @@ export const ChartIndicatorModal: React.FC<{
               <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
               <span>一键预设方案</span>
             </div>
+            {!(isIntraday && onToggleExtendedHours) && (
+              <Badge tone="accent">已启用 {enabledCount} 项</Badge>
+            )}
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(Object.keys(KLINE_INDICATOR_PRESETS) as KlineIndicatorPreset[]).map((presetKey) => {

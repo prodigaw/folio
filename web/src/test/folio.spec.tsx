@@ -73,8 +73,9 @@ describe('KLineChart custom extensions (ATR & VWAP)', () => {
 });
 
 describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
-  it('manages MA5/MA20, avgCost, hifoCost, presets, periods, and drawing tools cleanly without date pickers or zoom buttons', () => {
+  it('manages MA5/MA20, avgCost, hifoCost, presets, extendedHours, and drawing tools cleanly without period controls in modal', () => {
     localStorage.clear();
+    const onToggleExtendedHours = vi.fn();
     render(
       <PreferencesProvider>
         <KlineChart
@@ -82,6 +83,8 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
           avgCost={125.5}
           hifoNextCost={141.2}
           analystTargetAvg={168.0}
+          extendedHours={false}
+          onToggleExtendedHours={onToggleExtendedHours}
         />
       </PreferencesProvider>
     );
@@ -103,12 +106,18 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(screen.getByRole('button', { name: '趋势线' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '斐波那契' })).toBeInTheDocument();
 
-    // Open dedicated indicator manager modal (positioned to the right of date inputs)
+    // Switch to 5分 intraday first, then open dedicated indicator manager modal
+    fireEvent.click(screen.getByRole('button', { name: '5分' }));
     fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
     expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: '季' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: '年' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: '5分' })).toBeInTheDocument();
+    expect(screen.queryByText('K 线周期')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: '季' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: '年' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: '5分' })).not.toBeInTheDocument();
+    const extendedHoursSwitch = screen.getByRole('switch', { name: '盘前盘后' });
+    expect(extendedHoursSwitch).toBeInTheDocument();
+    fireEvent.click(extendedHoursSwitch);
+    expect(onToggleExtendedHours).toHaveBeenCalledTimes(1);
 
     // Default MA5 (yellow) & MA20 (purple) + avgCost + hifoCost are toggleable switches
     const ma5Switch = screen.getByRole('switch', { name: 'MA5 短期均线' });
