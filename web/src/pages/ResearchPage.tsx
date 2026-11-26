@@ -7,7 +7,7 @@ import {
   type WidgetInstance,
   type WidgetSpan,
 } from '../context/WorkspaceLayoutContext';
-import { KLINE_RANGE_MAP, KlineChart, type KlineDateRange } from '../components/charts/KlineChart';
+import { KLINE_RANGE_MAP, KlineChart } from '../components/charts/KlineChart';
 import {
   useKlinesQuery,
   useResearchExecutionsQuery,
@@ -62,7 +62,6 @@ export const ResearchPage: React.FC<{
 
   const [jumpInput, setJumpInput] = useState('');
   const [extendedHours, setExtendedHours] = useState(false);
-  const [klineDateRange, setKlineDateRange] = useState<KlineDateRange>({ start: '', end: '' });
   const [descExpanded, setDescExpanded] = useState(false);
   const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
   const [mobileFullDepth, setMobileFullDepth] = useState(false);
@@ -79,7 +78,6 @@ export const ResearchPage: React.FC<{
     if (!s) return;
     setJumpInput('');
     setDescExpanded(false);
-    setKlineDateRange({ start: '', end: '' });
     const qs = activeSection !== 'market' ? `?tab=${activeSection}` : '';
     navigate(`/research/${encodeURIComponent(s)}${qs}`);
   };
@@ -105,15 +103,13 @@ export const ResearchPage: React.FC<{
   }, [fund?.holdings, fund?.style, heldPos?.asset_type, symbol]);
 
   // Natively fetch complete historical K-lines (num=0 -> all history via Schwab primary, moomoo fallback).
-  // Daily/weekly/monthly load full IPO-to-date history once so arbitrary date zooming is instantaneous;
-  // intraday (60m/5m) still anchors on custom endDate when provided.
   const { data: klinesData, isLoading: klineLoading } = useKlinesQuery(
     symbol,
     ktype,
     Boolean(symbol) && (activeSection === 'market' || editMode),
     isIntraday && extendedHours,
     0,
-    isIntraday ? klineDateRange.end : ''
+    ''
   );
   const { data: bookData } = useResearchOrderBookQuery(
     symbol,
@@ -290,8 +286,6 @@ export const ResearchPage: React.FC<{
               extendedHours={extendedHours}
               onToggleExtendedHours={() => setExtendedHours((prev) => !prev)}
               mainHeight={klineH}
-              dateRange={klineDateRange}
-              onDateRangeChange={setKlineDateRange}
             />
 
             {/* Cleanly organized Robinhood-style Key Stats & Momentum BELOW the chart */}

@@ -6,6 +6,7 @@ export interface CostLineExtendData {
   label: string;
   priceText: string;
   color: string;
+  textColor?: string;
   dashedValue?: number[];
 }
 
@@ -13,6 +14,7 @@ export interface ExecMarkerExtendData {
   side: 'BUY' | 'SELL';
   text: string;
   color: string;
+  textColor?: string;
 }
 
 /**
@@ -107,8 +109,9 @@ export function ensureKLineExtensionsRegistered(): void {
       if (!coordinates[0]) return [];
       const y = coordinates[0].y;
       const ext = overlay.extendData;
-      const color = ext?.color || '#5eb0ff';
-      const dashedValue = ext?.dashedValue || [5, 4];
+      const color = ext?.color || '#38bdf8';
+      const textColor = ext?.textColor || '#ffffff';
+      const dashedValue = ext?.dashedValue || [6, 4];
       return [
         {
           type: 'line',
@@ -121,7 +124,7 @@ export function ensureKLineExtensionsRegistered(): void {
           styles: {
             style: 'dashed',
             color,
-            size: 1.2,
+            size: 1.4,
             dashedValue,
           },
           ignoreEvent: true,
@@ -130,21 +133,23 @@ export function ensureKLineExtensionsRegistered(): void {
           type: 'text',
           attrs: {
             x: 8,
-            y: y - 3,
+            y: y - 4,
             text: ext ? `${ext.label} ${ext.priceText}` : '',
             align: 'left',
             baseline: 'bottom',
           },
           styles: {
             style: 'fill',
-            color: '#0b0e14',
+            color: textColor,
             backgroundColor: color,
+            borderSize: 0,
+            borderColor: 'transparent',
             borderRadius: 4,
-            paddingLeft: 5,
-            paddingRight: 5,
-            paddingTop: 1.5,
-            paddingBottom: 1.5,
-            size: 10,
+            paddingLeft: 6,
+            paddingRight: 6,
+            paddingTop: 2,
+            paddingBottom: 2,
+            size: 10.5,
             weight: 700,
           },
           ignoreEvent: true,
@@ -154,7 +159,8 @@ export function ensureKLineExtensionsRegistered(): void {
     createYAxisFigures: ({ coordinates, bounding, yAxis, overlay }) => {
       if (!coordinates[0]) return [];
       const ext = overlay.extendData;
-      const color = ext?.color || '#5eb0ff';
+      const color = ext?.color || '#38bdf8';
+      const textColor = ext?.textColor || '#ffffff';
       const isFromZero = yAxis?.isFromZero() ?? false;
       return [
         {
@@ -168,14 +174,16 @@ export function ensureKLineExtensionsRegistered(): void {
           },
           styles: {
             style: 'fill',
-            color: '#0b0e14',
+            color: textColor,
             backgroundColor: color,
+            borderSize: 0,
+            borderColor: 'transparent',
             borderRadius: 3,
             paddingLeft: 5,
             paddingRight: 5,
             paddingTop: 2,
             paddingBottom: 2,
-            size: 10,
+            size: 10.5,
             weight: 700,
           },
           ignoreEvent: true,
@@ -197,7 +205,8 @@ export function ensureKLineExtensionsRegistered(): void {
       const { x, y } = coordinates[0];
       const ext = overlay.extendData;
       const isBuy = ext?.side === 'BUY';
-      const color = ext?.color || (isBuy ? '#22d39a' : '#ff5c6c');
+      const color = ext?.color || (isBuy ? '#00c853' : '#ff3b4e');
+      const textColor = ext?.textColor || '#ffffff';
       return [
         {
           type: 'text',
@@ -210,14 +219,16 @@ export function ensureKLineExtensionsRegistered(): void {
           },
           styles: {
             style: 'fill',
-            color: '#0b0e14',
+            color: textColor,
             backgroundColor: color,
+            borderSize: 0,
+            borderColor: 'transparent',
             borderRadius: 4,
             paddingLeft: 5,
             paddingRight: 5,
-            paddingTop: 1.5,
-            paddingBottom: 1.5,
-            size: 9.5,
+            paddingTop: 2,
+            paddingBottom: 2,
+            size: 10,
             weight: 700,
           },
           ignoreEvent: true,

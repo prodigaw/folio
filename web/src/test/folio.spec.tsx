@@ -86,10 +86,9 @@ describe('Technical indicators', () => {
   });
 });
 
-describe('KlineChart dedicated indicator manager & direct date selection', () => {
-  it('manages MA5/MA20, avgCost, hifoCost, presets, and direct date inputs cleanly', () => {
+describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
+  it('manages MA5/MA20, avgCost, hifoCost, presets, periods, and drawing tools cleanly without date pickers or zoom buttons', () => {
     localStorage.clear();
-    const onDateChange = vi.fn();
     render(
       <PreferencesProvider>
         <KlineChart
@@ -97,28 +96,26 @@ describe('KlineChart dedicated indicator manager & direct date selection', () =>
           avgCost={125.5}
           hifoNextCost={141.2}
           analystTargetAvg={168.0}
-          dateRange={{ start: '', end: '' }}
-          onDateRangeChange={onDateChange}
         />
       </PreferencesProvider>
     );
 
-    // Direct date inputs, 日/周/月/季/年/5分 timeframe buttons, and collapsible drawing toolbar are immediately available
-    const startInput = screen.getByLabelText('开始日期') as HTMLInputElement;
-    const endInput = screen.getByLabelText('结束日期') as HTMLInputElement;
+    // 日/周/月/季/年/5分 timeframe buttons and collapsible drawing toolbar are immediately available
     for (const label of ['日', '周', '月', '季', '年', '5分']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
+    // Removed date pickers, source badge, and bottom zoom/panorama/log controls stay absent
+    expect(screen.queryByLabelText('开始日期')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('结束日期')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('kline-source-span')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '全景' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '对数' })).not.toBeInTheDocument();
+
     expect(screen.queryByTestId('kline-draw-toolbar')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('kline-draw-toggle-btn'));
     expect(screen.getByTestId('kline-draw-toolbar')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '趋势线' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '斐波那契' })).toBeInTheDocument();
-
-    fireEvent.change(startInput, { target: { value: '2026-01-01' } });
-    expect(onDateChange).toHaveBeenCalledWith({ start: '2026-01-01', end: '' });
-    fireEvent.change(endInput, { target: { value: '2026-06-30' } });
-    expect(onDateChange).toHaveBeenCalledWith({ start: '', end: '2026-06-30' });
 
     // Open dedicated indicator manager modal (positioned to the right of date inputs)
     fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
