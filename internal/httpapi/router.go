@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -84,21 +85,21 @@ func NewServer(
 		engine.SetMetrics(col)
 	}
 	return &Server{
-		cfgMgr:    cfgMgr,
-		store:     store,
-		clock:     clock,
-		registry:  registry,
-		authSvc:   authSvc,
-		demoSvc:   demoSvc,
-		quoteSvc:  quoteSvc,
-		insightSv: insightSv,
-		ledgerSvc: ledgerSvc,
-		hub:       hub,
-		engine:    engine,
-		tradeSvc:  tradeSvc,
-		sched:     sched,
-		schwabCli: schwabCli,
-		metrics:   col,
+		cfgMgr:      cfgMgr,
+		store:       store,
+		clock:       clock,
+		registry:    registry,
+		authSvc:     authSvc,
+		demoSvc:     demoSvc,
+		quoteSvc:    quoteSvc,
+		insightSv:   insightSv,
+		ledgerSvc:   ledgerSvc,
+		hub:         hub,
+		engine:      engine,
+		tradeSvc:    tradeSvc,
+		sched:       sched,
+		schwabCli:   schwabCli,
+		metrics:     col,
 		labSvc:      lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
 		alertSvc:    alerts.NewService(store, hub, col),
 		mcpLimiter:  security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
@@ -300,12 +301,13 @@ func safeResolveUnderDir(baseDir, rawRel string) (string, bool) {
 	if strings.ContainsRune(rawRel, '\x00') || strings.Contains(rawRel, "\\") {
 		return "", false
 	}
-	cleaned := filepath.Clean("/" + rawRel)
+	cleaned := path.Clean("/" + rawRel)
 	if cleaned == "/" {
 		return "", false
 	}
-	for _, seg := range strings.Split(strings.TrimPrefix(filepath.ToSlash(cleaned), "/"), "/") {
-		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+	relSlash := strings.TrimPrefix(cleaned, "/")
+	for _, seg := range strings.Split(relSlash, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") || strings.Contains(seg, ":") {
 			return "", false
 		}
 	}
@@ -317,7 +319,7 @@ func safeResolveUnderDir(baseDir, rawRel string) (string, bool) {
 	if err != nil {
 		realBase = absBase
 	}
-	cand := filepath.Join(realBase, filepath.FromSlash(strings.TrimPrefix(filepath.ToSlash(cleaned), "/")))
+	cand := filepath.Join(realBase, filepath.FromSlash(relSlash))
 	realCand, err := filepath.EvalSymlinks(cand)
 	if err != nil {
 		return "", false
