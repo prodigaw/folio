@@ -1409,7 +1409,7 @@ describe('ResearchPage tabbed stock view', () => {
     resetTickerLogoCacheForTest();
     const { rerender, unmount } = render(<TickerBadge symbol="PDD" />);
     const img = screen.getByRole('img', { name: 'PDD' });
-    expect(img).toHaveAttribute('src', '/api/v1/logo/PDD');
+    expect(img).toHaveAttribute('src', '/api/v1/logo/PDD?v=2');
     expect(screen.getByText('PDD')).toBeInTheDocument();
 
     fireEvent.load(img);
@@ -1417,7 +1417,7 @@ describe('ResearchPage tabbed stock view', () => {
 
     rerender(<TickerBadge symbol="ZZZZ" />);
     const missImg = screen.getByRole('img', { name: 'ZZZZ' });
-    expect(missImg).toHaveAttribute('src', '/api/v1/logo/ZZZZ');
+    expect(missImg).toHaveAttribute('src', '/api/v1/logo/ZZZZ?v=2');
     fireEvent.error(missImg);
     expect(screen.queryByRole('img', { name: 'ZZZZ' })).not.toBeInTheDocument();
     expect(screen.getByText('ZZZZ')).toBeInTheDocument();

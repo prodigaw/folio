@@ -132,3 +132,38 @@ func TestLogoProxyFetchCacheFallbackAndValidation(t *testing.T) {
 		t.Fatalf("negative cache should prevent repeat upstream fetch")
 	}
 }
+
+func TestNormalizeLogoVisibilityRecolorsWhiteOnTransparent(t *testing.T) {
+	// 1. White-on-transparent monochrome PNG (like QQQ / MRVL)
+	whiteImg := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for y := 4; y < 12; y++ {
+		for x := 4; x < 12; x++ {
+			whiteImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	var whiteBuf bytes.Buffer
+	if err := png.Encode(&whiteBuf, whiteImg); err != nil {
+		t.Fatalf("encode white png: %v", err)
+	}
+
+	normBytes := normalizeLogoVisibility(whiteBuf.Bytes(), "image/png")
+	decoded, err := png.Decode(bytes.NewReader(normBytes))
+	if err != nil {
+		t.Fatalf("decode normalized png: %v", err)
+	}
+	center := color.NRGBAModel.Convert(decoded.At(8, 8)).(color.NRGBA)
+	corner := color.NRGBAModel.Convert(decoded.At(0, 0)).(color.NRGBA)
+	if corner.A != 0 {
+		t.Fatalf("expected transparent corner preserved, got alpha=%d", corner.A)
+	}
+	if center.A != 255 || center.R >= 40 || center.G >= 50 || center.B >= 70 {
+		t.Fatalf("expected white ink recolored to deep slate, got %+v", center)
+	}
+
+	// 2. Normal colored PNG remains byte-for-byte identical
+	colored := makeTestPNG(t)
+	same := normalizeLogoVisibility(colored, "image/png")
+	if !bytes.Equal(same, colored) {
+		t.Fatalf("colored PNG should not be altered")
+	}
+}

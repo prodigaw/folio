@@ -40,7 +40,7 @@ export const TickerBadge: React.FC<{
   }, [sym]);
 
   const showImage = Boolean(sym) && !failed;
-  const src = `/api/v1/logo/${encodeURIComponent(sym)}`;
+  const src = `/api/v1/logo/${encodeURIComponent(sym)}?v=2`;
 
   return (
     <span

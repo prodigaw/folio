@@ -1,11 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -138,6 +142,79 @@ func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
 	}
 }
 
+// normalizeLogoVisibility detects pure white-on-transparent monochrome PNG logos
+// (e.g. QQQ, MRVL from upstream providers) that would be invisible on a light badge plate,
+// and recolors the monochrome ink to crisp deep slate (#0F172A) while preserving exact alpha anti-aliasing.
+func normalizeLogoVisibility(data []byte, ct string) []byte {
+	if ct != "image/png" {
+		return data
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return data
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	total := w * h
+	if total <= 0 {
+		return data
+	}
+
+	opaque := 0
+	white := 0
+	var lumSum float64
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A <= 30 {
+				continue
+			}
+			opaque++
+			if c.R > 220 && c.G > 220 && c.B > 220 {
+				white++
+			}
+			lumSum += 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
+		}
+	}
+	if opaque == 0 {
+		return data
+	}
+	transRatio := float64(total-opaque) / float64(total)
+	whiteRatio := float64(white) / float64(opaque)
+	avgLum := lumSum / float64(opaque)
+	if transRatio <= 0.10 || whiteRatio <= 0.85 || avgLum <= 225 {
+		return data
+	}
+
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+			if c.A == 0 {
+				continue
+			}
+			r := 15 + int(255-c.R)/2
+			g := 23 + int(255-c.G)/2
+			b := 42 + int(255-c.B)/2
+			if r > 255 {
+				r = 255
+			}
+			if g > 255 {
+				g = 255
+			}
+			if b > 255 {
+				b = 255
+			}
+			out.SetNRGBA(x, y, color.NRGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: c.A})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, out); err != nil {
+		return data
+	}
+	return buf.Bytes()
+}
+
 func (lp *logoProxy) fetchUpstream(ctx context.Context, sym string) ([]byte, string, string, bool) {
 	for _, tmpl := range lp.sources {
 		reqURL := fmt.Sprintf(tmpl, sym)
@@ -165,6 +242,7 @@ func (lp *logoProxy) fetchUpstream(ctx context.Context, sym string) ([]byte, str
 		if !ok {
 			continue
 		}
+		data = normalizeLogoVisibility(data, canonicalCT)
 		return data, canonicalCT, ext, true
 	}
 	return nil, "", "", false
