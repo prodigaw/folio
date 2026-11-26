@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.71.0",
+    "klinecharts": "^10.1.1",
     "lightweight-charts": "^5.0.7",
     "lucide-react": "^0.487.0",
     "react": "^19.1.0",

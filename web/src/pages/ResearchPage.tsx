@@ -279,6 +279,7 @@ export const ResearchPage: React.FC<{
           <Card title={widget.title || '交互 K 线与盘中动量'} subtitle={widget.subtitle}>
             {/* Chart FIRST — immediately visible above the fold on mobile & desktop */}
             <KlineChart
+              symbol={symbol}
               bars={klinesData?.bars ?? []}
               source={klinesData?.source}
               avgCost={heldPos?.avg_cost ?? null}

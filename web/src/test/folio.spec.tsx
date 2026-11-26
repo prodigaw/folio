@@ -103,13 +103,18 @@ describe('KlineChart dedicated indicator manager & direct date selection', () =>
       </PreferencesProvider>
     );
 
-    // Direct date inputs and 日/周/月/季/年/5分 timeframe buttons are immediately available; no separate sub-indicator row
+    // Direct date inputs, 日/周/月/季/年/5分 timeframe buttons, and collapsible drawing toolbar are immediately available
     const startInput = screen.getByLabelText('开始日期') as HTMLInputElement;
     const endInput = screen.getByLabelText('结束日期') as HTMLInputElement;
     for (const label of ['日', '周', '月', '季', '年', '5分']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
-    expect(screen.queryByRole('button', { name: '无副图' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('kline-draw-toolbar')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('kline-draw-toggle-btn'));
+    expect(screen.getByTestId('kline-draw-toolbar')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '趋势线' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '斐波那契' })).toBeInTheDocument();
+
     fireEvent.change(startInput, { target: { value: '2026-01-01' } });
     expect(onDateChange).toHaveBeenCalledWith({ start: '2026-01-01', end: '' });
     fireEvent.change(endInput, { target: { value: '2026-06-30' } });

@@ -28,7 +28,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'charts': ['lightweight-charts'],
+          'charts': ['klinecharts'],
           'vendor': ['react', 'react-dom', 'react-router-dom', '@tanstack/react-query'],
         },
       },
