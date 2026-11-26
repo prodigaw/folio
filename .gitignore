@@ -13,6 +13,7 @@ __pycache__/
 
 # Runtime Data & Secrets
 SHARED_INFRA.md
+PERSONAL_TAX_RULES.md
 /config.yaml
 .env.deploy
 /data/
