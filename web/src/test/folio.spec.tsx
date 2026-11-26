@@ -1148,7 +1148,9 @@ describe('ResearchPage tabbed stock view', () => {
         </MemoryRouter>
       </QueryClientProvider>
     );
-    expect(screen.getByTestId('mobile-cockpit-stream')).toBeInTheDocument();
+    const stream = screen.getByTestId('mobile-cockpit-stream');
+    expect(stream).toBeInTheDocument();
+    expect(stream.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
     const cycleBtn = screen.getByText('涨跌幅 ⇅');
     fireEvent.click(cycleBtn);
     expect(screen.getByText('今日盈亏 ⇅')).toBeInTheDocument();
@@ -1168,6 +1170,7 @@ describe('ResearchPage tabbed stock view', () => {
     );
     const matrix = screen.getByTestId('mobile-portfolio-matrix');
     expect(matrix).toBeInTheDocument();
+    expect(matrix.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'HIFO成本' }));
     expect(screen.getByText('HIFO批')).toBeInTheDocument();
     const nvdaRow = matrix.querySelector('.row-hover');
@@ -1194,7 +1197,9 @@ describe('ResearchPage tabbed stock view', () => {
         </MemoryRouter>
       </QueryClientProvider>
     );
-    expect(screen.getByTestId('mobile-research-header')).toBeInTheDocument();
+    const researchHeader = screen.getByTestId('mobile-research-header');
+    expect(researchHeader).toBeInTheDocument();
+    expect(researchHeader.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
     expect(screen.getByTestId('mobile-research-tradebar')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '买入 NVDA' })).toBeInTheDocument();
     c3.unmount();

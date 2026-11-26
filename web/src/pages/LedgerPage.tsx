@@ -37,21 +37,13 @@ import {
   StatTile,
 } from '../components/ui/Primitives';
 import { SymbolSearchInput } from '../components/ui/SymbolSearchInput';
+import { TickerBadge } from '../components/ui/TickerBadge';
 
 type LedgerTab = 'tax_lots' | 'dividends' | 'transactions';
 const LEDGER_TABS: LedgerTab[] = ['tax_lots', 'dividends', 'transactions'];
 
 const TickerChip: React.FC<{ symbol: string }> = ({ symbol }) => (
-  <span
-    className="num inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[11px] font-bold tracking-tight select-none"
-    style={{
-      backgroundColor: 'var(--surface-inset)',
-      color: 'var(--text)',
-      boxShadow: 'inset 0 0 0 1px var(--border-strong)',
-    }}
-  >
-    {symbol.slice(0, 4)}
-  </span>
+  <TickerBadge symbol={symbol} size="sm" className="h-8 w-8 rounded-xl" />
 );
 
 function txBadgeTone(t: BrokerTransaction): 'up' | 'down' | 'accent' | 'info' | 'warning' | 'neutral' {
@@ -689,9 +681,10 @@ export const LedgerPage: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => navigate(`/research/${encodeURIComponent(t.symbol)}`)}
-                                className="num font-bold text-[13.5px] cursor-pointer hover:underline"
+                                className="inline-flex items-center gap-2 num font-bold text-[13.5px] cursor-pointer hover:underline"
                               >
-                                {t.symbol}
+                                <TickerBadge symbol={t.symbol} size="xs" />
+                                <span>{t.symbol}</span>
                               </button>
                             ) : (
                               <span style={{ color: 'var(--text-muted)' }}>—</span>
@@ -727,25 +720,28 @@ export const LedgerPage: React.FC<{
                       }}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <Badge tone={txBadgeTone(t)}>{t.side || t.tx_type}</Badge>
-                            {t.symbol ? (
-                              <button
-                                type="button"
-                                onClick={() => navigate(`/research/${encodeURIComponent(t.symbol)}`)}
-                                className="num text-[14.5px] font-bold cursor-pointer hover:underline"
-                              >
-                                {t.symbol}
-                              </button>
-                            ) : (
-                              <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                                现金与账户流水
-                              </span>
-                            )}
-                          </div>
-                          <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                            {t.trade_date} · {t.account_label}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {t.symbol && <TickerChip symbol={t.symbol} />}
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <Badge tone={txBadgeTone(t)}>{t.side || t.tx_type}</Badge>
+                              {t.symbol ? (
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/research/${encodeURIComponent(t.symbol)}`)}
+                                  className="num text-[14.5px] font-bold cursor-pointer hover:underline"
+                                >
+                                  {t.symbol}
+                                </button>
+                              ) : (
+                                <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                  现金与账户流水
+                                </span>
+                              )}
+                            </div>
+                            <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                              {t.trade_date} · {t.account_label}
+                            </div>
                           </div>
                         </div>
 

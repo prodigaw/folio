@@ -28,6 +28,7 @@ import { fmtPct, fmtPrice } from '../../utils/format';
 import { isValidTickerSyntax, localPositionSearch } from '../../utils/fuzzySearch';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import { Badge, DeltaPill } from '../ui/Primitives';
+import { TickerBadge } from '../ui/TickerBadge';
 
 interface PaletteItem {
   id: string;
@@ -40,6 +41,8 @@ interface PaletteItem {
   changePct?: number | null;
   rightText?: string;
   tradeSymbol?: string;
+  tickerSymbol?: string;
+  tickerIsEtf?: boolean;
   icon: React.ReactNode;
   run: () => void;
 }
@@ -174,6 +177,8 @@ export const CommandPalette: React.FC<{
         changePct: s.last_price != null ? s.day_change_pct : null,
         rightText: s.last_price == null && s.exchange ? s.exchange : undefined,
         tradeSymbol: canTrade && !isDemo ? s.symbol : undefined,
+        tickerSymbol: s.symbol,
+        tickerIsEtf: s.asset_type === 'ETF',
         icon: <span className="num text-[11px] font-bold tracking-tight">{s.symbol.slice(0, 4)}</span>,
         run: () => {
           navigate(`/research/${encodeURIComponent(s.symbol)}`);
@@ -398,16 +403,25 @@ export const CommandPalette: React.FC<{
                           className="flex flex-1 items-center justify-between gap-3 min-w-0 cursor-pointer text-left"
                         >
                           <span className="flex items-center gap-3 min-w-0">
-                            <span
-                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors"
-                              style={
-                                active
-                                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                                  : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }
-                              }
-                            >
-                              {it.icon}
-                            </span>
+                            {it.tickerSymbol ? (
+                              <TickerBadge
+                                symbol={it.tickerSymbol}
+                                isEtf={it.tickerIsEtf}
+                                size="sm"
+                                className="h-8 w-8 rounded-xl"
+                              />
+                            ) : (
+                              <span
+                                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors"
+                                style={
+                                  active
+                                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                                    : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }
+                                }
+                              >
+                                {it.icon}
+                              </span>
+                            )}
                             <span className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span className="text-[13.5px] font-semibold tracking-tight num shrink-0">
                                 {it.label}

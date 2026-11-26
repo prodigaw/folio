@@ -709,13 +709,16 @@ export const CockpitPage: React.FC<{
                           boxShadow: 'inset 0 0 0 1px var(--border)',
                         }}
                       >
-                        <div className="min-w-0 text-left flex items-baseline gap-1.5">
-                          <span className="num text-[13px] font-bold">{p.symbol}</span>
-                          {p.last_price !== null && (
-                            <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                              {fmtPrice(p.last_price)}
-                            </span>
-                          )}
+                        <div className="min-w-0 text-left flex items-center gap-2">
+                          <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="xs" />
+                          <div className="min-w-0 flex items-baseline gap-1.5">
+                            <span className="num text-[13px] font-bold">{p.symbol}</span>
+                            {p.last_price !== null && (
+                              <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                                {fmtPrice(p.last_price)}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
                       </button>
@@ -753,13 +756,16 @@ export const CockpitPage: React.FC<{
                           boxShadow: 'inset 0 0 0 1px var(--border)',
                         }}
                       >
-                        <div className="min-w-0 text-left flex items-baseline gap-1.5">
-                          <span className="num text-[13px] font-bold">{p.symbol}</span>
-                          {p.last_price !== null && (
-                            <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                              {fmtPrice(p.last_price)}
-                            </span>
-                          )}
+                        <div className="min-w-0 text-left flex items-center gap-2">
+                          <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="xs" />
+                          <div className="min-w-0 flex items-baseline gap-1.5">
+                            <span className="num text-[13px] font-bold">{p.symbol}</span>
+                            {p.last_price !== null && (
+                              <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                                {fmtPrice(p.last_price)}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
                       </button>
@@ -1319,23 +1325,26 @@ export const CockpitPage: React.FC<{
                           className="row-hover px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer"
                           style={{ borderBottom: '1px solid var(--border)' }}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
-                              {p.asset_type === 'ETF' ? (
-                                <Badge tone="accent">ETF</Badge>
-                              ) : (p.brokers ?? []).length > 1 ? (
-                                <Badge tone="neutral">{p.lots.length}户</Badge>
-                              ) : p.brokers?.[0] ? (
-                                <Badge tone={p.brokers[0] === 'ibkr' ? 'info' : 'neutral'}>
-                                  {p.brokers[0].toUpperCase()}
-                                </Badge>
-                              ) : null}
-                            </div>
-                            <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {p.cn_name || p.description || `${fmtQty(p.quantity)} 股`}
-                              {' · '}
-                              <span className="num">{fmtQty(p.quantity)}股</span>
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
+                                {p.asset_type === 'ETF' ? (
+                                  <Badge tone="accent">ETF</Badge>
+                                ) : (p.brokers ?? []).length > 1 ? (
+                                  <Badge tone="neutral">{p.lots.length}户</Badge>
+                                ) : p.brokers?.[0] ? (
+                                  <Badge tone={p.brokers[0] === 'ibkr' ? 'info' : 'neutral'}>
+                                    {p.brokers[0].toUpperCase()}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                {p.cn_name || p.description || `${fmtQty(p.quantity)} 股`}
+                                {' · '}
+                                <span className="num">{fmtQty(p.quantity)}股</span>
+                              </div>
                             </div>
                           </div>
 

@@ -189,6 +189,7 @@ export const ResearchHeroHeader: React.FC<{
             >
               <ArrowLeft className="h-3.5 w-3.5" />
             </button>
+            <TickerBadge symbol={symbol} isEtf={isETF} size="sm" />
             <div className="min-w-0 flex items-baseline gap-1.5">
               <span className="num text-[15.5px] font-extrabold tracking-tight shrink-0">{symbol}</span>
               {companyDisplayName && (

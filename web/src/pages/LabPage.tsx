@@ -52,6 +52,7 @@ import {
   StatTile,
   Switch,
 } from '../components/ui/Primitives';
+import { TickerBadge } from '../components/ui/TickerBadge';
 
 type LabTab = 'harvest' | 'rebalance' | 'stress' | 'alerts' | 'copilot';
 const LAB_TABS: LabTab[] = ['harvest', 'rebalance', 'stress', 'alerts', 'copilot'];
@@ -412,18 +413,21 @@ export const LabPage: React.FC<{
                       }}
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="num text-[16px] font-bold tracking-tight">{c.symbol}</span>
-                            <Badge tone={c.term === 'LONG' ? 'info' : 'warning'}>
-                              {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
-                            </Badge>
-                          </div>
-                          <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                            {c.account_label} · {c.broker.toUpperCase()} · {c.open_date}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <TickerBadge symbol={c.symbol} size="sm" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="num text-[16px] font-bold tracking-tight">{c.symbol}</span>
+                              <Badge tone={c.term === 'LONG' ? 'info' : 'warning'}>
+                                {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
+                              </Badge>
+                            </div>
+                            <div className="text-[12px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                              {c.account_label} · {c.broker.toUpperCase()} · {c.open_date}
+                            </div>
                           </div>
                         </div>
-                        <div className="text-right">
+                        <div className="text-right shrink-0">
                           <div className="num text-[16px] font-semibold" style={{ color: 'var(--market-down)' }}>
                             {fmtMoney(c.unrealized_loss, privacy)}
                           </div>
@@ -514,9 +518,14 @@ export const LabPage: React.FC<{
                       {harvest.candidates.map((c) => (
                         <tr key={c.lot_id}>
                           <td>
-                            <div className="num text-[14px] font-bold tracking-tight">{c.symbol}</div>
-                            <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {c.account_label} · {c.broker.toUpperCase()}
+                            <div className="flex items-center gap-2.5">
+                              <TickerBadge symbol={c.symbol} size="sm" />
+                              <div>
+                                <div className="num text-[14px] font-bold tracking-tight">{c.symbol}</div>
+                                <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                  {c.account_label} · {c.broker.toUpperCase()}
+                                </div>
+                              </div>
                             </div>
                           </td>
                           <td>
@@ -687,15 +696,18 @@ export const LabPage: React.FC<{
                           boxShadow: 'inset 0 0 0 1px var(--border)',
                         }}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
-                            <span className="num text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                              {fmtPrice(p.last_price)}
-                            </span>
-                          </div>
-                          <div className="text-[11.5px] num mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                            当前 {curW.toFixed(1)}%
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
+                              <span className="num text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                                {fmtPrice(p.last_price)}
+                              </span>
+                            </div>
+                            <div className="text-[11.5px] num mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                              当前 {curW.toFixed(1)}%
+                            </div>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -805,16 +817,19 @@ export const LabPage: React.FC<{
                         }}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="num text-[15px] font-bold tracking-tight">{a.symbol}</span>
-                              <Badge tone={a.action === 'BUY' ? 'up' : a.action === 'SELL' ? 'down' : 'neutral'}>
-                                {a.action}
-                              </Badge>
-                            </div>
-                            <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {a.account_label}
-                              {a.note ? ` · ${a.note}` : ''}
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <TickerBadge symbol={a.symbol} size="sm" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="num text-[15px] font-bold tracking-tight">{a.symbol}</span>
+                                <Badge tone={a.action === 'BUY' ? 'up' : a.action === 'SELL' ? 'down' : 'neutral'}>
+                                  {a.action}
+                                </Badge>
+                              </div>
+                              <div className="text-[12px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                                {a.account_label}
+                                {a.note ? ` · ${a.note}` : ''}
+                              </div>
                             </div>
                           </div>
                           {a.action !== 'HOLD' && (
@@ -869,10 +884,15 @@ export const LabPage: React.FC<{
                         {rebalPlan.actions.map((a) => (
                           <tr key={a.symbol}>
                             <td>
-                              <div className="num text-[14px] font-bold tracking-tight">{a.symbol}</div>
-                              <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                {a.account_label}
-                                {a.note ? ` · ${a.note}` : ''}
+                              <div className="flex items-center gap-2.5">
+                                <TickerBadge symbol={a.symbol} size="sm" />
+                                <div>
+                                  <div className="num text-[14px] font-bold tracking-tight">{a.symbol}</div>
+                                  <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                    {a.account_label}
+                                    {a.note ? ` · ${a.note}` : ''}
+                                  </div>
+                                </div>
                               </div>
                             </td>
                             <td>

@@ -33,6 +33,7 @@ import {
   SegmentedControl,
   Skeleton,
 } from '../components/ui/Primitives';
+import { TickerBadge } from '../components/ui/TickerBadge';
 
 type SessionTab = 'pre' | 'regular' | 'post' | 'overnight';
 type RadarTab = 'movers' | 'watchlist' | 'news' | 'calendar';
@@ -195,17 +196,20 @@ export const RadarPage: React.FC<{
                             boxShadow: 'inset 0 0 0 1px var(--border)',
                           }}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="num text-[14px] font-bold tracking-tight">{s.symbol}</span>
-                              {s.date && (
-                                <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  {s.date}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                              {s.name}
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <TickerBadge symbol={s.symbol} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="num text-[14px] font-bold tracking-tight">{s.symbol}</span>
+                                {s.date && (
+                                  <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    {s.date}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                                {s.name}
+                              </div>
                             </div>
                           </div>
                           <Badge tone={s.action === 'BUY' ? 'up' : 'down'} className="shrink-0 num">
@@ -342,10 +346,13 @@ export const RadarPage: React.FC<{
                         className="absolute left-0 top-3 bottom-3 w-[3px] rounded-r-full"
                         style={{ backgroundColor: isUp ? 'var(--market-up)' : 'var(--market-down)' }}
                       />
-                      <div className="text-left min-w-0 pl-1.5">
-                        <div className="num text-[15px] font-bold tracking-tight">{item.symbol}</div>
-                        <div className="text-[12px] truncate max-w-[150px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          {item.name || 'US Equity'}
+                      <div className="flex items-center gap-2.5 text-left min-w-0 pl-1.5">
+                        <TickerBadge symbol={item.symbol} size="sm" />
+                        <div className="min-w-0">
+                          <div className="num text-[15px] font-bold tracking-tight">{item.symbol}</div>
+                          <div className="text-[12px] truncate max-w-[140px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {item.name || 'US Equity'}
+                          </div>
                         </div>
                       </div>
                       <div className="text-right shrink-0 flex flex-col items-end gap-1">
@@ -423,10 +430,11 @@ export const RadarPage: React.FC<{
                           <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
                             {idx + 1}
                           </span>
+                          <TickerBadge symbol={g.symbol} size="xs" />
                           <div className="text-left min-w-0">
                             <div className="num text-[13.5px] font-bold tracking-tight">{g.symbol}</div>
                             {g.description && (
-                              <div className="text-[11.5px] truncate max-w-[110px]" style={{ color: 'var(--text-muted)' }}>
+                              <div className="text-[11.5px] truncate max-w-[100px]" style={{ color: 'var(--text-muted)' }}>
                                 {g.description}
                               </div>
                             )}
@@ -460,10 +468,11 @@ export const RadarPage: React.FC<{
                           <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
                             {idx + 1}
                           </span>
+                          <TickerBadge symbol={l.symbol} size="xs" />
                           <div className="text-left min-w-0">
                             <div className="num text-[13.5px] font-bold tracking-tight">{l.symbol}</div>
                             {l.description && (
-                              <div className="text-[11.5px] truncate max-w-[110px]" style={{ color: 'var(--text-muted)' }}>
+                              <div className="text-[11.5px] truncate max-w-[100px]" style={{ color: 'var(--text-muted)' }}>
                                 {l.description}
                               </div>
                             )}
@@ -528,17 +537,20 @@ export const RadarPage: React.FC<{
                       }}
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="num text-[16px] font-bold tracking-tight">{it.symbol}</span>
-                            {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
-                            {it.is_htb && <Badge tone="warning">HTB</Badge>}
-                          </div>
-                          {it.name && (
-                            <div className="text-[12px] truncate max-w-[190px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {it.name}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <TickerBadge symbol={it.symbol} size="md" />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="num text-[16px] font-bold tracking-tight">{it.symbol}</span>
+                              {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
+                              {it.is_htb && <Badge tone="warning">HTB</Badge>}
                             </div>
-                          )}
+                            {it.name && (
+                              <div className="text-[12px] truncate max-w-[165px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                {it.name}
+                              </div>
+                            )}
+                          </div>
                         </div>
                         <div className="text-right shrink-0 flex flex-col items-end gap-1">
                           <span className="num text-[16px] font-semibold tracking-tight">{fmtPrice(it.last_price)}</span>
@@ -621,16 +633,21 @@ export const RadarPage: React.FC<{
                           className="cursor-pointer"
                         >
                           <td>
-                            <div className="flex items-center gap-2">
-                              <span className="num text-[14px] font-bold tracking-tight">{it.symbol}</span>
-                              {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
-                              {it.is_htb && <Badge tone="warning">HTB</Badge>}
-                            </div>
-                            {it.name && (
-                              <div className="text-[12px] truncate max-w-[180px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                {it.name}
+                            <div className="flex items-center gap-2.5">
+                              <TickerBadge symbol={it.symbol} size="sm" />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="num text-[14px] font-bold tracking-tight">{it.symbol}</span>
+                                  {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
+                                  {it.is_htb && <Badge tone="warning">HTB</Badge>}
+                                </div>
+                                {it.name && (
+                                  <div className="text-[12px] truncate max-w-[180px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                    {it.name}
+                                  </div>
+                                )}
                               </div>
-                            )}
+                            </div>
                           </td>
                           <td className="num text-right text-[14px] font-semibold">{fmtPrice(it.last_price)}</td>
                           <td className="num text-right">

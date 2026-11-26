@@ -5,6 +5,7 @@ import type { AggregatedPosition, SymbolSearchItem } from '../../types/api';
 import { directionColor, fmtPct, fmtPrice } from '../../utils/format';
 import { isValidTickerSyntax, localPositionSearch } from '../../utils/fuzzySearch';
 import { Badge } from './Primitives';
+import { TickerBadge } from './TickerBadge';
 
 export interface SymbolSearchInputProps {
   /** Current text value (controlled) or leave empty for action-jump mode */
@@ -246,15 +247,12 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
                     className="w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 min-h-[44px] text-left cursor-pointer transition-colors"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="num inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold tracking-tight"
-                        style={{
-                          backgroundColor: it.in_portfolio ? 'var(--accent-soft)' : 'var(--surface-subtle)',
-                          color: it.in_portfolio ? 'var(--accent)' : 'var(--text-secondary)',
-                        }}
-                      >
-                        {it.symbol.slice(0, 4)}
-                      </span>
+                      <TickerBadge
+                        symbol={it.symbol}
+                        isEtf={it.asset_type === 'ETF'}
+                        size="sm"
+                        className="h-8 w-8 rounded-lg"
+                      />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="num text-[13px] font-bold tracking-tight">{it.symbol}</span>

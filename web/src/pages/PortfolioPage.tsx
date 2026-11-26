@@ -821,14 +821,14 @@ export const PortfolioPage: React.FC<{
                   className="w-full overflow-x-auto no-scrollbar overscroll-x-contain"
                   onScroll={(e) => setMobileScrolledX(e.currentTarget.scrollLeft > 4)}
                 >
-                  <div className={activeMobileCols.length >= 5 ? 'w-[143%] min-w-[460px]' : 'w-[122%] min-w-[390px]'}>
+                  <div className={activeMobileCols.length >= 5 ? 'w-[142%] min-w-[468px]' : 'w-[121%] min-w-[396px]'}>
                     {/* Sticky-Left + Scrollable-Right Table Header (3 visible + remaining revealed on swipe) */}
                     <div
                       data-testid="mobile-portfolio-header"
                       className={`grid ${
                         activeMobileCols.length >= 5
-                          ? 'grid-cols-[40fr_20fr_19fr_21fr_22fr_21fr]'
-                          : 'grid-cols-[40fr_20fr_19fr_21fr_22fr]'
+                          ? 'grid-cols-[43fr_19fr_18fr_20fr_21fr_21fr]'
+                          : 'grid-cols-[43fr_19fr_18fr_20fr_21fr]'
                       } items-center text-[10.5px] font-semibold`}
                       style={{
                         backgroundColor: 'var(--surface-inset)',
@@ -837,7 +837,7 @@ export const PortfolioPage: React.FC<{
                       }}
                     >
                       <div
-                        className="sticky left-0 z-10 pl-3 pr-2 py-1.5"
+                        className="sticky left-0 z-10 pl-2.5 pr-1.5 py-1.5"
                         style={{
                           backgroundColor: 'var(--surface-inset)',
                           boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
@@ -877,8 +877,8 @@ export const PortfolioPage: React.FC<{
                             }}
                             className={`row-hover w-full grid ${
                               activeMobileCols.length >= 5
-                                ? 'grid-cols-[40fr_20fr_19fr_21fr_22fr_21fr]'
-                                : 'grid-cols-[40fr_20fr_19fr_21fr_22fr]'
+                                ? 'grid-cols-[43fr_19fr_18fr_20fr_21fr_21fr]'
+                                : 'grid-cols-[43fr_19fr_18fr_20fr_21fr]'
                             } items-center text-left cursor-pointer num`}
                             style={{
                               borderBottom: '1px solid var(--border)',
@@ -886,40 +886,45 @@ export const PortfolioPage: React.FC<{
                             }}
                           >
                             <div
-                              className="sticky left-0 z-10 min-w-0 pl-3 pr-2 py-2.5"
+                              className="sticky left-0 z-10 min-w-0 pl-2.5 pr-1.5 py-2.5"
                               style={{
                                 backgroundColor: activeRow ? 'var(--surface-raised)' : 'var(--bg)',
                                 boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
                                 borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
                               }}
                             >
-                              <div className="flex items-center gap-1">
-                                <span className="text-[13px] font-bold tracking-tight truncate">{p.symbol}</span>
-                                {p.asset_type === 'ETF' ? (
-                                  <span
-                                    className="rounded px-1 text-[9.5px] font-bold leading-[15px] shrink-0"
-                                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                                  >
-                                    ETF
-                                  </span>
-                                ) : p.lots.length > 1 ? (
-                                  <span
-                                    className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
-                                    style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                                  >
-                                    {p.lots.length}户
-                                  </span>
-                                ) : p.brokers?.[0] === 'ibkr' ? (
-                                  <span
-                                    className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
-                                    style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
-                                  >
-                                    IB
-                                  </span>
-                                ) : null}
-                              </div>
-                              <div className="text-[11px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                {displayName || '—'}
+                              <div className="flex items-center gap-2 min-w-0">
+                                <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[13px] font-bold tracking-tight truncate">{p.symbol}</span>
+                                    {p.asset_type === 'ETF' ? (
+                                      <span
+                                        className="rounded px-1 text-[9.5px] font-bold leading-[15px] shrink-0"
+                                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                      >
+                                        ETF
+                                      </span>
+                                    ) : p.lots.length > 1 ? (
+                                      <span
+                                        className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
+                                        style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                                      >
+                                        {p.lots.length}户
+                                      </span>
+                                    ) : p.brokers?.[0] === 'ibkr' ? (
+                                      <span
+                                        className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
+                                        style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
+                                      >
+                                        IB
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="text-[11px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                    {displayName || '—'}
+                                  </div>
+                                </div>
                               </div>
                             </div>
 
@@ -1705,6 +1710,7 @@ export const PortfolioPage: React.FC<{
                           </td>
                           <td>
                             <div className="flex items-center gap-2">
+                              <TickerBadge symbol={o.symbol} size="xs" />
                               <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
                               <button
                                 type="button"
@@ -1785,20 +1791,23 @@ export const PortfolioPage: React.FC<{
                       }}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
-                            <button
-                              type="button"
-                              onClick={() => navigate(`/research/${encodeURIComponent(o.symbol)}`)}
-                              className="num text-[15px] font-bold cursor-pointer hover:underline"
-                            >
-                              {o.symbol}
-                            </button>
-                            <Badge tone="neutral">{o.order_mode === 'DOLLARS' ? '按金额' : '按股数'}</Badge>
-                          </div>
-                          <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                            #{o.order_id} · {o.account} ({o.broker?.toUpperCase() || 'SCHWAB'})
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <TickerBadge symbol={o.symbol} size="sm" />
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/research/${encodeURIComponent(o.symbol)}`)}
+                                className="num text-[15px] font-bold cursor-pointer hover:underline"
+                              >
+                                {o.symbol}
+                              </button>
+                              <Badge tone="neutral">{o.order_mode === 'DOLLARS' ? '按金额' : '按股数'}</Badge>
+                            </div>
+                            <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                              #{o.order_id} · {o.account} ({o.broker?.toUpperCase() || 'SCHWAB'})
+                            </div>
                           </div>
                         </div>
                         {renderOrderStatusBadge(o)}

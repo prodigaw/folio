@@ -21,6 +21,7 @@ import { fmtMoney, fmtPct, fmtPrice } from '../../utils/format';
 import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import { Badge, Button, Card, DeltaPill, IconButton } from '../ui/Primitives';
+import { TickerBadge } from '../ui/TickerBadge';
 
 interface ChecklistItem {
   id: string;
@@ -176,16 +177,12 @@ const CustomWatchlistWidget: React.FC<{
                 }}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className="num inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[11px] font-bold"
-                    style={
-                      pos
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : { backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }
-                    }
-                  >
-                    {sym.slice(0, 3)}
-                  </span>
+                  <TickerBadge
+                    symbol={sym}
+                    isEtf={pos?.asset_type === 'ETF'}
+                    size="sm"
+                    className="h-8 w-8 rounded-xl"
+                  />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="num text-[13.5px] font-bold tracking-tight">{sym}</span>

@@ -44,20 +44,24 @@ export const TickerBadge: React.FC<{
 
   return (
     <span
-      className={`num relative inline-flex shrink-0 items-center justify-center overflow-hidden font-bold tracking-tight select-none ${SIZE_CLASSES[size]} ${className}`}
+      data-testid={`ticker-badge-${sym}`}
+      className={`num relative inline-flex shrink-0 items-center justify-center overflow-hidden tracking-tight select-none ${SIZE_CLASSES[size]} ${className}`}
       style={
         loaded
           ? {
+              fontWeight: 700,
               backgroundColor: '#ffffff',
               boxShadow: 'inset 0 0 0 1px var(--border-strong)',
             }
           : isEtf
           ? {
+              fontWeight: 700,
               backgroundColor: 'var(--accent-soft)',
               color: 'var(--accent)',
               boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)',
             }
           : {
+              fontWeight: 700,
               backgroundColor: 'var(--surface-inset)',
               color: 'var(--text)',
               boxShadow: 'inset 0 0 0 1px var(--border-strong)',
