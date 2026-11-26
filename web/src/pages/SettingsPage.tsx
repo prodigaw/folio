@@ -135,6 +135,22 @@ export const SettingsPage: React.FC<{
     }
   }, [settingsData]);
 
+  useEffect(() => {
+    const oauthState = searchParams.get('ibkr_oauth');
+    if (!oauthState) return;
+    const msg = searchParams.get('msg') || '';
+    if (oauthState === 'ok') {
+      toast('IBKR MCP OAuth 授权成功，已开启自动保活并触发持仓同步', 'success');
+      invalidate();
+    } else {
+      toast(`IBKR OAuth 授权失败${msg ? `：${msg}` : ''}`, 'danger');
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('ibkr_oauth');
+    next.delete('msg');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, toast, invalidate]);
+
   const isDirty = Boolean(
     form && settingsData?.values && JSON.stringify(form) !== JSON.stringify(settingsData.values)
   );
@@ -588,25 +604,128 @@ export const SettingsPage: React.FC<{
                   </div>
                 </div>
 
-                <div
-                  className="rounded-2xl p-4 space-y-2.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-semibold text-[14px]">Interactive Brokers (盈透 Client Portal)</div>
-                    <Badge tone={state?.status?.brokers?.ibkr?.enabled ? 'success' : 'neutral'} dot>
-                      {state?.status?.brokers?.ibkr?.enabled ? '已启用' : '演示/未配'}
-                    </Badge>
-                  </div>
-                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    支持美股碎股（小数股数）与按美元金额（cashQty）下单
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    <Badge tone="accent">支持碎股</Badge>
-                    <Badge tone="accent">按金额下单 (cashQty)</Badge>
-                    <Badge tone="neutral">Client Portal</Badge>
-                  </div>
-                </div>
+                {(() => {
+                  const ibkr = state?.status?.brokers?.ibkr as Record<string, unknown> | undefined;
+                  const ibkrEnabled = Boolean(ibkr?.enabled);
+                  const ibkrMode = String(ibkr?.mode || 'mcp');
+                  const ibkrConnected = Boolean(ibkr?.connected);
+                  const ibkrFlow = String(ibkr?.flow_type || '');
+                  const ibkrTok = (ibkr?.token as Record<string, unknown> | undefined) || undefined;
+                  const refreshCount = Number(ibkrTok?.refresh_count || 0);
+                  const accessLeft = Number(ibkrTok?.access_seconds_left || 0);
+                  const lastRefAt = String(ibkrTok?.last_refreshed_at || '');
+                  const keepaliveSec = Number(ibkr?.keepalive_seconds || 180);
+                  const ibkrErr = String(ibkr?.error || ibkrTok?.last_error || '');
+                  return (
+                    <div
+                      className="rounded-2xl p-4 space-y-2.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-semibold text-[14px]">
+                          Interactive Brokers ({ibkrMode === 'mcp' ? '盈透远程 MCP' : '盈透 Client Portal'})
+                        </div>
+                        <Badge
+                          tone={ibkrConnected ? 'success' : ibkrEnabled ? 'warning' : 'neutral'}
+                          dot
+                        >
+                          {ibkrConnected ? '在线保活' : ibkrEnabled ? '待授权' : '演示/未配'}
+                        </Badge>
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        {ibkrMode === 'mcp'
+                          ? '免本地网关 · OAuth 2.1 自动续期保活 · 同步美股碎股持仓与资金'
+                          : '支持美股碎股（小数股数）与按美元金额（cashQty）下单'}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge tone="accent">{ibkrMode === 'mcp' ? '远程 MCP (OAuth 2.1)' : 'Client Portal'}</Badge>
+                        {ibkrMode === 'mcp' ? (
+                          <>
+                            <Badge tone="info">自动续期 ({keepaliveSec}s)</Badge>
+                            {ibkrFlow && <Badge tone="neutral">{ibkrFlow}</Badge>}
+                          </>
+                        ) : (
+                          <>
+                            <Badge tone="accent">支持碎股</Badge>
+                            <Badge tone="accent">按金额下单 (cashQty)</Badge>
+                          </>
+                        )}
+                      </div>
+                      {!isDemo && ibkrMode === 'mcp' && ibkrEnabled && (
+                        <div className="pt-1 space-y-2">
+                          {ibkrConnected && (
+                            <div className="text-[11.5px] leading-relaxed num" style={{ color: 'var(--text-muted)' }}>
+                              Access 剩余 {accessLeft}s · 已自动续期 {refreshCount} 次
+                              {lastRefAt ? ` · 最近刷新 ${fmtRelativeTime(lastRefAt)}` : ''}
+                            </div>
+                          )}
+                          {ibkrErr && (
+                            <div className="text-[11.5px]" style={{ color: 'var(--status-danger)' }}>
+                              {ibkrErr}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              variant={ibkrConnected ? 'secondary' : 'primary'}
+                              size="sm"
+                              disabled={busyAction !== ''}
+                              onClick={() =>
+                                runDataOp('ibkr-oauth', async () => {
+                                  const res = await api.ibkrOAuthStart();
+                                  window.location.href = res.auth_url;
+                                })
+                              }
+                            >
+                              <Link2 className="h-3.5 w-3.5" />
+                              {ibkrConnected ? '重新授权 IBKR' : '连接 IBKR (OAuth)'}
+                            </Button>
+                            {ibkrConnected && (
+                              <>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={busyAction !== ''}
+                                  onClick={() =>
+                                    runDataOp('ibkr-keepalive', async () => {
+                                      await api.ibkrKeepalive();
+                                      invalidate();
+                                      toast('IBKR MCP 令牌已刷新并完成保活心跳', 'success');
+                                    })
+                                  }
+                                >
+                                  <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'ibkr-keepalive' ? 'animate-spin' : ''}`} />
+                                  立即保活
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={busyAction !== ''}
+                                  onClick={async () => {
+                                    const ok = await confirm({
+                                      title: '断开 IBKR MCP 授权',
+                                      message: '确认撤销并清除本地加密的 IBKR OAuth 令牌？之后需要重新登录授权。',
+                                      confirmLabel: '断开授权',
+                                      danger: true,
+                                    });
+                                    if (!ok) return;
+                                    await runDataOp('ibkr-disconnect', async () => {
+                                      await api.ibkrOAuthDisconnect();
+                                      invalidate();
+                                      toast('已断开 IBKR MCP 授权', 'info');
+                                    });
+                                  }}
+                                >
+                                  <LogOut className="h-3.5 w-3.5" />
+                                  断开
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </Card>
 

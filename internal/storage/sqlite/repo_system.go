@@ -248,3 +248,10 @@ func (s *Store) LoadBrokerToken(ctx context.Context, broker string) (EncryptedBr
 	}
 	return tok, true, nil
 }
+
+func (s *Store) DeleteBrokerToken(ctx context.Context, broker string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM broker_tokens WHERE broker = ?`, broker)
+		return err
+	})
+}

@@ -121,7 +121,7 @@ func securityHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.H
 func demoRateLimitMiddleware(authSvc *auth.Service, limiter *security.RequestRateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if !strings.HasPrefix(p, "/api/") || p == "/api/v1/health" || p == "/api/health" || p == "/api/v1/auth/login" || p == "/api/v1/auth/logout" || strings.HasPrefix(p, "/api/v1/logo/") {
+		if !strings.HasPrefix(p, "/api/") || p == "/api/v1/health" || p == "/api/health" || p == "/api/v1/auth/login" || p == "/api/v1/auth/logout" || p == "/api/v1/ibkr/oauth/callback" || strings.HasPrefix(p, "/api/v1/logo/") {
 			next.ServeHTTP(w, r)
 			return
 		}

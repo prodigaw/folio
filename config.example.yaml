@@ -29,13 +29,19 @@ schwab:
   orders_poll_seconds: 20
 
 ibkr:
-  enabled: false             # 启用 IBKR Client Portal Web API（本地网关 / 私有通道）
+  enabled: false             # 启用 IBKR 适配（推荐 mcp 免本地网关，或 gateway 本地 Client Portal）
+  mode: mcp                  # mcp = 官方远程 MCP (OAuth 2.1 + 自动续期) | gateway = 本地 Client Portal Gateway
+  mcp_url: "https://api.ibkr.com/v1/api/mcp-public"
+  oauth_redirect_uri: ""     # 留空时由 Web 请求 Host 自动推导 https://<domain>/api/v1/ibkr/oauth/callback
+  oauth_scope: "mcp.read mcp.write mcp.orders.stage"
+  currencies: ["USD"]        # 留空同步全部币种；默认仅同步 USD 美股持仓以对齐行情与净值覆盖率
+  keepalive_seconds: 180     # MCP OAuth 自动刷新保活间隔（秒，IBKR Access Token 为 299s）
   base_url: "https://127.0.0.1:5000/v1/api"
-  account_ids: []            # 留空同步全部账户；填写如 ["U1234567"]
-  verify_ssl: false          # 本地 Client Portal Gateway 通常使用自签名证书
+  account_ids: []            # gateway 模式使用；留空同步全部账户
+  verify_ssl: true           # gateway 本地自签名证书可设为 false
   poll_seconds_market: 30
   poll_seconds_offhours: 300
-  fractional_enabled: true   # 启用美股碎股小数股数 & 按金额（cashQty）下单
+  fractional_enabled: true   # gateway 模式启用美股碎股 & 按金额（cashQty）下单
   auto_confirm_warnings: false
 
 moomoo:

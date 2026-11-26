@@ -18,13 +18,23 @@ import (
 	"folio/internal/broker"
 	"folio/internal/config"
 	"folio/internal/domain"
+	"folio/internal/security"
+	"folio/internal/storage/sqlite"
 	"github.com/shopspring/decimal"
 )
 
-// Client implements Interactive Brokers Client Portal Web API (/v1/api)
-// with native US fractional share (`quantity`) and dollar-amount (`cashQty`) spot order execution.
+// Client implements Interactive Brokers broker.Adapter supporting both:
+// - mode="mcp": Official IBKR Remote MCP (OAuth 2.1 DCR + PKCE + rotating refresh keepalive, zero local gateway)
+// - mode="gateway": Legacy local Client Portal Web API (/v1/api) with fractional & cashQty order support.
 type Client struct {
 	cfgMgr  *config.Manager
+	store   *sqlite.Store
+	keys    *security.KeyRing
+	tokenMu sync.Mutex
+	oauthMu sync.Mutex
+	pendingOAuth map[string]pendingMCPOAuth
+	eventMu    sync.Mutex
+	lastWarnAt time.Time
 	httpMu  sync.Mutex
 	httpCli *http.Client
 	conidMu sync.RWMutex
@@ -35,9 +45,15 @@ var _ broker.Adapter = (*Client)(nil)
 
 func NewClient(cfgMgr *config.Manager) *Client {
 	return &Client{
-		cfgMgr: cfgMgr,
-		conids: map[string]int64{},
+		cfgMgr:       cfgMgr,
+		pendingOAuth: map[string]pendingMCPOAuth{},
+		conids:       map[string]int64{},
 	}
+}
+
+func (c *Client) AttachTokenStore(store *sqlite.Store, keys *security.KeyRing) {
+	c.store = store
+	c.keys = keys
 }
 
 func (c *Client) ID() string    { return "ibkr" }
@@ -47,6 +63,12 @@ func (c *Client) Enabled() bool {
 }
 func (c *Client) Capabilities() domain.BrokerCapabilities {
 	caps := domain.BrokerCapabilitiesFor("ibkr")
+	if c.IsMCPMode() {
+		caps.FractionalShares = false
+		caps.DollarOrders = false
+		caps.Note = "盈透远程 MCP（免本地网关，OAuth 2.1 自动续期）：实时同步多币种碎股持仓与资金；MCP 下单仅支持整股"
+		return caps
+	}
 	frac := c.cfgMgr.Current().IBKR.FractionalEnabled
 	caps.FractionalShares = frac
 	caps.DollarOrders = frac
@@ -55,16 +77,40 @@ func (c *Client) Capabilities() domain.BrokerCapabilities {
 
 func (c *Client) Status(ctx context.Context) map[string]any {
 	ic := c.cfgMgr.Current().IBKR
+	mode := strings.ToLower(strings.TrimSpace(ic.Mode))
+	if mode == "" {
+		mode = "mcp"
+	}
 	out := map[string]any{
-		"broker":       "ibkr",
-		"label":        "Interactive Brokers",
-		"enabled":      ic.Enabled,
-		"base_url":     ic.BaseURL,
-		"capabilities": c.Capabilities(),
+		"broker":            "ibkr",
+		"label":             "Interactive Brokers",
+		"enabled":           ic.Enabled,
+		"mode":              mode,
+		"mcp_url":           c.mcpURL(),
+		"base_url":          ic.BaseURL,
+		"keepalive_seconds": ic.KeepaliveSeconds,
+		"currencies":        ic.Currencies,
+		"capabilities":      c.Capabilities(),
 	}
 	if !ic.Enabled {
 		out["connected"] = false
-		out["note"] = "尚未启用（可在 config.yaml 配置 ibkr.enabled: true 接入 Client Portal Gateway）"
+		out["note"] = "尚未启用（可在 config.yaml 配置 ibkr.enabled: true 接入 IBKR MCP 或本地网关）"
+		return out
+	}
+	if c.IsMCPMode() {
+		ts, _ := c.LoadMCPTokens(ctx)
+		tokStat := ts.Status()
+		out["token"] = tokStat
+		out["connected"] = ts.HasRefresh()
+		out["authorized"] = ts.HasRefresh()
+		out["flow_type"] = ts.FlowType
+		if !ts.HasRefresh() {
+			if ts.LastError != "" {
+				out["error"] = ts.LastError
+			} else {
+				out["note"] = "等待 OAuth 授权登录（在设置页点击「连接 IBKR」即可免网关接入）"
+			}
+		}
 		return out
 	}
 	auth, err := c.AuthStatus(ctx)
@@ -85,10 +131,12 @@ func (c *Client) httpClient() *http.Client {
 		return c.httpCli
 	}
 	ic := c.cfgMgr.Current().IBKR
+	insecure := !ic.VerifySSL && !c.IsMCPMode()
 	c.httpCli = &http.Client{
-		Timeout: 20 * time.Second,
+		Timeout: 25 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: !ic.VerifySSL},
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure},
 		},
 	}
 	return c.httpCli
@@ -158,11 +206,18 @@ func (c *Client) Tickle(ctx context.Context) error {
 	if !c.Enabled() {
 		return nil
 	}
+	if c.IsMCPMode() {
+		_, err := c.KeepaliveMCP(ctx, false)
+		return err
+	}
 	_, err := c.doJSON(ctx, http.MethodPost, "/tickle", nil)
 	return err
 }
 
 func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, error) {
+	if c.IsMCPMode() {
+		return c.fetchPortfolioMCP(ctx)
+	}
 	var res broker.PortfolioResult
 	b, err := c.doJSON(ctx, http.MethodGet, "/portfolio/accounts", nil)
 	if err != nil {
@@ -299,6 +354,9 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 }
 
 func (c *Client) FetchTransactions(ctx context.Context, accountID string, start, end time.Time) ([]domain.BrokerTransaction, error) {
+	if c.IsMCPMode() {
+		return c.fetchTransactionsMCP(ctx, accountID)
+	}
 	b, err := c.doJSON(ctx, http.MethodGet, "/iserver/account/trades", nil)
 	if err != nil {
 		return nil, err
@@ -367,6 +425,9 @@ func (c *Client) FetchTransactions(ctx context.Context, accountID string, start,
 }
 
 func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int, status string) ([]domain.TradeOrder, error) {
+	if c.IsMCPMode() {
+		return c.listOrdersMCP(ctx)
+	}
 	b, err := c.doJSON(ctx, http.MethodGet, "/iserver/account/orders", nil)
 	if err != nil {
 		return nil, err
@@ -496,6 +557,9 @@ func (c *Client) buildIBKROrderBody(ctx context.Context, acctID string, spec dom
 }
 
 func (c *Client) PreviewOrder(ctx context.Context, accountID string, spec domain.OrderSpec) (broker.BrokerPreview, error) {
+	if c.IsMCPMode() {
+		return c.previewOrderMCP(ctx, spec)
+	}
 	ord, err := c.buildIBKROrderBody(ctx, accountID, spec)
 	if err != nil {
 		return broker.BrokerPreview{}, err
@@ -524,6 +588,9 @@ func (c *Client) PreviewOrder(ctx context.Context, accountID string, spec domain
 }
 
 func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.OrderSpec) (string, string, error) {
+	if c.IsMCPMode() {
+		return c.placeOrderMCP(ctx, spec)
+	}
 	ord, err := c.buildIBKROrderBody(ctx, accountID, spec)
 	if err != nil {
 		return "", "", err
@@ -553,6 +620,9 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 }
 
 func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, spec domain.OrderSpec) (string, error) {
+	if c.IsMCPMode() {
+		return "", fmt.Errorf("IBKR 远程 MCP 模式暂不支持原地改单，请撤单后重新提交")
+	}
 	ord, err := c.buildIBKROrderBody(ctx, accountID, spec)
 	if err != nil {
 		return "", err
@@ -571,6 +641,9 @@ func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, sp
 }
 
 func (c *Client) CancelOrder(ctx context.Context, accountID, orderID string) error {
+	if c.IsMCPMode() {
+		return c.cancelOrderMCP(ctx, orderID)
+	}
 	_, err := c.doJSON(ctx, http.MethodDelete, "/iserver/account/"+url.PathEscape(accountID)+"/order/"+url.PathEscape(orderID), nil)
 	return err
 }

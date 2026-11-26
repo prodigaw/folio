@@ -94,6 +94,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	clock := domain.NewMarketClock()
 	schwabCli := schwab.NewClient(cfgMgr, store, keys)
 	ibkrCli := ibkr.NewClient(cfgMgr)
+	ibkrCli.AttachTokenStore(store, keys)
 	moomooCli := moomoo.NewRestClient(cfgMgr)
 	registry := broker.NewRegistry(schwabCli, ibkrCli)
 	hub := stream.NewHub()
@@ -284,6 +285,7 @@ func cmdServe(args []string) error {
 		bundle.insightSv, bundle.ledgerSvc, bundle.hub, bundle.engine,
 		bundle.tradeSvc, bundle.sched, bundle.schwabCli,
 	)
+	apiSrv.AttachIBKR(bundle.ibkrCli)
 	apiSrv.AttachServices(bundle.metrics, bundle.labSvc, bundle.alertSvc)
 	httpSrv := &http.Server{
 		Addr:              addr,
@@ -350,7 +352,9 @@ func cmdSync(args []string) error {
 func cmdAuth(args []string) error {
 	fs := flag.NewFlagSet("auth", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "YAML 配置文件路径")
+	brokerName := fs.String("broker", "schwab", "券商类型: schwab | ibkr")
 	manual := fs.Bool("manual", false, "手动粘贴回调 URL 或授权码")
+	importToken := fs.String("import-token", "", "IBKR MCP 专用：从 JSON 文件或 '-' (stdin) 加密导入已有 OAuth Token")
 	_ = fs.Parse(args)
 
 	bundle, err := buildRuntime(*cfgPath, false)
@@ -358,6 +362,10 @@ func cmdAuth(args []string) error {
 		return err
 	}
 	defer bundle.Close()
+
+	if strings.EqualFold(strings.TrimSpace(*brokerName), "ibkr") {
+		return cmdAuthIBKR(bundle, *importToken)
+	}
 
 	state, err := security.RandomTokenHex(16)
 	if err != nil {
@@ -388,6 +396,97 @@ func cmdAuth(args []string) error {
 		return err
 	}
 	fmt.Printf("授权成功！令牌已 AES-256-GCM 加密持久化至 SQLite，Access 有效期剩余 %d 秒。\n", tok.AccessExpiresAt-time.Now().Unix())
+	return nil
+}
+
+func cmdAuthIBKR(bundle *runtimeBundle, importPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	if strings.TrimSpace(importPath) != "" {
+		var raw []byte
+		var err error
+		if strings.TrimSpace(importPath) == "-" {
+			raw, err = bufio.NewReader(os.Stdin).ReadBytes(0)
+			if err != nil && len(raw) == 0 {
+				return fmt.Errorf("read stdin token json: %w", err)
+			}
+		} else {
+			raw, err = os.ReadFile(importPath)
+			if err != nil {
+				return err
+			}
+		}
+		var payload struct {
+			ClientID    string `json:"client_id"`
+			RedirectURI string `json:"redirect_uri"`
+			ObtainedAt  int64  `json:"obtained_at"`
+			AccessToken string `json:"access_token"`
+			RefreshTok  string `json:"refresh_token"`
+			Scope       string `json:"scope"`
+			TokenType   string `json:"token_type"`
+			ExpiresIn   int64  `json:"expires_in"`
+			Token       *struct {
+				AccessToken  string `json:"access_token"`
+				RefreshToken string `json:"refresh_token"`
+				Scope        string `json:"scope"`
+				TokenType    string `json:"token_type"`
+				ExpiresIn    int64  `json:"expires_in"`
+			} `json:"token"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return fmt.Errorf("parse ibkr token json: %w", err)
+		}
+		ts := ibkr.MCPTokenSet{
+			ClientID:     payload.ClientID,
+			RedirectURI:  payload.RedirectURI,
+			ObtainedAt:   payload.ObtainedAt,
+			AccessToken:  payload.AccessToken,
+			RefreshToken: payload.RefreshTok,
+			Scope:        payload.Scope,
+			TokenType:    payload.TokenType,
+		}
+		if payload.Token != nil {
+			if ts.AccessToken == "" {
+				ts.AccessToken = payload.Token.AccessToken
+			}
+			if ts.RefreshToken == "" {
+				ts.RefreshToken = payload.Token.RefreshToken
+			}
+			if ts.Scope == "" {
+				ts.Scope = payload.Token.Scope
+			}
+			if ts.TokenType == "" {
+				ts.TokenType = payload.Token.TokenType
+			}
+		}
+		saved, err := bundle.ibkrCli.ImportMCPToken(ctx, ts, true)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("IBKR MCP 令牌已 AES-256-GCM 加密入库并验证刷新成功！flow_type=%s, access 剩余 %d 秒。\n", saved.FlowType, saved.AccessExpiresAt-time.Now().Unix())
+		return nil
+	}
+
+	redir := strings.TrimSpace(bundle.cfgMgr.Current().IBKR.OAuthRedirectURI)
+	if redir == "" {
+		redir = "http://127.0.0.1:18765/callback"
+	}
+	startRes, err := bundle.ibkrCli.StartMCPOAuth(ctx, redir)
+	if err != nil {
+		return err
+	}
+	fmt.Println("请在浏览器中打开以下 IBKR MCP OAuth 2.1 授权地址：")
+	fmt.Println(startRes.AuthURL)
+	fmt.Print("\n请粘贴授权完成后的回调 URL 或 code：")
+	reader := bufio.NewReader(os.Stdin)
+	line, _ := reader.ReadString('\n')
+	code := schwab.ExtractCodeFromManualInput(line)
+	tok, err := bundle.ibkrCli.CompleteMCPOAuth(ctx, code, startRes.State)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("IBKR MCP 授权成功！令牌已加密持久化，flow_type=%s, access 剩余 %d 秒。\n", tok.FlowType, tok.AccessExpiresAt-time.Now().Unix())
 	return nil
 }
 

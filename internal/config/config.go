@@ -57,11 +57,17 @@ type SchwabConfig struct {
 
 type IBKRConfig struct {
 	Enabled             bool     `yaml:"enabled" json:"enabled"`
+	Mode                string   `yaml:"mode" json:"mode"` // mcp | gateway
 	BaseURL             string   `yaml:"base_url" json:"base_url"`
+	MCPURL              string   `yaml:"mcp_url" json:"mcp_url"`
+	OAuthRedirectURI    string   `yaml:"oauth_redirect_uri" json:"oauth_redirect_uri"`
+	OAuthScope          string   `yaml:"oauth_scope" json:"oauth_scope"`
+	Currencies          []string `yaml:"currencies" json:"currencies"`
 	AccountIDs          []string `yaml:"account_ids" json:"account_ids"`
 	VerifySSL           bool     `yaml:"verify_ssl" json:"verify_ssl"`
 	PollSecondsMarket   int      `yaml:"poll_seconds_market" json:"poll_seconds_market"`
 	PollSecondsOffhours int      `yaml:"poll_seconds_offhours" json:"poll_seconds_offhours"`
+	KeepaliveSeconds    int      `yaml:"keepalive_seconds" json:"keepalive_seconds"`
 	FractionalEnabled   bool     `yaml:"fractional_enabled" json:"fractional_enabled"`
 	AutoConfirmWarnings bool     `yaml:"auto_confirm_warnings" json:"auto_confirm_warnings"`
 }
@@ -149,11 +155,16 @@ func Default() Config {
 		},
 		IBKR: IBKRConfig{
 			Enabled:             false,
+			Mode:                "mcp",
 			BaseURL:             "https://127.0.0.1:5000/v1/api",
+			MCPURL:              "https://api.ibkr.com/v1/api/mcp-public",
+			OAuthScope:          "mcp.read mcp.write mcp.orders.stage",
+			Currencies:          []string{"USD"},
 			AccountIDs:          []string{},
-			VerifySSL:           false,
+			VerifySSL:           true,
 			PollSecondsMarket:   30,
 			PollSecondsOffhours: 300,
+			KeepaliveSeconds:    180,
 			FractionalEnabled:   true,
 			AutoConfirmWarnings: false,
 		},
@@ -262,8 +273,23 @@ func applyEnv(cfg *Config) {
 	if v, ok := envBool("IBKR_ENABLED"); ok {
 		cfg.IBKR.Enabled = v
 	}
+	if v := envStr("IBKR_MODE"); v != "" {
+		cfg.IBKR.Mode = strings.ToLower(v)
+	}
 	if v := envStr("IBKR_BASE_URL"); v != "" {
 		cfg.IBKR.BaseURL = v
+	}
+	if v := envStr("IBKR_MCP_URL"); v != "" {
+		cfg.IBKR.MCPURL = v
+	}
+	if v := envStr("IBKR_OAUTH_REDIRECT_URI"); v != "" {
+		cfg.IBKR.OAuthRedirectURI = v
+	}
+	if v := envStr("IBKR_OAUTH_SCOPE"); v != "" {
+		cfg.IBKR.OAuthScope = v
+	}
+	if v, ok := envInt("IBKR_KEEPALIVE_SECONDS"); ok {
+		cfg.IBKR.KeepaliveSeconds = v
 	}
 	if v := envStr("IBKR_ACCOUNT_IDS"); v != "" {
 		parts := strings.Split(v, ",")
@@ -338,8 +364,27 @@ func normalize(cfg *Config, mockMode bool) {
 	if !cfg.Schwab.Enabled {
 		cfg.Schwab.Mode = "csv"
 	}
+	cfg.IBKR.Mode = strings.ToLower(strings.TrimSpace(cfg.IBKR.Mode))
+	if cfg.IBKR.Mode != "mcp" && cfg.IBKR.Mode != "gateway" {
+		cfg.IBKR.Mode = "mcp"
+	}
 	if strings.TrimSpace(cfg.IBKR.BaseURL) == "" {
 		cfg.IBKR.BaseURL = "https://127.0.0.1:5000/v1/api"
+	}
+	if strings.TrimSpace(cfg.IBKR.MCPURL) == "" {
+		cfg.IBKR.MCPURL = "https://api.ibkr.com/v1/api/mcp-public"
+	}
+	if strings.TrimSpace(cfg.IBKR.OAuthScope) == "" {
+		cfg.IBKR.OAuthScope = "mcp.read mcp.write mcp.orders.stage"
+	}
+	if cfg.IBKR.KeepaliveSeconds <= 0 {
+		cfg.IBKR.KeepaliveSeconds = 180
+	}
+	if cfg.IBKR.KeepaliveSeconds < 45 {
+		cfg.IBKR.KeepaliveSeconds = 45
+	}
+	if cfg.IBKR.KeepaliveSeconds > 240 {
+		cfg.IBKR.KeepaliveSeconds = 240
 	}
 	if cfg.IBKR.PollSecondsMarket <= 0 {
 		cfg.IBKR.PollSecondsMarket = 30
@@ -462,6 +507,7 @@ func cloneConfig(c Config) Config {
 	out.Schwab.AccountHashes = append([]string(nil), c.Schwab.AccountHashes...)
 	out.Schwab.IncludeAssetTypes = append([]string(nil), c.Schwab.IncludeAssetTypes...)
 	out.Schwab.ExcludeSymbols = append([]string(nil), c.Schwab.ExcludeSymbols...)
+	out.IBKR.Currencies = append([]string(nil), c.IBKR.Currencies...)
 	out.IBKR.AccountIDs = append([]string(nil), c.IBKR.AccountIDs...)
 	out.Trading.AllowedAccounts = append([]string(nil), c.Trading.AllowedAccounts...)
 	out.Moomoo.SymbolOverrides = make(map[string]string, len(c.Moomoo.SymbolOverrides))

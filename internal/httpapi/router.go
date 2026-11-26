@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"folio/internal/adapters/ibkr"
 	"folio/internal/adapters/schwab"
 	"folio/internal/app/alerts"
 	"folio/internal/app/auth"
@@ -49,6 +50,7 @@ type Server struct {
 	tradeSvc  *trading.Service
 	sched     *scheduler.Scheduler
 	schwabCli *schwab.Client
+	ibkrCli   *ibkr.Client
 	metrics   *metrics.Collector
 	labSvc    *lab.Service
 	alertSvc  *alerts.Service
@@ -104,6 +106,10 @@ func NewServer(
 		sseByIP:     map[string]int{},
 		demoSSEByIP: map[string]int{},
 	}
+}
+
+func (s *Server) AttachIBKR(cli *ibkr.Client) {
+	s.ibkrCli = cli
 }
 
 func (s *Server) AttachServices(col *metrics.Collector, labSvc *lab.Service, alertSvc *alerts.Service) {
@@ -225,6 +231,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sync", requireOwner(s.handleSync))
 	mux.HandleFunc("POST /api/v1/import/csv", requireOwner(s.handleImportCSV))
 	mux.HandleFunc("GET /api/v1/import/template", requireOwner(s.handleImportTemplate))
+
+	// IBKR Remote MCP OAuth 2.1 & Auto-Keepalive
+	mux.HandleFunc("GET /api/v1/ibkr/status", requireOwner(s.handleIBKRStatus))
+	mux.HandleFunc("POST /api/v1/ibkr/oauth/start", requireOwner(s.handleIBKROAuthStart))
+	mux.HandleFunc("GET /api/v1/ibkr/oauth/callback", s.handleIBKROAuthCallback)
+	mux.HandleFunc("POST /api/v1/ibkr/oauth/disconnect", requireOwner(s.handleIBKROAuthDisconnect))
+	mux.HandleFunc("POST /api/v1/ibkr/keepalive", requireOwner(s.handleIBKRKeepalive))
 
 	// Guarded Multi-Broker US Spot/Fractional Trading
 	mux.HandleFunc("GET /api/v1/trade/status", requireOwner(s.handleTradeStatus))

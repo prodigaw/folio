@@ -263,6 +263,21 @@ export const api = {
       timeoutMs: 120_000,
     }),
 
+  ibkrStatus: () => request<Record<string, unknown>>('/api/v1/ibkr/status'),
+  ibkrOAuthStart: () =>
+    request<{ auth_url: string; state: string; redirect_uri: string; scope: string; mcp_url: string }>(
+      '/api/v1/ibkr/oauth/start',
+      { method: 'POST' }
+    ),
+  ibkrOAuthDisconnect: () =>
+    request<{ disconnected: boolean; status: Record<string, unknown> }>('/api/v1/ibkr/oauth/disconnect', {
+      method: 'POST',
+    }),
+  ibkrKeepalive: () =>
+    request<{ ok: boolean; token?: Record<string, unknown>; status: Record<string, unknown> }>('/api/v1/ibkr/keepalive', {
+      method: 'POST',
+    }),
+
   tradeStatus: () => request<TradingStatus>('/api/v1/trade/status'),
   tradeAccounts: (refresh = false) =>
     request<{ accounts: TradeAccount[]; mode: string }>(`/api/v1/trade/accounts?refresh=${refresh ? 1 : 0}`),

@@ -172,7 +172,14 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 			return 3 * time.Hour
 		})
 
-		s.spawn(ctx, "ibkr_tickle", 45*time.Second, s.runIBKRTickle, func() time.Duration {
+		s.spawn(ctx, "ibkr_tickle", 12*time.Second, s.runIBKRTickle, func() time.Duration {
+			if s.ibkrCli != nil && s.ibkrCli.IsMCPMode() {
+				sec := s.cfgMgr.Current().IBKR.KeepaliveSeconds
+				if sec < 45 {
+					sec = 180
+				}
+				return time.Duration(sec) * time.Second
+			}
 			return 55 * time.Second
 		})
 
