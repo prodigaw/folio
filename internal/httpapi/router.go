@@ -357,6 +357,22 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, full)
 }
 
+func isMissingStaticAssetPath(reqPath string) bool {
+	if strings.HasPrefix(reqPath, "/assets/") {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(reqPath))
+	switch ext {
+	case ".js", ".mjs", ".cjs", ".css", ".map",
+		".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+		".woff", ".woff2", ".ttf", ".otf", ".eot",
+		".json", ".webmanifest", ".txt", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		WriteError(w, http.StatusNotFound, "not_found", "API 端点不存在")
@@ -376,6 +392,12 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 		}
 		http.ServeFile(w, r, cand)
+		return
+	}
+
+	if isMissingStaticAssetPath(reqPath) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
 		return
 	}
 

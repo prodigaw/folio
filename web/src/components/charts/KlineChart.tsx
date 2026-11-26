@@ -162,6 +162,8 @@ const EXEC_OVERLAY_GROUP = 'folio_execs';
 const USER_DRAW_GROUP = 'folio_user_drawings';
 
 export const KlineChart: React.FC<{
+  title?: string;
+  subtitle?: string;
   symbol?: string;
   bars: KlineBar[];
   source?: string;
@@ -174,6 +176,8 @@ export const KlineChart: React.FC<{
   onToggleExtendedHours?: () => void;
   mainHeight?: number;
 }> = ({
+  title,
+  subtitle,
   symbol = '',
   bars,
   avgCost,
@@ -1173,6 +1177,46 @@ export const KlineChart: React.FC<{
 
   return (
     <div className="space-y-2">
+      {title && (
+        <div data-testid="kline-header-row" className="flex items-center justify-between gap-2 pb-0.5">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[14px] font-semibold tracking-tight leading-snug truncate">{title}</h2>
+            {subtitle && (
+              <p className="text-[11.5px] mt-0.5 leading-snug line-clamp-1" style={{ color: 'var(--text-muted)' }}>
+                {subtitle}
+              </p>
+            )}
+          </div>
+          {/* Mobile-only header actions: Draw (icon only) on left, Indicator (icon + 指标) on far right */}
+          <div className="md:hidden flex items-center gap-1.5 shrink-0 num text-xs">
+            <button
+              type="button"
+              onClick={() => setDrawBarOpen((v) => !v)}
+              data-testid="kline-mobile-draw-toggle-btn"
+              title="画线"
+              aria-label="画线"
+              aria-pressed={drawBarOpen}
+              style={chipStyle(drawBarOpen || Boolean(activeDrawTool) || drawingCount > 0)}
+              className="press shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIndicatorModalOpen(true)}
+              data-testid="kline-mobile-indicator-manager-btn"
+              title="指标管理"
+              aria-label="指标管理"
+              style={chipStyle(activeIndicatorCount > 0)}
+              className="press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              <span>指标</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Unified Compact Top Toolbar: 日/周/月/季/年/5分 + Drawing + Indicator Manager */}
       <div
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-1.5"
@@ -1214,7 +1258,7 @@ export const KlineChart: React.FC<{
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 num text-xs">
+        <div className={`${title ? 'hidden md:flex' : 'flex'} flex-wrap items-center gap-1.5 num text-xs`}>
           {/* Collapsible Drawing Tool Drawer Toggle */}
           <button
             type="button"

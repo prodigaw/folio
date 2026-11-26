@@ -6,7 +6,8 @@
   "start_url": "/cockpit",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
+  "lang": "zh-CN",
   "background_color": "#07080b",
   "theme_color": "#07080b",
   "icons": [

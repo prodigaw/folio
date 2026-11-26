@@ -818,7 +818,8 @@ export const PortfolioPage: React.FC<{
               ) : (
                 <div
                   data-testid="mobile-portfolio-scroller"
-                  className="w-full overflow-x-auto no-scrollbar overscroll-x-contain"
+                  className="isolate w-full overflow-x-auto no-scrollbar overscroll-x-contain"
+                  style={{ backgroundColor: 'var(--bg)' }}
                   onScroll={(e) => setMobileScrolledX(e.currentTarget.scrollLeft > 4)}
                 >
                   <div className={activeMobileCols.length >= 5 ? 'w-[142%] min-w-[468px]' : 'w-[121%] min-w-[396px]'}>
@@ -837,7 +838,7 @@ export const PortfolioPage: React.FC<{
                       }}
                     >
                       <div
-                        className="sticky left-0 z-10 pl-2.5 pr-1.5 py-1.5"
+                        className="sticky left-0 z-[1] pl-2.5 pr-1.5 py-1.5"
                         style={{
                           backgroundColor: 'var(--surface-inset)',
                           boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
@@ -886,7 +887,7 @@ export const PortfolioPage: React.FC<{
                             }}
                           >
                             <div
-                              className="sticky left-0 z-10 min-w-0 pl-2.5 pr-1.5 py-2.5"
+                              className="sticky left-0 z-[1] min-w-0 pl-2.5 pr-1.5 py-2.5"
                               style={{
                                 backgroundColor: activeRow ? 'var(--surface-raised)' : 'var(--bg)',
                                 boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
@@ -1491,7 +1492,7 @@ export const PortfolioPage: React.FC<{
                     {/* Desktop X-Ray Table */}
                     <div className="hidden md:block overflow-x-auto max-h-[440px] overflow-y-auto">
                       <table className="w-full dense-table text-left">
-                        <thead className="sticky top-0 z-10">
+                        <thead className="sticky top-0 z-[1]">
                           <tr>
                             <th>底层股票</th>
                             <th>穿透来源</th>
@@ -1933,6 +1934,7 @@ export const PortfolioPage: React.FC<{
         headerSlot={
           <PageHeaderCard<PortfolioTab>
             compactMobile={!editMode}
+            tabSize="lg"
             title="持仓组合"
           badge={
             acctQuery ? (

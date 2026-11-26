@@ -44,6 +44,10 @@ const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
 
 const MOBILE_DOCK_MAX = 4;
 
+const IS_APPLE_PLATFORM =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const PALETTE_SHORTCUT_LABEL = IS_APPLE_PLATFORM ? '⌘K' : 'Ctrl K';
+
 export const WorkstationShell: React.FC<{
   session?: SessionInfo;
   state?: StateResponse;
@@ -113,6 +117,13 @@ export const WorkstationShell: React.FC<{
   const topBar = layout.features.topBar;
   const sidebarW = liveSidebarW ?? Math.max(208, layout.appearance.sidebarWidth);
   const showTrade = topBar.showQuickTrade && !isDemo && canTrade;
+
+  const isCockpitRoute =
+    location.pathname === '/' ||
+    location.pathname === '/overview' ||
+    location.pathname.startsWith('/cockpit');
+
+  const showMobileTopbar = isCockpitRoute;
 
   const isCustomizableRoute =
     !location.pathname.startsWith('/settings') &&
@@ -252,7 +263,11 @@ export const WorkstationShell: React.FC<{
   );
 
   return (
-    <div className="min-h-dvh flex flex-col md:flex-row" style={{ color: 'var(--text)' }}>
+    <div
+      data-mobile-topbar={showMobileTopbar ? 'visible' : 'hidden'}
+      className="min-h-dvh flex flex-col md:flex-row"
+      style={{ color: 'var(--text)' }}
+    >
       {/* ================= Desktop Sidebar ================= */}
       <aside
         className={`hidden md:flex flex-col shrink-0 sticky top-0 h-dvh z-30 relative ${
@@ -334,9 +349,6 @@ export const WorkstationShell: React.FC<{
             <ToolIcon label={privacy ? '显示金额' : '隐藏金额'} onClick={togglePrivacy} color={privacy ? 'var(--accent)' : undefined}>
               {privacy ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </ToolIcon>
-            <ToolIcon label={`切换主题（当前 ${resolvedTheme === 'dark' ? '深色' : '浅色'}）`} onClick={cycleTheme}>
-              {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </ToolIcon>
             {!isDemo && (
               <ToolIcon label="全量同步" onClick={onSync} disabled={syncing}>
                 <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
@@ -372,7 +384,8 @@ export const WorkstationShell: React.FC<{
       {/* ================= Main column ================= */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header
-          className="glass-topbar sticky top-0 z-20 safe-top"
+          data-testid="workstation-topbar"
+          className={`${showMobileTopbar ? 'block' : 'hidden md:block'} glass-topbar sticky top-0 z-30 safe-top`}
           style={{ borderBottom: '1px solid var(--border)' }}
         >
           <div className="h-[var(--topbar-h)] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 md:gap-3">
@@ -427,7 +440,7 @@ export const WorkstationShell: React.FC<{
               <button
                 type="button"
                 onClick={onOpenPalette}
-                title="命令面板 (⌘K)"
+                title={`命令面板 (${PALETTE_SHORTCUT_LABEL})`}
                 aria-label="搜索与命令面板"
                 className="press inline-flex items-center gap-2 rounded-xl h-9 cursor-pointer hover:bg-[var(--surface-hover)] w-9 justify-center md:w-auto md:justify-start md:px-3 lg:min-w-[220px]"
                 style={{
@@ -439,10 +452,10 @@ export const WorkstationShell: React.FC<{
                 <Search className="h-4 w-4 shrink-0" />
                 <span className="hidden md:inline text-[12.5px] flex-1 text-left">搜索股票或命令…</span>
                 <kbd
-                  className="hidden md:inline num text-[10.5px] rounded-md px-1.5 py-0.5"
+                  className="hidden md:inline num text-[10.5px] rounded-md px-1.5 py-0.5 whitespace-nowrap"
                   style={{ backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }}
                 >
-                  ⌘K
+                  {PALETTE_SHORTCUT_LABEL}
                 </kbd>
               </button>
 
@@ -558,6 +571,15 @@ export const WorkstationShell: React.FC<{
           )}
         </header>
 
+        {!showMobileTopbar && (
+          <div
+            aria-hidden="true"
+            data-testid="mobile-safe-top-spacer"
+            className="md:hidden sticky top-0 z-30 safe-top"
+            style={{ backgroundColor: 'var(--bg)' }}
+          />
+        )}
+
         {/* Visitor Demo Strip */}
         {isDemo && (
           <div className="px-3 sm:px-5 lg:px-6 pt-2 md:pt-3">
@@ -586,7 +608,9 @@ export const WorkstationShell: React.FC<{
 
         {/* Workspace Canvas */}
         <main
-          className={`anim-page flex-1 px-3 sm:px-5 lg:px-6 pt-2.5 md:pt-5 pb-[calc(var(--dock-h)+env(safe-area-inset-bottom)+28px)] md:pb-10 ${canvasMaxWClass} w-full mx-auto`}
+          className={`anim-page flex-1 px-3 sm:px-5 lg:px-6 ${
+            showMobileTopbar ? 'pt-2.5' : 'pt-0'
+          } md:pt-5 pb-[calc(var(--dock-h)+env(safe-area-inset-bottom)+28px)] md:pb-10 ${canvasMaxWClass} w-full mx-auto`}
         >
           {children}
         </main>

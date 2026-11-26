@@ -54,7 +54,7 @@ export const App: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { toast } = usePreferences();
+  const { toast, confirm } = usePreferences();
   const { syncSessionMode } = useWorkspaceLayout();
   const invalidate = useInvalidatePortfolio();
   const prevModeRef = useRef<string | null>(null);
@@ -163,6 +163,14 @@ export const App: React.FC = () => {
   }, [session, toast]);
 
   const handleLogout = useCallback(async () => {
+    const ok = await confirm({
+      title: '确认退出登录',
+      message: '退出后将立即吊销本次管理员会话并返回登录页，是否继续？',
+      confirmLabel: '退出登录',
+      cancelLabel: '取消',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.logout();
     } finally {
@@ -172,7 +180,7 @@ export const App: React.FC = () => {
       toast('已安全退出并吊销本次会话', 'info');
       navigate('/login', { replace: true });
     }
-  }, [qc, toast, navigate]);
+  }, [confirm, qc, toast, navigate]);
 
   const handleOpenTrade = useCallback(
     (draft?: TradeDraft) => {

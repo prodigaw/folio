@@ -264,6 +264,26 @@ export const SectionHeader: React.FC<{
 );
 
 // --- Segmented Control ---
+function handleTabListKeyDown<T extends string>(
+  e: React.KeyboardEvent<HTMLDivElement>,
+  values: T[],
+  activeValue: T,
+  onChange: (val: T) => void
+) {
+  if (values.length < 2) return;
+  const idx = values.indexOf(activeValue);
+  let nextIdx = -1;
+  if (e.key === 'ArrowRight') nextIdx = (idx + 1 + values.length) % values.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + values.length) % values.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = values.length - 1;
+  if (nextIdx === -1 || nextIdx === idx) return;
+  e.preventDefault();
+  onChange(values[nextIdx]);
+  const tabEls = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  tabEls[nextIdx]?.focus();
+}
+
 export function SegmentedControl<T extends string>({
   options,
   value,
@@ -280,6 +300,14 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       role="tablist"
+      onKeyDown={(e) =>
+        handleTabListKeyDown(
+          e,
+          options.map((o) => o.value),
+          value,
+          onChange
+        )
+      }
       className={`${block ? 'flex w-full' : 'inline-flex'} max-w-full overflow-x-auto no-scrollbar items-center rounded-full p-[3px] gap-[2px]`}
       style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
     >
@@ -290,6 +318,7 @@ export function SegmentedControl<T extends string>({
             key={opt.value}
             type="button"
             role="tab"
+            tabIndex={active ? 0 : -1}
             aria-selected={active}
             onClick={() => onChange(opt.value)}
             style={
@@ -535,6 +564,7 @@ export function PageHeaderCard<T extends string = string>({
   onTabChange,
   tabAriaLabel = '页面视图切换',
   compactMobile = false,
+  tabSize = 'md',
 }: {
   title: string;
   subtitle?: string;
@@ -546,6 +576,7 @@ export function PageHeaderCard<T extends string = string>({
   onTabChange?: (val: T) => void;
   tabAriaLabel?: string;
   compactMobile?: boolean;
+  tabSize?: 'md' | 'lg';
 }) {
   const metricColor = (tone?: PageHeaderMetric['tone']): string | undefined => {
     if (tone === 'up') return 'var(--market-up)';
@@ -555,54 +586,67 @@ export function PageHeaderCard<T extends string = string>({
   };
 
   return (
-    <section className={compactMobile ? 'space-y-2 md:space-y-4' : 'space-y-3 md:space-y-4'}>
-      <div
-        className={`${
-          compactMobile ? 'hidden md:flex' : 'flex'
-        } flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5 md:gap-3 pt-0.5 md:pt-1`}
-      >
-        <div className="space-y-1 md:space-y-1.5 min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[22px] sm:text-[28px] font-bold tracking-[-0.02em] leading-tight">{title}</h1>
-            {badge}
-          </div>
-          {subtitle && (
-            <p className="text-[12.5px] md:text-[13px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-muted)' }}>
-              {subtitle}
-            </p>
-          )}
-        </div>
-        {action && <div className="flex flex-wrap items-center gap-2 shrink-0">{action}</div>}
-      </div>
-
-      {metrics && metrics.length > 0 && (
+    <>
+      <section className={compactMobile ? 'hidden md:block space-y-2 md:space-y-4' : 'space-y-3 md:space-y-4'}>
         <div
           className={`${
             compactMobile ? 'hidden md:flex' : 'flex'
-          } gap-2 overflow-x-auto no-scrollbar -mx-1 px-1`}
+          } flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5 md:gap-3 pt-2.5 md:pt-1`}
         >
-          {metrics.map((m) => (
-            <div
-              key={m.label}
-              className="shrink-0 rounded-2xl px-3 md:px-3.5 py-2 md:py-2.5 min-w-[110px] md:min-w-[118px]"
-              style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
-              <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                {m.label}
-              </div>
-              <div className="num text-[14px] md:text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
-                {m.value}
-              </div>
+          <div className="space-y-1 md:space-y-1.5 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-[22px] sm:text-[28px] font-bold tracking-[-0.02em] leading-tight">{title}</h1>
+              {badge}
             </div>
-          ))}
+            {subtitle && (
+              <p className="text-[12.5px] md:text-[13px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-muted)' }}>
+                {subtitle}
+              </p>
+            )}
+          </div>
+          {action && <div className="flex flex-wrap items-center gap-2 shrink-0">{action}</div>}
         </div>
-      )}
+
+        {metrics && metrics.length > 0 && (
+          <div
+            className={`${
+              compactMobile ? 'hidden md:flex' : 'flex'
+            } gap-2 overflow-x-auto no-scrollbar -mx-1 px-1`}
+          >
+            {metrics.map((m) => (
+              <div
+                key={m.label}
+                className="shrink-0 rounded-2xl px-3 md:px-3.5 py-2 md:py-2.5 min-w-[110px] md:min-w-[118px]"
+                style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+              >
+                <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {m.label}
+                </div>
+                <div className="num text-[14px] md:text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
+                  {m.value}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {tabs && tabs.length > 0 && activeTab !== undefined && onTabChange && (
         <div
           role="tablist"
           aria-label={tabAriaLabel}
-          className="lg:sticky lg:top-[var(--topbar-h)] z-10 -mx-3 sm:mx-0 px-3 sm:px-0 py-1 md:py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar lg:glass-topbar"
+          onKeyDown={(e) =>
+            handleTabListKeyDown(
+              e,
+              tabs.map((t) => t.value),
+              activeTab,
+              onTabChange
+            )
+          }
+          className={`sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 sm:-mx-5 lg:-mx-6 px-3 sm:px-5 lg:px-6 ${
+            tabSize === 'lg' ? 'py-2.5 gap-2' : 'py-2 gap-1.5'
+          } flex items-center overflow-x-auto no-scrollbar glass-topbar`}
+          style={{ borderBottom: '1px solid var(--border)' }}
         >
           {tabs.map((t) => {
             const active = activeTab === t.value;
@@ -611,10 +655,15 @@ export function PageHeaderCard<T extends string = string>({
                 key={t.value}
                 type="button"
                 role="tab"
+                tabIndex={active ? 0 : -1}
                 aria-selected={active}
                 data-page-tab={t.value}
                 onClick={() => onTabChange(t.value)}
-                className="press relative inline-flex items-center gap-1.5 h-8 md:h-9 px-3 md:px-3.5 rounded-full text-[12px] md:text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                className={`press relative inline-flex items-center rounded-full font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                  tabSize === 'lg'
+                    ? 'gap-2 h-[42px] px-4 text-[14px] md:text-[14.5px]'
+                    : 'gap-1.5 h-8 md:h-9 px-3 md:px-3.5 text-[12px] md:text-[13px]'
+                }`}
                 style={
                   active
                     ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
@@ -625,11 +674,21 @@ export function PageHeaderCard<T extends string = string>({
                       }
                 }
               >
-                {t.icon && <span className="shrink-0 inline-flex items-center [&>svg]:h-3.5 [&>svg]:w-3.5">{t.icon}</span>}
+                {t.icon && (
+                  <span
+                    className={`shrink-0 inline-flex items-center ${
+                      tabSize === 'lg' ? '[&>svg]:h-4 [&>svg]:w-4' : '[&>svg]:h-3.5 [&>svg]:w-3.5'
+                    }`}
+                  >
+                    {t.icon}
+                  </span>
+                )}
                 <span>{t.label}</span>
                 {t.badge !== undefined && (
                   <span
-                    className="num rounded-full px-1.5 text-[10px] font-bold leading-[16px]"
+                    className={`num rounded-full font-bold ${
+                      tabSize === 'lg' ? 'px-2 text-[11.5px] leading-[19px]' : 'px-1.5 text-[10px] leading-[16px]'
+                    }`}
                     style={
                       active
                         ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
@@ -646,6 +705,6 @@ export function PageHeaderCard<T extends string = string>({
           })}
         </div>
       )}
-    </section>
+    </>
   );
 }

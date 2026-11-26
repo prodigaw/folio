@@ -132,7 +132,7 @@ export const WorkspaceGrid: React.FC<{
       {editMode && (
         <div
           data-testid="layout-studio-toolbar"
-          className="anim-pop sticky top-[calc(var(--topbar-h)+8px)] z-20 rounded-[22px] p-3.5 sm:p-4 space-y-3 glass-dock"
+          className="anim-pop sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top)+8px)] z-[25] rounded-[22px] p-3.5 sm:p-4 space-y-3 glass-dock"
           style={{
             boxShadow: 'inset 0 0 0 1px var(--accent), var(--shadow-popover)',
           }}

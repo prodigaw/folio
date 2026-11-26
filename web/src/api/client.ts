@@ -152,6 +152,7 @@ declare global {
       versionName?: () => string;
       versionCode?: () => number;
       checkUpdate?: () => void;
+      setSystemBars?: (bgColor: string, isLightSurface: boolean) => void;
     };
   }
 }

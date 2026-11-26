@@ -21,6 +21,7 @@ func ApplySecurityHeadersForRequest(w http.ResponseWriter, r *http.Request, trus
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("X-Permitted-Cross-Domain-Policies", "none")
+	h.Set("X-Robots-Tag", "noindex, nofollow")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	h.Set("Content-Security-Policy",
 		"default-src 'self'; "+

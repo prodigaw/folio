@@ -32,28 +32,28 @@
   --border: rgba(15, 18, 30, 0.08);
   --border-strong: rgba(15, 18, 30, 0.15);
   --text: #0b0d12;
-  --text-secondary: #4a5162;
-  --text-muted: #8a91a0;
+  --text-secondary: #434a5a;
+  --text-muted: #5e6573;
   --accent: #5b4dff;
   --accent-hover: #4a3cf0;
   --accent-soft: rgba(91, 77, 255, 0.1);
   --accent-contrast: #ffffff;
 
   /* System Status Tokens — INVARIANT across US/CN up-down modes */
-  --status-success: #12a36b;
-  --status-success-soft: rgba(18, 163, 107, 0.12);
-  --status-danger: #e5484d;
-  --status-danger-soft: rgba(229, 72, 77, 0.11);
-  --status-warning: #d88a0b;
-  --status-warning-soft: rgba(216, 138, 11, 0.13);
-  --status-info: #3b82f6;
-  --status-info-soft: rgba(59, 130, 246, 0.11);
+  --status-success: #0b8756;
+  --status-success-soft: rgba(11, 135, 86, 0.12);
+  --status-danger: #d9383e;
+  --status-danger-soft: rgba(217, 56, 62, 0.11);
+  --status-warning: #b26a00;
+  --status-warning-soft: rgba(178, 106, 0, 0.13);
+  --status-info: #2563eb;
+  --status-info-soft: rgba(37, 99, 235, 0.11);
 
   /* Market Direction Tokens — Default US (Green Up / Red Down) */
-  --market-up: #0ea56a;
-  --market-up-soft: rgba(14, 165, 106, 0.12);
-  --market-down: #e5484d;
-  --market-down-soft: rgba(229, 72, 77, 0.12);
+  --market-up: #0b8756;
+  --market-up-soft: rgba(11, 135, 86, 0.12);
+  --market-down: #d9383e;
+  --market-down-soft: rgba(217, 56, 62, 0.12);
 
   /* Radius tokens */
   --radius-card: 20px;
@@ -95,8 +95,8 @@ html[data-theme="dark"] {
   --border: rgba(255, 255, 255, 0.065);
   --border-strong: rgba(255, 255, 255, 0.12);
   --text: #f4f5f7;
-  --text-secondary: #a3a9b6;
-  --text-muted: #6c7383;
+  --text-secondary: #adb3c0;
+  --text-muted: #8790a2;
   --accent: #8b7dff;
   --accent-hover: #a296ff;
   --accent-soft: rgba(139, 125, 255, 0.14);
@@ -157,6 +157,10 @@ html[data-font-scale="lg"] { font-size: 17px; }
     --radius-control: 11px;
   }
 
+  [data-mobile-topbar="hidden"] {
+    --topbar-h: 0px;
+  }
+
   html[data-font-scale="sm"] { font-size: 13.5px; }
   html[data-font-scale="md"] { font-size: 14.5px; }
   html[data-font-scale="lg"] { font-size: 15.5px; }
@@ -187,10 +191,10 @@ html[data-font-scale="lg"] { font-size: 17px; }
 
 /* CN Market Scheme: ONLY swaps market directional tokens — System Status stays invariant! */
 html[data-updown="cn"] {
-  --market-up: #e5484d;
-  --market-up-soft: rgba(229, 72, 77, 0.12);
-  --market-down: #0ea56a;
-  --market-down-soft: rgba(14, 165, 106, 0.12);
+  --market-up: #d9383e;
+  --market-up-soft: rgba(217, 56, 62, 0.12);
+  --market-down: #0b8756;
+  --market-down-soft: rgba(11, 135, 86, 0.12);
 }
 
 html[data-theme="dark"][data-updown="cn"] {
@@ -285,13 +289,18 @@ html[data-theme="dark"][data-updown="cn"] {
 }
 
 @utility glass-topbar {
-  background-color: color-mix(in srgb, var(--bg) 78%, transparent);
+  background-color: color-mix(in srgb, var(--bg) 93%, transparent);
   backdrop-filter: saturate(160%) blur(18px);
   -webkit-backdrop-filter: saturate(160%) blur(18px);
+  @media (max-width: 767px) {
+    background-color: var(--bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 .glass-dock {
-  background-color: color-mix(in srgb, var(--surface-raised) 82%, transparent);
+  background-color: color-mix(in srgb, var(--surface-raised) 94%, transparent);
   backdrop-filter: saturate(180%) blur(22px);
   -webkit-backdrop-filter: saturate(180%) blur(22px);
   border: 1px solid var(--border-strong);

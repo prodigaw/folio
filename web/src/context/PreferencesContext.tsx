@@ -300,6 +300,27 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useLayoutEffect(() => {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
     document.documentElement.setAttribute('data-updown', updown);
+
+    const barColor = resolvedTheme === 'light' ? '#f4f5f7' : '#07080b';
+    const isLightSurface = resolvedTheme === 'light';
+    const metas = document.querySelectorAll('meta[name="theme-color"]');
+    if (metas.length > 0) {
+      metas.forEach((meta) => {
+        meta.removeAttribute('media');
+        meta.setAttribute('content', barColor);
+      });
+    } else {
+      const meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      meta.content = barColor;
+      document.head.appendChild(meta);
+    }
+
+    try {
+      window.FolioApp?.setSystemBars?.(barColor, isLightSurface);
+    } catch {
+      // Older Android APK builds may not expose setSystemBars
+    }
   }, [resolvedTheme, updown]);
 
   const setTheme = useCallback((m: ThemeMode) => { setThemeState(m); writeLS('folio.theme', m); }, []);

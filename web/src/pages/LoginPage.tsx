@@ -260,7 +260,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
             <div className="mt-6 pt-5 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>
               <div className="flex items-center justify-center gap-1.5 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                 <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                <span>无需账号也可完整体验双券商演示数据与自定义布局</span>
+                <span>无需账号也可体验只读双券商演示沙盒与自定义布局</span>
               </div>
               <Button
                 type="button"
