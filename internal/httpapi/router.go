@@ -54,6 +54,7 @@ type Server struct {
 	alertSvc  *alerts.Service
 
 	mcpLimiter  *security.LoginRateLimiter
+	logos       *logoProxy
 	sseMu       sync.Mutex
 	sseByIP     map[string]int
 	demoSSEByIP map[string]int
@@ -99,6 +100,7 @@ func NewServer(
 		labSvc:      lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
 		alertSvc:    alerts.NewService(store, hub, col),
 		mcpLimiter:  security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
+		logos:       newLogoProxy(),
 		sseByIP:     map[string]int{},
 		demoSSEByIP: map[string]int{},
 	}
@@ -205,6 +207,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/research/{symbol}/order-book", requireOwnerOrDemo(s.handleResearchOrderBook))
 	mux.HandleFunc("GET /api/v1/research/{symbol}/news", requireOwnerOrDemo(s.handleResearchNews))
 	mux.HandleFunc("GET /api/v1/research/{symbol}/executions", requireOwnerOrDemo(s.handleResearchExecutions))
+
+	// Symbol Logo Proxy (disk-cached, CSP-safe same-origin raster images)
+	mux.HandleFunc("GET /api/v1/logo/{symbol}", requireOwnerOrDemo(s.handleLogo))
+	mux.HandleFunc("HEAD /api/v1/logo/{symbol}", requireOwnerOrDemo(s.handleLogo))
 
 	// Market Radar & US Watchlist (Removed legacy /api/v1/unusual)
 	mux.HandleFunc("GET /api/v1/search", requireOwnerOrDemo(s.handleSearch))

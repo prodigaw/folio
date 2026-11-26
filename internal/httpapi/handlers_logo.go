@@ -1,0 +1,256 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	logoCacheTTL      = 30 * 24 * time.Hour
+	logoMissTTL       = 6 * time.Hour
+	logoMaxBodyBytes  = 512 * 1024
+	logoFetchTimeout  = 6 * time.Second
+)
+
+var validLogoSymbolRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.-]{0,9}$`)
+
+var defaultLogoSources = []string{
+	"https://financialmodelingprep.com/image-stock/%s.png",
+	"https://api.elbstream.com/logos/symbol/%s",
+	"https://raw.githubusercontent.com/nvstly/icons/main/ticker_icons/%s.png",
+}
+
+type logoInflightCall struct {
+	done chan struct{}
+	data []byte
+	ct   string
+	ok   bool
+}
+
+type logoProxy struct {
+	client   *http.Client
+	sources  []string
+	mu       sync.Mutex
+	misses   map[string]time.Time
+	inflight map[string]*logoInflightCall
+}
+
+func newLogoProxy() *logoProxy {
+	return &logoProxy{
+		client:   &http.Client{Timeout: logoFetchTimeout},
+		sources:  append([]string(nil), defaultLogoSources...),
+		misses:   map[string]time.Time{},
+		inflight: map[string]*logoInflightCall{},
+	}
+}
+
+func normalizeLogoSymbol(raw string) (string, bool) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	s = strings.TrimSuffix(s, ".PNG")
+	s = strings.TrimSuffix(s, ".WEBP")
+	s = strings.TrimSuffix(s, ".JPG")
+	if !validLogoSymbolRe.MatchString(s) || strings.Contains(s, "..") {
+		return "", false
+	}
+	return s, true
+}
+
+func logoExtForContentType(ct string) (string, string, bool) {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	switch base {
+	case "image/png":
+		return ".png", "image/png", true
+	case "image/jpeg":
+		return ".jpg", "image/jpeg", true
+	case "image/webp":
+		return ".webp", "image/webp", true
+	default:
+		return "", "", false
+	}
+}
+
+func (s *Server) logoCacheDir() string {
+	dataDir := "data"
+	if s.cfgMgr != nil {
+		if d := strings.TrimSpace(s.cfgMgr.Current().App.DataDir); d != "" {
+			dataDir = d
+		}
+	}
+	return filepath.Join(dataDir, "logos")
+}
+
+func readCachedLogo(cacheDir, sym string) ([]byte, string, bool) {
+	candidates := []struct {
+		ext string
+		ct  string
+	}{
+		{".png", "image/png"},
+		{".webp", "image/webp"},
+		{".jpg", "image/jpeg"},
+	}
+	now := time.Now()
+	for _, c := range candidates {
+		path := filepath.Join(cacheDir, sym+c.ext)
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			continue
+		}
+		if now.Sub(info.ModTime()) > logoCacheTTL {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && len(data) > 0 {
+			return data, c.ct, true
+		}
+	}
+	return nil, "", false
+}
+
+func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return
+	}
+	// Clean any older format for the same symbol
+	for _, oldExt := range []string{".png", ".webp", ".jpg"} {
+		if oldExt != ext {
+			_ = os.Remove(filepath.Join(cacheDir, sym+oldExt))
+		}
+	}
+	target := filepath.Join(cacheDir, sym+ext)
+	tmp := fmt.Sprintf("%s.%d.tmp", target, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+func (lp *logoProxy) fetchUpstream(ctx context.Context, sym string) ([]byte, string, string, bool) {
+	for _, tmpl := range lp.sources {
+		reqURL := fmt.Sprintf(tmpl, sym)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "FolioWorkstation/4.0")
+		req.Header.Set("Accept", "image/png,image/webp,image/jpeg,*/*;q=0.5")
+
+		resp, err := lp.client.Do(req)
+		if err != nil {
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, logoMaxBodyBytes+1))
+		_ = resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK {
+			continue
+		}
+		if len(data) < 64 || len(data) > logoMaxBodyBytes {
+			continue
+		}
+		detected := http.DetectContentType(data)
+		ext, canonicalCT, ok := logoExtForContentType(detected)
+		if !ok {
+			continue
+		}
+		return data, canonicalCT, ext, true
+	}
+	return nil, "", "", false
+}
+
+func (s *Server) resolveLogo(ctx context.Context, sym string) ([]byte, string, bool) {
+	cacheDir := s.logoCacheDir()
+	if data, ct, ok := readCachedLogo(cacheDir, sym); ok {
+		return data, ct, true
+	}
+
+	lp := s.logos
+	if lp == nil {
+		return nil, "", false
+	}
+
+	lp.mu.Lock()
+	if missAt, ok := lp.misses[sym]; ok && time.Since(missAt) < logoMissTTL {
+		lp.mu.Unlock()
+		return nil, "", false
+	}
+	if call, waiting := lp.inflight[sym]; waiting {
+		lp.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.data, call.ct, call.ok
+		case <-ctx.Done():
+			return nil, "", false
+		}
+	}
+	call := &logoInflightCall{done: make(chan struct{})}
+	lp.inflight[sym] = call
+	lp.mu.Unlock()
+
+	fetchCtx, cancel := context.WithTimeout(context.Background(), logoFetchTimeout*time.Duration(len(lp.sources)+1))
+	defer cancel()
+	data, ct, ext, ok := lp.fetchUpstream(fetchCtx, sym)
+	if ok {
+		writeCachedLogo(cacheDir, sym, ext, data)
+	}
+
+	lp.mu.Lock()
+	call.data = data
+	call.ct = ct
+	call.ok = ok
+	if ok {
+		delete(lp.misses, sym)
+	} else {
+		lp.misses[sym] = time.Now()
+	}
+	delete(lp.inflight, sym)
+	close(call.done)
+	lp.mu.Unlock()
+
+	return data, ct, ok
+}
+
+func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
+	sym, ok := normalizeLogoSymbol(r.PathValue("symbol"))
+	if !ok {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", "无效的股票代码")
+		return
+	}
+	data, ct, found := s.resolveLogo(r.Context(), sym)
+	if !found || len(data) == 0 {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, err := w.Write(data)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return
+		}
+	}
+}

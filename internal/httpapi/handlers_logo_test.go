@@ -1,0 +1,134 @@
+package httpapi
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"folio/internal/config"
+)
+
+func makeTestPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.Set(x, y, color.RGBA{R: 20, G: 140, B: 240, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestLogoProxyFetchCacheFallbackAndValidation(t *testing.T) {
+	pngBytes := makeTestPNG(t)
+	var hits atomic.Int32
+
+	up1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/PDD.png" {
+			// Return SVG/HTML to verify non-raster payloads are rejected and trigger fallback
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer up1.Close()
+
+	up2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/PDD" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer up2.Close()
+
+	tmpDir := t.TempDir()
+	cfg := config.Default()
+	cfg.App.DataDir = tmpDir
+	cfgMgr := config.NewManager(cfg, false)
+
+	srv := &Server{
+		cfgMgr: cfgMgr,
+		logos:  newLogoProxy(),
+	}
+	srv.logos.sources = []string{
+		up1.URL + "/%s.png",
+		up2.URL + "/%s",
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/logo/{symbol}", srv.handleLogo)
+	mux.HandleFunc("HEAD /api/v1/logo/{symbol}", srv.handleLogo)
+
+	// 1. Invalid symbol rejected with 400
+	if _, ok := normalizeLogoSymbol(".."); ok {
+		t.Fatalf("expected normalizeLogoSymbol(\"..\") to be false")
+	}
+	for _, bad := range []string{"BAD$SYM", "TOOLONGSYMBOL99", "A..B"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/logo/"+bad, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad symbol %q expected 400, got %d", bad, rec.Code)
+		}
+	}
+
+	// 2. Cold fetch falls back from SVG up1 -> PNG up2 and caches on disk
+	rec1 := httptest.NewRecorder()
+	mux.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/api/v1/logo/pdd", nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 for PDD, got %d", rec1.Code)
+	}
+	if ct := rec1.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("expected image/png, got %q", ct)
+	}
+	if !bytes.Equal(rec1.Body.Bytes(), pngBytes) {
+		t.Fatalf("response PNG bytes mismatch")
+	}
+	etag := rec1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected non-empty ETag header")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit, got %d", hits.Load())
+	}
+
+	// 3. Second request served from disk cache (still 1 upstream hit) + ETag 304
+	req304 := httptest.NewRequest(http.MethodGet, "/api/v1/logo/PDD", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	mux.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified, got %d", rec304.Code)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("cached request should not hit upstream again, hits=%d", hits.Load())
+	}
+
+	// 4. Missing symbol returns 404 and uses negative cache on repeat
+	recMiss1 := httptest.NewRecorder()
+	mux.ServeHTTP(recMiss1, httptest.NewRequest(http.MethodGet, "/api/v1/logo/ZZZZ", nil))
+	if recMiss1.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for ZZZZ, got %d", recMiss1.Code)
+	}
+	hitsAfterMiss := hits.Load()
+	recMiss2 := httptest.NewRecorder()
+	mux.ServeHTTP(recMiss2, httptest.NewRequest(http.MethodGet, "/api/v1/logo/ZZZZ", nil))
+	if recMiss2.Code != http.StatusNotFound {
+		t.Fatalf("expected cached 404 for ZZZZ, got %d", recMiss2.Code)
+	}
+	if hits.Load() != hitsAfterMiss {
+		t.Fatalf("negative cache should prevent repeat upstream fetch")
+	}
+}

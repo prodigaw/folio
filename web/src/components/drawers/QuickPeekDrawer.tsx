@@ -13,6 +13,7 @@ import { directionBg, directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from 
 import { safeExternalUrl } from '../../utils/url';
 import type { TradeDraft } from './OrderTicketDrawer';
 import { Badge, Button, DeltaPill, IconButton, SegmentedControl, Skeleton, StatTile } from '../ui/Primitives';
+import { TickerBadge } from '../ui/TickerBadge';
 
 type PeekTab = 'book' | 'lots' | 'news';
 
@@ -93,12 +94,7 @@ export const QuickPeekDrawer: React.FC<{
             }}
             className="flex items-center gap-3 min-w-0 text-left cursor-pointer hover:opacity-85 transition-opacity"
           >
-            <span
-              className="num inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-xs font-bold tracking-tight"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-            >
-              {sym.slice(0, 4)}
-            </span>
+            <TickerBadge symbol={sym} isEtf={position?.asset_type === 'ETF'} size="lg" />
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="num text-[18px] font-bold tracking-tight leading-none">{sym}</span>

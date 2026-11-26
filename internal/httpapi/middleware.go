@@ -121,7 +121,7 @@ func securityHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.H
 func demoRateLimitMiddleware(authSvc *auth.Service, limiter *security.RequestRateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if !strings.HasPrefix(p, "/api/") || p == "/api/v1/health" || p == "/api/health" || p == "/api/v1/auth/login" || p == "/api/v1/auth/logout" {
+		if !strings.HasPrefix(p, "/api/") || p == "/api/v1/health" || p == "/api/health" || p == "/api/v1/auth/login" || p == "/api/v1/auth/logout" || strings.HasPrefix(p, "/api/v1/logo/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -171,6 +171,8 @@ func cacheHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
+		case strings.HasPrefix(p, "/api/v1/logo/"):
+			// Handler sets explicit public cache headers for cached raster logos
 		case strings.HasPrefix(p, "/api/") || p == "/mcp":
 			w.Header().Set("Cache-Control", "no-store")
 		case strings.HasPrefix(p, "/assets/"):
@@ -293,6 +295,7 @@ func gzipMiddleware(next http.Handler) http.Handler {
 		accept := strings.ToLower(r.Header.Get("Accept"))
 		if r.Method == http.MethodHead ||
 			strings.HasPrefix(p, "/api/v1/stream") ||
+			strings.HasPrefix(p, "/api/v1/logo/") ||
 			strings.Contains(accept, "text/event-stream") ||
 			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
 			strings.HasSuffix(p, ".apk") ||

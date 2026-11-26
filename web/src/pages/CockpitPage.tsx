@@ -33,6 +33,7 @@ import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import { Badge, Button, Card, DeltaPill, PageHeaderCard, StatTile } from '../components/ui/Primitives';
+import { TickerBadge } from '../components/ui/TickerBadge';
 
 type CockpitTab = 'overview' | 'holdings' | 'accounts' | 'activity';
 const COCKPIT_TABS: CockpitTab[] = ['overview', 'holdings', 'accounts', 'activity'];
@@ -907,23 +908,26 @@ export const CockpitPage: React.FC<{
                         boxShadow: 'inset 0 0 0 1px var(--border)',
                       }}
                     >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="num text-[14px] font-bold">{p.symbol}</span>
-                          {p.weight !== null && (
-                            <span
-                              className="num rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                              style={{ backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }}
-                            >
-                              {p.weight.toFixed(1)}%
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="md" />
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="num text-[14px] font-bold">{p.symbol}</span>
+                            {p.weight !== null && (
+                              <span
+                                className="num rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                style={{ backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }}
+                              >
+                                {p.weight.toFixed(1)}%
+                              </span>
+                            )}
+                          </div>
+                          <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                            成本 {fmtPrice(p.avg_cost)} · 现价 {fmtPrice(p.last_price)} · 浮盈{' '}
+                            <span style={{ color: directionColor(p.unrealized_pl) }}>
+                              {fmtMoney(p.unrealized_pl, privacy, true)}
                             </span>
-                          )}
-                        </div>
-                        <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                          成本 {fmtPrice(p.avg_cost)} · 现价 {fmtPrice(p.last_price)} · 浮盈{' '}
-                          <span style={{ color: directionColor(p.unrealized_pl) }}>
-                            {fmtMoney(p.unrealized_pl, privacy, true)}
-                          </span>
+                          </div>
                         </div>
                       </div>
 
@@ -963,6 +967,7 @@ export const CockpitPage: React.FC<{
                         >
                           <td>
                             <div className="flex items-center gap-2.5">
+                              <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
                               <span className="num text-[13.5px] font-bold">{p.symbol}</span>
                               {p.description && (
                                 <span className="text-xs truncate max-w-[160px]" style={{ color: 'var(--text-muted)' }}>

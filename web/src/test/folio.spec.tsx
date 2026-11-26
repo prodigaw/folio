@@ -9,6 +9,7 @@ import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute }
 import { fuzzyMatchScore } from '../utils/fuzzySearch';
 import { EmptyState, Button } from '../components/ui/Primitives';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
+import { resetTickerLogoCacheForTest, TickerBadge } from '../components/ui/TickerBadge';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import { PreferencesProvider } from '../context/PreferencesContext';
 import { buildPresetPages, LAYOUT_PRESETS, useWorkspaceLayout, WorkspaceLayoutProvider, type PageKey } from '../context/WorkspaceLayoutContext';
@@ -1401,6 +1402,25 @@ describe('ResearchPage tabbed stock view', () => {
     fireEvent.click(btn);
     expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
     expect(window.localStorage.getItem('folio.theme')).toBe('dark');
+    unmount();
+  });
+
+  it('renders stock logo via /api/v1/logo and falls back to ticker text on error', () => {
+    resetTickerLogoCacheForTest();
+    const { rerender, unmount } = render(<TickerBadge symbol="PDD" />);
+    const img = screen.getByRole('img', { name: 'PDD' });
+    expect(img).toHaveAttribute('src', '/api/v1/logo/PDD');
+    expect(screen.getByText('PDD')).toBeInTheDocument();
+
+    fireEvent.load(img);
+    expect(screen.queryByText('PDD')).not.toBeInTheDocument();
+
+    rerender(<TickerBadge symbol="ZZZZ" />);
+    const missImg = screen.getByRole('img', { name: 'ZZZZ' });
+    expect(missImg).toHaveAttribute('src', '/api/v1/logo/ZZZZ');
+    fireEvent.error(missImg);
+    expect(screen.queryByRole('img', { name: 'ZZZZ' })).not.toBeInTheDocument();
+    expect(screen.getByText('ZZZZ')).toBeInTheDocument();
     unmount();
   });
 });

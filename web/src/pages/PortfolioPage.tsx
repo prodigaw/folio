@@ -43,6 +43,7 @@ import {
   Skeleton,
   StatTile,
 } from '../components/ui/Primitives';
+import { TickerBadge } from '../components/ui/TickerBadge';
 
 type PortfolioTab = 'holdings' | 'xray' | 'dividends' | 'orders';
 const PORTFOLIO_TABS: PortfolioTab[] = ['holdings', 'xray', 'dividends', 'orders'];
@@ -132,27 +133,6 @@ function loadMobileColOrder(): Record<MobileColGroup, MobileColId[]> {
     return { ...DEFAULT_MOBILE_COLS };
   }
 }
-
-const TickerBadge: React.FC<{ symbol: string; isEtf?: boolean }> = ({ symbol, isEtf = false }) => (
-  <span
-    className="num inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[11.5px] font-bold tracking-tight select-none"
-    style={
-      isEtf
-        ? {
-            backgroundColor: 'var(--accent-soft)',
-            color: 'var(--accent)',
-            boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)',
-          }
-        : {
-            backgroundColor: 'var(--surface-inset)',
-            color: 'var(--text)',
-            boxShadow: 'inset 0 0 0 1px var(--border-strong)',
-          }
-    }
-  >
-    {symbol.slice(0, 4)}
-  </span>
-);
 
 const WeightBar: React.FC<{ pct: number | null | undefined; className?: string }> = ({ pct, className = 'w-14' }) => {
   const clamped = pct !== null && pct !== undefined && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
