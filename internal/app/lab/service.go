@@ -188,7 +188,7 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (Portf
 
 	riskSeverity := "info"
 	riskBullets := []string{
-		fmt.Sprintf("前三大重仓合计占比 %.1f%%（集中度 HHI = %.0f）；95%% 月度在险价值 VaR ≈ -$%.0f，尾部 CVaR ≈ -$%.0f。", stress.Top3WeightPct, stress.ConcentrationHHI, stress.MonthlyVaR95, stress.MonthlyCVaR95),
+		fmt.Sprintf("前三大重仓合计占比 %.1f%%（集中度 HHI = %.0f）；95%% 月度在险价值 VaR ≈ -$%.2f，尾部 CVaR ≈ -$%.2f。", stress.Top3WeightPct, stress.ConcentrationHHI, stress.MonthlyVaR95, stress.MonthlyCVaR95),
 	}
 	if stress.Top3WeightPct > 55 {
 		riskSeverity = "warning"
@@ -203,12 +203,12 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (Portf
 
 	taxBullets := []string{}
 	if harvest.CandidateCount > 0 {
-		taxBullets = append(taxBullets, fmt.Sprintf("扫描到 %d 笔可收割浮亏税批，累计潜在亏损 $%.2f，预计可抵扣税额 $%.2f（无清洗交易风险净可节税 $%.2f）。", harvest.CandidateCount, math.Abs(harvest.TotalHarvestLoss), harvest.TotalEstSavings, harvest.CleanSavings))
+		taxBullets = append(taxBullets, fmt.Sprintf("扫描到 %d 笔可收割浮亏税批，累计潜在亏损 $%.2f，预计可抵扣税额 $%.2f（无洗售风险净可节税 $%.2f）。", harvest.CandidateCount, math.Abs(harvest.TotalHarvestLoss), harvest.TotalEstSavings, harvest.CleanSavings))
 	} else {
 		taxBullets = append(taxBullets, "当前未发现显著浮亏税批，HIFO 成本基数保持健康。")
 	}
 	if harvest.WashSaleFlagged > 0 {
-		taxBullets = append(taxBullets, fmt.Sprintf("注意：有 %d 笔批次近 30 天存在同标的买入/DRIP 记录，卖出前请核对 IRS §1091 清洗交易窗口。", harvest.WashSaleFlagged))
+		taxBullets = append(taxBullets, fmt.Sprintf("注意：有 %d 笔批次近 30 天存在同标的买入/DRIP 记录，卖出前请核对 IRS §1091 洗售（Wash Sale）窗口。", harvest.WashSaleFlagged))
 	}
 
 	headline := fmt.Sprintf("Folio 组合简报 · %s · Beta %.2f · 今日 %+.2f%%", domain.SessionLabel(session), stress.PortfolioBeta, dayPct)
@@ -264,7 +264,7 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (Portf
 		Sections: []BriefingSection{
 			{Title: "组合净值与今日归因", Severity: "info", Bullets: attrBullets},
 			{Title: "尾部风险与保证金压力", Severity: riskSeverity, Bullets: riskBullets},
-			{Title: "HIFO 税务优化与清洗窗口", Severity: "success", Bullets: taxBullets},
+			{Title: "HIFO 税务优化与洗售窗口", Severity: "success", Bullets: taxBullets},
 		},
 		FXExposure: fx,
 		MCPContext: mcpCtx,

@@ -71,12 +71,61 @@ func TestP1ToP4BackendLabAlertsMetricsWorkspaceAndSSEIsolation(t *testing.T) {
 		t.Fatalf("rebalance failed: %d %s", recReb.Code, recReb.Body.String())
 	}
 
-	// Option Overlay Black-Scholes estimator
-	optReq := `{"symbol":"NVDA","strategy":"COVERED_CALL","spot_price":140,"strike":150,"dte_days":30,"iv_pct":48,"contracts":1}`
+	// Option Overlay Black-Scholes estimator (with optional cost_basis)
+	optReq := `{"symbol":"NVDA","strategy":"COVERED_CALL","spot_price":140,"strike":150,"dte_days":30,"iv_pct":48,"contracts":2,"cost_basis":125}`
 	recOpt := httptest.NewRecorder()
 	h.ServeHTTP(recOpt, httptest.NewRequest(http.MethodPost, "/api/v1/lab/option-overlay", bytes.NewBufferString(optReq)))
-	if recOpt.Code != 200 || !strings.Contains(recOpt.Body.String(), `"annualized_yield_pct"`) {
+	if recOpt.Code != 200 || !strings.Contains(recOpt.Body.String(), `"annualized_yield_pct"`) ||
+		!strings.Contains(recOpt.Body.String(), `"theta_total_per_day"`) ||
+		!strings.Contains(recOpt.Body.String(), `"cost_basis_breakeven"`) ||
+		!strings.Contains(recOpt.Body.String(), `"max_profit"`) {
 		t.Fatalf("option overlay failed: %d %s", recOpt.Code, recOpt.Body.String())
+	}
+
+	// Strict validation checks: invalid tax rates, rebalance weights > 100, and invalid option params return 400
+	for _, badURL := range []string{
+		"/api/v1/lab/tax-harvest?st_rate=abc",
+		"/api/v1/lab/tax-harvest?st_rate=9",
+		"/api/v1/lab/tax-harvest?st_rate=56",
+		"/api/v1/lab/tax-harvest?lt_rate=-1",
+		"/api/v1/lab/tax-harvest?lt_rate=36",
+	} {
+		recBad := httptest.NewRecorder()
+		h.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, badURL, nil))
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d %s", badURL, recBad.Code, recBad.Body.String())
+		}
+	}
+	// lt_rate=0 is a valid 0% long-term capital gains bracket
+	recZeroLT := httptest.NewRecorder()
+	h.ServeHTTP(recZeroLT, httptest.NewRequest(http.MethodGet, "/api/v1/lab/tax-harvest?st_rate=35&lt_rate=0", nil))
+	if recZeroLT.Code != http.StatusOK || !strings.Contains(recZeroLT.Body.String(), `"long_term_rate_pct":0`) {
+		t.Fatalf("expected lt_rate=0 to succeed, got %d %s", recZeroLT.Code, recZeroLT.Body.String())
+	}
+
+	recBadReb := httptest.NewRecorder()
+	h.ServeHTTP(recBadReb, httptest.NewRequest(http.MethodPost, "/api/v1/lab/rebalance", bytes.NewBufferString(`{"targets":[{"symbol":"NVDA","target_weight":60},{"symbol":"VOO","target_weight":50}],"extra_cash":0}`)))
+	if recBadReb.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for weights > 100, got %d %s", recBadReb.Code, recBadReb.Body.String())
+	}
+
+	recBadOpt := httptest.NewRecorder()
+	h.ServeHTTP(recBadOpt, httptest.NewRequest(http.MethodPost, "/api/v1/lab/option-overlay", bytes.NewBufferString(`{"symbol":"NVDA","strategy":"COVERED_CALL","spot_price":0,"strike":150,"dte_days":30,"iv_pct":35,"contracts":1}`)))
+	if recBadOpt.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for spot_price=0, got %d %s", recBadOpt.Code, recBadOpt.Body.String())
+	}
+
+	// Missing static asset under /assets/ MUST return 404 with Cache-Control: no-store (never 200 HTML + immutable)
+	recMissingAsset := httptest.NewRecorder()
+	h.ServeHTTP(recMissingAsset, httptest.NewRequest(http.MethodGet, "/assets/nonexistent-chunk.js", nil))
+	if recMissingAsset.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing /assets/*.js, got %d", recMissingAsset.Code)
+	}
+	if cc := recMissingAsset.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("expected no-store on missing asset 404, got Cache-Control=%q", cc)
+	}
+	if rob := recMissingAsset.Header().Get("X-Robots-Tag"); !strings.Contains(rob, "noindex") {
+		t.Fatalf("expected X-Robots-Tag noindex header, got %q", rob)
 	}
 
 	// 4. P4 Multi-Channel Alert Rules CRUD + Evaluation
@@ -156,5 +205,16 @@ func TestSSEOwnerDemoIsolationAndReverseSplit(t *testing.T) {
 	}, "hifo")
 	if len(rep.OpenLots) != 1 || rep.OpenLots[0].Quantity != 10 || rep.OpenLots[0].UnitCost != 20 {
 		t.Fatalf("reverse split failed: %+v", rep.OpenLots)
+	}
+}
+
+func TestPublicDemoDisabledBlocksStateAndExportCSV(t *testing.T) {
+	h, _, _ := buildTestServerWithOptions(t, true, true, false)
+	for _, ep := range []string{"/api/v1/state", "/api/v1/export.csv", "/api/v1/lab/tax-harvest", "/api/v1/stream"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when public_demo=false on %s, got %d %s", ep, rec.Code, rec.Body.String())
+		}
 	}
 }

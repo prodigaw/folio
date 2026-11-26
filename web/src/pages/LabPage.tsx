@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Scale,
   Scissors,
+  Search,
   Share2,
   ShieldAlert,
   Sparkles,
@@ -29,6 +30,7 @@ import {
   useTaxHarvestQuery,
 } from '../hooks/useAppQueries';
 import type {
+  AggregatedPosition,
   AlertChannel,
   AlertRuleKind,
   CurveRange,
@@ -37,7 +39,7 @@ import type {
   StateResponse,
 } from '../types/api';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
-import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty, fmtRelativeTime } from '../utils/format';
+import { directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty, fmtRelativeTime } from '../utils/format';
 import { escapeXml } from '../utils/url';
 import {
   Badge,
@@ -63,6 +65,47 @@ function readCssToken(name: string, fallback: string): string {
   return val || fallback;
 }
 
+function parseStrictNumber(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatWeightDraft(n: number): string {
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+function assetWeightPct(p: AggregatedPosition, totalAssets: number): number {
+  if (totalAssets > 0 && p.market_value != null && p.market_value >= 0) {
+    return (p.market_value / totalAssets) * 100;
+  }
+  return p.weight ?? 0;
+}
+
+function buildAssetWeightDrafts(positions: AggregatedPosition[], totalAssets: number): Record<string, string> {
+  if (positions.length === 0) return {};
+  const entries = positions.map((p) => ({
+    symbol: p.symbol,
+    w: Math.max(0, Math.round(assetWeightPct(p, totalAssets) * 10) / 10),
+  }));
+  const sum = Math.round(entries.reduce((acc, item) => acc + item.w, 0) * 10) / 10;
+  if (sum > 100) {
+    let maxIdx = 0;
+    for (let i = 1; i < entries.length; i++) {
+      if (entries[i].w > entries[maxIdx].w) maxIdx = i;
+    }
+    const excess = Math.round((sum - 100) * 10) / 10;
+    entries[maxIdx].w = Math.max(0, Math.round((entries[maxIdx].w - excess) * 10) / 10);
+  }
+  const out: Record<string, string> = {};
+  for (const item of entries) {
+    out[item.symbol] = formatWeightDraft(item.w);
+  }
+  return out;
+}
+
 export const LabPage: React.FC<{
   state?: StateResponse;
   isDemo: boolean;
@@ -83,46 +126,118 @@ export const LabPage: React.FC<{
   };
 
   const positions = state?.portfolio?.positions ?? [];
+  const totalAssets = useMemo(() => {
+    const pf = state?.portfolio;
+    if (!pf) return 0;
+    if (pf.total_assets > 0) return pf.total_assets;
+    return (pf.market_value ?? 0) + (pf.cash ?? 0);
+  }, [state?.portfolio]);
+  const currentCashPct = useMemo(() => {
+    const cash = state?.portfolio?.cash ?? 0;
+    return totalAssets > 0 ? Math.max(0, (cash / totalAssets) * 100) : 0;
+  }, [state?.portfolio?.cash, totalAssets]);
 
-  // --- Tab 1: Tax-Loss Harvesting ---
-  const [stRate, setStRate] = useState(35);
-  const [ltRate, setLtRate] = useState(15);
-  const { data: harvest, isLoading: harvestLoading } = useTaxHarvestQuery(stRate, ltRate, tab === 'harvest');
+  // --- Tab 1: Tax-Loss Harvesting (strict draft validation + error state) ---
+  const [stRateText, setStRateText] = useState('35');
+  const [ltRateText, setLtRateText] = useState('15');
+  const [appliedStRate, setAppliedStRate] = useState(35);
+  const [appliedLtRate, setAppliedLtRate] = useState(15);
 
-  // --- Tab 2: Multi-Broker Rebalancer ---
-  const [targetWeights, setTargetWeights] = useState<Record<string, number>>({});
-  const [extraCash, setExtraCash] = useState(2000);
-  const [driftThreshold, setDriftThreshold] = useState(1.0);
+  const stRateNum = parseStrictNumber(stRateText);
+  const ltRateNum = parseStrictNumber(ltRateText);
+  const stRateErr =
+    stRateNum === null || stRateNum < 10 || stRateNum > 55 ? '短期税率须在 10%–55% 之间' : '';
+  const ltRateErr =
+    ltRateNum === null || ltRateNum < 0 || ltRateNum > 35 ? '长期税率须在 0%–35% 之间' : '';
+
+  useEffect(() => {
+    if (!stRateErr && stRateNum !== null) setAppliedStRate(stRateNum);
+  }, [stRateErr, stRateNum]);
+
+  useEffect(() => {
+    if (!ltRateErr && ltRateNum !== null) setAppliedLtRate(ltRateNum);
+  }, [ltRateErr, ltRateNum]);
+
+  const {
+    data: harvest,
+    isLoading: harvestLoading,
+    isError: harvestError,
+    error: harvestErrObj,
+    refetch: refetchHarvest,
+  } = useTaxHarvestQuery(appliedStRate, appliedLtRate, tab === 'harvest');
+
+  // --- Tab 2: Multi-Broker Rebalancer (total-assets unified basis + strict validation) ---
+  const [targetWeightTexts, setTargetWeightTexts] = useState<Record<string, string>>({});
+  const [extraCashText, setExtraCashText] = useState('0');
+  const [driftThresholdText, setDriftThresholdText] = useState('1.0');
+  const [rebalSearch, setRebalSearch] = useState('');
   const [preferIbkr, setPreferIbkr] = useState(true);
   const [rebalPlan, setRebalPlan] = useState<RebalancePlan | null>(null);
   const [rebalBusy, setRebalBusy] = useState(false);
 
   useEffect(() => {
-    if (positions.length > 0 && Object.keys(targetWeights).length === 0) {
-      const init: Record<string, number> = {};
-      const eq = Math.round((90 / positions.length) * 10) / 10;
-      for (const p of positions) {
-        init[p.symbol] = p.weight ? Math.round(p.weight * 10) / 10 : eq;
-      }
-      setTargetWeights(init);
+    if (positions.length > 0 && Object.keys(targetWeightTexts).length === 0) {
+      setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets));
     }
-  }, [positions, targetWeights]);
+  }, [positions, totalAssets, targetWeightTexts]);
 
-  const targetSum = useMemo(
-    () => Math.round(Object.values(targetWeights).reduce((acc, v) => acc + (Number(v) || 0), 0) * 10) / 10,
-    [targetWeights]
-  );
+  const extraCashNum = parseStrictNumber(extraCashText);
+  const driftThresholdNum = parseStrictNumber(driftThresholdText);
+  const extraCashErr = extraCashNum === null || extraCashNum < 0 ? '追加现金须为 ≥ 0 的数字' : '';
+  const driftThresholdErr =
+    driftThresholdNum === null || driftThresholdNum < 0.1 || driftThresholdNum > 50
+      ? '偏离阈值须在 0.1%–50% 之间'
+      : '';
+
+  const weightValidation = useMemo(() => {
+    let sum = 0;
+    const badSymbols: string[] = [];
+    for (const p of positions) {
+      const raw = targetWeightTexts[p.symbol] ?? '';
+      const n = parseStrictNumber(raw);
+      if (n === null || n < 0 || n > 100) {
+        badSymbols.push(p.symbol);
+      } else {
+        sum += n;
+      }
+    }
+    const roundedSum = Math.round(sum * 10) / 10;
+    return { sum: roundedSum, badSymbols };
+  }, [positions, targetWeightTexts]);
+
+  const targetSum = weightValidation.sum;
+  const rebalFormInvalid =
+    Boolean(extraCashErr) ||
+    Boolean(driftThresholdErr) ||
+    weightValidation.badSymbols.length > 0 ||
+    targetSum > 100;
+
+  const filteredRebalPositions = useMemo(() => {
+    const q = rebalSearch.trim().toLowerCase();
+    if (!q) return positions;
+    return positions.filter(
+      (p) =>
+        p.symbol.toLowerCase().includes(q) ||
+        (p.cn_name || '').toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q)
+    );
+  }, [positions, rebalSearch]);
 
   const runRebalance = async () => {
+    if (rebalFormInvalid || extraCashNum === null || driftThresholdNum === null) {
+      toast('请先修正左侧标红的权重或参数输入', 'warning');
+      return;
+    }
     setRebalBusy(true);
     try {
-      const targets = Object.entries(targetWeights)
-        .filter(([, w]) => w >= 0)
-        .map(([symbol, target_weight]) => ({ symbol, target_weight }));
+      const targets = positions.map((p) => ({
+        symbol: p.symbol,
+        target_weight: parseStrictNumber(targetWeightTexts[p.symbol] ?? '') ?? 0,
+      }));
       const plan = await api.labRebalance({
         targets,
-        extra_cash: extraCash,
-        drift_threshold: driftThreshold,
+        extra_cash: extraCashNum,
+        drift_threshold: driftThresholdNum,
         prefer_ibkr_fractional: preferIbkr,
       });
       setRebalPlan(plan);
@@ -134,10 +249,22 @@ export const LabPage: React.FC<{
   };
 
   // --- Tab 3: Stress Test & Monte Carlo ---
-  const { data: stress, isLoading: stressLoading } = useStressTestQuery(tab === 'stress');
+  const {
+    data: stress,
+    isLoading: stressLoading,
+    isError: stressError,
+    error: stressErrObj,
+    refetch: refetchStress,
+  } = useStressTestQuery(tab === 'stress');
 
   // --- Tab 4: Multi-Channel Alerts ---
-  const { data: alertsData, isLoading: alertsLoading } = useAlertsQuery(tab === 'alerts');
+  const {
+    data: alertsData,
+    isLoading: alertsLoading,
+    isError: alertsError,
+    error: alertsErrObj,
+    refetch: refetchAlerts,
+  } = useAlertsQuery(tab === 'alerts');
   const [newSym, setNewSym] = useState(positions[0]?.symbol || 'NVDA');
   const [newKind, setNewKind] = useState<AlertRuleKind>('PRICE_ABOVE');
   const [newThreshold, setNewThreshold] = useState('150');
@@ -152,12 +279,17 @@ export const LabPage: React.FC<{
       toast('访客演示模式为只读，登录后可创建实时告警规则', 'info');
       return;
     }
+    const thr = parseStrictNumber(newThreshold);
+    if (thr === null || thr <= 0) {
+      toast('请输入大于 0 的有效告警阈值', 'warning');
+      return;
+    }
     setAlertBusy(true);
     try {
       await api.alertSave({
         symbol: newKind === 'DRAWDOWN_EXCEEDS' || newKind === 'MARGIN_BUFFER_BELOW' ? '' : newSym.toUpperCase(),
         kind: newKind,
-        threshold: Number(newThreshold) || 0,
+        threshold: thr,
         channel: newChannel,
         webhook_url: newChannel === 'in_app' ? '' : newWebhook.trim(),
         note: newNote.trim(),
@@ -202,10 +334,22 @@ export const LabPage: React.FC<{
     }
   };
 
-  // --- Tab 5: AI Briefing, Option Overlay, FX & Share Card ---
+  // --- Tab 5: Intelligent Briefing, Option Overlay (Scheme B), FX & Share Card ---
   const [shareRange, setShareRange] = useState<CurveRange>('1m');
-  const { data: briefing, isLoading: briefingLoading, refetch: refetchBriefing } = useBriefingQuery(tab === 'copilot');
-  const { data: shareCard } = useShareCardQuery(shareRange, tab === 'copilot');
+  const {
+    data: briefing,
+    isLoading: briefingLoading,
+    isError: briefingError,
+    error: briefingErrObj,
+    refetch: refetchBriefing,
+  } = useBriefingQuery(tab === 'copilot');
+  const {
+    data: shareCard,
+    isLoading: shareCardLoading,
+    isError: shareCardError,
+    error: shareCardErrObj,
+    refetch: refetchShareCard,
+  } = useShareCardQuery(shareRange, tab === 'copilot');
   const [optSym, setOptSym] = useState(positions[0]?.symbol || 'NVDA');
   const [optStrategy, setOptStrategy] = useState<'COVERED_CALL' | 'CASH_SECURED_PUT'>('COVERED_CALL');
   const [optSpot, setOptSpot] = useState(String(positions[0]?.last_price ?? 140));
@@ -213,22 +357,76 @@ export const LabPage: React.FC<{
   const [optDte, setOptDte] = useState('30');
   const [optIv, setOptIv] = useState('42');
   const [optContracts, setOptContracts] = useState('1');
+  const [optCostBasis, setOptCostBasis] = useState(
+    positions[0]?.avg_cost ? positions[0].avg_cost.toFixed(2) : ''
+  );
+  const [optFormError, setOptFormError] = useState('');
   const [optResult, setOptResult] = useState<OptionOverlayResult | null>(null);
 
+  const handleOptSymChange = (val: string) => {
+    const up = val.toUpperCase();
+    setOptSym(up);
+    const held = positions.find((p) => p.symbol.toUpperCase() === up.trim());
+    if (held) {
+      if (held.last_price) {
+        setOptSpot(held.last_price.toFixed(2));
+        setOptStrike((held.last_price * 1.07).toFixed(2));
+      }
+      if (held.avg_cost > 0) {
+        setOptCostBasis(held.avg_cost.toFixed(2));
+      }
+    }
+  };
+
   const runOptionCalc = async () => {
+    const spot = parseStrictNumber(optSpot);
+    const strike = parseStrictNumber(optStrike);
+    const dte = parseStrictNumber(optDte);
+    const iv = parseStrictNumber(optIv);
+    const contracts = parseStrictNumber(optContracts);
+    const costBasis = optCostBasis.trim() === '' ? 0 : parseStrictNumber(optCostBasis);
+
+    if (spot === null || spot <= 0) {
+      setOptFormError('现价不能为空且必须大于 0');
+      return;
+    }
+    if (strike === null || strike <= 0) {
+      setOptFormError('行权价不能为空且必须大于 0');
+      return;
+    }
+    if (dte === null || !Number.isInteger(dte) || dte < 1 || dte > 1825) {
+      setOptFormError('到期天数须为 1–1825 之间的整数');
+      return;
+    }
+    if (iv === null || iv < 1 || iv > 500) {
+      setOptFormError('隐含波动率 IV 须在 1%–500% 之间');
+      return;
+    }
+    if (contracts === null || !Number.isInteger(contracts) || contracts < 1 || contracts > 10000) {
+      setOptFormError('合约张数须为 1–10000 之间的整数');
+      return;
+    }
+    if (costBasis === null || costBasis < 0) {
+      setOptFormError('持仓成本价须为空或 ≥ 0 的数字');
+      return;
+    }
+    setOptFormError('');
     try {
       const res = await api.labOptionOverlay({
-        symbol: optSym.toUpperCase(),
+        symbol: optSym.trim().toUpperCase() || 'US',
         strategy: optStrategy,
-        spot_price: Number(optSpot) || 100,
-        strike: Number(optStrike) || 105,
-        dte_days: Number(optDte) || 30,
-        iv_pct: Number(optIv) || 35,
-        contracts: Number(optContracts) || 1,
+        spot_price: spot,
+        strike,
+        dte_days: dte,
+        iv_pct: iv,
+        contracts,
+        cost_basis: costBasis > 0 ? costBasis : undefined,
       });
       setOptResult(res);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : '期权测算失败', 'danger');
+      const msg = err instanceof ApiError ? err.message : '期权测算失败';
+      setOptFormError(msg);
+      toast(msg, 'danger');
     }
   };
 
@@ -293,8 +491,8 @@ export const LabPage: React.FC<{
   return (
     <div className="space-y-5 pb-12">
       <PageHeaderCard<LabTab>
-        title="策略、风控与 AI 实验室"
-        subtitle="税损收割与 30 天清洗交易扫描 · 多券商智能再平衡 · 极端危机压测与蒙特卡洛 · 多通道告警 · AI 归因简报与期权/汇率测算"
+        title="策略、风控与诊断实验室"
+        subtitle="HIFO 洗售扫描 · 多券商智能再平衡 · 极端压测与蒙特卡洛 · 实时告警 · 诊断简报与收益测算"
         badge={
           <Badge tone="accent">
             <Sparkles className="h-3 w-3 mr-0.5" /> Strategy & Risk Lab
@@ -314,7 +512,7 @@ export const LabPage: React.FC<{
             badge: alertsData?.rules?.length ? String(alertsData.rules.length) : undefined,
             badgeTone: 'accent',
           },
-          { value: 'copilot', label: 'AI 简报与工具', icon: <Bot className="h-3.5 w-3.5" /> },
+          { value: 'copilot', label: '简报与测算', icon: <Bot className="h-3.5 w-3.5" /> },
         ]}
       />
 
@@ -323,65 +521,96 @@ export const LabPage: React.FC<{
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             <MetricTile
-              label="净可节税额（无清洗风险）"
-              value={fmtMoney(harvest?.clean_est_savings ?? 0, privacy)}
+              label="净可节税额（无洗售风险）"
+              value={harvestError ? '—' : fmtMoney(harvest?.clean_est_savings ?? 0, privacy)}
               tone="status-success"
               hero
               sub="排除近 30 天买单批次后净省税"
             />
             <MetricTile
               label="可收割浮亏总额"
-              value={fmtMoney(harvest?.total_harvest_loss ?? 0, privacy)}
-              tone={(harvest?.total_harvest_loss ?? 0) < 0 ? 'market-down' : 'neutral'}
+              value={harvestError ? '—' : fmtMoney(harvest?.total_harvest_loss ?? 0, privacy)}
+              tone={!harvestError && (harvest?.total_harvest_loss ?? 0) < 0 ? 'market-down' : 'neutral'}
               sub="按 HIFO 高成本批次优先口径"
             />
             <MetricTile
               label="浮亏税批数量"
-              value={`${harvest?.candidate_count ?? 0} 笔`}
-              sub={`短期 ${stRate}% / 长期 ${ltRate}%`}
+              value={harvestError ? '—' : `${harvest?.candidate_count ?? 0} 笔`}
+              sub={`短期 ${appliedStRate}% / 长期 ${appliedLtRate}%`}
             />
             <MetricTile
-              label="IRS 30天清洗风险"
-              value={`${harvest?.wash_sale_flagged ?? 0} 笔`}
-              tone={(harvest?.wash_sale_flagged ?? 0) > 0 ? 'status-warning' : 'status-success'}
-              sub={(harvest?.wash_sale_flagged ?? 0) > 0 ? '存在近期同标的买入' : '全部批次均可安全收割'}
+              label="IRS 30天洗售风险"
+              value={harvestError ? '—' : `${harvest?.wash_sale_flagged ?? 0} 笔`}
+              tone={
+                harvestError
+                  ? 'neutral'
+                  : (harvest?.wash_sale_flagged ?? 0) > 0
+                  ? 'status-warning'
+                  : 'status-success'
+              }
+              sub={
+                harvestError
+                  ? '数据加载失败，请重试'
+                  : (harvest?.wash_sale_flagged ?? 0) > 0
+                  ? '存在近期同标的买入'
+                  : '已确认：全部批次均可安全收割'
+              }
             />
           </div>
 
           <Card
             icon={<Scissors className="h-4 w-4" />}
             title="HIFO 浮亏税批扫描器 & 替代 ETF 建议"
-            subtitle={harvest?.note || '扫描各券商账户开放税批，自动标识 30 天清洗交易风险并推荐替代 ETF'}
+            subtitle={harvest?.note || '扫描各券商账户开放税批，自动标识 30 天洗售（Wash Sale）风险并推荐替代 ETF'}
             action={
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <label
-                  className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
-                  style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
-                  <span style={{ color: 'var(--text-muted)' }}>短期税率%</span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={55}
-                    value={stRate}
-                    onChange={(e) => setStRate(Number(e.target.value) || 35)}
-                    className="num w-12 bg-transparent text-right text-[13px] font-semibold outline-none"
-                  />
-                </label>
-                <label
-                  className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
-                  style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
-                  <span style={{ color: 'var(--text-muted)' }}>长期税率%</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={35}
-                    value={ltRate}
-                    onChange={(e) => setLtRate(Number(e.target.value) || 15)}
-                    className="num w-12 bg-transparent text-right text-[13px] font-semibold outline-none"
-                  />
-                </label>
+              <div className="flex flex-col items-end gap-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label
+                    className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
+                    style={{
+                      backgroundColor: 'var(--surface-inset)',
+                      boxShadow: stRateErr ? 'inset 0 0 0 1px var(--status-danger)' : 'inset 0 0 0 1px var(--border)',
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-muted)' }}>短期税率%</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={55}
+                      step={1}
+                      aria-label="短期税率"
+                      aria-invalid={Boolean(stRateErr)}
+                      value={stRateText}
+                      onChange={(e) => setStRateText(e.target.value)}
+                      className="num w-12 bg-transparent text-right text-[13px] font-semibold outline-none"
+                    />
+                  </label>
+                  <label
+                    className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
+                    style={{
+                      backgroundColor: 'var(--surface-inset)',
+                      boxShadow: ltRateErr ? 'inset 0 0 0 1px var(--status-danger)' : 'inset 0 0 0 1px var(--border)',
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-muted)' }}>长期税率%</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={35}
+                      step={1}
+                      aria-label="长期税率"
+                      aria-invalid={Boolean(ltRateErr)}
+                      value={ltRateText}
+                      onChange={(e) => setLtRateText(e.target.value)}
+                      className="num w-12 bg-transparent text-right text-[13px] font-semibold outline-none"
+                    />
+                  </label>
+                </div>
+                {(stRateErr || ltRateErr) && (
+                  <span role="alert" className="text-[11px] font-medium" style={{ color: 'var(--status-danger)' }}>
+                    {stRateErr || ltRateErr}
+                  </span>
+                )}
               </div>
             }
           >
@@ -393,11 +622,17 @@ export const LabPage: React.FC<{
                   正在扫描 HIFO 税批与近 30 天买单流水…
                 </div>
               </div>
+            ) : harvestError ? (
+              <QueryErrorPanel
+                title="无法加载税损收割扫描结果"
+                message={harvestErrObj instanceof Error ? harvestErrObj.message : '接口请求异常，暂无法确认是否存在浮亏税批'}
+                onRetry={() => void refetchHarvest()}
+              />
             ) : !harvest || harvest.candidates.length === 0 ? (
               <EmptyState
                 icon={<Scissors className="h-6 w-6" />}
-                title="暂无需要收割的浮亏税批"
-                description="你的所有开放批次当前均处于浮盈或微幅波动状态，无需执行税损收割。"
+                title="已确认：暂无需要收割的浮亏税批"
+                description="已扫描全部开放税务批次，当前均处于浮盈或微幅波动状态，无需执行税损收割。"
               />
             ) : (
               <>
@@ -510,8 +745,8 @@ export const LabPage: React.FC<{
                         <th className="text-right">股数 / 成本 → 现价</th>
                         <th className="text-right">未实现亏损</th>
                         <th className="text-right">预计节税</th>
-                        <th>30天清洗风险 / 替代 ETF</th>
-                        <th className="text-right">动作</th>
+                        <th>30天洗售风险 / 替代 ETF</th>
+                        <th className="text-right">操作</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -611,14 +846,14 @@ export const LabPage: React.FC<{
       {/* TAB 2: Multi-Broker Target Weight Rebalancer */}
       {tab === 'rebalance' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-5">
+          <div className="lg:col-span-5 lg:sticky lg:top-[calc(var(--topbar-h)+52px)]">
             <Card
               icon={<Scale className="h-4 w-4" />}
-              title="目标权重与新入金设定"
-              subtitle="自动区分 Schwab 整股约束与 IBKR 碎股/按金额下单能力"
+              title="目标权重与新入金设定（占总资产口径）"
+              subtitle="权重统一按含现金总资产计算，自动区分 Schwab 整股与 IBKR 碎股能力"
               action={
                 <Badge tone={targetSum > 100 ? 'danger' : 'accent'}>
-                  权重合计 {targetSum}% (现金 {Math.max(0, Math.round((100 - targetSum) * 10) / 10)}%)
+                  目标股票 {targetSum.toFixed(1)}% · 目标现金 {Math.max(0, Math.round((100 - targetSum) * 10) / 10).toFixed(1)}%
                 </Badge>
               }
             >
@@ -637,6 +872,22 @@ export const LabPage: React.FC<{
                       }}
                     />
                   </div>
+                  {targetSum > 100 && (
+                    <div role="alert" className="text-[11.5px] font-medium" style={{ color: 'var(--status-danger)' }}>
+                      目标权重合计 {targetSum.toFixed(1)}% 超过 100%，请调低部分标的后再生成计划。
+                    </div>
+                  )}
+                  {targetSum > 95 && targetSum <= 100 && currentCashPct > 5 && (
+                    <div
+                      className="rounded-xl px-3 py-2 text-[11.5px] leading-snug"
+                      style={{
+                        backgroundColor: 'var(--status-warning-soft)',
+                        color: 'var(--status-warning)',
+                      }}
+                    >
+                      当前目标现金仅 {(100 - targetSum).toFixed(1)}%（低于现有现金仓位 {currentCashPct.toFixed(1)}%），将动用现金安全垫补仓。
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -648,10 +899,17 @@ export const LabPage: React.FC<{
                       type="number"
                       min={0}
                       step={500}
-                      value={extraCash}
-                      onChange={(e) => setExtraCash(Number(e.target.value) || 0)}
+                      aria-invalid={Boolean(extraCashErr)}
+                      value={extraCashText}
+                      onChange={(e) => setExtraCashText(e.target.value)}
                       className="field num font-semibold"
+                      style={extraCashErr ? { borderColor: 'var(--status-danger)' } : undefined}
                     />
+                    {extraCashErr && (
+                      <span role="alert" className="block text-[11px]" style={{ color: 'var(--status-danger)' }}>
+                        {extraCashErr}
+                      </span>
+                    )}
                   </label>
                   <label className="block space-y-1.5">
                     <span className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -659,13 +917,20 @@ export const LabPage: React.FC<{
                     </span>
                     <input
                       type="number"
-                      min={0.2}
-                      max={15}
+                      min={0.1}
+                      max={50}
                       step={0.5}
-                      value={driftThreshold}
-                      onChange={(e) => setDriftThreshold(Number(e.target.value) || 1)}
+                      aria-invalid={Boolean(driftThresholdErr)}
+                      value={driftThresholdText}
+                      onChange={(e) => setDriftThresholdText(e.target.value)}
                       className="field num font-semibold"
+                      style={driftThresholdErr ? { borderColor: 'var(--status-danger)' } : undefined}
                     />
+                    {driftThresholdErr && (
+                      <span role="alert" className="block text-[11px]" style={{ color: 'var(--status-danger)' }}>
+                        {driftThresholdErr}
+                      </span>
+                    )}
                   </label>
                 </div>
 
@@ -683,17 +948,37 @@ export const LabPage: React.FC<{
                   />
                 </div>
 
-                <div className="max-h-[360px] overflow-y-auto space-y-2 pr-1">
-                  {positions.map((p) => {
-                    const curW = p.weight ?? 0;
-                    const tgtW = targetWeights[p.symbol] ?? 0;
+                {positions.length > 5 && (
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                    <input
+                      type="search"
+                      value={rebalSearch}
+                      onChange={(e) => setRebalSearch(e.target.value)}
+                      placeholder={`筛选 ${positions.length} 只持仓标的…`}
+                      aria-label="筛选再平衡持仓标的"
+                      className="field h-9 pl-8 text-[12.5px]"
+                    />
+                  </div>
+                )}
+
+                <div className="max-h-[460px] overflow-y-auto space-y-2 pr-1">
+                  {filteredRebalPositions.map((p) => {
+                    const curAssetW = assetWeightPct(p, totalAssets);
+                    const rawTgt = targetWeightTexts[p.symbol] ?? '';
+                    const isBad = weightValidation.badSymbols.includes(p.symbol);
                     return (
                       <div
                         key={p.symbol}
                         className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
                         style={{
                           backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                          boxShadow: isBad
+                            ? 'inset 0 0 0 1px var(--status-danger)'
+                            : 'inset 0 0 0 1px var(--border)',
                         }}
                       >
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -705,8 +990,11 @@ export const LabPage: React.FC<{
                                 {fmtPrice(p.last_price)}
                               </span>
                             </div>
-                            <div className="text-[11.5px] num mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                              当前 {curW.toFixed(1)}%
+                            <div className="text-[11.5px] num mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+                              占总资产 {curAssetW.toFixed(1)}%
+                              {currentCashPct >= 0.5 && p.weight != null && (
+                                <span style={{ color: 'var(--text-muted)' }}> · 持仓内 {p.weight.toFixed(1)}%</span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -715,19 +1003,22 @@ export const LabPage: React.FC<{
                             type="number"
                             min={0}
                             max={100}
-                            step={1}
+                            step={0.1}
                             aria-label={`${p.symbol} 目标权重`}
-                            value={tgtW}
+                            aria-invalid={isBad}
+                            value={rawTgt}
                             onChange={(e) =>
-                              setTargetWeights((prev) => ({
+                              setTargetWeightTexts((prev) => ({
                                 ...prev,
-                                [p.symbol]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                [p.symbol]: e.target.value,
                               }))
                             }
                             className="num h-9 w-20 rounded-xl px-2.5 text-right text-[13.5px] font-semibold outline-none"
                             style={{
                               backgroundColor: 'var(--surface-inset)',
-                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                              boxShadow: isBad
+                                ? 'inset 0 0 0 1px var(--status-danger)'
+                                : 'inset 0 0 0 1px var(--border)',
                             }}
                           />
                           <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -739,19 +1030,32 @@ export const LabPage: React.FC<{
                   })}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                  <Button variant="primary" size="md" loading={rebalBusy} onClick={() => void runRebalance()}>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    loading={rebalBusy}
+                    disabled={rebalFormInvalid}
+                    onClick={() => void runRebalance()}
+                  >
                     <Scale className="h-4 w-4" /> 生成多券商调仓计划
                   </Button>
                   <Button
                     variant="secondary"
-                    size="md"
+                    size="sm"
+                    onClick={() => setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets))}
+                  >
+                    按当前总资产重置
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       if (positions.length === 0) return;
                       const eq = Math.round((90 / positions.length) * 10) / 10;
-                      const next: Record<string, number> = {};
-                      positions.forEach((p) => (next[p.symbol] = eq));
-                      setTargetWeights(next);
+                      const next: Record<string, string> = {};
+                      positions.forEach((p) => (next[p.symbol] = formatWeightDraft(eq)));
+                      setTargetWeightTexts(next);
                     }}
                   >
                     等权重置 (90%)
@@ -765,20 +1069,20 @@ export const LabPage: React.FC<{
             <Card
               icon={<Sparkles className="h-4 w-4" />}
               title="可执行多券商调仓指令单"
-              subtitle="遵循 Schwab 整股与 IBKR 碎股规则，点击即可直达委托抽屉预检"
+              subtitle="遵循 Schwab 整股与 IBKR 碎股规则，点击「送入委托单」直达委托抽屉预检"
             >
               {!rebalPlan ? (
                 <EmptyState
                   icon={<Scale className="h-6 w-6" />}
                   title="尚未生成调仓计划"
-                  description="在左侧调整各标的目标权重或输入模拟新入金，点击「生成多券商调仓计划」。"
+                  description="在左侧调整各标的目标权重（占总资产口径）或输入模拟新入金，点击「生成多券商调仓计划」。"
                 />
               ) : (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="hero-surface p-4">
                       <StatTile
-                        label="调仓后总资产"
+                        label={rebalPlan.extra_cash > 0 ? '调仓后总资产（含新入金）' : '调仓基准总资产'}
                         value={fmtMoney(rebalPlan.projected_total, privacy)}
                         size="lg"
                       />
@@ -843,7 +1147,7 @@ export const LabPage: React.FC<{
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-1">
                           <span className="num text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                            权重 {a.current_weight.toFixed(1)}% → {a.target_weight.toFixed(1)}% →{' '}
+                            占总资产 {a.current_weight.toFixed(1)}% → {a.target_weight.toFixed(1)}% →{' '}
                             <strong style={{ color: 'var(--text)' }}>{a.after_weight.toFixed(1)}%</strong>
                           </span>
                           {a.action !== 'HOLD' && (
@@ -860,7 +1164,7 @@ export const LabPage: React.FC<{
                                 })
                               }
                             >
-                              送入工单
+                              送入委托单
                             </Button>
                           )}
                         </div>
@@ -868,16 +1172,16 @@ export const LabPage: React.FC<{
                     ))}
                   </div>
 
-                  {/* Desktop table */}
-                  <div className="hidden md:block overflow-x-auto">
+                  {/* Desktop table with sticky header */}
+                  <div className="hidden md:block max-h-[600px] overflow-auto">
                     <table className="w-full dense-table text-left">
-                      <thead>
+                      <thead className="sticky top-0 z-[1]">
                         <tr>
                           <th>标的 / 路由</th>
                           <th>动作</th>
-                          <th className="text-right">当前 → 目标 → 调后</th>
+                          <th className="text-right">当前 → 目标 → 调后 (占总资产)</th>
                           <th className="text-right">建议股数 / 金额</th>
-                          <th className="text-right">下单</th>
+                          <th className="text-right">操作</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -931,7 +1235,7 @@ export const LabPage: React.FC<{
                                     })
                                   }
                                 >
-                                  送入工单
+                                  送入委托单
                                 </Button>
                               )}
                             </td>
@@ -950,7 +1254,7 @@ export const LabPage: React.FC<{
       {/* TAB 3: Stress Test & Monte Carlo */}
       {tab === 'stress' && (
         <div className="space-y-4">
-          {stressLoading || !stress ? (
+          {stressLoading ? (
             <div className="space-y-4">
               <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
                 <Skeleton className="h-24" />
@@ -964,6 +1268,14 @@ export const LabPage: React.FC<{
                 正在计算组合 Beta、VaR/CVaR 与 12 个月蒙特卡洛分位数…
               </div>
             </div>
+          ) : stressError || !stress ? (
+            <Card icon={<ShieldAlert className="h-4 w-4" />} title="压测与蒙特卡洛计算失败">
+              <QueryErrorPanel
+                title="无法加载组合压力测试数据"
+                message={stressErrObj instanceof Error ? stressErrObj.message : '接口请求异常，请稍后重试'}
+                onRetry={() => void refetchStress()}
+              />
+            </Card>
           ) : (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
@@ -1041,15 +1353,18 @@ export const LabPage: React.FC<{
                   <Card
                     icon={<Flame className="h-4 w-4" />}
                     title="12 个月蒙特卡洛分位预测带 (P10 – P90)"
-                    subtitle={stress.monte_carlo_note}
+                    subtitle="GBM 几何布朗运动 · 基于组合加权 Beta 与估算年化波动率"
                   >
-                    <div className="space-y-4">
+                    <div className="space-y-3.5">
                       <div
                         className="rounded-2xl p-3"
                         style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                       >
                         <MonteCarloFanChart points={stress.monte_carlo} privacy={privacy} />
                       </div>
+                      <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {stress.monte_carlo_note}
+                      </p>
                       {stress.monte_carlo.length > 0 && (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           <div
@@ -1244,6 +1559,12 @@ export const LabPage: React.FC<{
                   <Skeleton className="h-14" />
                   <Skeleton className="h-14" />
                 </div>
+              ) : alertsError ? (
+                <QueryErrorPanel
+                  title="无法加载告警规则"
+                  message={alertsErrObj instanceof Error ? alertsErrObj.message : '接口请求异常，暂无法确认告警配置'}
+                  onRetry={() => void refetchAlerts()}
+                />
               ) : !alertsData?.rules?.length ? (
                 <EmptyState
                   icon={<Bell className="h-6 w-6" />}
@@ -1338,20 +1659,24 @@ export const LabPage: React.FC<{
           <div className="lg:col-span-7 space-y-4">
             <Card
               icon={<Bot className="h-4 w-4" />}
-              title={briefing?.headline || 'AI 组合归因与风控简报'}
-              subtitle={`引擎：${briefing?.ai_provider || 'deterministic-engine'} · 支持一键复制 MCP 上下文 JSON`}
+              title={briefing?.headline || '智能组合诊断与风控简报'}
+              subtitle={
+                briefing?.ai_narrative
+                  ? `AI 增强引擎：${briefing.ai_provider} · 支持一键复制 MCP 上下文 JSON`
+                  : `规则引擎确定性诊断 (${briefing?.ai_provider || 'deterministic-engine'}) · 支持一键复制 MCP 上下文 JSON`
+              }
               action={
                 <div className="flex items-center gap-1.5">
-                  <Button size="sm" variant="soft" onClick={() => void copyMcpContext()}>
+                  <Button size="sm" variant="soft" disabled={!briefing?.mcp_context} onClick={() => void copyMcpContext()}>
                     <Copy className="h-3.5 w-3.5" /> 复制 MCP JSON
                   </Button>
-                  <IconButton size="sm" label="刷新 AI 简报" onClick={() => void refetchBriefing()}>
+                  <IconButton size="sm" label="刷新诊断简报" onClick={() => void refetchBriefing()}>
                     <RefreshCw className="h-4 w-4" />
                   </IconButton>
                 </div>
               }
             >
-              {briefingLoading || !briefing ? (
+              {briefingLoading ? (
                 <div className="space-y-3">
                   <Skeleton className="h-24" />
                   <Skeleton className="h-32" />
@@ -1359,6 +1684,12 @@ export const LabPage: React.FC<{
                     正在生成组合诊断简报…
                   </div>
                 </div>
+              ) : briefingError || !briefing ? (
+                <QueryErrorPanel
+                  title="无法生成组合诊断简报"
+                  message={briefingErrObj instanceof Error ? briefingErrObj.message : '接口请求异常，请重试'}
+                  onRetry={() => void refetchBriefing()}
+                />
               ) : (
                 <div className="space-y-3.5">
                   {briefing.ai_narrative && (
@@ -1445,7 +1776,7 @@ export const LabPage: React.FC<{
             <Card
               icon={<Calculator className="h-4 w-4" />}
               title="Covered Call / CSP 收益增强测算器 (Black-Scholes)"
-              subtitle="纯数学测算权利金年化收益率、Delta/Theta 与指派概率"
+              subtitle="纯数学测算权利金年化收益率、Delta/Theta、担保金与下行保护位（不涉及实盘期权交易）"
             >
               <div className="space-y-3.5 text-xs">
                 <SegmentedControl<'COVERED_CALL' | 'CASH_SECURED_PUT'>
@@ -1465,7 +1796,7 @@ export const LabPage: React.FC<{
                     </span>
                     <input
                       value={optSym}
-                      onChange={(e) => setOptSym(e.target.value.toUpperCase())}
+                      onChange={(e) => handleOptSymChange(e.target.value)}
                       className="field mono uppercase font-semibold"
                     />
                   </label>
@@ -1475,8 +1806,12 @@ export const LabPage: React.FC<{
                     </span>
                     <input
                       type="number"
+                      step="any"
                       value={optSpot}
-                      onChange={(e) => setOptSpot(e.target.value)}
+                      onChange={(e) => {
+                        setOptSpot(e.target.value);
+                        setOptFormError('');
+                      }}
                       className="field num font-semibold"
                     />
                   </label>
@@ -1486,8 +1821,12 @@ export const LabPage: React.FC<{
                     </span>
                     <input
                       type="number"
+                      step="any"
                       value={optStrike}
-                      onChange={(e) => setOptStrike(e.target.value)}
+                      onChange={(e) => {
+                        setOptStrike(e.target.value);
+                        setOptFormError('');
+                      }}
                       className="field num font-semibold"
                     />
                   </label>
@@ -1497,8 +1836,13 @@ export const LabPage: React.FC<{
                     </span>
                     <input
                       type="number"
+                      min={1}
+                      max={1825}
                       value={optDte}
-                      onChange={(e) => setOptDte(e.target.value)}
+                      onChange={(e) => {
+                        setOptDte(e.target.value);
+                        setOptFormError('');
+                      }}
                       className="field num font-semibold"
                     />
                   </label>
@@ -1508,24 +1852,62 @@ export const LabPage: React.FC<{
                     </span>
                     <input
                       type="number"
+                      min={1}
+                      max={500}
+                      step="any"
                       value={optIv}
-                      onChange={(e) => setOptIv(e.target.value)}
+                      onChange={(e) => {
+                        setOptIv(e.target.value);
+                        setOptFormError('');
+                      }}
                       className="field num font-semibold"
                     />
                   </label>
                   <label className="block space-y-1">
                     <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      合约张数
+                      合约张数 (×100股)
                     </span>
                     <input
                       type="number"
                       min={1}
+                      max={10000}
                       value={optContracts}
-                      onChange={(e) => setOptContracts(e.target.value)}
+                      onChange={(e) => {
+                        setOptContracts(e.target.value);
+                        setOptFormError('');
+                      }}
                       className="field num font-semibold"
                     />
                   </label>
                 </div>
+                {optStrategy === 'COVERED_CALL' && (
+                  <label className="block space-y-1">
+                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      持仓均价成本 ($/股，可选，用于计算真实保本价)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      placeholder="留空则按现价计算下行保护位"
+                      value={optCostBasis}
+                      onChange={(e) => {
+                        setOptCostBasis(e.target.value);
+                        setOptFormError('');
+                      }}
+                      className="field num font-semibold"
+                    />
+                  </label>
+                )}
+                {optFormError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl px-3 py-2 text-[12px] font-medium"
+                    style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+                  >
+                    {optFormError}
+                  </div>
+                )}
                 <Button size="md" variant="primary" block onClick={() => void runOptionCalc()}>
                   <Calculator className="h-4 w-4" /> 计算权利金与希腊字母
                 </Button>
@@ -1537,10 +1919,13 @@ export const LabPage: React.FC<{
                       style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                     >
                       <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        权利金 / 年化收益
+                        总权利金 ({optResult.contracts} 张) / 年化
                       </div>
                       <div className="num text-[16px] font-bold mt-1" style={{ color: 'var(--status-success)' }}>
-                        ${optResult.total_premium.toFixed(0)} · {optResult.annualized_yield_pct.toFixed(1)}%
+                        ${optResult.total_premium.toFixed(2)} · {optResult.annualized_yield_pct.toFixed(1)}%
+                      </div>
+                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        每股 ${optResult.option_price.toFixed(2)} · 周期 {optResult.period_return_pct.toFixed(2)}%
                       </div>
                     </div>
                     <div
@@ -1548,20 +1933,30 @@ export const LabPage: React.FC<{
                       style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                     >
                       <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        Delta / 指派概率
+                        Delta (每股) / 指派概率
                       </div>
                       <div className="num text-[16px] font-bold mt-1">
                         Δ {optResult.delta.toFixed(2)} · {optResult.assignment_prob_pct.toFixed(1)}%
                       </div>
+                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        Gamma {optResult.gamma.toFixed(4)} /股
+                      </div>
                     </div>
                     <div
                       className="rounded-2xl p-3.5"
                       style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                     >
                       <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        盈亏平衡价
+                        {optResult.strategy === 'COVERED_CALL' ? '按现价下行保护位' : '行权净持仓成本'}
                       </div>
                       <div className="num text-[16px] font-bold mt-1">${optResult.breakeven_price.toFixed(2)}</div>
+                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        {optResult.strategy === 'COVERED_CALL'
+                          ? optResult.cost_basis_breakeven != null
+                            ? `按成本价真实保本: $${optResult.cost_basis_breakeven.toFixed(2)}`
+                            : '现价 − 每股权利金'
+                          : '行权价 − 每股权利金'}
+                      </div>
                     </div>
                     <div
                       className="rounded-2xl p-3.5"
@@ -1571,6 +1966,39 @@ export const LabPage: React.FC<{
                         日衰减 Theta
                       </div>
                       <div className="num text-[16px] font-bold mt-1">${optResult.theta_per_day.toFixed(3)}/股</div>
+                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        合计 ${(optResult.theta_total_per_day ?? optResult.theta_per_day * 100 * optResult.contracts).toFixed(2)}/日
+                      </div>
+                    </div>
+                    <div
+                      className="rounded-2xl p-3.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        最大理论收益 ({optResult.contracts} 张)
+                      </div>
+                      <div className="num text-[15px] font-bold mt-1">
+                        {fmtMoney(optResult.max_profit ?? optResult.total_premium, privacy)}
+                      </div>
+                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        {optResult.strategy === 'COVERED_CALL' && optResult.upside_cap_price
+                          ? `上行封顶价 $${optResult.upside_cap_price.toFixed(2)}`
+                          : '到期未行权全额留存权利金'}
+                      </div>
+                    </div>
+                    <div
+                      className="rounded-2xl p-3.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        {optResult.strategy === 'COVERED_CALL' ? '对应现货名义市值' : '所需担保现金占用'}
+                      </div>
+                      <div className="num text-[15px] font-bold mt-1">
+                        {fmtMoney(optResult.collateral_required, privacy)}
+                      </div>
+                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        对应 {optResult.contracts * 100} 股标的
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1595,7 +2023,15 @@ export const LabPage: React.FC<{
                 />
               }
             >
-              {shareCard && (
+              {shareCardLoading ? (
+                <Skeleton className="h-44" />
+              ) : shareCardError ? (
+                <QueryErrorPanel
+                  title="无法加载脱敏业绩名片"
+                  message={shareCardErrObj instanceof Error ? shareCardErrObj.message : '接口请求异常'}
+                  onRetry={() => void refetchShareCard()}
+                />
+              ) : shareCard && (
                 <div className="space-y-3.5">
                   <div className="hero-surface p-5 space-y-4">
                     <div className="flex items-center justify-between gap-2">
@@ -1676,6 +2112,34 @@ export const LabPage: React.FC<{
   );
 };
 
+const QueryErrorPanel: React.FC<{
+  title: string;
+  message: string;
+  onRetry: () => void;
+}> = ({ title, message, onRetry }) => (
+  <div
+    role="alert"
+    className="flex flex-col items-center justify-center py-10 px-4 text-center rounded-2xl"
+    style={{
+      backgroundColor: 'var(--status-danger-soft)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-danger) 28%, transparent)',
+    }}
+  >
+    <AlertTriangle className="h-7 w-7 mb-2.5" style={{ color: 'var(--status-danger)' }} />
+    <div className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
+      {title}
+    </div>
+    <p className="mt-1 max-w-md text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+      {message}
+    </p>
+    <div className="mt-4">
+      <Button size="sm" variant="secondary" onClick={onRetry}>
+        <RefreshCw className="h-3.5 w-3.5" /> 重新加载
+      </Button>
+    </div>
+  </div>
+);
+
 const MetricTile: React.FC<{
   label: string;
   value: string;
@@ -1703,17 +2167,18 @@ const MonteCarloFanChart: React.FC<{
   privacy: boolean;
 }> = ({ points, privacy }) => {
   if (points.length < 2) return null;
-  const W = 420;
-  const H = 196;
-  const padX = 24;
-  const padTop = 22;
-  const padBot = 24;
+  const W = 460;
+  const H = 224;
+  const padLeft = 58;
+  const padRight = 56;
+  const padTop = 26;
+  const padBot = 26;
   const allVals = points.flatMap((p) => [p.p10, p.p90]);
   const minV = Math.min(...allVals) * 0.96;
   const maxV = Math.max(...allVals) * 1.04;
   const span = Math.max(1, maxV - minV);
   const maxMonth = Math.max(12, points[points.length - 1].month || 12);
-  const xAt = (m: number) => padX + (m / maxMonth) * (W - padX * 2);
+  const xAt = (m: number) => padLeft + (m / maxMonth) * (W - padLeft - padRight);
   const yAt = (v: number) => H - padBot - ((v - minV) / span) * (H - padTop - padBot);
 
   const area = (upperKey: 'p90' | 'p75', lowerKey: 'p10' | 'p25') => {
@@ -1727,47 +2192,95 @@ const MonteCarloFanChart: React.FC<{
   const medianLine = points.map((p) => `${xAt(p.month).toFixed(1)},${yAt(p.p50).toFixed(1)}`).join(' ');
   const upperLine = points.map((p) => `${xAt(p.month).toFixed(1)},${yAt(p.p90).toFixed(1)}`).join(' ');
   const lowerLine = points.map((p) => `${xAt(p.month).toFixed(1)},${yAt(p.p10).toFixed(1)}`).join(' ');
+  const first = points[0];
   const last = points[points.length - 1];
   const lastX = xAt(last.month);
+  const baseY = yAt(first.p50);
+  const yTicks = [0, 0.33, 0.67, 1].map((r) => minV + r * span);
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-48" role="img" aria-label="12个月蒙特卡洛分位预测图">
-      {[0.25, 0.5, 0.75].map((ratio) => {
-        const y = padTop + ratio * (H - padTop - padBot);
-        return (
-          <line
-            key={ratio}
-            x1={padX}
-            y1={y}
-            x2={W - padX}
-            y2={y}
-            stroke="var(--border)"
-            strokeDasharray="3 4"
-          />
-        );
-      })}
-      <polygon points={area('p90', 'p10')} fill="var(--accent)" opacity="0.11" />
-      <polygon points={area('p75', 'p25')} fill="var(--accent)" opacity="0.24" />
-      <polyline points={upperLine} fill="none" stroke="var(--market-up)" strokeWidth="1.2" strokeDasharray="3 3" opacity="0.7" />
-      <polyline points={lowerLine} fill="none" stroke="var(--market-down)" strokeWidth="1.2" strokeDasharray="3 3" opacity="0.7" />
-      <polyline points={medianLine} fill="none" stroke="var(--accent)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={lastX} cy={yAt(last.p90)} r="3.2" fill="var(--market-up)" />
-      <circle cx={lastX} cy={yAt(last.p50)} r="3.6" fill="var(--accent)" />
-      <circle cx={lastX} cy={yAt(last.p10)} r="3.2" fill="var(--market-down)" />
-      <text x={padX} y={H - 6} fontSize="11" fill="var(--text-muted)">
-        现在
-      </text>
-      <text x={xAt(maxMonth * 0.5) - 12} y={H - 6} fontSize="11" fill="var(--text-muted)">
-        +6M
-      </text>
-      <text x={W - padX - 28} y={H - 6} fontSize="11" fill="var(--text-muted)">
-        +12M
-      </text>
-      {!privacy && (
-        <text x={padX} y={14} fontSize="11" fill="var(--text-muted)" className="num">
-          P90: {fmtMoney(last.p90, false)}
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--market-up)' }} />
+            乐观 P90
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--accent)' }} />
+            中位 P50
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--market-down)' }} />
+            悲观 P10
+          </span>
+        </div>
+        <span className="num">基准净值: {fmtCompactMoney(first.p50, privacy)}</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-52" role="img" aria-label="12个月蒙特卡洛分位预测图">
+        {yTicks.map((val, idx) => {
+          const y = yAt(val);
+          return (
+            <g key={idx}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={W - padRight}
+                y2={y}
+                stroke="var(--border)"
+                strokeDasharray="3 4"
+              />
+              <text
+                x={padLeft - 6}
+                y={y + 3.5}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--text-muted)"
+                className="num"
+              >
+                {fmtCompactMoney(val, privacy)}
+              </text>
+            </g>
+          );
+        })}
+        {/* Current NAV horizontal reference baseline */}
+        <line
+          x1={padLeft}
+          y1={baseY}
+          x2={W - padRight}
+          y2={baseY}
+          stroke="var(--text-muted)"
+          strokeWidth="1"
+          strokeDasharray="2 3"
+          opacity="0.55"
+        />
+        <polygon points={area('p90', 'p10')} fill="var(--accent)" opacity="0.11" />
+        <polygon points={area('p75', 'p25')} fill="var(--accent)" opacity="0.24" />
+        <polyline points={upperLine} fill="none" stroke="var(--market-up)" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.85" />
+        <polyline points={lowerLine} fill="none" stroke="var(--market-down)" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.85" />
+        <polyline points={medianLine} fill="none" stroke="var(--accent)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx={lastX} cy={yAt(last.p90)} r="3.2" fill="var(--market-up)" />
+        <circle cx={lastX} cy={yAt(last.p50)} r="3.6" fill="var(--accent)" />
+        <circle cx={lastX} cy={yAt(last.p10)} r="3.2" fill="var(--market-down)" />
+        <text x={lastX + 6} y={yAt(last.p90) + 3.5} fontSize="10" fontWeight="600" fill="var(--market-up)" className="num">
+          P90
         </text>
-      )}
-    </svg>
+        <text x={lastX + 6} y={yAt(last.p50) + 3.5} fontSize="10" fontWeight="600" fill="var(--accent)" className="num">
+          P50
+        </text>
+        <text x={lastX + 6} y={yAt(last.p10) + 3.5} fontSize="10" fontWeight="600" fill="var(--market-down)" className="num">
+          P10
+        </text>
+        <text x={padLeft} y={H - 6} fontSize="11" fill="var(--text-muted)">
+          现在
+        </text>
+        <text x={xAt(maxMonth * 0.5)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
+          +6M
+        </text>
+        <text x={lastX} y={H - 6} textAnchor="end" fontSize="11" fill="var(--text-muted)">
+          +12M
+        </text>
+      </svg>
+    </div>
   );
 };

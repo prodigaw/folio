@@ -106,10 +106,10 @@ func positionWeightVal(p AggregatedPosition) float64 {
 }
 
 func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerTransaction, stRatePct, ltRatePct float64, now time.Time) TaxHarvestReport {
-	if stRatePct <= 0 || stRatePct > 60 {
+	if stRatePct < 10 || stRatePct > 55 {
 		stRatePct = 35.0
 	}
-	if ltRatePct <= 0 || ltRatePct > 40 {
+	if ltRatePct < 0 || ltRatePct > 35 {
 		ltRatePct = 15.0
 	}
 
@@ -203,7 +203,7 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 		washReason := ""
 		if dt, ok := recentBuyDates[sym]; ok {
 			wash = true
-			washReason = "过去 30 天内存在买入/DRIP 记录（" + dt + "），此时卖出可能触发 IRS 清洗交易规则"
+			washReason = "过去 30 天内存在买入/DRIP 记录（" + dt + "），此时卖出可能触发 IRS 洗售（Wash Sale）规则"
 			washCount++
 		} else {
 			cleanSav += sav
@@ -249,7 +249,7 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 		WashSaleFlagged:  washCount,
 		CandidateCount:   len(candidates),
 		Candidates:       candidates,
-		Note:             "税损收割测算基于 HIFO 开放批次与近 30 天买单记录（IRS §1091 清洗交易窗口）；卖出后 30 天内避免购回同一证券，可用替代 ETF 保持敞口。",
+		Note:             "税损收割测算基于 HIFO 开放批次与近 30 天买单记录（IRS §1091 洗售窗口）；卖出后 30 天内避免购回同一证券，可用替代 ETF 保持敞口。",
 	}
 }
 
@@ -362,10 +362,14 @@ func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
 			curMV = *pos.MarketValue
 		}
 		curW := 0.0
-		if projectedTotal > 0 {
-			curW = math.Round((curMV/projectedTotal)*10000) / 100
+		if baseTotal > 0 {
+			curW = math.Round((curMV/baseTotal)*10000) / 100
 		}
-		drift := math.Round((curW-t.TargetWeight)*100) / 100
+		preTradeW := curW
+		if projectedTotal > 0 {
+			preTradeW = (curMV / projectedTotal) * 100.0
+		}
+		drift := math.Round((preTradeW-t.TargetWeight)*100) / 100
 		targetVal := projectedTotal * (t.TargetWeight / 100.0)
 		deltaVal := math.Round((targetVal-curMV)*100) / 100
 
@@ -727,26 +731,31 @@ type OptionOverlayRequest struct {
 	IVPct     float64 `json:"iv_pct"` // implied vol %, e.g. 38
 	RiskFree  float64 `json:"risk_free_pct"`
 	Contracts int     `json:"contracts"`
+	CostBasis float64 `json:"cost_basis,omitempty"` // optional avg cost per share for true CC breakeven
 }
 
 type OptionOverlayResult struct {
-	Symbol             string  `json:"symbol"`
-	Strategy           string  `json:"strategy"`
-	SpotPrice          float64 `json:"spot_price"`
-	Strike             float64 `json:"strike"`
-	DTEDays            int     `json:"dte_days"`
-	IVPct              float64 `json:"iv_pct"`
-	Contracts          int     `json:"contracts"`
-	OptionPrice        float64 `json:"option_price"`
-	TotalPremium       float64 `json:"total_premium"`
-	CollateralRequired float64 `json:"collateral_required"`
-	PeriodReturnPct    float64 `json:"period_return_pct"`
-	AnnualizedYieldPct float64 `json:"annualized_yield_pct"`
-	BreakevenPrice     float64 `json:"breakeven_price"`
-	Delta              float64 `json:"delta"`
-	Gamma              float64 `json:"gamma"`
-	ThetaPerDay        float64 `json:"theta_per_day"`
-	AssignmentProbPct  float64 `json:"assignment_prob_pct"`
+	Symbol             string   `json:"symbol"`
+	Strategy           string   `json:"strategy"`
+	SpotPrice          float64  `json:"spot_price"`
+	Strike             float64  `json:"strike"`
+	DTEDays            int      `json:"dte_days"`
+	IVPct              float64  `json:"iv_pct"`
+	Contracts          int      `json:"contracts"`
+	OptionPrice        float64  `json:"option_price"`
+	TotalPremium       float64  `json:"total_premium"`
+	CollateralRequired float64  `json:"collateral_required"`
+	PeriodReturnPct    float64  `json:"period_return_pct"`
+	AnnualizedYieldPct float64  `json:"annualized_yield_pct"`
+	BreakevenPrice     float64  `json:"breakeven_price"`
+	CostBasisBreakeven *float64 `json:"cost_basis_breakeven,omitempty"`
+	MaxProfit          float64  `json:"max_profit"`
+	UpsideCapPrice     float64  `json:"upside_cap_price,omitempty"`
+	Delta              float64  `json:"delta"`
+	Gamma              float64  `json:"gamma"`
+	ThetaPerDay        float64  `json:"theta_per_day"`
+	ThetaTotalPerDay   float64  `json:"theta_total_per_day"`
+	AssignmentProbPct  float64  `json:"assignment_prob_pct"`
 }
 
 func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
@@ -811,11 +820,27 @@ func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
 	}
 	gamma := pdfD1 / (s * sigma * sqrtT)
 	totalPrem := optPx * 100.0 * float64(contracts)
+	thetaTotal := theta * 100.0 * float64(contracts)
 	periodRet := 0.0
 	if collateral > 0 {
 		periodRet = (totalPrem / collateral) * 100.0
 	}
 	annYield := periodRet * (365.0 / float64(dte))
+
+	var maxProfit, upsideCap float64
+	var costBE *float64
+	if strat == "COVERED_CALL" {
+		upsideCap = k
+		baseForProfit := s
+		if req.CostBasis > 0 {
+			baseForProfit = req.CostBasis
+			v := math.Round(math.Max(0, req.CostBasis-optPx)*100) / 100
+			costBE = &v
+		}
+		maxProfit = ((k - baseForProfit) + optPx) * 100.0 * float64(contracts)
+	} else {
+		maxProfit = totalPrem
+	}
 
 	return OptionOverlayResult{
 		Symbol:             strings.ToUpper(strings.TrimSpace(req.Symbol)),
@@ -831,9 +856,13 @@ func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
 		PeriodReturnPct:    math.Round(periodRet*100) / 100,
 		AnnualizedYieldPct: math.Round(annYield*100) / 100,
 		BreakevenPrice:     math.Round(breakeven*100) / 100,
+		CostBasisBreakeven: costBE,
+		MaxProfit:          math.Round(maxProfit*100) / 100,
+		UpsideCapPrice:     math.Round(upsideCap*100) / 100,
 		Delta:              math.Round(delta*1000) / 1000,
 		Gamma:              math.Round(gamma*10000) / 10000,
 		ThetaPerDay:        math.Round(theta*1000) / 1000,
+		ThetaTotalPerDay:   math.Round(thetaTotal*100) / 100,
 		AssignmentProbPct:  math.Round(assignProb*10) / 10,
 	}
 }

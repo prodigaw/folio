@@ -32,9 +32,13 @@ import (
 )
 
 func buildTestServer(t *testing.T, withAuth bool, mockMode bool) (http.Handler, *sqlite.Store, *syncengine.Engine) {
+	return buildTestServerWithOptions(t, withAuth, mockMode, true)
+}
+
+func buildTestServerWithOptions(t *testing.T, withAuth bool, mockMode bool, publicDemo bool) (http.Handler, *sqlite.Store, *syncengine.Engine) {
 	t.Helper()
 	cfg := config.Default()
-	cfg.Web.PublicDemo = true
+	cfg.Web.PublicDemo = publicDemo
 	if withAuth {
 		h, err := security.HashPassword("test-pass-123")
 		if err != nil {

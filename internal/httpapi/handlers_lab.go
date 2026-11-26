@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -80,10 +81,30 @@ func (s *Server) handleSaveWorkspaceLayout(w http.ResponseWriter, r *http.Reques
 
 // --- P4: Strategy & Risk Lab Endpoints ---
 
+func parseOptionalFloatRange(raw string, def, minVal, maxVal float64) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return def, true
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < minVal || v > maxVal {
+		return 0, false
+	}
+	return v, true
+}
+
 func (s *Server) handleLabTaxHarvest(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	stRate, _ := strconv.ParseFloat(r.URL.Query().Get("st_rate"), 64)
-	ltRate, _ := strconv.ParseFloat(r.URL.Query().Get("lt_rate"), 64)
+	stRate, ok := parseOptionalFloatRange(r.URL.Query().Get("st_rate"), 35.0, 10.0, 55.0)
+	if !ok {
+		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "短期税率 st_rate 须为 10%–55% 之间的有效数字")
+		return
+	}
+	ltRate, ok := parseOptionalFloatRange(r.URL.Query().Get("lt_rate"), 15.0, 0.0, 35.0)
+	if !ok {
+		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "长期税率 lt_rate 须为 0%–35% 之间的有效数字")
+		return
+	}
 	rep, err := s.labSvc.TaxHarvest(r.Context(), stRate, ltRate, id.IsDemo)
 	if err != nil {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
@@ -98,6 +119,26 @@ func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
 	var req domain.RebalanceRequest
 	if err := DecodeJSON(r, 64*1024, &req); err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if math.IsNaN(req.ExtraCash) || math.IsInf(req.ExtraCash, 0) || req.ExtraCash < 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_rebalance_param", "模拟追加现金不能为负数")
+		return
+	}
+	if math.IsNaN(req.DriftThreshold) || math.IsInf(req.DriftThreshold, 0) || req.DriftThreshold < 0 || req.DriftThreshold > 50 {
+		WriteError(w, http.StatusBadRequest, "invalid_rebalance_param", "偏离触发阈值须在 0%–50% 之间")
+		return
+	}
+	weightSum := 0.0
+	for _, t := range req.Targets {
+		if math.IsNaN(t.TargetWeight) || math.IsInf(t.TargetWeight, 0) || t.TargetWeight < 0 || t.TargetWeight > 100 {
+			WriteError(w, http.StatusBadRequest, "invalid_rebalance_weights", "单只标的目标权重须在 0%–100% 之间")
+			return
+		}
+		weightSum += t.TargetWeight
+	}
+	if weightSum > 100.05 {
+		WriteError(w, http.StatusBadRequest, "invalid_rebalance_weights", "目标权重合计不能超过 100%")
 		return
 	}
 	plan, err := s.labSvc.Rebalance(r.Context(), req, id.IsDemo)
@@ -124,6 +165,35 @@ func (s *Server) handleLabOptionOverlay(w http.ResponseWriter, r *http.Request) 
 	var req domain.OptionOverlayRequest
 	if err := DecodeJSON(r, 16*1024, &req); err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	strat := strings.ToUpper(strings.TrimSpace(req.Strategy))
+	if strat != "" && strat != "COVERED_CALL" && strat != "CASH_SECURED_PUT" {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "策略仅支持 COVERED_CALL 或 CASH_SECURED_PUT")
+		return
+	}
+	if math.IsNaN(req.SpotPrice) || math.IsInf(req.SpotPrice, 0) || req.SpotPrice <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "现价必须大于 0")
+		return
+	}
+	if math.IsNaN(req.Strike) || math.IsInf(req.Strike, 0) || req.Strike <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "行权价必须大于 0")
+		return
+	}
+	if req.DTEDays < 1 || req.DTEDays > 1825 {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "到期天数须在 1–1825 天之间")
+		return
+	}
+	if math.IsNaN(req.IVPct) || math.IsInf(req.IVPct, 0) || req.IVPct < 1 || req.IVPct > 500 {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "隐含波动率 IV 须在 1%–500% 之间")
+		return
+	}
+	if req.Contracts < 1 || req.Contracts > 10000 {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "合约张数须在 1–10000 之间")
+		return
+	}
+	if math.IsNaN(req.CostBasis) || math.IsInf(req.CostBasis, 0) || req.CostBasis < 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "持仓成本价不能为负数")
 		return
 	}
 	WriteOK(w, http.StatusOK, domain.EstimateOptionOverlay(req))

@@ -756,6 +756,21 @@ describe('ResearchPage tabbed stock view', () => {
     // Default tab is 行情: shows chart + orderbook, does NOT dump company/news/financials
     expect(screen.getByRole('tab', { name: '行情' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText('交互 K 线与盘中动量')).toBeInTheDocument();
+    const klineHeaderRow = screen.getByTestId('kline-header-row');
+    const mobileDrawBtn = screen.getByTestId('kline-mobile-draw-toggle-btn');
+    const mobileIndicatorBtn = screen.getByTestId('kline-mobile-indicator-manager-btn');
+    expect(klineHeaderRow.contains(mobileDrawBtn)).toBe(true);
+    expect(klineHeaderRow.contains(mobileIndicatorBtn)).toBe(true);
+    expect(mobileDrawBtn.textContent).toBe('');
+    expect(mobileIndicatorBtn.textContent).toBe('指标');
+    expect(mobileDrawBtn.nextElementSibling).toBe(mobileIndicatorBtn);
+    fireEvent.click(mobileDrawBtn);
+    expect(screen.getByTestId('kline-draw-toolbar')).toBeInTheDocument();
+    fireEvent.click(mobileDrawBtn);
+    expect(screen.queryByTestId('kline-draw-toolbar')).not.toBeInTheDocument();
+    fireEvent.click(mobileIndicatorBtn);
+    expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '完成并应用' }));
     expect(screen.getByText('实时十档盘口 / NBBO 深度阶梯')).toBeInTheDocument();
     expect(screen.queryByText('公司与证券基本档案')).not.toBeInTheDocument();
     expect(screen.queryByText('NVDA 实时舆情与资讯快讯')).not.toBeInTheDocument();
@@ -1043,7 +1058,7 @@ describe('ResearchPage tabbed stock view', () => {
         </MemoryRouter>
       </QueryClientProvider>
     );
-    expect(screen.getByText('策略、风控与 AI 实验室')).toBeInTheDocument();
+    expect(screen.getByText('策略、风控与诊断实验室')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '税损收割' })).toHaveAttribute('aria-selected', 'true');
     vi.restoreAllMocks();
   });
@@ -1274,6 +1289,21 @@ describe('ResearchPage tabbed stock view', () => {
       </QueryClientProvider>
     );
     const matrix = screen.getByTestId('mobile-portfolio-matrix');
+    const scroller = screen.getByTestId('mobile-portfolio-scroller');
+    const pageTabList = screen.getByRole('tablist', { name: '持仓组合视图切换' });
+    // Regression guard: sticky page tabs must layer above mobile sticky symbol column
+    // and account for safe-area-inset-top on mobile/Android WebView.
+    expect(pageTabList.className).toContain('z-20');
+    expect(pageTabList.className).toContain('env(safe-area-inset-top)');
+    const holdingsTabBtn = pageTabList.querySelector('[data-page-tab="holdings"]');
+    expect(holdingsTabBtn?.className).toContain('h-[42px]');
+    expect(holdingsTabBtn?.className).toContain('text-[14px]');
+    expect(scroller.className).toContain('isolate');
+    expect(scroller.style.backgroundColor).toBe('var(--bg)');
+    for (const stickyCell of Array.from(scroller.querySelectorAll('.sticky.left-0'))) {
+      expect(stickyCell.className).toContain('z-[1]');
+      expect(stickyCell.className).not.toContain('z-10');
+    }
     expect(matrix).toBeInTheDocument();
     expect(matrix.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'HIFO成本' }));
@@ -1414,6 +1444,21 @@ describe('ResearchPage tabbed stock view', () => {
     );
 
     const matrix = screen.getByTestId('mobile-portfolio-matrix');
+    const scroller = screen.getByTestId('mobile-portfolio-scroller');
+    const pageTabList = screen.getByRole('tablist', { name: '持仓组合视图切换' });
+    // Regression guard: sticky page tabs must layer above mobile sticky symbol column
+    // and account for safe-area-inset-top on mobile/Android WebView.
+    expect(pageTabList.className).toContain('z-20');
+    expect(pageTabList.className).toContain('env(safe-area-inset-top)');
+    const holdingsTabBtn = pageTabList.querySelector('[data-page-tab="holdings"]');
+    expect(holdingsTabBtn?.className).toContain('h-[42px]');
+    expect(holdingsTabBtn?.className).toContain('text-[14px]');
+    expect(scroller.className).toContain('isolate');
+    expect(scroller.style.backgroundColor).toBe('var(--bg)');
+    for (const stickyCell of Array.from(scroller.querySelectorAll('.sticky.left-0'))) {
+      expect(stickyCell.className).toContain('z-[1]');
+      expect(stickyCell.className).not.toContain('z-10');
+    }
     const rowSymbols = () =>
       Array.from(matrix.querySelectorAll('.row-hover')).map((el) =>
         el.querySelector('span.font-bold')?.textContent?.trim()
@@ -1488,6 +1533,8 @@ describe('ResearchPage tabbed stock view', () => {
 
   it('toggles light/dark theme directly from the topbar button', () => {
     window.localStorage.setItem('folio.theme', 'dark');
+    const setSystemBars = vi.fn();
+    window.FolioApp = { setSystemBars };
     const { unmount } = render(
       <MemoryRouter initialEntries={['/cockpit']}>
         <PreferencesProvider>
@@ -1510,13 +1557,71 @@ describe('ResearchPage tabbed stock view', () => {
 
     const btn = screen.getByTestId('topbar-theme-toggle');
     expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#07080b');
+    expect(setSystemBars).toHaveBeenLastCalledWith('#07080b', false);
+
     fireEvent.click(btn);
     expect(btn).toHaveAttribute('aria-label', '切换到夜晚模式');
     expect(window.localStorage.getItem('folio.theme')).toBe('light');
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#f4f5f7');
+    expect(setSystemBars).toHaveBeenLastCalledWith('#f4f5f7', true);
+
     fireEvent.click(btn);
     expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
     expect(window.localStorage.getItem('folio.theme')).toBe('dark');
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#07080b');
+    expect(setSystemBars).toHaveBeenLastCalledWith('#07080b', false);
+
+    delete window.FolioApp;
     unmount();
+  });
+
+  it('shows mobile topbar only on Cockpit and hides it on all other routes while preserving desktop topbar and safe-top spacer', () => {
+    const renderRoute = (path: string) =>
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <WorkstationShell
+                sseConnected={true}
+                isDemo={false}
+                syncing={false}
+                onSync={() => {}}
+                onOpenPalette={() => {}}
+                onOpenTrade={() => {}}
+                onLogout={() => {}}
+              >
+                <div>content</div>
+              </WorkstationShell>
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      );
+
+    // Cockpit keeps mobile topbar visible
+    const cockpit = renderRoute('/cockpit');
+    const cockpitTopbar = screen.getByTestId('workstation-topbar');
+    expect(cockpitTopbar.className).toContain('block');
+    expect(cockpitTopbar.className).not.toContain('hidden');
+    expect(cockpit.container.querySelector('[data-mobile-topbar="visible"]')).not.toBeNull();
+    expect(screen.queryByTestId('mobile-safe-top-spacer')).not.toBeInTheDocument();
+    cockpit.unmount();
+
+    // All non-cockpit pages hide topbar on mobile (< md) while keeping it on desktop (md:block)
+    for (const path of ['/portfolio', '/research/NVDA', '/ledger', '/radar', '/lab', '/settings']) {
+      const view = renderRoute(path);
+      const topbar = screen.getByTestId('workstation-topbar');
+      expect(topbar.className).toContain('hidden');
+      expect(topbar.className).toContain('md:block');
+      expect(view.container.querySelector('[data-mobile-topbar="hidden"]')).not.toBeNull();
+      const spacer = screen.getByTestId('mobile-safe-top-spacer');
+      expect(spacer.className).toContain('md:hidden');
+      expect(spacer.className).toContain('safe-top');
+      const mainEl = view.container.querySelector('main');
+      expect(mainEl?.className).toContain('pt-0');
+      expect(mainEl?.className).toContain('md:pt-5');
+      view.unmount();
+    }
   });
 
   it('renders stock logo via /api/v1/logo and falls back to ticker text on error', () => {
@@ -1536,5 +1641,187 @@ describe('ResearchPage tabbed stock view', () => {
     expect(screen.queryByRole('img', { name: 'ZZZZ' })).not.toBeInTheDocument();
     expect(screen.getByText('ZZZZ')).toBeInTheDocument();
     unmount();
+  });
+
+  it('enforces LabPage total-asset rebalance weights, query error states, strict form validation, and tab keyboard nav', async () => {
+    const harvestSpy = vi.spyOn(api, 'labTaxHarvest').mockRejectedValueOnce(new Error('后端 500 模拟故障'));
+    const optSpy = vi.spyOn(api, 'labOptionOverlay').mockResolvedValue({
+      symbol: 'VOO',
+      strategy: 'COVERED_CALL',
+      spot_price: 500,
+      strike: 535,
+      dte_days: 30,
+      iv_pct: 20,
+      contracts: 1,
+      option_price: 2.5,
+      total_premium: 250,
+      collateral_required: 50000,
+      period_return_pct: 0.5,
+      annualized_yield_pct: 6.08,
+      breakeven_price: 497.5,
+      cost_basis_breakeven: 447.5,
+      max_profit: 8750,
+      upside_cap_price: 535,
+      delta: 0.22,
+      gamma: 0.012,
+      theta_per_day: -0.08,
+      theta_total_per_day: -8.0,
+      assignment_prob_pct: 19.4,
+    });
+    vi.spyOn(api, 'labBriefing').mockResolvedValue({
+      generated_at: '2026-11-26T00:00:00Z',
+      market_session: 'closed',
+      headline: 'Folio 组合简报',
+      ai_provider: 'deterministic-engine',
+      sections: [],
+      fx_exposure: [],
+      mcp_context: {},
+    });
+    vi.spyOn(api, 'shareCard').mockResolvedValue({
+      generated_at: '2026-11-26T00:00:00Z',
+      range: '1m',
+      twr_pct: 3.2,
+      benchmark_symbol: 'SPY',
+      max_drawdown_pct: -2.1,
+      win_rate_pct: 60,
+      annualized_vol_pct: 14,
+      holding_count: 2,
+      cash_ratio_pct: 10,
+      top_holdings: [],
+      top_sectors: [],
+      privacy_note: '',
+    });
+
+    const labState = {
+      is_demo: true,
+      portfolio: {
+        count: 2,
+        priced_count: 2,
+        coverage_ratio: 1,
+        market_value: 90000,
+        cost_basis: 80000,
+        priced_cost_basis: 80000,
+        unrealized_pl: 10000,
+        unrealized_pct: 12.5,
+        day_change: 0,
+        day_change_pct: 0,
+        cash: 10000,
+        cash_detail: { total: 10000, by_account: {}, source: 'demo', as_of: '', stale: false },
+        total_assets: 100000,
+        annual_dividend: 0,
+        portfolio_yield: 0,
+        monthly_dividend: 0,
+        top5_concentration: 100,
+        accounts: ['IBKR'],
+        positions: [
+          {
+            symbol: 'VOO',
+            asset_type: 'ETF',
+            description: 'Vanguard S&P 500 ETF',
+            currency: 'USD',
+            account: 'IBKR',
+            quantity: 120,
+            quantity_text: '120',
+            avg_cost: 450,
+            cost_basis: 54000,
+            last_price: 500,
+            prev_close: 500,
+            market_value: 60000,
+            unrealized_pl: 6000,
+            unrealized_pct: 11.11,
+            day_change: 0,
+            day_change_pct: 0,
+            weight: 66.67,
+            annual_dividend: 0,
+            dividend_yield: 0,
+            quote_source: 'demo',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [],
+            fund: {},
+          },
+          {
+            symbol: 'QQQ',
+            asset_type: 'ETF',
+            description: 'Invesco QQQ',
+            currency: 'USD',
+            account: 'IBKR',
+            quantity: 60,
+            quantity_text: '60',
+            avg_cost: 433.33,
+            cost_basis: 26000,
+            last_price: 500,
+            prev_close: 500,
+            market_value: 30000,
+            unrealized_pl: 4000,
+            unrealized_pct: 15.38,
+            day_change: 0,
+            day_change_pct: 0,
+            weight: 33.33,
+            annual_dividend: 0,
+            dividend_yield: 0,
+            quote_source: 'demo',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [],
+            fund: {},
+          },
+        ],
+      },
+      status: { market_label: '休市', market_session: 'closed' } as StateResponse['status'],
+      events: [],
+      server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 10, time: '' },
+    } as unknown as StateResponse;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/lab']}>
+          <PreferencesProvider>
+            <LabPage state={labState} isDemo={true} canTrade={false} onOpenTrade={() => {}} />
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // 1. Query error renders error card + retry instead of fake empty state
+    expect(await screen.findByText('无法加载税损收割扫描结果')).toBeInTheDocument();
+    expect(screen.queryByText(/暂无需要收割的浮亏税批/)).not.toBeInTheDocument();
+
+    // 2. Clearing tax rate input allows empty string and displays inline validation error
+    const stInput = screen.getByLabelText('短期税率') as HTMLInputElement;
+    fireEvent.change(stInput, { target: { value: '' } });
+    expect(stInput.value).toBe('');
+    expect(screen.getByText('短期税率须在 10%–55% 之间')).toBeInTheDocument();
+
+    // 3. Keyboard ArrowRight switches from harvest tab to rebalance tab
+    const harvestTab = screen.getByRole('tab', { name: /税损收割/ });
+    fireEvent.keyDown(harvestTab, { key: 'ArrowRight' });
+    expect(screen.getByText('目标权重与新入金设定（占总资产口径）')).toBeInTheDocument();
+
+    // 4. Total-asset weight basis: VOO = 60%, QQQ = 30%, sum = 90.0%, target cash = 10.0% (NOT 100.1%!)
+    expect(screen.getByText(/目标股票 90\.0% · 目标现金 10\.0%/)).toBeInTheDocument();
+    expect(screen.getByText(/占总资产 60\.0%/)).toBeInTheDocument();
+    expect((screen.getByLabelText('VOO 目标权重') as HTMLInputElement).value).toBe('60');
+
+    // 5. Switch to copilot tab and verify option calculator rejects empty spot without silent fallback
+    fireEvent.click(screen.getByRole('tab', { name: /简报与测算/ }));
+    const spotInput = screen.getByLabelText('现价 ($)') as HTMLInputElement;
+    fireEvent.change(spotInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /计算权利金与希腊字母/ }));
+    expect(screen.getByText('现价不能为空且必须大于 0')).toBeInTheDocument();
+    expect(optSpy).not.toHaveBeenCalled();
+
+    // Valid option calc renders unit-clarified Scheme B metrics
+    fireEvent.change(spotInput, { target: { value: '500' } });
+    fireEvent.click(screen.getByRole('button', { name: /计算权利金与希腊字母/ }));
+    expect(await screen.findByText(/按成本价真实保本: \$447\.50/)).toBeInTheDocument();
+    expect(screen.getByText(/合计 \$-8\.00\/日/)).toBeInTheDocument();
+
+    expect(harvestSpy).toHaveBeenCalled();
+    unmount();
+    vi.restoreAllMocks();
   });
 });
