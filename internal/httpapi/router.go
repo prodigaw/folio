@@ -346,9 +346,13 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	base := filepath.Base(full)
+	if base == "latest.json" || base == "folio-latest.apk" {
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	}
 	ext := strings.ToLower(filepath.Ext(full))
 	if ext != ".json" {
-		w.Header().Set("Content-Disposition", `attachment; filename="`+filepath.Base(full)+`"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+base+`"`)
 	}
 	http.ServeFile(w, r, full)
 }

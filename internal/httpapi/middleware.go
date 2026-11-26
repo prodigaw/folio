@@ -177,8 +177,8 @@ func cacheHeadersMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		case strings.HasPrefix(p, "/assets/"):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		case p == "/static/download/latest.json" || p == "/sw.js" || p == "/manifest.webmanifest":
-			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		case p == "/static/download/latest.json" || p == "/static/download/folio-latest.apk" || p == "/sw.js" || p == "/manifest.webmanifest":
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		}
 		next.ServeHTTP(w, r)
 	})

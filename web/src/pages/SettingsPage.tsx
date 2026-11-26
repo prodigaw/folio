@@ -128,6 +128,23 @@ export const SettingsPage: React.FC<{
   const [form, setForm] = useState<HotSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState('');
+  const [apkMeta, setApkMeta] = useState<{ version_name?: string; url?: string; size?: number } | null>(null);
+
+  useEffect(() => {
+    if (tab !== 'system') return;
+    let cancelled = false;
+    fetch('/static/download/latest.json', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data === 'object') {
+          setApkMeta(data as { version_name?: string; url?: string; size?: number });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
 
   useEffect(() => {
     if (settingsData?.values) {
@@ -1244,18 +1261,29 @@ export const SettingsPage: React.FC<{
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[14px] flex items-center gap-2">
                       <Download className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                      方案二：21KB 纯在线 WebView 壳 APK
+                      方案二：超轻量在线 WebView 壳 APK
                     </span>
-                    <Badge tone="neutral">21.3 KB</Badge>
+                    <Badge tone="neutral">
+                      {apkMeta?.version_name ? `v${apkMeta.version_name}` : '最新版'}
+                      {apkMeta?.size ? ` · ${(apkMeta.size / 1024).toFixed(1)} KB` : ''}
+                    </Badge>
                   </div>
                   <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    服务器已内置托管超轻量签名安装包 <code className="mono">folio-latest.apk</code>（仅 21 KB，内部不打包任何静态网页，启动直接加载线上最新工作台并支持 CSV 导入导出），安装一次后<strong>终身无需随前端改版重新编译 APK</strong>。
+                    服务器已内置托管超轻量签名安装包{' '}
+                    <code className="mono">
+                      {apkMeta?.version_name ? `folio-${apkMeta.version_name}.apk` : 'folio-latest.apk'}
+                    </code>
+                    （内部不打包静态网页，启动直接加载线上最新工作台并支持 CSV 导入导出），安装一次后<strong>常规前端迭代无需重新编译 APK</strong>。
                   </p>
                 </div>
                 <div>
                   <a
-                    href="/static/download/folio-latest.apk"
-                    download="folio-latest.apk"
+                    href={
+                      apkMeta?.version_name
+                        ? `/static/download/folio-${apkMeta.version_name}.apk`
+                        : '/static/download/folio-latest.apk'
+                    }
+                    download={apkMeta?.version_name ? `folio-${apkMeta.version_name}.apk` : 'folio-latest.apk'}
                     className="press inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl text-sm font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
                     style={{
                       backgroundColor: 'var(--surface)',
@@ -1263,7 +1291,8 @@ export const SettingsPage: React.FC<{
                       boxShadow: 'inset 0 0 0 1px var(--border-strong)',
                     }}
                   >
-                    <Download className="h-4 w-4" /> 直接下载 folio-latest.apk
+                    <Download className="h-4 w-4" /> 直接下载{' '}
+                    {apkMeta?.version_name ? `folio-${apkMeta.version_name}.apk` : 'folio-latest.apk'}
                   </a>
                 </div>
               </div>
