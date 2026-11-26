@@ -62,6 +62,7 @@ import {
   StatTile,
   Switch,
 } from '../components/ui/Primitives';
+import { ChartIndicatorModal, countActiveKlineIndicators } from '../components/charts/ChartIndicatorModal';
 
 type SettingsTab = 'prefs' | 'brokers' | 'system';
 const SETTINGS_TABS: SettingsTab[] = ['prefs', 'brokers', 'system'];
@@ -104,8 +105,7 @@ export const SettingsPage: React.FC<{
     setKlineRange,
     subInd,
     setSubInd,
-    showBoll,
-    setShowBoll,
+    klineSettings,
     benchmark,
     setBenchmark,
     ledgerMethod,
@@ -128,6 +128,7 @@ export const SettingsPage: React.FC<{
   const [form, setForm] = useState<HotSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState('');
+  const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
   const [apkMeta, setApkMeta] = useState<{ version_name?: string; url?: string; size?: number } | null>(null);
 
   useEffect(() => {
@@ -422,7 +423,7 @@ export const SettingsPage: React.FC<{
               <SettingRow
                 icon={<CandlestickChart className="h-4 w-4" />}
                 tone="success"
-                label="K 线默认周期 / 副图 / BOLL"
+                label="K 线默认周期 / 副图 / 指标管理"
                 stackControl
               >
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -431,9 +432,11 @@ export const SettingsPage: React.FC<{
                     value={klineRange}
                     onChange={setKlineRange}
                     options={[
-                      { value: 'day', label: '日K' },
-                      { value: 'week', label: '周K' },
-                      { value: '60m', label: '60分' },
+                      { value: 'day', label: '日' },
+                      { value: 'week', label: '周' },
+                      { value: 'month', label: '月' },
+                      { value: 'quarter', label: '季' },
+                      { value: 'year', label: '年' },
                       { value: '5m', label: '5分' },
                     ]}
                   />
@@ -445,14 +448,17 @@ export const SettingsPage: React.FC<{
                       { value: 'none', label: '无' },
                       { value: 'macd', label: 'MACD' },
                       { value: 'rsi', label: 'RSI' },
+                      { value: 'kdj', label: 'KDJ' },
+                      { value: 'atr', label: 'ATR' },
                     ]}
                   />
-                  <label className="inline-flex items-center gap-2 rounded-full px-3 h-7 text-xs font-medium cursor-pointer" style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>BOLL</span>
-                    <Switch checked={showBoll} onChange={setShowBoll} label="BOLL" />
-                  </label>
+                  <Button variant="secondary" size="xs" onClick={() => setIndicatorModalOpen(true)}>
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    管理全部指标与成本线 ({countActiveKlineIndicators(klineSettings, subInd)})
+                  </Button>
                 </div>
               </SettingRow>
+              <ChartIndicatorModal open={indicatorModalOpen} onClose={() => setIndicatorModalOpen(false)} />
             </SettingsGroup>
           </div>
 

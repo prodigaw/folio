@@ -502,13 +502,12 @@ func (c *RestClient) Snapshot(ctx context.Context, codes []string) (map[string]d
 	return out, nil
 }
 
-// Klines fetches OHLCV bars for allowed ktypes (2=day, 3=week, 6=5m, 8=60m).
+// Klines fetches OHLCV bars for allowed ktypes (2=day, 3=week, 4=month, 6=5m, 8=60m).
 func (c *RestClient) Klines(ctx context.Context, code string, ktype, num int, endDate string, extended bool) ([]domain.KlineBar, error) {
-	if num < 20 {
-		num = 20
-	}
-	if num > 370 {
+	if num <= 0 || num > 370 {
 		num = 370
+	} else if num < 20 {
+		num = 20
 	}
 	params := url.Values{
 		"ktype":  {strconv.Itoa(ktype)},

@@ -172,11 +172,20 @@ export const api = {
     if (benchmark) q.set('benchmark', benchmark);
     return request<EquityCurveResponse>(`/api/v1/equity-curve?${q.toString()}`);
   },
-  klines: (symbol: string, ktype: number, num = 160, extended = false) =>
-    request<KlineResponse>(
-      `/api/v1/klines?symbol=${encodeURIComponent(symbol)}&ktype=${ktype}&num=${num}&extended=${extended ? 1 : 0}`,
-      { timeoutMs: 40_000 }
-    ),
+  klines: (symbol: string, ktype: number, num = 0, extended = false, endDate = '') => {
+    const q = new URLSearchParams({
+      symbol,
+      ktype: String(ktype),
+      extended: extended ? '1' : '0',
+    });
+    if (num > 0) {
+      q.set('num', String(num));
+    } else {
+      q.set('all', '1');
+    }
+    if (endDate) q.set('end', endDate);
+    return request<KlineResponse>(`/api/v1/klines?${q.toString()}`, { timeoutMs: 45_000 });
+  },
   xray: (account = '') =>
     request<XRayReport>(`/api/v1/xray${account ? `?account=${encodeURIComponent(account)}` : ''}`, {
       timeoutMs: 45_000,

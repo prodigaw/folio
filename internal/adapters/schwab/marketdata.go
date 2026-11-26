@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,78 +127,311 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 }
 
 // GetPriceHistory pulls OHLCV bars from Schwab /marketdata/v1/pricehistory
-// (mapped cleanly to Folio's ktype: 2=day, 3=week, 6=5m, 8=60m).
-func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num int, extended bool) ([]domain.KlineBar, error) {
-	q := url.Values{
-		"symbol":                {strings.ToUpper(strings.TrimSpace(symbol))},
-		"needExtendedHoursData": {"false"},
+// (mapped cleanly to Folio's ktype: 2=day, 3=week, 4=month, 5=year, 6=5m, 8=60m, 11=quarter).
+// When num <= 0, all available history (from IPO / earliest Schwab candle) is returned.
+// Optional endDate (YYYY-MM-DD) caps the returned window to that date.
+func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num int, extended bool, endDate ...string) ([]domain.KlineBar, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	var endCutoff int64
+	var endDay time.Time
+	endStr := ""
+	if len(endDate) > 0 {
+		endStr = strings.TrimSpace(endDate[0])
 	}
-	if extended {
-		q.Set("needExtendedHoursData", "true")
-	}
-	switch ktype {
-	case 3: // week
-		q.Set("periodType", "year")
-		q.Set("period", "5")
-		q.Set("frequencyType", "weekly")
-		q.Set("frequency", "1")
-	case 8: // 60m
-		q.Set("periodType", "day")
-		q.Set("period", "10")
-		q.Set("frequencyType", "minute")
-		q.Set("frequency", "60")
-	case 6: // 5m
-		q.Set("periodType", "day")
-		q.Set("period", "5")
-		q.Set("frequencyType", "minute")
-		q.Set("frequency", "5")
-	default: // day
-		q.Set("periodType", "year")
-		q.Set("period", "2")
-		q.Set("frequencyType", "daily")
-		q.Set("frequency", "1")
+	if endStr != "" {
+		if parsed, err := time.Parse("2006-01-02", endStr); err == nil {
+			endDay = parsed.UTC().Add(24*time.Hour - time.Second)
+			endCutoff = endDay.Unix()
+		}
 	}
 
-	b, _, err := c.doJSON(ctx, http.MethodGet, "/marketdata/v1/pricehistory", q, nil, true)
-	if err != nil {
-		return nil, err
-	}
-	var payload struct {
-		Empty   bool `json:"empty"`
-		Candles []struct {
-			Open     float64 `json:"open"`
-			High     float64 `json:"high"`
-			Low      float64 `json:"low"`
-			Close    float64 `json:"close"`
-			Volume   float64 `json:"volume"`
-			Datetime int64   `json:"datetime"`
-		} `json:"candles"`
-	}
-	if err := json.Unmarshal(b, &payload); err != nil {
-		return nil, err
-	}
-	bars := make([]domain.KlineBar, 0, len(payload.Candles))
-	for _, cd := range payload.Candles {
-		ts := cd.Datetime
-		if ts > 1e12 {
-			ts /= 1000
+	buildBase := func() url.Values {
+		q := url.Values{
+			"symbol":                {sym},
+			"needExtendedHoursData": {"false"},
 		}
-		if ts <= 0 || cd.Close <= 0 {
-			continue
+		if extended && (ktype == 6 || ktype == 8) {
+			q.Set("needExtendedHoursData", "true")
 		}
-		bars = append(bars, domain.KlineBar{
-			Time:   ts,
-			Open:   cd.Open,
-			High:   cd.High,
-			Low:    cd.Low,
-			Close:  cd.Close,
-			Volume: cd.Volume,
-		})
+		return q
 	}
+
+	fetchCandles := func(q url.Values) ([]domain.KlineBar, error) {
+		b, _, err := c.doJSON(ctx, http.MethodGet, "/marketdata/v1/pricehistory", q, nil, true)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			Empty   bool `json:"empty"`
+			Candles []struct {
+				Open     float64 `json:"open"`
+				High     float64 `json:"high"`
+				Low      float64 `json:"low"`
+				Close    float64 `json:"close"`
+				Volume   float64 `json:"volume"`
+				Datetime int64   `json:"datetime"`
+			} `json:"candles"`
+		}
+		if err := json.Unmarshal(b, &payload); err != nil {
+			return nil, err
+		}
+		bars := make([]domain.KlineBar, 0, len(payload.Candles))
+		for _, cd := range payload.Candles {
+			ts := cd.Datetime
+			// Schwab datetime is epoch milliseconds; pre-2001 dates are < 1e12 ms (e.g. 1999 = 9.17e11 ms),
+			// whereas epoch seconds won't exceed 1e10 until year 2286.
+			if ts > 1e10 {
+				ts /= 1000
+			}
+			if ts <= 0 || cd.Close <= 0 {
+				continue
+			}
+			if endCutoff > 0 && ts > endCutoff {
+				continue
+			}
+			bars = append(bars, domain.KlineBar{
+				Time:   ts,
+				Open:   cd.Open,
+				High:   cd.High,
+				Low:    cd.Low,
+				Close:  cd.Close,
+				Volume: cd.Volume,
+			})
+		}
+		return normalizeSchwabBars(bars), nil
+	}
+
+	// Earliest positive epoch ms (1970-01-02 UTC) to request complete historical depth since IPO.
+	const fullHistoryStartMs = "86400000"
+	nowMs := strconv.FormatInt(time.Now().UTC().UnixMilli(), 10)
+	endMs := nowMs
+	if !endDay.IsZero() {
+		endMs = strconv.FormatInt(endDay.UnixMilli(), 10)
+	}
+
+	var bars []domain.KlineBar
+	var err error
+
+	switch ktype {
+	case 8: // 60m: Schwab minute API supports {1,5,10,15,30}; fetch 30m bars and aggregate into 60m
+		if !endDay.IsZero() {
+			q := buildBase()
+			q.Set("periodType", "day")
+			q.Set("frequencyType", "minute")
+			q.Set("frequency", "30")
+			q.Set("startDate", strconv.FormatInt(endDay.AddDate(0, 0, -14).UnixMilli(), 10))
+			q.Set("endDate", endMs)
+			bars, err = fetchCandles(q)
+		}
+		if len(bars) == 0 {
+			q := buildBase()
+			q.Set("periodType", "day")
+			q.Set("period", "10")
+			q.Set("frequencyType", "minute")
+			q.Set("frequency", "30")
+			if !endDay.IsZero() {
+				q.Set("endDate", endMs)
+			}
+			bars, err = fetchCandles(q)
+		}
+		if err != nil {
+			return nil, err
+		}
+		bars = aggregateBarsToHourly(bars)
+
+	case 6: // 5m intraday
+		if !endDay.IsZero() {
+			q := buildBase()
+			q.Set("periodType", "day")
+			q.Set("frequencyType", "minute")
+			q.Set("frequency", "5")
+			q.Set("startDate", strconv.FormatInt(endDay.AddDate(0, 0, -10).UnixMilli(), 10))
+			q.Set("endDate", endMs)
+			bars, err = fetchCandles(q)
+		}
+		if len(bars) == 0 {
+			q := buildBase()
+			q.Set("periodType", "day")
+			q.Set("period", "10")
+			q.Set("frequencyType", "minute")
+			q.Set("frequency", "5")
+			if !endDay.IsZero() {
+				q.Set("endDate", endMs)
+			}
+			bars, err = fetchCandles(q)
+		}
+		if err != nil {
+			return nil, err
+		}
+
+	default: // 2=day, 3=week, 4=month, 11=quarter (from monthly), 5=year (from monthly)
+		freqType := "daily"
+		switch ktype {
+		case 3:
+			freqType = "weekly"
+		case 4, 5, 11:
+			freqType = "monthly"
+		}
+
+		// Attempt 1: explicit startDate + endDate without period (returns full IPO-to-date history)
+		qFull := buildBase()
+		qFull.Set("periodType", "year")
+		qFull.Set("frequencyType", freqType)
+		qFull.Set("frequency", "1")
+		qFull.Set("startDate", fullHistoryStartMs)
+		qFull.Set("endDate", endMs)
+		bars, err = fetchCandles(qFull)
+
+		// Attempt 2: fallback to max 20-year period if Schwab rejects or returns empty for startDate range
+		if err != nil || len(bars) == 0 {
+			q20 := buildBase()
+			q20.Set("periodType", "year")
+			q20.Set("period", "20")
+			q20.Set("frequencyType", freqType)
+			q20.Set("frequency", "1")
+			if !endDay.IsZero() {
+				q20.Set("endDate", endMs)
+			}
+			bars20, err20 := fetchCandles(q20)
+			if err20 == nil && len(bars20) > 0 {
+				bars, err = bars20, nil
+			} else if err != nil {
+				return nil, err
+			} else if err20 != nil {
+				return nil, err20
+			}
+		}
+
+		if ktype == 11 {
+			bars = aggregateBarsByQuarter(bars)
+		} else if ktype == 5 {
+			bars = aggregateBarsByYear(bars)
+		}
+	}
+
 	if num > 0 && len(bars) > num {
 		bars = bars[len(bars)-num:]
 	}
 	return bars, nil
+}
+
+// normalizeSchwabBars ensures timestamps are strictly ascending with duplicates collapsed.
+func normalizeSchwabBars(bars []domain.KlineBar) []domain.KlineBar {
+	if len(bars) <= 1 {
+		return bars
+	}
+	sort.Slice(bars, func(i, j int) bool {
+		return bars[i].Time < bars[j].Time
+	})
+	out := bars[:0]
+	for _, b := range bars {
+		if len(out) > 0 && out[len(out)-1].Time == b.Time {
+			out[len(out)-1] = b
+		} else {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// aggregateBarsToHourly combines sorted 30m bars into 60m OHLCV buckets.
+func aggregateBarsToHourly(bars []domain.KlineBar) []domain.KlineBar {
+	if len(bars) == 0 {
+		return bars
+	}
+	out := make([]domain.KlineBar, 0, len(bars)/2+1)
+	var cur domain.KlineBar
+	var curBucket int64 = -1
+	for _, b := range bars {
+		bucket := (b.Time / 3600) * 3600
+		if curBucket != bucket {
+			if curBucket >= 0 {
+				out = append(out, cur)
+			}
+			cur = b
+			curBucket = bucket
+			continue
+		}
+		if b.High > cur.High {
+			cur.High = b.High
+		}
+		if b.Low < cur.Low {
+			cur.Low = b.Low
+		}
+		cur.Close = b.Close
+		cur.Volume += b.Volume
+	}
+	if curBucket >= 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// aggregateBarsByQuarter combines sorted monthly bars into quarterly OHLCV candles (Q1-Q4).
+func aggregateBarsByQuarter(bars []domain.KlineBar) []domain.KlineBar {
+	if len(bars) == 0 {
+		return bars
+	}
+	out := make([]domain.KlineBar, 0, len(bars)/3+1)
+	var cur domain.KlineBar
+	curKey := -1
+	for _, b := range bars {
+		t := time.Unix(b.Time, 0).UTC()
+		key := t.Year()*4 + int(t.Month()-1)/3
+		if curKey != key {
+			if curKey >= 0 {
+				out = append(out, cur)
+			}
+			cur = b
+			curKey = key
+			continue
+		}
+		if b.High > cur.High {
+			cur.High = b.High
+		}
+		if b.Low < cur.Low {
+			cur.Low = b.Low
+		}
+		cur.Close = b.Close
+		cur.Volume += b.Volume
+	}
+	if curKey >= 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// aggregateBarsByYear combines sorted monthly bars into yearly OHLCV candles.
+func aggregateBarsByYear(bars []domain.KlineBar) []domain.KlineBar {
+	if len(bars) == 0 {
+		return bars
+	}
+	out := make([]domain.KlineBar, 0, len(bars)/12+1)
+	var cur domain.KlineBar
+	curYear := -1
+	for _, b := range bars {
+		yr := time.Unix(b.Time, 0).UTC().Year()
+		if curYear != yr {
+			if curYear >= 0 {
+				out = append(out, cur)
+			}
+			cur = b
+			curYear = yr
+			continue
+		}
+		if b.High > cur.High {
+			cur.High = b.High
+		}
+		if b.Low < cur.Low {
+			cur.Low = b.Low
+		}
+		cur.Close = b.Close
+		cur.Volume += b.Volume
+	}
+	if curYear >= 0 {
+		out = append(out, cur)
+	}
+	return out
 }
 
 // GetInstrumentFundamentals fetches Beta, Margins, Current Ratio, ROE, EPS & Dividend growth from Schwab /marketdata/v1/instruments.

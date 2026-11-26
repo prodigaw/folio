@@ -7,7 +7,7 @@ import {
   type WidgetInstance,
   type WidgetSpan,
 } from '../context/WorkspaceLayoutContext';
-import { KLINE_RANGE_MAP, KlineChart } from '../components/charts/KlineChart';
+import { KLINE_RANGE_MAP, KlineChart, type KlineDateRange } from '../components/charts/KlineChart';
 import {
   useKlinesQuery,
   useResearchExecutionsQuery,
@@ -62,6 +62,7 @@ export const ResearchPage: React.FC<{
 
   const [jumpInput, setJumpInput] = useState('');
   const [extendedHours, setExtendedHours] = useState(false);
+  const [klineDateRange, setKlineDateRange] = useState<KlineDateRange>({ start: '', end: '' });
   const [descExpanded, setDescExpanded] = useState(false);
   const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
   const [mobileFullDepth, setMobileFullDepth] = useState(false);
@@ -78,12 +79,13 @@ export const ResearchPage: React.FC<{
     if (!s) return;
     setJumpInput('');
     setDescExpanded(false);
+    setKlineDateRange({ start: '', end: '' });
     const qs = activeSection !== 'market' ? `?tab=${activeSection}` : '';
     navigate(`/research/${encodeURIComponent(s)}${qs}`);
   };
 
   const ktype = KLINE_RANGE_MAP[klineRange].ktype;
-  const isIntraday = klineRange === '60m' || klineRange === '5m';
+  const isIntraday = klineRange === '5m';
 
   const { data: overview, isLoading: ovLoading } = useResearchOverviewQuery(symbol, Boolean(symbol));
 
@@ -102,12 +104,16 @@ export const ResearchPage: React.FC<{
     );
   }, [fund?.holdings, fund?.style, heldPos?.asset_type, symbol]);
 
-  // Lazy-load data strictly for the active section (or when layout editMode reveals all widgets)
+  // Natively fetch complete historical K-lines (num=0 -> all history via Schwab primary, moomoo fallback).
+  // Daily/weekly/monthly load full IPO-to-date history once so arbitrary date zooming is instantaneous;
+  // intraday (60m/5m) still anchors on custom endDate when provided.
   const { data: klinesData, isLoading: klineLoading } = useKlinesQuery(
     symbol,
     ktype,
     Boolean(symbol) && (activeSection === 'market' || editMode),
-    isIntraday && extendedHours
+    isIntraday && extendedHours,
+    0,
+    isIntraday ? klineDateRange.end : ''
   );
   const { data: bookData } = useResearchOrderBookQuery(
     symbol,
@@ -274,6 +280,7 @@ export const ResearchPage: React.FC<{
             {/* Chart FIRST — immediately visible above the fold on mobile & desktop */}
             <KlineChart
               bars={klinesData?.bars ?? []}
+              source={klinesData?.source}
               avgCost={heldPos?.avg_cost ?? null}
               hifoNextCost={execData?.hifo_next_cost ?? heldPos?.hifo_next_cost ?? null}
               analystTargetAvg={overview?.analyst?.avg ?? null}
@@ -282,6 +289,8 @@ export const ResearchPage: React.FC<{
               extendedHours={extendedHours}
               onToggleExtendedHours={() => setExtendedHours((prev) => !prev)}
               mainHeight={klineH}
+              dateRange={klineDateRange}
+              onDateRangeChange={setKlineDateRange}
             />
 
             {/* Cleanly organized Robinhood-style Key Stats & Momentum BELOW the chart */}

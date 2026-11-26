@@ -313,22 +313,53 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	if err != nil || ktype == 0 {
 		ktype = 2
 	}
-	num, err := strconv.Atoi(r.URL.Query().Get("num"))
-	if err != nil || num == 0 {
-		num = 160
+	numStr := strings.TrimSpace(r.URL.Query().Get("num"))
+	allHistory := r.URL.Query().Get("all") == "1" || strings.EqualFold(numStr, "all")
+	num := 0
+	if !allHistory && numStr != "" {
+		parsedNum, parseErr := strconv.Atoi(numStr)
+		if parseErr == nil && parsedNum > 0 {
+			num = parsedNum
+		}
 	}
 	extended := r.URL.Query().Get("extended") == "1"
+	startDate := strings.TrimSpace(r.URL.Query().Get("start"))
+	var startCutoff int64
+	if startDate != "" {
+		parsedStart, startErr := time.Parse("2006-01-02", startDate)
+		if startErr != nil {
+			WriteError(w, http.StatusBadRequest, "invalid_start_date", "start 日期格式无效，请使用 YYYY-MM-DD")
+			return
+		}
+		startCutoff = parsedStart.UTC().Unix()
+	}
+	endDate := strings.TrimSpace(r.URL.Query().Get("end"))
+	if endDate != "" {
+		if _, err := time.Parse("2006-01-02", endDate); err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid_end_date", "end 日期格式无效，请使用 YYYY-MM-DD")
+			return
+		}
+	}
 
 	var bars []domain.KlineBar
 	var src string
 	if id.IsDemo && !s.demoSvc.SymbolAllowedInDemo(sym) {
-		bars, src, err = s.quoteSvc.SyntheticKlines(sym, ktype, num)
+		bars, src, err = s.quoteSvc.SyntheticKlines(sym, ktype, num, endDate)
 	} else {
-		bars, src, err = s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo)
+		bars, src, err = s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo, endDate)
 	}
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "kline_error", err.Error())
 		return
+	}
+	if startCutoff > 0 && len(bars) > 0 {
+		filtered := make([]domain.KlineBar, 0, len(bars))
+		for _, b := range bars {
+			if b.Time >= startCutoff {
+				filtered = append(filtered, b)
+			}
+		}
+		bars = filtered
 	}
 	WriteOK(w, http.StatusOK, map[string]any{
 		"symbol": strings.ToUpper(sym),

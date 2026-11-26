@@ -1,0 +1,138 @@
+package quotes
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"folio/internal/adapters/moomoo"
+	"folio/internal/adapters/schwab"
+	"folio/internal/config"
+	"folio/internal/domain"
+	"folio/internal/security"
+	"folio/internal/storage/sqlite"
+)
+
+func writeTempEd25519Key(t *testing.T, dir string) string {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen ed25519: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("marshal pkcs8: %v", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	p := filepath.Join(dir, "moomoo.pem")
+	if err := os.WriteFile(p, pemBytes, 0o600); err != nil {
+		t.Fatalf("write pem: %v", err)
+	}
+	return p
+}
+
+func TestKlinesUsesSchwabPrimaryAndFallsBackToMoomoo(t *testing.T) {
+	schwabShouldFail := false
+	schwabCalls := 0
+	moomooCalls := 0
+
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		schwabCalls++
+		if schwabShouldFail {
+			http.Error(w, "schwab temporary outage", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		base := time.Date(1999, 1, 22, 16, 0, 0, 0, time.UTC)
+		candles := make([]map[string]any, 0, 450)
+		for i := 0; i < 450; i++ {
+			candles = append(candles, map[string]any{
+				"datetime": base.AddDate(0, 0, i).UnixMilli(),
+				"open":     1.0, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 100000,
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"empty": false, "candles": candles})
+	}))
+	defer schwabSrv.Close()
+
+	moomooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		moomooCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"kline_list": []map[string]any{
+					{"timestamp": int64(1700000000), "open": 100, "high": 102, "low": 99, "close": 101, "volume": 50000},
+					{"timestamp": int64(1700086400), "open": 101, "high": 103, "low": 100, "close": 102, "volume": 60000},
+				},
+			},
+		})
+	}))
+	defer moomooSrv.Close()
+
+	dir := t.TempDir()
+	pemPath := writeTempEd25519Key(t, dir)
+
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfg.Moomoo.Enabled = true
+	cfg.Moomoo.BaseURL = moomooSrv.URL
+	cfg.Moomoo.AppKeyID = "test-app-key"
+	cfg.Moomoo.AppKeyPEM = pemPath
+
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("sqlite open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	keys := security.NewEphemeralKeyRing()
+
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
+		AccessToken:      "tok",
+		RefreshToken:     "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+	}); err != nil {
+		t.Fatalf("save tokens: %v", err)
+	}
+	mm := moomoo.NewRestClient(cfgMgr)
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), mm, sc, nil)
+
+	// 1. Primary path: Schwab succeeds -> returns full 450 bars without calling moomoo
+	bars, src, err := svc.Klines(context.Background(), "NVDA", 2, 0, false, false)
+	if err != nil {
+		t.Fatalf("Klines primary failed: %v", err)
+	}
+	if src != "schwab" || len(bars) != 450 {
+		t.Fatalf("expected schwab primary with 450 bars, got src=%q len=%d", src, len(bars))
+	}
+	if moomooCalls != 0 {
+		t.Fatalf("expected moomoo not called when schwab succeeds, got %d calls", moomooCalls)
+	}
+
+	// 2. Fallback path: Schwab fails -> seamlessly falls back to moomoo
+	schwabShouldFail = true
+	barsFb, srcFb, err := svc.Klines(context.Background(), "AAPL", 2, 0, false, false)
+	if err != nil {
+		t.Fatalf("Klines fallback failed: %v", err)
+	}
+	if srcFb != "moomoo" || len(barsFb) != 2 {
+		t.Fatalf("expected moomoo fallback with 2 bars, got src=%q len=%d", srcFb, len(barsFb))
+	}
+	if schwabCalls < 2 || moomooCalls != 1 {
+		t.Fatalf("expected schwab attempted then moomoo called once, got schwab=%d moomoo=%d", schwabCalls, moomooCalls)
+	}
+}

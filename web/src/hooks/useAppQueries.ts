@@ -127,12 +127,20 @@ export function useMoversQuery(enabled = true) {
   });
 }
 
-export function useKlinesQuery(symbol: string, ktype: number, enabled = true, extended = false) {
+export function useKlinesQuery(
+  symbol: string,
+  ktype: number,
+  enabled = true,
+  extended = false,
+  num = 0,
+  endDate = ''
+) {
+  const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
   return useQuery({
-    queryKey: ['klines', symbol.toUpperCase(), ktype, extended ? 'ext' : 'reg'],
+    queryKey: ['klines', symbol.toUpperCase(), ktype, extended ? 'ext' : 'reg', num > 0 ? num : 'all', endDate || 'latest'],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.klines(symbol, ktype, 160, extended),
-    staleTime: 20_000,
+    queryFn: () => api.klines(symbol, ktype, num, extended, endDate),
+    staleTime: isLongHorizon ? 60_000 : 20_000,
   });
 }
 

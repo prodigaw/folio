@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -21,10 +22,13 @@ import (
 
 // AllowedKTypes strictly enforces the supported K-line interval whitelist.
 var AllowedKTypes = map[int]string{
-	2: "day",
-	3: "week",
-	6: "5m",
-	8: "60m",
+	2:  "day",
+	3:  "week",
+	4:  "month",
+	5:  "year",
+	6:  "5m",
+	8:  "60m",
+	11: "quarter",
 }
 
 type RefreshResult struct {
@@ -350,11 +354,11 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 		if needRefresh {
 			var kbars []domain.KlineBar
 			var err error
-			if s.moomooCli != nil && s.moomooCli.Enabled() {
-				kbars, err = s.moomooCli.Klines(ctx, "US."+sym, 2, 260, s.clock.NowET().Format("2006-01-02"), false)
-			}
-			if (err != nil || len(kbars) == 0) && s.schwabCli != nil && s.schwabCli.Enabled() {
+			if s.schwabCli != nil && s.schwabCli.Enabled() {
 				kbars, err = s.schwabCli.GetPriceHistory(ctx, sym, 2, 260, false)
+			}
+			if (err != nil || len(kbars) == 0) && s.moomooCli != nil && s.moomooCli.Enabled() {
+				kbars, err = s.moomooCli.Klines(ctx, "US."+sym, 2, 260, s.clock.NowET().Format("2006-01-02"), false)
 			}
 			if err == nil && len(kbars) > 0 {
 				bBars := make([]domain.BenchmarkBar, 0, len(kbars))
@@ -438,54 +442,93 @@ func (s *Service) setLastRefresh(r RefreshResult) {
 	s.mu.Unlock()
 }
 
+func mockBarCount(ktype, num int) int {
+	if num > 0 {
+		if num < 20 {
+			return 20
+		}
+		if num > 20000 {
+			return 20000
+		}
+		return num
+	}
+	switch ktype {
+	case 3:
+		return 520 // ~10 years of weekly bars
+	case 4:
+		return 240 // 20 years of monthly bars
+	case 11:
+		return 80 // 20 years of quarterly bars
+	case 5:
+		return 25 // 25 years of yearly bars
+	case 6, 8:
+		return 370
+	default:
+		return 1500 // ~6 years of daily bars in mock/demo mode
+	}
+}
+
 // SyntheticKlines returns deterministic synthetic OHLCV bars without hitting any external upstream API.
 // Used for Visitor Demo symbols outside the curated DemoUniverse to protect owner API quotas.
-func (s *Service) SyntheticKlines(symbol string, ktype, num int) ([]domain.KlineBar, string, error) {
+func (s *Service) SyntheticKlines(symbol string, ktype, num int, endDate ...string) ([]domain.KlineBar, string, error) {
 	sym, err := domain.ValidateSymbol(symbol)
 	if err != nil {
 		return nil, "", err
 	}
 	if _, ok := AllowedKTypes[ktype]; !ok {
-		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 6=5分 / 8=60分）", ktype)
+		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 4=月K / 11=季K / 5=年K / 6=5分 / 8=60分）", ktype)
 	}
-	if num < 20 {
-		num = 20
+	reqNum := mockBarCount(ktype, num)
+	endStr := ""
+	if len(endDate) > 0 {
+		endStr = strings.TrimSpace(endDate[0])
 	}
-	if num > 370 {
-		num = 370
-	}
-	cacheKey := fmt.Sprintf("synth:%s:%d:%d", sym, ktype, num)
+	cacheKey := fmt.Sprintf("synth:%s:%d:%d:%s", sym, ktype, reqNum, endStr)
 	s.mu.RLock()
 	if hit, ok := s.demoKlineCache[cacheKey]; ok && time.Since(hit.fetchedAt) < 120*time.Second {
 		s.mu.RUnlock()
 		return hit.bars, hit.source, nil
 	}
 	s.mu.RUnlock()
-	bars := GenerateMockKlines(sym, ktype, num)
+	bars := GenerateMockKlines(sym, ktype, reqNum, endStr)
 	s.putKlineCache(true, cacheKey, bars, "demo")
 	return bars, "demo", nil
 }
 
-// Klines returns OHLCV bars with moomoo primary -> Schwab Market Data API fallback.
-func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, extended bool, isDemo bool) ([]domain.KlineBar, string, error) {
+// Klines returns OHLCV bars with Schwab Market Data API primary (full historical depth) -> moomoo REST fallback.
+// When num <= 0, returns all available historical bars without truncation.
+func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, extended bool, isDemo bool, endDate ...string) ([]domain.KlineBar, string, error) {
 	sym, err := domain.ValidateSymbol(symbol)
 	if err != nil {
 		return nil, "", err
 	}
 	if _, ok := AllowedKTypes[ktype]; !ok {
-		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 6=5分 / 8=60分）", ktype)
+		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 4=月K / 11=季K / 5=年K / 6=5分 / 8=60分）", ktype)
 	}
-	if num < 20 {
+	if num < 0 {
+		num = 0
+	}
+	if num > 0 && num < 20 {
 		num = 20
 	}
-	if num > 370 {
-		num = 370
+	if num > 20000 {
+		num = 20000
+	}
+	endStr := ""
+	if len(endDate) > 0 {
+		endStr = strings.TrimSpace(endDate[0])
 	}
 
-	cacheKey := fmt.Sprintf("%s:%d:%d:%v", sym, ktype, num, extended)
+	cacheKey := fmt.Sprintf("%s:%d:%d:%v:%s", sym, ktype, num, extended, endStr)
 	ttl := 20 * time.Second
-	if isDemo {
+	if ktype == 2 || ktype == 3 || ktype == 4 || ktype == 5 || ktype == 11 {
 		ttl = 60 * time.Second
+	}
+	if isDemo {
+		ttl *= 3
+	}
+	if endStr != "" && endStr < s.clock.NowET().Format("2006-01-02") {
+		ttl = 10 * time.Minute
 	}
 
 	s.mu.RLock()
@@ -500,37 +543,51 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 	s.mu.RUnlock()
 
 	if s.cfgMgr.IsMock() {
-		bars := GenerateMockKlines(sym, ktype, num)
+		bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, num), endStr)
 		s.putKlineCache(isDemo, cacheKey, bars, "mock")
 		return bars, "mock", nil
 	}
 
+	// 1) Schwab Market Data pricehistory (PRIMARY: supports complete IPO-to-date history)
+	if s.schwabCli != nil && s.schwabCli.Enabled() {
+		bars, err := s.schwabCli.GetPriceHistory(ctx, sym, ktype, num, extended, endStr)
+		if err == nil && len(bars) > 0 {
+			s.putKlineCache(isDemo, cacheKey, bars, "schwab")
+			return bars, "schwab", nil
+		}
+		if err != nil {
+			slog.Warn("schwab klines failed, falling back to moomoo", "symbol", sym, "ktype", ktype, "err", err)
+		}
+	}
+
+	// 2) Moomoo REST history-kline (FALLBACK)
 	cfg := s.cfgMgr.Current()
 	if s.moomooCli != nil && s.moomooCli.Enabled() {
 		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-		endDate := s.clock.NowET().Format("2006-01-02")
-		bars, err := s.moomooCli.Klines(ctx, code, ktype, num, endDate, extended)
+		targetEnd := endStr
+		if targetEnd == "" {
+			targetEnd = s.clock.NowET().Format("2006-01-02")
+		}
+		mmNum := num
+		if mmNum <= 0 || mmNum > 370 {
+			mmNum = 370
+		}
+		bars, err := s.moomooCli.Klines(ctx, code, ktype, mmNum, targetEnd, extended)
 		if err == nil && len(bars) > 0 {
 			s.putKlineCache(isDemo, cacheKey, bars, "moomoo")
 			return bars, "moomoo", nil
 		}
-	}
-
-	// Fallback to Schwab Market Data pricehistory (owner only; demo falls back cleanly to synthetic)
-	if !isDemo && s.schwabCli != nil && s.schwabCli.Enabled() {
-		bars, err := s.schwabCli.GetPriceHistory(ctx, sym, ktype, num, extended)
-		if err == nil && len(bars) > 0 {
-			s.putKlineCache(false, cacheKey, bars, "schwab")
-			return bars, "schwab", nil
+		if err != nil {
+			slog.Warn("moomoo klines fallback failed", "symbol", sym, "ktype", ktype, "err", err)
 		}
 	}
 
 	if isDemo {
-		bars := GenerateMockKlines(sym, ktype, num)
+		bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, num), endStr)
 		s.putKlineCache(true, cacheKey, bars, "demo")
 		return bars, "demo", nil
 	}
-	return nil, "", fmt.Errorf("当前未启用 moomoo 或嘉信行情通道，无法获取历史 K 线")
+	return nil, "", fmt.Errorf("当前未启用嘉信或 moomoo 行情通道，无法获取历史 K 线")
 }
 
 func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar, source string) {
@@ -747,7 +804,8 @@ func GenerateMockQuotes(symbols []string, session string) []domain.Quote {
 }
 
 // GenerateMockKlines builds realistic deterministic OHLCV series ending near current mock price.
-func GenerateMockKlines(symbol string, ktype, num int) []domain.KlineBar {
+// Optional endDate (YYYY-MM-DD) anchors the last bar on or right before that date.
+func GenerateMockKlines(symbol string, ktype, num int, endDate ...string) []domain.KlineBar {
 	u := strings.ToUpper(symbol)
 	seed := deterministicSeed(u)
 	target := 120.0 + float64(seed%220)
@@ -761,6 +819,15 @@ func GenerateMockKlines(symbol string, ktype, num int) []domain.KlineBar {
 	case 3:
 		step = 7 * 24 * time.Hour
 		volScale = 0.032
+	case 4:
+		step = 30 * 24 * time.Hour
+		volScale = 0.055
+	case 11:
+		step = 90 * 24 * time.Hour
+		volScale = 0.085
+	case 5:
+		step = 365 * 24 * time.Hour
+		volScale = 0.15
 	case 8:
 		step = time.Hour
 		volScale = 0.0065
@@ -769,7 +836,35 @@ func GenerateMockKlines(symbol string, ktype, num int) []domain.KlineBar {
 		volScale = 0.0025
 	}
 
-	now := time.Now().UTC().Truncate(time.Minute)
+	anchor := time.Now().UTC().Truncate(time.Minute)
+	if len(endDate) > 0 && strings.TrimSpace(endDate[0]) != "" {
+		if parsed, err := time.Parse("2006-01-02", strings.TrimSpace(endDate[0])); err == nil {
+			anchor = parsed.UTC().Add(16 * time.Hour)
+		}
+	}
+
+	// Build timestamps backwards from anchor so the final bar never overshoots endDate.
+	times := make([]int64, num)
+	curT := anchor
+	for i := num - 1; i >= 0; i-- {
+		if ktype == 2 {
+			for curT.Weekday() == time.Saturday || curT.Weekday() == time.Sunday {
+				curT = curT.Add(-24 * time.Hour)
+			}
+		}
+		times[i] = curT.Unix()
+		switch ktype {
+		case 4:
+			curT = curT.AddDate(0, -1, 0)
+		case 11:
+			curT = curT.AddDate(0, -3, 0)
+		case 5:
+			curT = curT.AddDate(-1, 0, 0)
+		default:
+			curT = curT.Add(-step)
+		}
+	}
+
 	rawCloses := make([]float64, num)
 	cur := 100.0
 	for i := 0; i < num; i++ {
@@ -785,13 +880,8 @@ func GenerateMockKlines(symbol string, ktype, num int) []domain.KlineBar {
 	scale := target / rawCloses[num-1]
 
 	bars := make([]domain.KlineBar, 0, num)
-	ts := now.Add(-time.Duration(num) * step)
 	prevClose := rawCloses[0] * scale
 	for i := 0; i < num; i++ {
-		ts = ts.Add(step)
-		if ktype == 2 && (ts.Weekday() == time.Saturday || ts.Weekday() == time.Sunday) {
-			ts = ts.Add(48 * time.Hour)
-		}
 		c := math.Round(rawCloses[i]*scale*100) / 100
 		o := math.Round(prevClose*100) / 100
 		h := hashInt(seed+99, uint64(i))
@@ -801,7 +891,7 @@ func GenerateMockKlines(symbol string, ktype, num int) []domain.KlineBar {
 		lo := math.Round(math.Min(o, c)*(1-wickDn)*100) / 100
 		vol := float64(800_000 + (h % 9_500_000))
 		bars = append(bars, domain.KlineBar{
-			Time:   ts.Unix(),
+			Time:   times[i],
 			Open:   o,
 			High:   hi,
 			Low:    lo,

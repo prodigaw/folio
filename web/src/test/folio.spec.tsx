@@ -2,7 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { computeBOLL, computeMACD, computeRSI, computeSMA } from '../utils/indicators';
+import {
+  computeATR,
+  computeBOLL,
+  computeEMA,
+  computeKDJ,
+  computeMACD,
+  computeRSI,
+  computeSMA,
+  computeVWAP,
+} from '../utils/indicators';
+import { KlineChart, resolveDefaultVisibleBars } from '../components/charts/KlineChart';
 import { layoutTreemap } from '../utils/treemap';
 import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute } from '../utils/url';
@@ -59,6 +69,99 @@ describe('Technical indicators', () => {
       expect(pt.v).toBeGreaterThanOrEqual(0);
       expect(pt.v).toBeLessThanOrEqual(100);
     }
+
+    const ema12 = computeEMA(bars, 12);
+    expect(ema12.length).toBe(199);
+    const vwap = computeVWAP(bars);
+    expect(vwap.length).toBe(210);
+    const kdj = computeKDJ(bars, 9, 3, 3);
+    expect(kdj.k.length).toBe(202);
+    expect(kdj.d.length).toBe(202);
+    expect(kdj.j.length).toBe(202);
+    const atr = computeATR(bars, 14);
+    expect(atr.length).toBe(196);
+    for (const pt of atr) {
+      expect(pt.v).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('KlineChart dedicated indicator manager & direct date selection', () => {
+  it('manages MA5/MA20, avgCost, hifoCost, presets, and direct date inputs cleanly', () => {
+    localStorage.clear();
+    const onDateChange = vi.fn();
+    render(
+      <PreferencesProvider>
+        <KlineChart
+          bars={[]}
+          avgCost={125.5}
+          hifoNextCost={141.2}
+          analystTargetAvg={168.0}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={onDateChange}
+        />
+      </PreferencesProvider>
+    );
+
+    // Direct date inputs and 日/周/月/季/年/5分 timeframe buttons are immediately available; no separate sub-indicator row
+    const startInput = screen.getByLabelText('开始日期') as HTMLInputElement;
+    const endInput = screen.getByLabelText('结束日期') as HTMLInputElement;
+    for (const label of ['日', '周', '月', '季', '年', '5分']) {
+      expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('button', { name: '无副图' })).not.toBeInTheDocument();
+    fireEvent.change(startInput, { target: { value: '2026-01-01' } });
+    expect(onDateChange).toHaveBeenCalledWith({ start: '2026-01-01', end: '' });
+    fireEvent.change(endInput, { target: { value: '2026-06-30' } });
+    expect(onDateChange).toHaveBeenCalledWith({ start: '', end: '2026-06-30' });
+
+    // Open dedicated indicator manager modal (positioned to the right of date inputs)
+    fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
+    expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '季' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '年' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '5分' })).toBeInTheDocument();
+
+    // Default MA5 (yellow) & MA20 (purple) + avgCost + hifoCost are toggleable switches
+    const ma5Switch = screen.getByRole('switch', { name: 'MA5 短期均线' });
+    const ma20Switch = screen.getByRole('switch', { name: 'MA20 月均线' });
+    const avgCostSwitch = screen.getByRole('switch', { name: '均价成本线' });
+    const hifoCostSwitch = screen.getByRole('switch', { name: 'HIFO 首抵成本线' });
+    expect(ma5Switch).toHaveAttribute('aria-checked', 'true');
+    expect(ma20Switch).toHaveAttribute('aria-checked', 'true');
+    expect(avgCostSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(hifoCostSwitch).toHaveAttribute('aria-checked', 'true');
+
+    // Toggle off MA5, MA20, avgCost, hifoCost individually
+    fireEvent.click(ma5Switch);
+    fireEvent.click(ma20Switch);
+    fireEvent.click(avgCostSwitch);
+    fireEvent.click(hifoCostSwitch);
+    expect(ma5Switch).toHaveAttribute('aria-checked', 'false');
+    expect(ma20Switch).toHaveAttribute('aria-checked', 'false');
+    expect(avgCostSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(hifoCostSwitch).toHaveAttribute('aria-checked', 'false');
+
+    // Enable EMA12 & VWAP & switch sub-indicator to KDJ
+    const ema12Switch = screen.getByRole('switch', { name: 'EMA12 指数均线' });
+    fireEvent.click(ema12Switch);
+    expect(ema12Switch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /KDJ \(9, 3, 3\)/ }));
+
+    // Apply 极简裸K preset turns off every indicator and sets enabled count to 0
+    fireEvent.click(screen.getByRole('button', { name: /极简裸K/ }));
+    expect(ema12Switch).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('已启用 0 项')).toBeInTheDocument();
+  });
+
+  it('uses moomoo/TradingView-style comfortable initial visible windows per timeframe', () => {
+    expect(resolveDefaultVisibleBars('day', false)).toBe(120);
+    expect(resolveDefaultVisibleBars('day', true)).toBe(72);
+    expect(resolveDefaultVisibleBars('week', false)).toBe(104);
+    expect(resolveDefaultVisibleBars('month', false)).toBe(84);
+    expect(resolveDefaultVisibleBars('quarter', false)).toBe(48);
+    expect(resolveDefaultVisibleBars('year', false)).toBeNull();
+    expect(resolveDefaultVisibleBars('5m', false)).toBe(96);
   });
 });
 

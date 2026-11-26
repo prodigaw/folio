@@ -4,9 +4,125 @@ import type { CostBasisMethod, CurveRange } from '../types/api';
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type UpDownMode = 'us' | 'cn';
 export type TableViewMode = 'detail' | 'value' | 'income';
-export type KlineRange = 'day' | 'week' | '60m' | '5m';
-export type SubIndicator = 'none' | 'macd' | 'rsi';
+export type KlineRange = 'day' | 'week' | 'month' | 'quarter' | 'year' | '5m';
+export type SubIndicator = 'none' | 'macd' | 'rsi' | 'kdj' | 'atr';
 export type BenchmarkSymbol = '' | 'SPY' | 'QQQ';
+
+export interface KlineChartSettings {
+  ma5: boolean;
+  ma10: boolean;
+  ma20: boolean;
+  ma50: boolean;
+  ma120: boolean;
+  ma200: boolean;
+  ema12: boolean;
+  ema26: boolean;
+  boll: boolean;
+  vwap: boolean;
+  avgCost: boolean;
+  hifoCost: boolean;
+  targetLine: boolean;
+  executions: boolean;
+  volume: boolean;
+}
+
+export type KlineIndicatorPreset = 'clean' | 'classic' | 'institutional' | 'position';
+
+export const DEFAULT_KLINE_SETTINGS: KlineChartSettings = {
+  ma5: true,
+  ma10: false,
+  ma20: true,
+  ma50: false,
+  ma120: false,
+  ma200: false,
+  ema12: false,
+  ema26: false,
+  boll: false,
+  vwap: false,
+  avgCost: true,
+  hifoCost: true,
+  targetLine: true,
+  executions: true,
+  volume: true,
+};
+
+export const KLINE_INDICATOR_PRESETS: Record<
+  KlineIndicatorPreset,
+  { label: string; desc: string; settings: KlineChartSettings; subInd: SubIndicator }
+> = {
+  clean: {
+    label: '极简裸K',
+    desc: '去除全部均线、成本线与副图，仅保留纯净 K 线',
+    settings: {
+      ma5: false,
+      ma10: false,
+      ma20: false,
+      ma50: false,
+      ma120: false,
+      ma200: false,
+      ema12: false,
+      ema26: false,
+      boll: false,
+      vwap: false,
+      avgCost: false,
+      hifoCost: false,
+      targetLine: false,
+      executions: false,
+      volume: false,
+    },
+    subInd: 'none',
+  },
+  classic: {
+    label: '经典均线',
+    desc: 'MA5/MA20 + 成交量 + 持仓成本线 + MACD',
+    settings: { ...DEFAULT_KLINE_SETTINGS },
+    subInd: 'macd',
+  },
+  institutional: {
+    label: '机构趋势',
+    desc: 'MA20/MA50/MA200 + BOLL + VWAP + 目标价 + RSI',
+    settings: {
+      ma5: false,
+      ma10: false,
+      ma20: true,
+      ma50: true,
+      ma120: false,
+      ma200: true,
+      ema12: false,
+      ema26: false,
+      boll: true,
+      vwap: true,
+      avgCost: false,
+      hifoCost: false,
+      targetLine: true,
+      executions: false,
+      volume: true,
+    },
+    subInd: 'rsi',
+  },
+  position: {
+    label: '持仓复盘',
+    desc: '均价成本 + HIFO 首抵成本 + 买卖点标注 + MA20',
+    settings: {
+      ma5: false,
+      ma10: false,
+      ma20: true,
+      ma50: false,
+      ma120: false,
+      ma200: false,
+      ema12: false,
+      ema26: false,
+      boll: false,
+      vwap: false,
+      avgCost: true,
+      hifoCost: true,
+      targetLine: true,
+      executions: true,
+      volume: true,
+    },
+    subInd: 'macd',
+  },
+};
 
 export interface ToastItem {
   id: number;
@@ -63,6 +179,11 @@ interface PreferencesContextValue {
   showBoll: boolean;
   setShowBoll: (b: boolean) => void;
 
+  klineSettings: KlineChartSettings;
+  updateKlineSettings: (patch: Partial<KlineChartSettings>) => void;
+  resetKlineSettings: () => void;
+  applyKlinePreset: (preset: KlineIndicatorPreset) => void;
+
   accountScope: string;
   setAccountScope: (scope: string) => void;
 
@@ -100,6 +221,38 @@ function writeLS(key: string, val: string) {
   }
 }
 
+const KLINE_SETTINGS_LS_KEY = 'folio.klineSettings.v1';
+
+function readKlineSettings(): KlineChartSettings {
+  try {
+    const raw = localStorage.getItem(KLINE_SETTINGS_LS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<KlineChartSettings>;
+      return {
+        ma5: typeof parsed.ma5 === 'boolean' ? parsed.ma5 : DEFAULT_KLINE_SETTINGS.ma5,
+        ma10: typeof parsed.ma10 === 'boolean' ? parsed.ma10 : DEFAULT_KLINE_SETTINGS.ma10,
+        ma20: typeof parsed.ma20 === 'boolean' ? parsed.ma20 : DEFAULT_KLINE_SETTINGS.ma20,
+        ma50: typeof parsed.ma50 === 'boolean' ? parsed.ma50 : DEFAULT_KLINE_SETTINGS.ma50,
+        ma120: typeof parsed.ma120 === 'boolean' ? parsed.ma120 : DEFAULT_KLINE_SETTINGS.ma120,
+        ma200: typeof parsed.ma200 === 'boolean' ? parsed.ma200 : DEFAULT_KLINE_SETTINGS.ma200,
+        ema12: typeof parsed.ema12 === 'boolean' ? parsed.ema12 : DEFAULT_KLINE_SETTINGS.ema12,
+        ema26: typeof parsed.ema26 === 'boolean' ? parsed.ema26 : DEFAULT_KLINE_SETTINGS.ema26,
+        boll: typeof parsed.boll === 'boolean' ? parsed.boll : DEFAULT_KLINE_SETTINGS.boll,
+        vwap: typeof parsed.vwap === 'boolean' ? parsed.vwap : DEFAULT_KLINE_SETTINGS.vwap,
+        avgCost: typeof parsed.avgCost === 'boolean' ? parsed.avgCost : DEFAULT_KLINE_SETTINGS.avgCost,
+        hifoCost: typeof parsed.hifoCost === 'boolean' ? parsed.hifoCost : DEFAULT_KLINE_SETTINGS.hifoCost,
+        targetLine: typeof parsed.targetLine === 'boolean' ? parsed.targetLine : DEFAULT_KLINE_SETTINGS.targetLine,
+        executions: typeof parsed.executions === 'boolean' ? parsed.executions : DEFAULT_KLINE_SETTINGS.executions,
+        volume: typeof parsed.volume === 'boolean' ? parsed.volume : DEFAULT_KLINE_SETTINGS.volume,
+      };
+    }
+  } catch {
+    // ignore invalid stored json
+  }
+  const legacyBoll = readLS<string>('folio.boll', '0') === '1';
+  return { ...DEFAULT_KLINE_SETTINGS, boll: legacyBoll };
+}
+
 export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(() => readLS('folio.theme', 'dark'));
   const [systemDark, setSystemDark] = useState<boolean>(() =>
@@ -118,9 +271,16 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return (['1d', '1w', '1m', '6m', 'ytd'] as CurveRange[]).includes(saved) ? saved : '1m';
   });
   const [benchmark, setBenchmarkState] = useState<BenchmarkSymbol>(() => readLS<BenchmarkSymbol>('folio.curveBenchmark', ''));
-  const [klineRange, setKlineRangeState] = useState<KlineRange>(() => readLS<KlineRange>('folio.klineRange', 'day'));
-  const [subInd, setSubIndState] = useState<SubIndicator>(() => readLS<SubIndicator>('folio.subInd', 'macd'));
-  const [showBoll, setShowBollState] = useState<boolean>(() => readLS<string>('folio.boll', '0') === '1');
+  const [klineRange, setKlineRangeState] = useState<KlineRange>(() => {
+    const saved = readLS<KlineRange>('folio.klineRange', 'day');
+    return (['day', 'week', 'month', 'quarter', 'year', '5m'] as KlineRange[]).includes(saved) ? saved : 'day';
+  });
+  const [subInd, setSubIndState] = useState<SubIndicator>(() => {
+    const saved = readLS<SubIndicator>('folio.subInd', 'macd');
+    return (['none', 'macd', 'rsi', 'kdj', 'atr'] as SubIndicator[]).includes(saved) ? saved : 'macd';
+  });
+  const [klineSettings, setKlineSettingsState] = useState<KlineChartSettings>(() => readKlineSettings());
+  const showBoll = klineSettings.boll;
   const [accountScope, setAccountScopeState] = useState<string>(() => readLS<string>('folio.accountScope', 'ALL'));
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(() => readLS<string>('folio.sidebarCollapsed', '0') === '1');
   const [ledgerMethod, setLedgerMethodState] = useState<CostBasisMethod>(() => readLS<CostBasisMethod>('folio.ledgerMethod', 'hifo'));
@@ -154,7 +314,33 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setBenchmark = useCallback((b: BenchmarkSymbol) => { setBenchmarkState(b); writeLS('folio.curveBenchmark', b); }, []);
   const setKlineRange = useCallback((r: KlineRange) => { setKlineRangeState(r); writeLS('folio.klineRange', r); }, []);
   const setSubInd = useCallback((s: SubIndicator) => { setSubIndState(s); writeLS('folio.subInd', s); }, []);
-  const setShowBoll = useCallback((b: boolean) => { setShowBollState(b); writeLS('folio.boll', b ? '1' : '0'); }, []);
+  const updateKlineSettings = useCallback((patch: Partial<KlineChartSettings>) => {
+    setKlineSettingsState((prev) => {
+      const next = { ...prev, ...patch };
+      writeLS(KLINE_SETTINGS_LS_KEY, JSON.stringify(next));
+      if (typeof patch.boll === 'boolean') writeLS('folio.boll', patch.boll ? '1' : '0');
+      return next;
+    });
+  }, []);
+  const setShowBoll = useCallback((b: boolean) => {
+    updateKlineSettings({ boll: b });
+  }, [updateKlineSettings]);
+  const resetKlineSettings = useCallback(() => {
+    const next = { ...DEFAULT_KLINE_SETTINGS };
+    setKlineSettingsState(next);
+    writeLS(KLINE_SETTINGS_LS_KEY, JSON.stringify(next));
+    writeLS('folio.boll', '0');
+    setSubInd('macd');
+  }, [setSubInd]);
+  const applyKlinePreset = useCallback((preset: KlineIndicatorPreset) => {
+    const p = KLINE_INDICATOR_PRESETS[preset];
+    if (!p) return;
+    const next = { ...p.settings };
+    setKlineSettingsState(next);
+    writeLS(KLINE_SETTINGS_LS_KEY, JSON.stringify(next));
+    writeLS('folio.boll', next.boll ? '1' : '0');
+    setSubInd(p.subInd);
+  }, [setSubInd]);
   const setAccountScope = useCallback((scope: string) => { setAccountScopeState(scope || 'ALL'); writeLS('folio.accountScope', scope || 'ALL'); }, []);
   const setSidebarCollapsed = useCallback((c: boolean) => { setSidebarCollapsedState(c); writeLS('folio.sidebarCollapsed', c ? '1' : '0'); }, []);
   const setLedgerMethod = useCallback((m: CostBasisMethod) => { setLedgerMethodState(m); writeLS('folio.ledgerMethod', m); }, []);
@@ -197,6 +383,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       klineRange, setKlineRange,
       subInd, setSubInd,
       showBoll, setShowBoll,
+      klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope,
       sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
@@ -210,6 +397,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       posLayout, setPosLayout, curveRange, setCurveRange,
       benchmark, setBenchmark, klineRange, setKlineRange,
       subInd, setSubInd, showBoll, setShowBoll,
+      klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope, sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
       toasts, toast, dismissToast, confirm, confirmState, resolveConfirm,

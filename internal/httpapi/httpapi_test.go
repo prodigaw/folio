@@ -509,3 +509,70 @@ func TestSecurityHardeningDemoIsolationSSRFAndPathTraversal(t *testing.T) {
 		t.Fatalf("SSRF webhook alert expected 400, got %d: %s", recSSRF.Code, recSSRF.Body.String())
 	}
 }
+
+func TestKlinesEndDateParameterValidationAndAnchoring(t *testing.T) {
+	h, _, _ := buildTestServer(t, true, false)
+
+	// Valid historical end date anchors returned bars on or before 2025-12-31
+	recOK := httptest.NewRecorder()
+	h.ServeHTTP(recOK, httptest.NewRequest(http.MethodGet, "/api/v1/klines?symbol=NVDA&ktype=2&num=40&end=2025-12-31", nil))
+	if recOK.Code != 200 {
+		t.Fatalf("expected 200 for valid klines end date, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Bars []struct {
+				T int64 `json:"t"`
+			} `json:"bars"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &env); err != nil || !env.OK || len(env.Data.Bars) != 40 {
+		t.Fatalf("expected 40 bars anchored at end=2025-12-31, got ok=%v len=%d err=%v", env.OK, len(env.Data.Bars), err)
+	}
+	cutoff := int64(1767225599) // 2025-12-31T23:59:59Z
+	lastT := env.Data.Bars[len(env.Data.Bars)-1].T
+	if lastT > cutoff {
+		t.Fatalf("expected last bar timestamp <= %d (2025-12-31), got %d", cutoff, lastT)
+	}
+
+	// Malformed end date returns 400 invalid_end_date
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, "/api/v1/klines?symbol=NVDA&ktype=2&end=2025-99-99", nil))
+	if recBad.Code != 400 || !strings.Contains(recBad.Body.String(), "invalid_end_date") {
+		t.Fatalf("expected 400 invalid_end_date, got %d: %s", recBad.Code, recBad.Body.String())
+	}
+
+	// Full history mode (all=1 / omitted num) returns multi-year series (> 370 bars) and supports monthly ktype=4
+	recAll := httptest.NewRecorder()
+	h.ServeHTTP(recAll, httptest.NewRequest(http.MethodGet, "/api/v1/klines?symbol=NVDA&ktype=2&all=1", nil))
+	if recAll.Code != 200 {
+		t.Fatalf("expected 200 for all=1 klines, got %d: %s", recAll.Code, recAll.Body.String())
+	}
+	var envAll struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Bars []struct {
+				T int64 `json:"t"`
+			} `json:"bars"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recAll.Body.Bytes(), &envAll); err != nil || !envAll.OK || len(envAll.Data.Bars) <= 370 {
+		t.Fatalf("expected > 370 full-history daily bars for all=1, got ok=%v len=%d err=%v", envAll.OK, len(envAll.Data.Bars), err)
+	}
+
+	for _, kt := range []string{"4", "11", "5"} {
+		recPer := httptest.NewRecorder()
+		h.ServeHTTP(recPer, httptest.NewRequest(http.MethodGet, "/api/v1/klines?symbol=NVDA&ktype="+kt+"&all=1", nil))
+		if recPer.Code != 200 {
+			t.Fatalf("expected 200 for ktype=%s, got %d: %s", kt, recPer.Code, recPer.Body.String())
+		}
+	}
+
+	// Malformed start date returns 400 invalid_start_date
+	recBadStart := httptest.NewRecorder()
+	h.ServeHTTP(recBadStart, httptest.NewRequest(http.MethodGet, "/api/v1/klines?symbol=NVDA&ktype=2&start=bad-date", nil))
+	if recBadStart.Code != 400 || !strings.Contains(recBadStart.Body.String(), "invalid_start_date") {
+		t.Fatalf("expected 400 invalid_start_date, got %d: %s", recBadStart.Code, recBadStart.Body.String())
+	}
+}
