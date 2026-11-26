@@ -202,6 +202,8 @@ export const KlineChart: React.FC<{
   const barsRef = useRef<KLineData[]>([]);
   const klineRangeRef = useRef<KlineRange>(klineRange);
   klineRangeRef.current = klineRange;
+  const lastViewportKeyRef = useRef<string>('');
+  const lastDataSigRef = useRef<string>('');
 
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
   const [drawBarOpen, setDrawBarOpen] = useState(false);
@@ -226,6 +228,10 @@ export const KlineChart: React.FC<{
   barsRef.current = klineData;
 
   const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 640;
+  const latestClose = bars[bars.length - 1]?.c ?? 100;
+  // Lock Y-axis width so tick label length changes (e.g. 99.5 <-> 100.0, 900K <-> 1.2M)
+  // never resize the main plot width and shake candles horizontally while pinching/panning.
+  const fixedYAxisWidth = latestClose >= 10000 ? 72 : isMobileViewport ? 56 : 64;
   const baseMainHeight = isMobileViewport
     ? 276
     : customMainHeight
@@ -475,6 +481,7 @@ export const KlineChart: React.FC<{
       },
       yAxis: {
         show: true,
+        size: fixedYAxisWidth,
         axisLine: { show: true, color: p.axisBorderColor, size: 1 },
         tickLine: { show: true, size: 1, length: 3, color: p.axisBorderColor },
         tickText: { show: true, color: p.textMuted, size: 10.5, family: p.fontFamily },
@@ -578,13 +585,142 @@ export const KlineChart: React.FC<{
       },
     });
 
-    const ro = new ResizeObserver(() => {
-      chartRef.current?.resize();
-    });
-    ro.observe(el);
+    // Smooth, jitter-free mobile pinch-zoom interception (capture phase on container):
+    // 1. Replaces KLineChart's noisy 5x incremental pinch with direct EMA-filtered proportional scaling.
+    // 2. Coalesces zoom updates to 1 requestAnimationFrame + 1.8px / 0.8% dead-zone to remove finger tremor.
+    // 3. Keeps scroll locked through the 2->1 finger lift transition so releasing a pinch never drifts/flings.
+    let pinching = false;
+    let suppressSyntheticCancel = false;
+    let startDist = 0;
+    let smoothedDist = 0;
+    let lastAppliedDist = 0;
+    let startBarSpace = 8;
+    let anchorX = 0;
+    let rafId: number | null = null;
+    let cooldownTimer: number | null = null;
+    let cooldownUntil = 0;
+
+    const getTouchDist = (t0: Touch, t1: Touch) =>
+      Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+
+    const beginPinchAnchor = (t0: Touch, t1: Touch) => {
+      const rect = el.getBoundingClientRect();
+      const rawDist = getTouchDist(t0, t1);
+      startDist = Math.max(16, rawDist);
+      smoothedDist = rawDist;
+      lastAppliedDist = rawDist;
+      startBarSpace = chart.getBarSpace().bar || 8;
+      const mainWidth = chart.getSize(CANDLE_PANE_ID, 'main')?.width || Math.max(120, rect.width - 64);
+      const plotMaxX = Math.max(24, mainWidth - 12);
+      const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+      anchorX = Math.max(12, Math.min(plotMaxX, midX));
+    };
+
+    const cancelPendingChartSingleTouch = () => {
+      const target = el.firstElementChild ?? el;
+      suppressSyntheticCancel = true;
+      try {
+        const cancelEv = new Event('touchcancel', { bubbles: true, cancelable: false });
+        Object.defineProperty(cancelEv, 'changedTouches', { value: [] });
+        Object.defineProperty(cancelEv, 'touches', { value: [] });
+        target.dispatchEvent(cancelEv);
+      } finally {
+        suppressSyntheticCancel = false;
+      }
+    };
+
+    const flushPinchFrame = () => {
+      rafId = null;
+      if (!pinching || chartRef.current !== chart) return;
+      if (Math.abs(smoothedDist - lastAppliedDist) < 1.8) return;
+      const targetBarSpace = Math.max(0.12, Math.min(36, startBarSpace * (smoothedDist / startDist)));
+      const curBarSpace = chart.getBarSpace().bar;
+      if (!curBarSpace || curBarSpace <= 0) return;
+      const stepRatio = targetBarSpace / curBarSpace;
+      if (Math.abs(stepRatio - 1) < 0.008) return;
+      lastAppliedDist = smoothedDist;
+      chart.zoomAtCoordinate(stepRatio, { x: anchorX, y: 0 }, 0);
+    };
+
+    const onTouchStartCapture = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        if (cooldownTimer !== null) {
+          window.clearTimeout(cooldownTimer);
+          cooldownTimer = null;
+        }
+        if (!pinching) {
+          cancelPendingChartSingleTouch();
+          pinching = true;
+          chart.setScrollEnabled(false);
+        }
+        if (e.touches.length === 2) {
+          beginPinchAnchor(e.touches[0], e.touches[1]);
+        }
+        e.stopPropagation();
+        return;
+      }
+      if (pinching || Date.now() < cooldownUntil) {
+        e.stopPropagation();
+      }
+    };
+
+    const onTouchMoveCapture = (e: TouchEvent) => {
+      if (pinching) {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+        if (e.touches.length === 2) {
+          const rawDist = getTouchDist(e.touches[0], e.touches[1]);
+          smoothedDist = smoothedDist * 0.45 + rawDist * 0.55;
+          if (rafId === null) {
+            rafId = window.requestAnimationFrame(flushPinchFrame);
+          }
+        }
+        return;
+      }
+      if (Date.now() < cooldownUntil) {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const onTouchEndOrCancelCapture = (e: TouchEvent) => {
+      if (suppressSyntheticCancel) return;
+      if (!pinching) return;
+      e.stopPropagation();
+      if (e.touches.length === 2) {
+        beginPinchAnchor(e.touches[0], e.touches[1]);
+        return;
+      }
+      if (e.touches.length === 0) {
+        pinching = false;
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        cooldownUntil = Date.now() + 90;
+        if (cooldownTimer !== null) window.clearTimeout(cooldownTimer);
+        cooldownTimer = window.setTimeout(() => {
+          cooldownTimer = null;
+          chartRef.current?.setScrollEnabled(true);
+        }, 90);
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStartCapture, { capture: true, passive: true });
+    el.addEventListener('touchmove', onTouchMoveCapture, { capture: true, passive: false });
+    el.addEventListener('touchend', onTouchEndOrCancelCapture, { capture: true, passive: true });
+    el.addEventListener('touchcancel', onTouchEndOrCancelCapture, { capture: true, passive: true });
 
     return () => {
-      ro.disconnect();
+      el.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
+      el.removeEventListener('touchmove', onTouchMoveCapture, { capture: true });
+      el.removeEventListener('touchend', onTouchEndOrCancelCapture, { capture: true });
+      el.removeEventListener('touchcancel', onTouchEndOrCancelCapture, { capture: true });
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (cooldownTimer !== null) window.clearTimeout(cooldownTimer);
+      chart.setScrollEnabled(true);
+      lastViewportKeyRef.current = '';
+      lastDataSigRef.current = '';
       chartRef.current = null;
       dispose(el);
     };
@@ -592,11 +728,22 @@ export const KlineChart: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bars.length > 0]);
 
-  // 2. Sync symbol, period, and bars into the live KLineChart instance without full teardown
+  // 2. Sync symbol, period, and bars into the live KLineChart instance without resetting user zoom on idle refetches
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
-    const latestPrice = bars[bars.length - 1]?.c ?? 100;
+    const viewportKey = `${symbol}:${klineRange}`;
+    const lastBar = bars[bars.length - 1];
+    const dataSig = `${bars.length}:${bars[0].t}:${lastBar.t}:${lastBar.c}:${lastBar.v ?? 0}`;
+    if (viewportKey === lastViewportKeyRef.current && dataSig === lastDataSigRef.current) {
+      return;
+    }
+
+    const viewportChanged = viewportKey !== lastViewportKeyRef.current;
+    lastViewportKeyRef.current = viewportKey;
+    lastDataSigRef.current = dataSig;
+
+    const latestPrice = lastBar?.c ?? 100;
     const pricePrecision = latestPrice < 2 ? 4 : 2;
     chart.setSymbol({
       ticker: symbol || 'US',
@@ -605,7 +752,9 @@ export const KlineChart: React.FC<{
     });
     chart.setPeriod(toKLinePeriod(klineRange));
     chart.resetData();
-    applyDefaultViewport(chart, bars, klineRange);
+    if (viewportChanged) {
+      applyDefaultViewport(chart, bars, klineRange);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, klineRange, klineData]);
 
@@ -618,13 +767,13 @@ export const KlineChart: React.FC<{
     setActiveDrawTool(null);
   }, [symbol]);
 
-  // 3. Sync theme & updown semantic colors dynamically
+  // 3. Sync theme, updown semantic colors, and static Y-axis width dynamically
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
     chart.setStyles(buildStyles());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedTheme, updown]);
+  }, [resolvedTheme, updown, fixedYAxisWidth]);
 
   // 6. Sync main-pane indicators (MA/EMA/BOLL/VWAP), Volume pane, and Sub-pane (MACD/RSI/KDJ/ATR)
   useEffect(() => {
