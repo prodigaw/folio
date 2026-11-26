@@ -17,10 +17,8 @@ const RANGES: Array<{ key: CurveRange; label: string; desc: string }> = [
   { key: '1d', label: '1日', desc: '盘中 10 分钟级涨跌幅（期初基准）' },
   { key: '1w', label: '1周', desc: '近 7 日含现金总资产轨迹' },
   { key: '1m', label: '1月', desc: '近 30 日含现金总资产轨迹' },
-  { key: '3m', label: '3月', desc: '近 1 季度含现金总资产轨迹' },
   { key: '6m', label: '6月', desc: '近半年含现金总资产轨迹' },
   { key: 'ytd', label: '今年', desc: '今年以来 (YTD) 净值轨迹' },
-  { key: '1y', label: '1年', desc: '过去 1 年含现金总资产轨迹' },
 ];
 
 const VIEW_MODES: Array<{ key: BenchmarkSymbol; label: string; shortLabel: string }> = [

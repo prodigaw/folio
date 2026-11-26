@@ -1567,10 +1567,10 @@ export const LabPage: React.FC<{
                   value={shareRange}
                   onChange={setShareRange}
                   options={[
+                    { value: '1w', label: '1W' },
                     { value: '1m', label: '1M' },
-                    { value: '3m', label: '3M' },
+                    { value: '6m', label: '6M' },
                     { value: 'ytd', label: 'YTD' },
-                    { value: '1y', label: '1Y' },
                   ]}
                 />
               }

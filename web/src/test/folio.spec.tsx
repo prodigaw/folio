@@ -351,6 +351,13 @@ describe('UI Primitives regression fixes', () => {
     expect(screen.getAllByText('$15,420.50').length).toBeGreaterThan(0);
     expect(screen.getByText('区间高 / 低净值')).toBeInTheDocument();
     expect(screen.getByText('最大回撤')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1日' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1周' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1月' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '6月' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '今年' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '3月' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '1年' })).not.toBeInTheDocument();
   });
 
   it('renders 1D EquityCurveChart as initial-point-anchored percentage curve with amplified intraday contrast', () => {

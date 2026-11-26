@@ -113,7 +113,10 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   });
   const [tableView, setTableViewState] = useState<TableViewMode>(() => readLS<TableViewMode>('folio.tableView', 'detail'));
   const [posLayout, setPosLayoutState] = useState<'table' | 'cards'>(() => readLS<'table' | 'cards'>('folio.posLayout', 'table'));
-  const [curveRange, setCurveRangeState] = useState<CurveRange>(() => readLS<CurveRange>('folio.curveRange', '1m'));
+  const [curveRange, setCurveRangeState] = useState<CurveRange>(() => {
+    const saved = readLS<CurveRange>('folio.curveRange', '1m');
+    return (['1d', '1w', '1m', '6m', 'ytd'] as CurveRange[]).includes(saved) ? saved : '1m';
+  });
   const [benchmark, setBenchmarkState] = useState<BenchmarkSymbol>(() => readLS<BenchmarkSymbol>('folio.curveBenchmark', ''));
   const [klineRange, setKlineRangeState] = useState<KlineRange>(() => readLS<KlineRange>('folio.klineRange', 'day'));
   const [subInd, setSubIndState] = useState<SubIndicator>(() => readLS<SubIndicator>('folio.subInd', 'macd'));
