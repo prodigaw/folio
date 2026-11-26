@@ -17,6 +17,7 @@ import { usePreferences } from '../context/PreferencesContext';
 import { clearOwnerWorkspaceCache } from '../context/WorkspaceLayoutContext';
 import { clearCachedState } from '../hooks/useAppQueries';
 import { Badge, Button } from '../components/ui/Primitives';
+import { BrandMark } from '../components/ui/BrandMark';
 
 export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = true }) => {
   const navigate = useNavigate();
@@ -70,20 +71,10 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
         {/* ==================== Left Brand & Architecture Showcase ==================== */}
         <section className="hero-surface lg:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-between gap-6">
           <div className="space-y-5">
-            {/* Brand Gradient Mark */}
+            {/* Brand Swiss Grid Mark */}
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <span
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-lg font-black select-none"
-                  style={{
-                    color: '#fff',
-                    background:
-                      'linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 52%, color-mix(in srgb, var(--accent) 55%, var(--status-info)) 100%)',
-                    boxShadow: '0 10px 28px -8px var(--accent), inset 0 1px 0 rgba(255,255,255,0.28)',
-                  }}
-                >
-                  F
-                </span>
+                <BrandMark size={44} />
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-[17px] font-bold tracking-tight">Folio · Meridian Ledger</span>

@@ -32,6 +32,7 @@ import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
 import { fmtPct } from '../../utils/format';
+import { BrandMark } from '../ui/BrandMark';
 
 const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
   cockpit: Activity,
@@ -42,21 +43,6 @@ const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
 };
 
 const MOBILE_DOCK_MAX = 4;
-
-const BrandMark: React.FC<{ size?: number }> = ({ size = 28 }) => (
-  <span
-    className="inline-flex items-center justify-center rounded-[9px] font-black text-white shrink-0"
-    style={{
-      width: size,
-      height: size,
-      fontSize: size * 0.46,
-      background: 'linear-gradient(135deg, var(--accent) 0%, #c26bff 100%)',
-      boxShadow: '0 6px 16px -6px var(--accent), inset 0 1px 0 rgba(255,255,255,0.25)',
-    }}
-  >
-    F
-  </span>
-);
 
 export const WorkstationShell: React.FC<{
   session?: SessionInfo;

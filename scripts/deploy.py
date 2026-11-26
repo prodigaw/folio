@@ -234,10 +234,10 @@ if [ -f {LEGACY_DIR}/data/state.db ] && [ ! -f {REMOTE_DIR}/data/folio.db ]; the
   echo "[ OK ] Hot-backed up legacy state.db"
 fi
 
-# 3. Preserve Android APK downloads (latest.json + apk)
-if [ -d {LEGACY_DIR}/schwab_sync/web/static/download ]; then
+# 3. Preserve Android APK downloads (only seed from legacy if not yet present, never overwrite newer APKs!)
+if [ ! -f {REMOTE_DIR}/data/downloads/latest.json ] && [ -d {LEGACY_DIR}/schwab_sync/web/static/download ]; then
   cp -a {LEGACY_DIR}/schwab_sync/web/static/download/. {REMOTE_DIR}/data/downloads/
-  echo "[ OK ] Synced Android download assets"
+  echo "[ OK ] Seeded Android download assets from legacy"
 fi
 
 # 4. Generate {REMOTE_DIR}/config.yaml from legacy config.yaml if not yet created (preserves auth, moomoo AppKey, schwab mode!)
