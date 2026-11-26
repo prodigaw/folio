@@ -255,51 +255,65 @@ export const KlineChart: React.FC<{
     chart.scrollToRealTime(0);
   };
 
-  // Helper: deterministic theme + updown palette directly from React state
-  // (avoids stale CSS variable reads on initial mount and delivers vivid moomoo/TradingView K-line colors)
+  // Helper: deterministic Folio "Nova" palette directly from React theme + updown state
+  // Matches pre-migration lightweight-charts & index.css tokens while avoiding stale CSS var reads
+  // and keeping market direction colors strictly decoupled from system status colors.
   const readPalette = () => {
     const isDark = resolvedTheme === 'dark';
     const isCN = updown === 'cn';
-    // Vivid emerald green & crimson red for K-lines (strictly decoupled from system status colors)
-    const vividGreen = isDark ? '#00D26A' : '#00B050';
-    const vividRed = isDark ? '#FF3344' : '#E62020';
-    const upColor = isCN ? vividRed : vividGreen;
-    const downColor = isCN ? vividGreen : vividRed;
+    // Exact Nova --market-up / --market-down tokens from web/src/styles/index.css
+    const marketGreen = isDark ? '#22d39a' : '#0ea56a';
+    const marketRed = isDark ? '#ff5c6c' : '#e5484d';
+    const upColor = isCN ? marketRed : marketGreen;
+    const downColor = isCN ? marketGreen : marketRed;
+
+    // Exact Nova --accent / --status-warning / --status-info tokens (aligned with ChartIndicatorModal)
+    const accentColor = isDark ? '#8b7dff' : '#5b4dff';
+    const warningColor = isDark ? '#ffb224' : '#d88a0b';
+    const infoColor = isDark ? '#5eb0ff' : '#3b82f6';
+    const textSecondary = isDark ? '#a3a9b6' : '#4a5162';
 
     return {
       isDark,
       upColor,
       downColor,
-      textColor: isDark ? '#F1F5F9' : '#0F172A',
-      textMuted: isDark ? '#8B95A8' : '#64748B',
-      textSecondary: isDark ? '#CBD5E1' : '#334155',
-      surfaceRaised: isDark ? '#151822' : '#FFFFFF',
-      borderStrong: isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(15, 23, 42, 0.2)',
-      // High-visibility TradingView/moomoo-style crosshair
-      crosshairLine: isDark ? 'rgba(226, 232, 240, 0.78)' : 'rgba(15, 23, 42, 0.72)',
-      crosshairBadgeBg: isDark ? '#334155' : '#0F172A',
-      crosshairBadgeBorder: isDark ? '#64748B' : '#0F172A',
-      crosshairBadgeText: '#FFFFFF',
-      // Distinct, vivid indicator & cost-basis colors
-      ma5Color: isDark ? '#FACC15' : '#F59E0B',
-      ma10Color: isDark ? '#22D3EE' : '#06B6D4',
-      ma20Color: isDark ? '#C084FC' : '#8B5CF6',
-      ma50Color: isDark ? '#60A5FA' : '#2563EB',
-      ma120Color: isDark ? '#F472B6' : '#DB2777',
-      ma200Color: isDark ? '#E2E8F0' : '#475569',
-      avgCostColor: isDark ? '#38BDF8' : '#0284C7',
-      avgCostText: isDark ? '#082F49' : '#FFFFFF',
-      hifoCostColor: isDark ? '#FBBF24' : '#EA580C',
-      hifoCostText: isDark ? '#1C1917' : '#FFFFFF',
-      targetColor: isDark ? '#A78BFA' : '#7C3AED',
-      targetText: isDark ? '#1E1B4B' : '#FFFFFF',
-      accentColor: isDark ? '#8B7DFF' : '#5B4DFF',
-      warningColor: isDark ? '#FBBF24' : '#EA580C',
-      infoColor: isDark ? '#38BDF8' : '#0284C7',
+      lastBadgeText: isDark ? '#0b0d12' : '#ffffff',
+      textColor: isDark ? '#f4f5f7' : '#0b0d12',
+      textMuted: isDark ? '#6c7383' : '#8a91a0',
+      textSecondary,
+      surfaceRaised: isDark ? '#151820' : '#ffffff',
+      borderStrong: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 18, 30, 0.15)',
+      // Clean TradingView / Nova crosshair — clearly visible without harshness
+      crosshairLine: isDark ? 'rgba(163, 169, 182, 0.58)' : 'rgba(74, 81, 98, 0.5)',
+      crosshairBadgeBg: isDark ? '#232836' : '#1f2430',
+      crosshairBadgeBorder: isDark ? 'rgba(255, 255, 255, 0.14)' : '#1f2430',
+      crosshairBadgeText: isDark ? '#f4f5f7' : '#ffffff',
+      // Pre-migration Nova moving average & reference line colors
+      ma5Color: warningColor,
+      ma10Color: '#06b6d4',
+      ma20Color: accentColor,
+      ma50Color: infoColor,
+      ma120Color: '#ec4899',
+      ma200Color: colorWithAlpha(textSecondary, 0.88),
+      avgCostColor: infoColor,
+      avgCostText: isDark ? '#0b0d12' : '#ffffff',
+      avgCostLabelBg: colorWithAlpha(infoColor, isDark ? 0.16 : 0.11),
+      avgCostLabelBorder: colorWithAlpha(infoColor, isDark ? 0.42 : 0.32),
+      hifoCostColor: warningColor,
+      hifoCostText: isDark ? '#0b0d12' : '#ffffff',
+      hifoCostLabelBg: colorWithAlpha(warningColor, isDark ? 0.16 : 0.11),
+      hifoCostLabelBorder: colorWithAlpha(warningColor, isDark ? 0.42 : 0.32),
+      targetColor: accentColor,
+      targetText: '#ffffff',
+      targetLabelBg: colorWithAlpha(accentColor, isDark ? 0.18 : 0.11),
+      targetLabelBorder: colorWithAlpha(accentColor, isDark ? 0.44 : 0.32),
+      accentColor,
+      warningColor,
+      infoColor,
       fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
       gridColor: isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.075)',
-      axisBorderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.14)',
-      sepColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.13)',
+      axisBorderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.12)',
+      sepColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.1)',
     };
   };
 
@@ -342,7 +356,7 @@ export const KlineChart: React.FC<{
               paddingTop: 2,
               paddingRight: 5,
               paddingBottom: 2,
-              color: '#FFFFFF',
+              color: p.lastBadgeText,
               family: p.fontFamily,
               weight: 700,
               borderRadius: 3,
@@ -432,9 +446,9 @@ export const KlineChart: React.FC<{
             borderStyle: 'solid',
             borderSize: 1,
             borderDashedValue: [2, 2],
-            upColor: colorWithAlpha(p.upColor, 0.85),
-            downColor: colorWithAlpha(p.downColor, 0.85),
-            noChangeColor: colorWithAlpha(p.textMuted, 0.5),
+            upColor: colorWithAlpha(p.upColor, 0.8),
+            downColor: colorWithAlpha(p.downColor, 0.8),
+            noChangeColor: colorWithAlpha(p.textMuted, 0.45),
           },
         ],
         lines: [
@@ -475,12 +489,12 @@ export const KlineChart: React.FC<{
         show: true,
         horizontal: {
           show: true,
-          line: { show: true, style: 'dashed', dashedValue: [5, 4], size: 1.1, color: p.crosshairLine },
+          line: { show: true, style: 'dashed', dashedValue: [4, 4], size: 1, color: p.crosshairLine },
           text: {
             show: true,
-            size: 11,
+            size: 10.5,
             family: p.fontFamily,
-            weight: 700,
+            weight: 600,
             color: p.crosshairBadgeText,
             backgroundColor: p.crosshairBadgeBg,
             borderColor: p.crosshairBadgeBorder,
@@ -488,18 +502,18 @@ export const KlineChart: React.FC<{
             borderRadius: 4,
             paddingLeft: 6,
             paddingRight: 6,
-            paddingTop: 2.5,
-            paddingBottom: 2.5,
+            paddingTop: 2,
+            paddingBottom: 2,
           },
         },
         vertical: {
           show: true,
-          line: { show: true, style: 'dashed', dashedValue: [5, 4], size: 1.1, color: p.crosshairLine },
+          line: { show: true, style: 'dashed', dashedValue: [4, 4], size: 1, color: p.crosshairLine },
           text: {
             show: true,
-            size: 11,
+            size: 10.5,
             family: p.fontFamily,
-            weight: 700,
+            weight: 600,
             color: p.crosshairBadgeText,
             backgroundColor: p.crosshairBadgeBg,
             borderColor: p.crosshairBadgeBorder,
@@ -507,16 +521,16 @@ export const KlineChart: React.FC<{
             borderRadius: 4,
             paddingLeft: 6,
             paddingRight: 6,
-            paddingTop: 2.5,
-            paddingBottom: 2.5,
+            paddingTop: 2,
+            paddingBottom: 2,
           },
         },
       },
       overlay: {
-        line: { style: 'solid', smooth: false, color: '#38bdf8', size: 1.5, dashedValue: [4, 3] },
+        line: { style: 'solid', smooth: false, color: p.infoColor, size: 1.4, dashedValue: [4, 3] },
         point: {
-          color: '#38bdf8',
-          borderColor: 'rgba(56, 189, 248, 0.35)',
+          color: p.infoColor,
+          borderColor: colorWithAlpha(p.infoColor, 0.35),
           borderSize: 2,
           radius: 4,
           activeColor: p.accentColor,
@@ -526,8 +540,8 @@ export const KlineChart: React.FC<{
         },
         text: {
           color: p.textColor,
-          backgroundColor: colorWithAlpha(p.surfaceRaised, 0.9),
-          borderColor: '#38bdf8',
+          backgroundColor: colorWithAlpha(p.surfaceRaised, 0.92),
+          borderColor: p.infoColor,
           borderSize: 1,
           borderRadius: 4,
           size: 10.5,
@@ -689,9 +703,9 @@ export const KlineChart: React.FC<{
           calcParams: [20, 2],
           styles: {
             lines: [
-              { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.85) },
-              { style: 'dashed', smooth: false, size: 1, dashedValue: [2, 3], color: colorWithAlpha('#38bdf8', 0.5) },
-              { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.85) },
+              { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
+              { style: 'dashed', smooth: false, size: 1, dashedValue: [2, 3], color: colorWithAlpha('#38bdf8', 0.45) },
+              { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
             ],
           },
         },
@@ -730,14 +744,14 @@ export const KlineChart: React.FC<{
                 borderStyle: 'solid',
                 borderSize: 1,
                 borderDashedValue: [2, 2],
-                upColor: colorWithAlpha(p.upColor, 0.78),
-                downColor: colorWithAlpha(p.downColor, 0.78),
-                noChangeColor: colorWithAlpha(p.textMuted, 0.45),
+                upColor: colorWithAlpha(p.upColor, p.isDark ? 0.5 : 0.46),
+                downColor: colorWithAlpha(p.downColor, p.isDark ? 0.5 : 0.46),
+                noChangeColor: colorWithAlpha(p.textMuted, 0.35),
               },
             ],
             lines: [
-              { style: 'solid', smooth: false, size: 1.1, dashedValue: [2, 2], color: p.ma5Color },
-              { style: 'solid', smooth: false, size: 1.1, dashedValue: [2, 2], color: p.ma10Color },
+              { style: 'solid', smooth: false, size: 1.1, dashedValue: [2, 2], color: colorWithAlpha(p.ma5Color, 0.88) },
+              { style: 'solid', smooth: false, size: 1.1, dashedValue: [2, 2], color: colorWithAlpha(p.ma10Color, 0.88) },
             ],
           },
         },
@@ -855,7 +869,9 @@ export const KlineChart: React.FC<{
           priceText: fmtPrice(avgCost),
           color: p.avgCostColor,
           textColor: p.avgCostText,
-          dashedValue: [6, 4],
+          labelBg: p.avgCostLabelBg,
+          labelBorder: p.avgCostLabelBorder,
+          dashedValue: [5, 4],
         },
       });
     }
@@ -877,6 +893,8 @@ export const KlineChart: React.FC<{
           priceText: fmtPrice(hifoNextCost),
           color: p.hifoCostColor,
           textColor: p.hifoCostText,
+          labelBg: p.hifoCostLabelBg,
+          labelBorder: p.hifoCostLabelBorder,
           dashedValue: [2, 3],
         },
       });
@@ -893,7 +911,9 @@ export const KlineChart: React.FC<{
           priceText: fmtPrice(analystTargetAvg),
           color: p.targetColor,
           textColor: p.targetText,
-          dashedValue: [6, 4],
+          labelBg: p.targetLabelBg,
+          labelBorder: p.targetLabelBorder,
+          dashedValue: [5, 4],
         },
       });
     }
@@ -937,7 +957,7 @@ export const KlineChart: React.FC<{
             side: isBuy ? 'BUY' : 'SELL',
             text: `${isBuy ? 'B' : 'S'} $${ex.price.toFixed(0)}`,
             color: isBuy ? p.upColor : p.downColor,
-            textColor: '#FFFFFF',
+            textColor: p.lastBadgeText,
           },
         });
       }

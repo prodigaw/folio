@@ -7,6 +7,8 @@ export interface CostLineExtendData {
   priceText: string;
   color: string;
   textColor?: string;
+  labelBg?: string;
+  labelBorder?: string;
   dashedValue?: number[];
 }
 
@@ -109,9 +111,10 @@ export function ensureKLineExtensionsRegistered(): void {
       if (!coordinates[0]) return [];
       const y = coordinates[0].y;
       const ext = overlay.extendData;
-      const color = ext?.color || '#38bdf8';
-      const textColor = ext?.textColor || '#ffffff';
-      const dashedValue = ext?.dashedValue || [6, 4];
+      const color = ext?.color || '#5eb0ff';
+      const textColor = ext?.textColor || '#0b0d12';
+      const dashedValue = ext?.dashedValue || [5, 4];
+      const hasTintedPill = Boolean(ext?.labelBg);
       return [
         {
           type: 'line',
@@ -124,7 +127,7 @@ export function ensureKLineExtensionsRegistered(): void {
           styles: {
             style: 'dashed',
             color,
-            size: 1.4,
+            size: 1.2,
             dashedValue,
           },
           ignoreEvent: true,
@@ -138,20 +141,35 @@ export function ensureKLineExtensionsRegistered(): void {
             align: 'left',
             baseline: 'bottom',
           },
-          styles: {
-            style: 'fill',
-            color: textColor,
-            backgroundColor: color,
-            borderSize: 0,
-            borderColor: 'transparent',
-            borderRadius: 4,
-            paddingLeft: 6,
-            paddingRight: 6,
-            paddingTop: 2,
-            paddingBottom: 2,
-            size: 10.5,
-            weight: 700,
-          },
+          styles: hasTintedPill
+            ? {
+                style: 'stroke_fill',
+                color,
+                backgroundColor: ext?.labelBg,
+                borderSize: 1,
+                borderColor: ext?.labelBorder || color,
+                borderRadius: 4,
+                paddingLeft: 6,
+                paddingRight: 6,
+                paddingTop: 1.5,
+                paddingBottom: 1.5,
+                size: 10.5,
+                weight: 600,
+              }
+            : {
+                style: 'fill',
+                color: textColor,
+                backgroundColor: color,
+                borderSize: 0,
+                borderColor: 'transparent',
+                borderRadius: 4,
+                paddingLeft: 6,
+                paddingRight: 6,
+                paddingTop: 2,
+                paddingBottom: 2,
+                size: 10.5,
+                weight: 700,
+              },
           ignoreEvent: true,
         },
       ];
@@ -159,8 +177,8 @@ export function ensureKLineExtensionsRegistered(): void {
     createYAxisFigures: ({ coordinates, bounding, yAxis, overlay }) => {
       if (!coordinates[0]) return [];
       const ext = overlay.extendData;
-      const color = ext?.color || '#38bdf8';
-      const textColor = ext?.textColor || '#ffffff';
+      const color = ext?.color || '#5eb0ff';
+      const textColor = ext?.textColor || '#0b0d12';
       const isFromZero = yAxis?.isFromZero() ?? false;
       return [
         {
@@ -205,8 +223,8 @@ export function ensureKLineExtensionsRegistered(): void {
       const { x, y } = coordinates[0];
       const ext = overlay.extendData;
       const isBuy = ext?.side === 'BUY';
-      const color = ext?.color || (isBuy ? '#00c853' : '#ff3b4e');
-      const textColor = ext?.textColor || '#ffffff';
+      const color = ext?.color || (isBuy ? '#22d39a' : '#ff5c6c');
+      const textColor = ext?.textColor || '#0b0d12';
       return [
         {
           type: 'text',
