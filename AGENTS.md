@@ -32,6 +32,6 @@
 
 ## 3. 核心架构不变量
 
-- **纯美股 + 碎股，零期权、零新浪、零 `/api/v1/unusual`**。
+- **纯美股 + 碎股，零期权行情/交易、零新浪、零 `/api/v1/unusual`**（例外：`/lab` 保留纯离线 Black-Scholes 备兑期权覆盖数学计算器，不接入任何期权行情或期权委托）。
 - **语义色彩解耦**：行情涨跌色（`--market-up` / `--market-down`）与系统状态色（`--status-success` / `--status-danger` / `--status-warning`）严格隔离，切换红涨绿跌不得影响系统状态色。
 - **多券商委托约束**：Schwab 仅整股，IBKR 支持碎股与按金额下单；默认税务批次口径为 **HIFO**。
