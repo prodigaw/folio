@@ -78,6 +78,7 @@ func ValidateSymbol(raw string) (string, error) {
 type BrokerOrderRules struct {
 	AllowFractional   bool
 	AllowDollarOrders bool
+	BrokerLabel       string
 }
 
 // OrderSpec is the validated, canonical single-leg US equity spot order request
@@ -181,9 +182,13 @@ func ValidateOrderInputWithRules(in OrderInput, rules BrokerOrderRules) (OrderSp
 
 	var qty float64
 	var cashPtr *float64
+	brokerDesc := strings.TrimSpace(rules.BrokerLabel)
+	if brokerDesc == "" {
+		brokerDesc = "嘉信 Trader API"
+	}
 	if mode == "DOLLARS" {
 		if !rules.AllowDollarOrders {
-			return OrderSpec{}, fmt.Errorf("当前账户所属券商（Schwab API）不支持直接按金额下单，请切换至盈透（IBKR）或使用按股数整股下单")
+			return OrderSpec{}, fmt.Errorf("当前账户（%s）不支持直接按金额下单，请使用按股数整股下单", brokerDesc)
 		}
 		if ot != "MARKET" && ot != "LIMIT" {
 			return OrderSpec{}, fmt.Errorf("按金额（USD）下单仅支持市价单（MARKET）或限价单（LIMIT）")
@@ -203,7 +208,7 @@ func ValidateOrderInputWithRules(in OrderInput, rules BrokerOrderRules) (OrderSp
 		if !rules.AllowFractional {
 			rounded := math.Round(in.Quantity)
 			if math.Abs(in.Quantity-rounded) > 1e-6 {
-				return OrderSpec{}, fmt.Errorf("当前账户（嘉信 Trader API）仅支持正整数股委托；碎股下单请使用 IBKR 账户")
+				return OrderSpec{}, fmt.Errorf("当前账户（%s）仅支持正整数股委托", brokerDesc)
 			}
 			if rounded < 1 || rounded > 1_000_000 {
 				return OrderSpec{}, fmt.Errorf("单笔委托数量须在 1 至 1,000,000 股之间")

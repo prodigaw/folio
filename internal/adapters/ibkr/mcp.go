@@ -697,14 +697,24 @@ func extractMCPToolResult(raw []byte, toolName string) (json.RawMessage, error) 
 		return nil, fmt.Errorf("IBKR MCP %s 响应解析失败: %w", toolName, err)
 	}
 	if env.Error != nil {
-		return nil, fmt.Errorf("IBKR MCP %s 错误(%d): %s", toolName, env.Error.Code, env.Error.Message)
+		st := http.StatusBadGateway
+		if env.Error.Code <= -32400 && env.Error.Code >= -32699 {
+			st = http.StatusBadRequest
+		}
+		return nil, &APIError{Status: st, Message: fmt.Sprintf("IBKR MCP %s 错误(%d): %s", toolName, env.Error.Code, env.Error.Message)}
 	}
 	if env.Result.IsError {
 		msg := "工具返回错误"
 		if len(env.Result.Content) > 0 && env.Result.Content[0].Text != "" {
-			msg = env.Result.Content[0].Text
+			msg = strings.TrimSpace(env.Result.Content[0].Text)
+			var inner struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal([]byte(msg), &inner) == nil && strings.TrimSpace(inner.Message) != "" {
+				msg = strings.TrimSpace(inner.Message)
+			}
 		}
-		return nil, fmt.Errorf("IBKR MCP %s: %s", toolName, msg)
+		return nil, &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("IBKR MCP %s: %s", toolName, msg)}
 	}
 	if len(env.Result.StructuredContent) > 0 && string(env.Result.StructuredContent) != "null" {
 		return env.Result.StructuredContent, nil
@@ -984,6 +994,11 @@ func (c *Client) fetchTransactionsMCP(ctx context.Context, accountID string) ([]
 }
 
 func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error) {
+	isAutonomous := false
+	if ts, err := c.LoadMCPTokens(ctx); err == nil && strings.EqualFold(ts.FlowType, "AUTONOMOUS") {
+		isAutonomous = true
+	}
+
 	raw, err := c.callMCPTool(ctx, "get_account_orders", map[string]any{"show_completed": true})
 	if err != nil {
 		return nil, err
@@ -994,11 +1009,15 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 	if err := decodeJSONUseNumber(raw, &resp); err != nil {
 		return nil, err
 	}
+	seen := map[string]bool{}
 	out := make([]domain.TradeOrder, 0, len(resp.Orders))
 	for _, r := range resp.Orders {
 		oid := strOr(r, "order_id")
 		if oid == "" {
 			oid = strOr(r, "orderId")
+		}
+		if oid != "" {
+			seen[oid] = true
 		}
 		st := mapIBKRStatus(strOr(r, "status"))
 		if st == "" {
@@ -1013,11 +1032,14 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 			filled = domain.Float64(domain.D(r["filledQuantity"]), 4)
 		}
 		rem := math.Max(0, qty-filled)
-		var pPtr *float64
+		var pPtr, spPtr *float64
 		if p := domain.D(r["limit_price"]); p.GreaterThan(domain.Zero) {
 			pPtr = domain.Float64Ptr(&p, 4)
 		} else if p := domain.D(r["price"]); p.GreaterThan(domain.Zero) {
 			pPtr = domain.Float64Ptr(&p, 4)
+		}
+		if sp := domain.D(r["stop_price"]); sp.GreaterThan(domain.Zero) {
+			spPtr = domain.Float64Ptr(&sp, 4)
 		}
 		isAct := domain.IsOrderActive(st)
 		sym := strings.ToUpper(strOr(r, "symbol"))
@@ -1041,15 +1063,165 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 			FilledQuantity:    filled,
 			RemainingQuantity: rem,
 			Price:             pPtr,
+			StopPrice:         spPtr,
 			Status:            st,
 			StatusLabel:       domain.OrderStatusLabel(st),
 			Mode:              "live",
-			Editable:          isAct,
+			Editable:          isAct && isAutonomous,
 			Cancelable:        isAct,
 			EnteredTime:       strOr(r, "created_at"),
 		})
 	}
+
+	// Also merge staged AI Order Instructions (used in REVIEW_AND_APPROVE mode)
+	if instRaw, iErr := c.callMCPTool(ctx, "get_order_instructions", nil); iErr == nil {
+		for _, inst := range parseOrderInstructionsMCP(instRaw) {
+			if inst.OrderID != "" && seen[inst.OrderID] {
+				continue
+			}
+			if inst.OrderID != "" {
+				seen[inst.OrderID] = true
+			}
+			out = append(out, inst)
+		}
+	}
 	return out, nil
+}
+
+func parseOrderInstructionsMCP(raw json.RawMessage) []domain.TradeOrder {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var rows []map[string]any
+	if trimmed[0] == '[' {
+		_ = decodeJSONUseNumber(trimmed, &rows)
+	} else {
+		var env map[string]any
+		if decodeJSONUseNumber(trimmed, &env) == nil {
+			for _, key := range []string{"order_instructions", "instructions", "results", "items", "data"} {
+				if arr, ok := env[key].([]any); ok {
+					for _, it := range arr {
+						if m, ok := it.(map[string]any); ok {
+							rows = append(rows, m)
+						}
+					}
+					if len(rows) > 0 {
+						break
+					}
+				}
+			}
+		}
+	}
+
+	out := make([]domain.TradeOrder, 0, len(rows))
+	for _, r := range rows {
+		id := strOr(r, "id")
+		if id == "" {
+			id = strOr(r, "instruction_id")
+		}
+		if id == "" {
+			continue
+		}
+		sym := strings.ToUpper(strOr(r, "symbol"))
+		if sym == "" {
+			sym = strings.ToUpper(strOr(r, "ticker"))
+		}
+		if sym == "" {
+			if ct, ok := r["contract"].(map[string]any); ok {
+				sym = strings.ToUpper(strOr(ct, "symbol"))
+			}
+		}
+		side := strings.ToUpper(strOr(r, "side"))
+		ot := mapIBKROrderTypeReverse(strOr(r, "order_type"))
+		tif := mapIBKRTIFReverse(firstNonEmptyStr(strOr(r, "time_in_force"), strOr(r, "tif")))
+		qty := domain.Float64(domain.D(r["quantity"]), 4)
+		if qty == 0 {
+			qty = domain.Float64(domain.D(r["size"]), 4)
+		}
+		var pPtr *float64
+		if p := domain.D(r["limit_price"]); p.GreaterThan(domain.Zero) {
+			pPtr = domain.Float64Ptr(&p, 4)
+		} else if p := domain.D(r["price"]); p.GreaterThan(domain.Zero) {
+			pPtr = domain.Float64Ptr(&p, 4)
+		}
+		entered := firstNonEmptyStr(strOr(r, "created_at"), strOr(r, "createdAt"), strOr(r, "timestamp"), time.Now().UTC().Format(time.RFC3339))
+		desc := "IBKR AI 委托草稿（需在 IBKR 客户端确认后生效）"
+		if deepURL := strOr(r, "url"); deepURL != "" {
+			desc = desc + " " + deepURL
+		}
+		out = append(out, domain.TradeOrder{
+			OrderID:           id,
+			BrokerOrderID:     id,
+			Broker:            "ibkr",
+			AccountID:         MCPPrimaryAccountID,
+			Account:           MCPPrimaryAccountLbl,
+			Symbol:            sym,
+			AssetType:         "EQUITY",
+			Side:              side,
+			OrderType:         ot,
+			OrderMode:         "SHARES",
+			Session:           "NORMAL",
+			Duration:          tif,
+			Quantity:          qty,
+			RemainingQuantity: qty,
+			Price:             pPtr,
+			Status:            "AWAITING_MANUAL_REVIEW",
+			StatusLabel:       domain.OrderStatusLabel("AWAITING_MANUAL_REVIEW"),
+			StatusDescription: desc,
+			Mode:              "live",
+			Editable:          false,
+			Cancelable:        true,
+			EnteredTime:       entered,
+		})
+	}
+	return out
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+type mcpContractEntry struct {
+	UnderlyingContractID any    `json:"underlying_contract_id"`
+	ContractID           any    `json:"contract_id"`
+	Symbol               string `json:"symbol"`
+	Exchange             string `json:"exchange"`
+	CountryCode          string `json:"country_code"`
+	AssetClass           string `json:"asset_class"`
+	Sections             []struct {
+		SecurityType string `json:"security_type"`
+	} `json:"sections"`
+}
+
+func (e mcpContractEntry) hasSTK() bool {
+	if strings.EqualFold(e.AssetClass, "STK") || strings.EqualFold(e.AssetClass, "ETF") {
+		return true
+	}
+	for _, sec := range e.Sections {
+		if strings.EqualFold(sec.SecurityType, "STK") || strings.EqualFold(sec.SecurityType, "ETF") {
+			return true
+		}
+	}
+	return len(e.Sections) == 0 && e.AssetClass == ""
+}
+
+func (e mcpContractEntry) numericID() int64 {
+	for _, cand := range []any{e.UnderlyingContractID, e.ContractID} {
+		rawID := strings.TrimSpace(fmt.Sprint(cand))
+		if rawID == "" || rawID == "<nil>" || rawID == "0" {
+			continue
+		}
+		if idNum, err := strconv.ParseInt(rawID, 10, 64); err == nil && idNum > 0 {
+			return idNum
+		}
+	}
+	return 0
 }
 
 func (c *Client) resolveContractIDMCP(ctx context.Context, symbol string) (string, error) {
@@ -1066,35 +1238,53 @@ func (c *Client) resolveContractIDMCP(ctx context.Context, symbol string) (strin
 		return "", err
 	}
 	var resp struct {
-		Contracts []struct {
-			UnderlyingContractID any    `json:"underlying_contract_id"`
-			ContractID           any    `json:"contract_id"`
-			Symbol               string `json:"symbol"`
-			AssetClass           string `json:"asset_class"`
-		} `json:"contracts"`
+		Results   []mcpContractEntry `json:"results"`
+		Contracts []mcpContractEntry `json:"contracts"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Contracts) == 0 {
-		return "", fmt.Errorf("未在 IBKR MCP 合约库找到标的 %s", sym)
+	if err := decodeJSONUseNumber(raw, &resp); err != nil {
+		return "", &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("解析 IBKR MCP 合约搜索结果失败 (%s): %v", sym, err)}
 	}
-	picked := resp.Contracts[0]
-	for _, ct := range resp.Contracts {
-		if strings.EqualFold(ct.Symbol, sym) && (ct.AssetClass == "" || strings.EqualFold(ct.AssetClass, "STK")) {
-			picked = ct
-			break
+	entries := resp.Results
+	if len(entries) == 0 {
+		entries = resp.Contracts
+	}
+	if len(entries) == 0 {
+		return "", &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("未在 IBKR MCP 合约库找到标的 %s", sym)}
+	}
+
+	bestScore := -1
+	var bestID int64
+	for _, ct := range entries {
+		id := ct.numericID()
+		if id <= 0 {
+			continue
+		}
+		score := 0
+		if strings.EqualFold(strings.TrimSpace(ct.Symbol), sym) {
+			score += 100
+		}
+		if ct.hasSTK() {
+			score += 50
+		}
+		if strings.EqualFold(strings.TrimSpace(ct.CountryCode), "US") {
+			score += 30
+		}
+		switch strings.ToUpper(strings.TrimSpace(ct.Exchange)) {
+		case "NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "IEX":
+			score += 10
+		}
+		if score > bestScore {
+			bestScore = score
+			bestID = id
 		}
 	}
-	rawID := fmt.Sprint(picked.UnderlyingContractID)
-	if rawID == "" || rawID == "<nil>" || rawID == "0" {
-		rawID = fmt.Sprint(picked.ContractID)
-	}
-	idNum, _ := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
-	if idNum <= 0 {
-		return "", fmt.Errorf("IBKR MCP 返回无效合约 ID for %s", sym)
+	if bestID <= 0 {
+		return "", &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("IBKR MCP 返回无效合约 ID for %s", sym)}
 	}
 	c.conidMu.Lock()
-	c.conids[sym] = idNum
+	c.conids[sym] = bestID
 	c.conidMu.Unlock()
-	return strconv.FormatInt(idNum, 10), nil
+	return strconv.FormatInt(bestID, 10), nil
 }
 
 func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (broker.BrokerPreview, error) {
@@ -1108,8 +1298,21 @@ func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (br
 		return broker.BrokerPreview{}, err
 	}
 	if !strings.EqualFold(ft, "AUTONOMOUS") {
+		if spec.OrderType != "MARKET" && spec.OrderType != "LIMIT" {
+			return broker.BrokerPreview{
+				Rejects: []string{"IBKR MCP 审核模式（REVIEW_AND_APPROVE）仅支持市价单（MARKET）与限价单（LIMIT），暂不支持止损类委托"},
+			}, nil
+		}
+		if _, err := c.resolveContractIDMCP(ctx, spec.Symbol); err != nil {
+			return broker.BrokerPreview{}, err
+		}
 		return broker.BrokerPreview{
 			Warnings: []string{"当前 IBKR MCP 处于 REVIEW_AND_APPROVE 审核模式：提交后将在 IBKR 客户端生成 AI Instruction 草稿指令，需手动确认后才会成交"},
+		}, nil
+	}
+	if spec.Duration == "GOOD_TILL_CANCEL" {
+		return broker.BrokerPreview{
+			Rejects: []string{"IBKR MCP 自动下单模式仅支持当日有效（DAY），暂不支持撤前有效（GTC）"},
 		}, nil
 	}
 	conID, err := c.resolveContractIDMCP(ctx, spec.Symbol)
@@ -1117,11 +1320,13 @@ func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (br
 		return broker.BrokerPreview{}, err
 	}
 	args := map[string]any{
-		"contract_id_ex": conID,
-		"side":           strings.ToUpper(spec.Side),
-		"order_type":     strings.ToUpper(spec.OrderType),
-		"tif":            "DAY",
-		"size":           math.Round(spec.Quantity),
+		"contract_id_ex":    conID,
+		"side":              strings.ToUpper(spec.Side),
+		"order_type":        strings.ToUpper(spec.OrderType),
+		"tif":               "DAY",
+		"size":              math.Round(spec.Quantity),
+		"outside_rth":       spec.Session != "NORMAL",
+		"is_position_close": spec.Side == "SELL",
 	}
 	if spec.Price != nil && (spec.OrderType == "LIMIT" || spec.OrderType == "STOP_LIMIT") {
 		args["limit_price"] = *spec.Price
@@ -1162,7 +1367,7 @@ func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (br
 
 func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (string, string, error) {
 	if spec.OrderMode == "DOLLARS" || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
-		return "", "", fmt.Errorf("IBKR 远程 MCP 模式不支持碎股或按金额下单（官方规则仅允许整股）")
+		return "", "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 模式不支持碎股或按金额下单（官方规则仅允许整股）"}
 	}
 	conID, err := c.resolveContractIDMCP(ctx, spec.Symbol)
 	if err != nil {
@@ -1173,6 +1378,9 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 		return "", "", err
 	}
 	if !strings.EqualFold(ft, "AUTONOMOUS") {
+		if spec.OrderType != "MARKET" && spec.OrderType != "LIMIT" {
+			return "", "", &APIError{Status: http.StatusBadRequest, Message: "IBKR MCP 审核模式（REVIEW_AND_APPROVE）仅支持市价单（MARKET）与限价单（LIMIT）"}
+		}
 		args := map[string]any{
 			"contract_id_ex": conID,
 			"side":           strings.ToUpper(spec.Side),
@@ -1191,23 +1399,30 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 			return "", "", err
 		}
 		var out map[string]any
-		_ = json.Unmarshal(raw, &out)
-		instID := strOr(out, "instruction_id")
+		_ = decodeJSONUseNumber(raw, &out)
+		instID := firstNonEmptyStr(strOr(out, "id"), strOr(out, "instruction_id"))
 		if instID == "" {
-			instID = strOr(out, "id")
+			if nested, ok := out["instruction"].(map[string]any); ok {
+				instID = firstNonEmptyStr(strOr(nested, "id"), strOr(nested, "instruction_id"))
+			}
 		}
 		if deepURL := strOr(out, "url"); deepURL != "" && c.store != nil {
 			c.store.AddSystemEvent(ctx, "info", "trade", fmt.Sprintf("IBKR MCP 已生成待审核委托草稿 (%s %s %.0f 股)，请在 IBKR 确认: %s", spec.Side, spec.Symbol, spec.Quantity, deepURL), out)
 		}
-		return instID, "ACCEPTED", nil
+		return instID, "AWAITING_MANUAL_REVIEW", nil
 	}
 
+	if spec.Duration == "GOOD_TILL_CANCEL" {
+		return "", "", &APIError{Status: http.StatusBadRequest, Message: "IBKR MCP 自动下单模式仅支持当日有效（DAY），暂不支持撤前有效（GTC）"}
+	}
 	args := map[string]any{
-		"contract_id_ex": conID,
-		"side":           strings.ToUpper(spec.Side),
-		"order_type":     strings.ToUpper(spec.OrderType),
-		"tif":            "DAY",
-		"size":           math.Round(spec.Quantity),
+		"contract_id_ex":    conID,
+		"side":              strings.ToUpper(spec.Side),
+		"order_type":        strings.ToUpper(spec.OrderType),
+		"tif":               "DAY",
+		"size":              math.Round(spec.Quantity),
+		"outside_rth":       spec.Session != "NORMAL",
+		"is_position_close": spec.Side == "SELL",
 	}
 	if spec.Price != nil && (spec.OrderType == "LIMIT" || spec.OrderType == "STOP_LIMIT") {
 		args["limit_price"] = *spec.Price
@@ -1229,14 +1444,61 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 	return oid, st, nil
 }
 
+func (c *Client) replaceOrderMCP(ctx context.Context, orderID string, spec domain.OrderSpec) (string, error) {
+	ft, err := c.fetchFlowTypeMCP(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(ft, "AUTONOMOUS") {
+		return "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 审核模式暂不支持原地改单，请撤销原委托草稿后重新提交"}
+	}
+	conID, err := c.resolveContractIDMCP(ctx, spec.Symbol)
+	if err != nil {
+		return "", err
+	}
+	args := map[string]any{
+		"order_id":          orderID,
+		"contract_id_ex":    conID,
+		"side":              strings.ToUpper(spec.Side),
+		"order_type":        strings.ToUpper(spec.OrderType),
+		"tif":               "DAY",
+		"size":              math.Round(spec.Quantity),
+		"outside_rth":       spec.Session != "NORMAL",
+		"is_position_close": spec.Side == "SELL",
+	}
+	if spec.Price != nil && (spec.OrderType == "LIMIT" || spec.OrderType == "STOP_LIMIT") {
+		args["limit_price"] = *spec.Price
+	}
+	if spec.StopPrice != nil && (spec.OrderType == "STOP" || spec.OrderType == "STOP_LIMIT") {
+		args["stop_price"] = *spec.StopPrice
+	}
+	raw, err := c.callMCPTool(ctx, "modify_order", args)
+	if err != nil {
+		return "", err
+	}
+	var out map[string]any
+	_ = decodeJSONUseNumber(raw, &out)
+	if nid := strOr(out, "order_id"); nid != "" {
+		return nid, nil
+	}
+	return orderID, nil
+}
+
 func (c *Client) cancelOrderMCP(ctx context.Context, orderID string) error {
 	ft, err := c.fetchFlowTypeMCP(ctx)
 	if err != nil {
 		return err
 	}
 	if !strings.EqualFold(ft, "AUTONOMOUS") {
-		_, err = c.callMCPTool(ctx, "delete_order_instruction", map[string]any{"instruction_id": orderID})
-		return err
+		_, delErr := c.callMCPTool(ctx, "delete_order_instruction", map[string]any{"id": orderID})
+		if delErr == nil {
+			return nil
+		}
+		// Fallback in case the user already converted an instruction into a live working order in IBKR
+		if _, cancelErr := c.callMCPTool(ctx, "cancel_order", map[string]any{"order_id": orderID}); cancelErr == nil {
+			return nil
+		}
+		return delErr
 	}
 	_, err = c.callMCPTool(ctx, "cancel_order", map[string]any{"order_id": orderID})
 	return err

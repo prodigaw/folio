@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"folio/internal/adapters/ibkr"
 	"folio/internal/adapters/schwab"
 	"folio/internal/app/ledger"
 	"folio/internal/app/quotes"
@@ -322,6 +324,8 @@ func (s *Service) ListOrders(ctx context.Context, days int, statusFilter, accoun
 		if err != nil {
 			return nil, err
 		}
+		var lastErr error
+		successBrokers := 0
 		for _, a := range accts {
 			if accountFilter != "" && a.AccountHash != accountFilter && a.Account != accountFilter {
 				continue
@@ -332,8 +336,14 @@ func (s *Service) ListOrders(ctx context.Context, days int, statusFilter, accoun
 			}
 			bOrders, err := ad.ListOrders(ctx, a.AccountHash, days, "")
 			if err != nil {
-				return nil, mapBrokerErr(a.Broker, err)
+				lastErr = mapBrokerErr(a.Broker, err)
+				slog.Warn("broker list orders failed", "broker", a.Broker, "account", a.Account, "err", err)
+				if accountFilter != "" {
+					return nil, lastErr
+				}
+				continue
 			}
+			successBrokers++
 			for i := range bOrders {
 				if a.Account != "" {
 					bOrders[i].Account = a.Account
@@ -343,6 +353,9 @@ func (s *Service) ListOrders(ctx context.Context, days int, statusFilter, accoun
 				}
 			}
 			orders = append(orders, bOrders...)
+		}
+		if successBrokers == 0 && lastErr != nil {
+			return nil, lastErr
 		}
 		if mode == "dry_run" {
 			dryOrders, _ := s.store.ListTradeOrders(ctx, "dry_run", days, accountFilter)
@@ -598,7 +611,9 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		}
 		if err != nil {
 			var apiErr *schwab.APIError
-			if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 {
+			var ibErr *ibkr.APIError
+			if (errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500) ||
+				(errors.As(err, &ibErr) && ibErr.Status >= 400 && ibErr.Status < 500) {
 				s.consumePreviewToken(in.PreviewToken)
 			}
 			return SubmitResult{}, mapBrokerErr(acct.Broker, err)
@@ -610,6 +625,8 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		if status == "" {
 			status = "ACCEPTED"
 		}
+		isAct := domain.IsOrderActive(status)
+		editable := isAct && status != "AWAITING_MANUAL_REVIEW"
 		order = domain.TradeOrder{
 			OrderID:           brokerOID,
 			BrokerOrderID:     brokerOID,
@@ -632,8 +649,8 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			StatusLabel:       domain.OrderStatusLabel(status),
 			Mode:              "live",
 			Simulated:         false,
-			Editable:          true,
-			Cancelable:        true,
+			Editable:          editable,
+			Cancelable:        isAct,
 			EnteredTime:       nowISO,
 		}
 		_ = s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker})
@@ -781,14 +798,31 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 		return domain.TradeOrder{}, mapBrokerErr(acct.Broker, err)
 	}
 	s.invalidateAccountCache()
+	nowISO := time.Now().UTC().Format(time.RFC3339)
 	resOrder := domain.TradeOrder{
-		OrderID:     orderID,
-		Broker:      acct.Broker,
-		AccountID:   acct.AccountHash,
-		Account:     acct.Account,
-		Status:      "PENDING_CANCEL",
-		StatusLabel: domain.OrderStatusLabel("PENDING_CANCEL"),
-		Mode:        "live",
+		OrderID:       orderID,
+		BrokerOrderID: orderID,
+		Broker:        acct.Broker,
+		AccountID:     acct.AccountHash,
+		Account:       acct.Account,
+		Status:        "PENDING_CANCEL",
+		StatusLabel:   domain.OrderStatusLabel("PENDING_CANCEL"),
+		Mode:          "live",
+		Editable:      false,
+		Cancelable:    false,
+	}
+	if stored, ok, _ := s.store.GetTradeOrder(ctx, orderID); ok {
+		resOrder = stored
+		nextStatus := "PENDING_CANCEL"
+		if stored.Status == "AWAITING_MANUAL_REVIEW" {
+			nextStatus = "CANCELED"
+			resOrder.CloseTime = nowISO
+		}
+		resOrder.Status = nextStatus
+		resOrder.StatusLabel = domain.OrderStatusLabel(nextStatus)
+		resOrder.Editable = false
+		resOrder.Cancelable = false
+		_ = s.store.SaveTradeOrder(ctx, resOrder, "", "", "canceled_live", map[string]any{"broker": acct.Broker})
 	}
 	if s.hub != nil {
 		s.hub.Broadcast("order_update", resOrder)
@@ -800,9 +834,16 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 // --- Risk Guardrails & Helpers ---
 
 func rulesForAccount(acct domain.TradeAccount) domain.BrokerOrderRules {
+	lbl := strings.TrimSpace(acct.BrokerLabel)
+	if acct.Broker == "ibkr" && !acct.Capabilities.FractionalShares {
+		lbl = "IBKR 远程 MCP"
+	} else if acct.Broker == "schwab" {
+		lbl = "嘉信 Trader API"
+	}
 	return domain.BrokerOrderRules{
 		AllowFractional:   acct.Capabilities.FractionalShares,
 		AllowDollarOrders: acct.Capabilities.DollarOrders,
+		BrokerLabel:       lbl,
 	}
 }
 
@@ -1114,6 +1155,9 @@ func mapBrokerErr(brk string, err error) error {
 	if errors.Is(err, schwab.ErrAuthRequired) {
 		return &TradeError{Status: 401, Code: "schwab_auth", Message: "嘉信账户 OAuth 授权已过期，请在服务端重新授权：" + err.Error()}
 	}
+	if errors.Is(err, ibkr.ErrMCPAuthRequired) {
+		return &TradeError{Status: 401, Code: "ibkr_auth", Message: "IBKR MCP OAuth 授权已失效，请在设置页重新连接：" + err.Error()}
+	}
 	var apiErr *schwab.APIError
 	if errors.As(err, &apiErr) {
 		status := 502
@@ -1124,8 +1168,18 @@ func mapBrokerErr(brk string, err error) error {
 		}
 		return &TradeError{Status: status, Code: "schwab_api_error", Message: apiErr.Error()}
 	}
+	var ibErr *ibkr.APIError
+	if errors.As(err, &ibErr) {
+		status := 503
+		if ibErr.Status == 429 {
+			status = 429
+		} else if ibErr.Status >= 400 && ibErr.Status < 500 {
+			status = 400
+		}
+		return &TradeError{Status: status, Code: "ibkr_api_error", Message: ibErr.Error()}
+	}
 	if brk == "ibkr" {
-		return &TradeError{Status: 502, Code: "ibkr_api_error", Message: err.Error()}
+		return &TradeError{Status: 503, Code: "ibkr_api_error", Message: err.Error()}
 	}
 	return &TradeError{Status: 502, Code: "broker_error", Message: err.Error()}
 }

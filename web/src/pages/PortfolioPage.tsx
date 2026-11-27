@@ -1733,7 +1733,9 @@ export const PortfolioPage: React.FC<{
                               ? fmtMoney(o.cash_amount, privacy)
                               : `${fmtQty(o.quantity)} 股`}
                           </td>
-                          <td className="num text-right font-medium">{o.price ? fmtPrice(o.price) : '市价'}</td>
+                          <td className="num text-right font-medium">
+                            {o.price ? fmtPrice(o.price) : o.stop_price ? `触发 ${fmtPrice(o.stop_price)}` : '市价'}
+                          </td>
                           <td>{renderOrderStatusBadge(o)}</td>
                           <td className="text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -1752,6 +1754,7 @@ export const PortfolioPage: React.FC<{
                                       quantity: o.quantity,
                                       cash_amount: o.cash_amount ?? undefined,
                                       price: o.price ?? undefined,
+                                      stop_price: o.stop_price ?? undefined,
                                       session: o.session,
                                       duration: o.duration,
                                       replace_order_id: o.order_id,
@@ -1838,7 +1841,9 @@ export const PortfolioPage: React.FC<{
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             委托价格
                           </div>
-                          <div className="num font-semibold mt-0.5">{o.price ? fmtPrice(o.price) : '市价'}</div>
+                          <div className="num font-semibold mt-0.5">
+                            {o.price ? fmtPrice(o.price) : o.stop_price ? `触发 ${fmtPrice(o.stop_price)}` : '市价'}
+                          </div>
                         </div>
                       </div>
 
@@ -1859,6 +1864,7 @@ export const PortfolioPage: React.FC<{
                                   quantity: o.quantity,
                                   cash_amount: o.cash_amount ?? undefined,
                                   price: o.price ?? undefined,
+                                  stop_price: o.stop_price ?? undefined,
                                   session: o.session,
                                   duration: o.duration,
                                   replace_order_id: o.order_id,

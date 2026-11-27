@@ -23,6 +23,15 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// APIError carries an HTTP status code from IBKR Gateway or Remote MCP so callers
+// can distinguish client/business rejections (4xx) from upstream outages (5xx).
+type APIError struct {
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string { return e.Message }
+
 // Client implements Interactive Brokers broker.Adapter supporting both:
 // - mode="mcp": Official IBKR Remote MCP (OAuth 2.1 DCR + PKCE + rotating refresh keepalive, zero local gateway)
 // - mode="gateway": Legacy local Client Portal Web API (/v1/api) with fractional & cashQty order support.
@@ -621,7 +630,7 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 
 func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, spec domain.OrderSpec) (string, error) {
 	if c.IsMCPMode() {
-		return "", fmt.Errorf("IBKR 远程 MCP 模式暂不支持原地改单，请撤单后重新提交")
+		return c.replaceOrderMCP(ctx, orderID, spec)
 	}
 	ord, err := c.buildIBKROrderBody(ctx, accountID, spec)
 	if err != nil {

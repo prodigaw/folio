@@ -151,17 +151,47 @@ func TestIBKRMCP_OAuth_Keepalive_And_PortfolioSync(t *testing.T) {
 				}
 			case "get_account_orders":
 				structured = map[string]any{"orders": []map[string]any{}}
-			case "search_contracts":
+			case "get_order_instructions":
 				structured = map[string]any{
-					"contracts": []map[string]any{
-						{"underlying_contract_id": 136155102, "symbol": "VOO", "asset_class": "STK"},
+					"order_instructions": []map[string]any{
+						{"id": "inst-999", "symbol": "FFAI", "side": "BUY", "order_type": "LIMIT", "quantity": 1, "limit_price": 0.05, "time_in_force": "DAY"},
 					},
+				}
+			case "search_contracts":
+				q, _ := rpc.Params.Arguments["query"].(string)
+				if q == "FFAI" {
+					structured = map[string]any{
+						"results": []map[string]any{
+							{"underlying_contract_id": 999999, "exchange": "MEXI", "symbol": "FFAI", "country_code": "MX", "sections": []map[string]any{{"security_type": "STK"}}},
+							{"underlying_contract_id": 904230892, "exchange": "NASDAQ", "symbol": "FFAI", "country_code": "US", "sections": []map[string]any{{"security_type": "STK"}}},
+						},
+					}
+				} else {
+					structured = map[string]any{
+						"results": []map[string]any{
+							{"underlying_contract_id": 136155102, "exchange": "ARCA", "symbol": "VOO", "country_code": "US", "sections": []map[string]any{{"security_type": "STK"}}},
+						},
+					}
 				}
 			case "create_order_instruction":
 				structured = map[string]any{
-					"instruction_id": "inst-999",
-					"url":            "https://portal.interactivebrokers.com/ai-instructions/inst-999",
+					"id":  "inst-999",
+					"url": "https://portal.interactivebrokers.com/ai-instructions/inst-999",
 				}
+			case "delete_order_instruction":
+				if rpc.Params.Arguments["id"] != "inst-999" {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      rpc.ID,
+						"result": map[string]any{
+							"isError": true,
+							"content": []map[string]any{{"type": "text", "text": `{"message":"required property 'id' not found"}`}},
+						},
+					})
+					return
+				}
+				structured = map[string]any{"deleted": true}
 			default:
 				structured = map[string]any{}
 			}
@@ -267,18 +297,44 @@ func TestIBKRMCP_OAuth_Keepalive_And_PortfolioSync(t *testing.T) {
 		t.Fatalf("expected keepalive refresh+ping, got ref=%d flow=%d", refreshCalls.Load(), flowCalls.Load())
 	}
 
-	// 6. Order guard: MCP rejects fractional order cleanly, accepts whole-share instruction in REVIEW_AND_APPROVE
+	// 6. Order guard: MCP rejects fractional & STOP orders cleanly, resolves US results[] schema, lists & deletes instructions via id
 	prevFrac, err := cli.PreviewOrder(ctx, MCPPrimaryAccountID, domain.OrderSpec{
 		Symbol: "VOO", Side: "BUY", OrderType: "MARKET", OrderMode: "SHARES", Quantity: 0.25,
 	})
 	if err != nil || len(prevFrac.Rejects) == 0 {
 		t.Fatalf("expected fractional reject in MCP mode, got err=%v prev=%+v", err, prevFrac)
 	}
-	instID, st, err := cli.PlaceOrder(ctx, MCPPrimaryAccountID, domain.OrderSpec{
-		Symbol: "VOO", Side: "BUY", OrderType: "MARKET", OrderMode: "SHARES", Quantity: 1,
+	stopPx := 0.15
+	prevStop, err := cli.PreviewOrder(ctx, MCPPrimaryAccountID, domain.OrderSpec{
+		Symbol: "FFAI", Side: "BUY", OrderType: "STOP", OrderMode: "SHARES", Quantity: 1, StopPrice: &stopPx,
 	})
-	if err != nil || instID != "inst-999" || st != "ACCEPTED" {
+	if err != nil || len(prevStop.Rejects) == 0 {
+		t.Fatalf("expected STOP reject in REVIEW_AND_APPROVE mode, got err=%v prev=%+v", err, prevStop)
+	}
+	limPx := 0.05
+	prevFFAI, err := cli.PreviewOrder(ctx, MCPPrimaryAccountID, domain.OrderSpec{
+		Symbol: "FFAI", Side: "BUY", OrderType: "LIMIT", OrderMode: "SHARES", Quantity: 1, Price: &limPx,
+	})
+	if err != nil || len(prevFFAI.Rejects) > 0 {
+		t.Fatalf("expected FFAI LIMIT preview to resolve US contract and pass, got err=%v prev=%+v", err, prevFFAI)
+	}
+	instID, st, err := cli.PlaceOrder(ctx, MCPPrimaryAccountID, domain.OrderSpec{
+		Symbol: "FFAI", Side: "BUY", OrderType: "LIMIT", OrderMode: "SHARES", Quantity: 1, Price: &limPx,
+	})
+	if err != nil || instID != "inst-999" || st != "AWAITING_MANUAL_REVIEW" {
 		t.Fatalf("unexpected PlaceOrder result: id=%q st=%q err=%v", instID, st, err)
+	}
+	orders, err := cli.ListOrders(ctx, MCPPrimaryAccountID, 14, "")
+	if err != nil || len(orders) != 1 || orders[0].OrderID != "inst-999" || orders[0].Editable || !orders[0].Cancelable {
+		t.Fatalf("expected ListOrders to include non-editable cancelable instruction inst-999, got err=%v orders=%+v", err, orders)
+	}
+	if _, repErr := cli.ReplaceOrder(ctx, MCPPrimaryAccountID, "inst-999", domain.OrderSpec{
+		Symbol: "FFAI", Side: "BUY", OrderType: "LIMIT", OrderMode: "SHARES", Quantity: 1, Price: &limPx,
+	}); repErr == nil {
+		t.Fatalf("expected ReplaceOrder to fail cleanly in REVIEW_AND_APPROVE mode")
+	}
+	if err := cli.CancelOrder(ctx, MCPPrimaryAccountID, "inst-999"); err != nil {
+		t.Fatalf("CancelOrder instruction failed: %v", err)
 	}
 
 	// 7. Disconnect revokes token and clears SQLite

@@ -23,6 +23,7 @@ import { WorkstationShell } from '../components/layout/WorkstationShell';
 import { PortfolioPage } from '../pages/PortfolioPage';
 import { RadarPage } from '../pages/RadarPage';
 import { LabPage } from '../pages/LabPage';
+import { OrderTicketDrawer } from '../components/drawers/OrderTicketDrawer';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { applyLiveQuotesToState } from '../hooks/useLiveStream';
 import { api } from '../api/client';
@@ -1815,6 +1816,138 @@ describe('ResearchPage tabbed stock view', () => {
     expect(screen.getByText(/合计 \$-8\.00\/日/)).toBeInTheDocument();
 
     expect(harvestSpy).toHaveBeenCalled();
+    unmount();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('OrderTicketDrawer sub-dollar precision & non-held quote fallback', () => {
+  it('displays 4-decimal sub-dollar prices for FFAI and preserves sub-penny limit pricing', async () => {
+    vi.spyOn(api, 'tradeAccounts').mockResolvedValue({
+      mode: 'live',
+      accounts: [
+        {
+          account_id: 's-hash',
+          account_hash: 's-hash',
+          broker: 'schwab',
+          broker_label: 'Charles Schwab',
+          account: '…2777',
+          type: 'MARGIN',
+          buying_power: 11.8,
+          cash_available: 11.8,
+          liquidation_value: 120.29,
+          positions: {},
+          capabilities: {
+            fractional_shares: false,
+            dollar_orders: false,
+            extended_hours: true,
+            transactions: true,
+            margin_metrics: true,
+            live_stream: true,
+            note: '嘉信 Trader API 仅接受整股委托',
+          },
+        },
+      ],
+    });
+    vi.spyOn(api, 'researchOrderBook').mockResolvedValue({
+      symbol: 'FFAI',
+      bids: [{ price: 0.099, volume: 10000, orders: 1 }],
+      asks: [{ price: 0.1025, volume: 200, orders: 1 }],
+      source: 'moomoo-lv2',
+      updated_at: '2026-11-27T00:00:00Z',
+    });
+    vi.spyOn(api, 'researchOverview').mockResolvedValue({
+      symbol: 'FFAI',
+      code: 'US.FFAI',
+      quote: { last: 0.1072, prev_close: 0.093, pre: null, post: null, night: null, session: 'holiday', source: 'moomoo', as_of: '', error: '' },
+      fund: {},
+      valuation: null,
+      analyst: null,
+      short: null,
+      profile: { name: 'Faraday Future Intelligent Electric', sector: 'Consumer Cyclical', industry: 'Auto', description: '' },
+      flow: null,
+      errors: [],
+      fetched_at: '',
+    });
+    const previewSpy = vi.spyOn(api, 'tradePreview').mockResolvedValue({
+      preview_token: 'tok-ffai-1',
+      expires_at: '2026-11-27T01:00:00Z',
+      expires_in_seconds: 180,
+      account_hash: 's-hash',
+      account: '…2777',
+      broker: 'schwab',
+      broker_label: 'Charles Schwab',
+      capabilities: {
+        fractional_shares: false,
+        dollar_orders: false,
+        extended_hours: true,
+        transactions: true,
+        margin_metrics: true,
+        live_stream: true,
+      },
+      spec: {
+        account_hash: 's-hash',
+        symbol: 'FFAI',
+        side: 'BUY',
+        order_mode: 'SHARES',
+        quantity: 1,
+        order_type: 'LIMIT',
+        session: 'NORMAL',
+        duration: 'DAY',
+        price: 0.1008,
+      },
+      reference_price: 0.1008,
+      estimated_shares: 1,
+      estimated_notional: 0.1,
+      estimated_commission: 0,
+      estimated_fees: 0,
+      buying_power_before: 11.8,
+      buying_power_after: 11.7,
+      warnings: [],
+      rejects: [],
+      mode: 'live',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <PreferencesProvider>
+            <OrderTicketDrawer
+              open={true}
+              draft={{ symbol: 'FFAI', side: 'BUY', order_type: 'LIMIT', quantity: 1 }}
+              onClose={() => {}}
+            />
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // Displays non-held FFAI 4dp quote from researchOverview fallback
+    expect(await screen.findByText('$0.1072')).toBeInTheDocument();
+    expect(await screen.findByText('Faraday Future Intelligent Electric')).toBeInTheDocument();
+
+    // Quick-fill mid button preserves 4dp sub-penny precision (0.0990 + 0.1025) / 2 = 0.1008
+    const midBtn = await screen.findByRole('button', { name: /中间 \$0\.1008/ });
+    fireEvent.click(midBtn);
+
+    const priceInput = document.querySelector('input[min="0.0001"][step="any"]') as HTMLInputElement;
+    expect(priceInput).not.toBeNull();
+    expect(priceInput.value).toBe('0.1008');
+
+    // Submit preview form and verify exact sub-penny price is sent
+    fireEvent.click(screen.getByRole('button', { name: /1\. 执行预检 Preview/ }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(previewSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: 'FFAI',
+        order_type: 'LIMIT',
+        price: 0.1008,
+      })
+    );
+
     unmount();
     vi.restoreAllMocks();
   });

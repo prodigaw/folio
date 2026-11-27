@@ -13,12 +13,27 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
-import { useInvalidatePortfolio, useResearchOrderBookQuery, useTradeAccountsQuery } from '../../hooks/useAppQueries';
+import {
+  useInvalidatePortfolio,
+  useResearchOrderBookQuery,
+  useResearchOverviewQuery,
+  useTradeAccountsQuery,
+} from '../../hooks/useAppQueries';
 import type { OrderInput, StateResponse, TradePreviewResponse } from '../../types/api';
 import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { isValidTickerSyntax } from '../../utils/fuzzySearch';
 import { Badge, Button, DeltaPill, IconButton } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
+
+function formatTickInput(px: number): string {
+  if (!Number.isFinite(px) || px <= 0) return '';
+  return px < 1 ? px.toFixed(4) : px.toFixed(2);
+}
+
+function roundTickPrice(px: number): number {
+  if (!Number.isFinite(px) || px <= 0) return 0;
+  return px < 1 ? Math.round(px * 10000) / 10000 : Math.round(px * 100) / 100;
+}
 
 export interface TradeDraft {
   symbol?: string;
@@ -128,21 +143,44 @@ export const OrderTicketDrawer: React.FC<{
     [state?.portfolio?.positions, cleanSym]
   );
 
-  const quotePrice = useMemo(() => {
-    return matchedPos?.last_price ?? bookData?.bids?.[0]?.price ?? 0;
-  }, [matchedPos, bookData]);
+  const { data: overviewData } = useResearchOverviewQuery(cleanSym, open && validTicker && !matchedPos);
 
-  // Autofill limit price from quote if empty on open
+  const quotePrice = useMemo(() => {
+    if (matchedPos?.last_price && matchedPos.last_price > 0) return matchedPos.last_price;
+    const ovLast = overviewData?.quote?.last ?? overviewData?.quote?.prev_close;
+    if (ovLast && ovLast > 0) return ovLast;
+    return bookData?.bids?.[0]?.price ?? bookData?.asks?.[0]?.price ?? 0;
+  }, [matchedPos, overviewData, bookData]);
+
+  const quoteChangePct = useMemo(() => {
+    if (matchedPos?.day_change_pct !== undefined && matchedPos.day_change_pct !== null) {
+      return matchedPos.day_change_pct;
+    }
+    const last = overviewData?.quote?.last;
+    const prev = overviewData?.quote?.prev_close;
+    if (last && prev && prev > 0) {
+      return ((last - prev) / prev) * 100;
+    }
+    return undefined;
+  }, [matchedPos, overviewData]);
+
+  const symbolDisplayName = matchedPos?.cn_name || matchedPos?.description || overviewData?.profile?.name || '';
+
+  // Autofill limit price from quote if empty on open (preserving 4dp precision for sub-$1 stocks)
   useEffect(() => {
     if (open && !price && quotePrice > 0 && (orderType === 'LIMIT' || orderType === 'STOP_LIMIT')) {
-      setPrice(quotePrice.toFixed(2));
+      setPrice(formatTickInput(quotePrice));
     }
   }, [open, quotePrice, orderType, price]);
 
   const refEstPrice = Number(price) > 0 ? Number(price) : quotePrice;
-  const bestBid = bookData?.bids?.[0]?.price ?? (quotePrice > 0 ? Math.round((quotePrice - 0.02) * 100) / 100 : 0);
-  const bestAsk = bookData?.asks?.[0]?.price ?? (quotePrice > 0 ? Math.round((quotePrice + 0.02) * 100) / 100 : 0);
-  const midPx = bestBid > 0 && bestAsk > 0 ? Math.round(((bestBid + bestAsk) / 2) * 100) / 100 : quotePrice;
+  const fallbackSpread = quotePrice > 0 && quotePrice < 1 ? 0.001 : 0.02;
+  const bestBid =
+    bookData?.bids?.[0]?.price ??
+    (quotePrice > 0 ? roundTickPrice(Math.max(0.0001, quotePrice - fallbackSpread)) : 0);
+  const bestAsk =
+    bookData?.asks?.[0]?.price ?? (quotePrice > 0 ? roundTickPrice(quotePrice + fallbackSpread) : 0);
+  const midPx = bestBid > 0 && bestAsk > 0 ? roundTickPrice((bestBid + bestAsk) / 2) : quotePrice;
 
   const estSharesFromCash =
     refEstPrice > 0 && Number(cashAmount) > 0 ? Math.round((Number(cashAmount) / refEstPrice) * 10000) / 10000 : 0;
@@ -208,6 +246,10 @@ export const OrderTicketDrawer: React.FC<{
       );
       onClose();
     } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        setPreview(null);
+        setIdemKey(crypto.randomUUID ? crypto.randomUUID() : `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+      }
       setErrMsg(err instanceof ApiError ? err.message : '下单失败');
     } finally {
       setBusy(null);
@@ -298,9 +340,9 @@ export const OrderTicketDrawer: React.FC<{
                 <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   美股/ETF（支持中文搜索）
                 </label>
-                {matchedPos?.cn_name || matchedPos?.description ? (
+                {symbolDisplayName ? (
                   <span className="text-xs truncate max-w-[180px]" style={{ color: 'var(--text-muted)' }}>
-                    {matchedPos.cn_name || matchedPos.description}
+                    {symbolDisplayName}
                   </span>
                 ) : null}
               </div>
@@ -331,8 +373,8 @@ export const OrderTicketDrawer: React.FC<{
                   <div className="num text-[24px] font-semibold tracking-tight leading-none">
                     {quotePrice > 0 ? fmtPrice(quotePrice) : '—'}
                   </div>
-                  {matchedPos?.day_change_pct !== undefined && (
-                    <DeltaPill value={matchedPos.day_change_pct} text={fmtPct(matchedPos.day_change_pct)} />
+                  {quoteChangePct !== undefined && (
+                    <DeltaPill value={quoteChangePct} text={fmtPct(quoteChangePct)} />
                   )}
                 </div>
               </div>
@@ -679,7 +721,7 @@ export const OrderTicketDrawer: React.FC<{
                         <button
                           type="button"
                           onClick={() => {
-                            setPrice(bestBid.toFixed(2));
+                            setPrice(formatTickInput(bestBid));
                             invalidatePrev();
                           }}
                           className="press num rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
@@ -692,7 +734,7 @@ export const OrderTicketDrawer: React.FC<{
                         <button
                           type="button"
                           onClick={() => {
-                            setPrice(midPx.toFixed(2));
+                            setPrice(formatTickInput(midPx));
                             invalidatePrev();
                           }}
                           className="press num rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
@@ -709,7 +751,7 @@ export const OrderTicketDrawer: React.FC<{
                         <button
                           type="button"
                           onClick={() => {
-                            setPrice(bestAsk.toFixed(2));
+                            setPrice(formatTickInput(bestAsk));
                             invalidatePrev();
                           }}
                           className="press num rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
@@ -723,8 +765,8 @@ export const OrderTicketDrawer: React.FC<{
                   <input
                     type="number"
                     required
-                    step="0.01"
-                    min="0.01"
+                    step="any"
+                    min="0.0001"
                     value={price}
                     onChange={(e) => {
                       setPrice(e.target.value);
@@ -743,8 +785,8 @@ export const OrderTicketDrawer: React.FC<{
                   <input
                     type="number"
                     required
-                    step="0.01"
-                    min="0.01"
+                    step="any"
+                    min="0.0001"
                     value={stopPrice}
                     onChange={(e) => {
                       setStopPrice(e.target.value);
