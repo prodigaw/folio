@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -9,6 +9,8 @@ import {
   Briefcase,
   Building2,
   CandlestickChart,
+  ChevronLeft,
+  ChevronRight,
   Newspaper,
   Search,
   ShieldCheck,
@@ -98,11 +100,164 @@ export const ResearchHeroHeader: React.FC<{
 }) => {
   const navigate = useNavigate();
   const [mobileSwitcherOpen, setMobileSwitcherOpen] = useState(false);
+  const desktopStripRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressClickRef = useRef(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [isDraggingStrip, setIsDraggingStrip] = useState(false);
+
   const q = overview?.quote;
   const fund = overview?.fund;
   const quickSymbols =
     positions.length > 0 ? positions.map((p) => p.symbol) : ['NVDA', 'AAPL', 'MSFT', 'VOO', 'SCHD'];
+  const quickSymbolsKey = quickSymbols.join(',');
   const heldTickerSet = new Set(positions.map((p) => p.symbol.toUpperCase()));
+
+  const updateStripScrollState = useCallback(() => {
+    const el = desktopStripRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 2) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(el.scrollLeft < maxScroll - 2);
+  }, []);
+
+  useEffect(() => {
+    const el = desktopStripRef.current;
+    if (!el) return;
+    updateStripScrollState();
+
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      const multiplier = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? el.clientWidth : 1;
+      const dy = e.deltaY * multiplier;
+      const dx = e.deltaX * multiplier;
+      if (Math.abs(dy) > Math.abs(dx) && dy !== 0) {
+        e.preventDefault();
+        el.scrollLeft += dy;
+        updateStripScrollState();
+      }
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    window.addEventListener('resize', updateStripScrollState);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateStripScrollState);
+      ro.observe(el);
+    }
+
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      window.removeEventListener('resize', updateStripScrollState);
+      ro?.disconnect();
+    };
+  }, [quickSymbolsKey, updateStripScrollState]);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  // Keep the active symbol pill scrolled cleanly into view inside the desktop strip
+  useEffect(() => {
+    const el = desktopStripRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+    const buttons = Array.from(el.querySelectorAll<HTMLElement>('button[data-symbol]'));
+    const activeBtn = buttons.find((b) => b.dataset.symbol === symbol);
+    if (!activeBtn) return;
+    const pad = 40;
+    const btnLeft = activeBtn.offsetLeft;
+    const btnRight = btnLeft + activeBtn.offsetWidth;
+    let nextLeft: number | null = null;
+    if (btnLeft < el.scrollLeft + pad) {
+      nextLeft = Math.max(0, btnLeft - pad);
+    } else if (btnRight > el.scrollLeft + el.clientWidth - pad) {
+      nextLeft = btnRight - el.clientWidth + pad;
+    }
+    if (nextLeft !== null) {
+      if (typeof el.scrollTo === 'function') {
+        el.scrollTo({ left: nextLeft, behavior: 'smooth' });
+      } else {
+        el.scrollLeft = nextLeft;
+      }
+      updateStripScrollState();
+    }
+  }, [symbol, quickSymbolsKey, updateStripScrollState]);
+
+  const scrollStripBy = (direction: -1 | 1) => {
+    const el = desktopStripRef.current;
+    if (!el) return;
+    const step = Math.max(200, Math.round(el.clientWidth * 0.65));
+    if (typeof el.scrollBy === 'function') {
+      el.scrollBy({ left: direction * step, behavior: 'smooth' });
+    } else {
+      el.scrollLeft += direction * step;
+    }
+    updateStripScrollState();
+  };
+
+  const handleStripMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const el = desktopStripRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+
+    dragCleanupRef.current?.();
+    const startX = e.clientX;
+    const startScrollLeft = el.scrollLeft;
+    let moved = false;
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) > 4) {
+        moved = true;
+        setIsDraggingStrip(true);
+      }
+      if (moved) {
+        ev.preventDefault();
+        el.scrollLeft = startScrollLeft - dx;
+        updateStripScrollState();
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      dragCleanupRef.current = null;
+    };
+
+    const onMouseUp = () => {
+      cleanup();
+      setIsDraggingStrip(false);
+      if (moved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const handleStripClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressClickRef.current = false;
+    }
+  };
+
+  const canScrollStrip = canScrollLeft || canScrollRight;
 
   const tabs: TabDef[] = [
     { value: 'market', label: '行情', icon: CandlestickChart },
@@ -249,7 +404,7 @@ export const ResearchHeroHeader: React.FC<{
               className="w-full"
               placeholder="搜索代码 / 中文名 / 拼音…"
             />
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar overscroll-x-contain">
               {quickSymbols.map((sym) => {
                 const active = sym === symbol;
                 return (
@@ -332,7 +487,7 @@ export const ResearchHeroHeader: React.FC<{
           </div>
 
           {hasExtendedQuotes && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar overscroll-x-contain">
               {q?.pre && (
                 <span
                   className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0"
@@ -373,39 +528,97 @@ export const ResearchHeroHeader: React.FC<{
 
       {/* ================= Desktop Row 1: Quick Watch/Holding Ticker Strip + Instant Fuzzy Search ================= */}
       <div className="hidden md:flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1 py-0.5">
-          {quickSymbols.map((sym) => {
-            const active = sym === symbol;
-            const isHeld = heldTickerSet.has(sym.toUpperCase());
-            return (
+        <div className="relative flex-1 min-w-0 flex items-center" data-testid="desktop-symbol-strip-wrap">
+          {canScrollLeft && (
+            <div
+              className="pointer-events-none absolute left-0 top-0 bottom-0 z-10 flex items-center pr-5"
+              style={{ background: 'linear-gradient(to right, var(--bg) 55%, transparent)' }}
+            >
               <button
-                key={sym}
                 type="button"
-                onClick={() => onSelectSymbol(sym)}
-                style={
-                  active
-                    ? {
-                        backgroundColor: 'var(--text)',
-                        color: 'var(--bg)',
-                      }
-                    : {
-                        backgroundColor: 'var(--surface)',
-                        color: 'var(--text-secondary)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }
-                }
-                className="press num inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-[12.5px] font-semibold shrink-0 cursor-pointer transition-colors hover:text-[var(--text)]"
+                onClick={() => scrollStripBy(-1)}
+                aria-label="向左滑动标的"
+                title="向左滑动"
+                className="pointer-events-auto press inline-flex h-7 w-7 items-center justify-center rounded-full cursor-pointer transition-colors hover:text-[var(--text)]"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  color: 'var(--text-secondary)',
+                  boxShadow: 'inset 0 0 0 1px var(--border-strong), var(--shadow-card)',
+                }}
               >
-                {isHeld && (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: active ? 'var(--accent)' : 'var(--accent)' }}
-                  />
-                )}
-                <span>{sym}</span>
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
               </button>
-            );
-          })}
+            </div>
+          )}
+
+          <div
+            ref={desktopStripRef}
+            data-testid="desktop-symbol-strip"
+            onScroll={updateStripScrollState}
+            onMouseDown={handleStripMouseDown}
+            onClickCapture={handleStripClickCapture}
+            className={`flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar overscroll-x-contain px-0.5 py-0.5 select-none ${
+              isDraggingStrip ? 'cursor-grabbing' : canScrollStrip ? 'cursor-grab' : ''
+            }`}
+          >
+            {quickSymbols.map((sym) => {
+              const active = sym === symbol;
+              const isHeld = heldTickerSet.has(sym.toUpperCase());
+              return (
+                <button
+                  key={sym}
+                  type="button"
+                  data-symbol={sym}
+                  onClick={() => onSelectSymbol(sym)}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--text)',
+                          color: 'var(--bg)',
+                        }
+                      : {
+                          backgroundColor: 'var(--surface)',
+                          color: 'var(--text-secondary)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }
+                  }
+                  className={`press num inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-[12.5px] font-semibold shrink-0 transition-colors hover:text-[var(--text)] ${
+                    isDraggingStrip ? 'cursor-grabbing' : 'cursor-pointer'
+                  }`}
+                >
+                  {isHeld && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    />
+                  )}
+                  <span>{sym}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {canScrollRight && (
+            <div
+              className="pointer-events-none absolute right-0 top-0 bottom-0 z-10 flex items-center pl-5"
+              style={{ background: 'linear-gradient(to left, var(--bg) 55%, transparent)' }}
+            >
+              <button
+                type="button"
+                onClick={() => scrollStripBy(1)}
+                aria-label="向右滑动标的"
+                title="向右滑动"
+                className="pointer-events-auto press inline-flex h-7 w-7 items-center justify-center rounded-full cursor-pointer transition-colors hover:text-[var(--text)]"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  color: 'var(--text-secondary)',
+                  boxShadow: 'inset 0 0 0 1px var(--border-strong), var(--shadow-card)',
+                }}
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
 
         <SymbolSearchInput

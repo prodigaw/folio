@@ -18,6 +18,7 @@ import { WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { WorkspaceStudioModals } from '../components/workspace/WorkspaceStudioModals';
 import { ResearchPage } from '../pages/ResearchPage';
+import { ResearchHeroHeader } from '../components/research/ResearchHeroHeader';
 import { CockpitPage } from '../pages/CockpitPage';
 import { WorkstationShell } from '../components/layout/WorkstationShell';
 import { PortfolioPage } from '../pages/PortfolioPage';
@@ -2484,5 +2485,106 @@ describe('TOTP Multi-Factor Authentication (Login & Settings Enrollment)', () =>
     expect(screen.queryByText('$3,000.00')).not.toBeInTheDocument();
 
     unmount();
+  });
+});
+
+describe('ResearchHeroHeader scrollable desktop symbol strip', () => {
+  it('supports wheel horizontal scroll, drag-to-slide without accidental clicks, and left/right chevron controls', () => {
+    const symbols = ['QQQE', 'GOOG', 'VOO', 'SKHY', 'HSBC', 'JD', 'EWS', 'PDD', 'TSM', 'SPCX', 'DAX', 'IBKR', 'EWJ', 'LRCX', 'XMA'];
+    const positions = symbols.map((sym, idx) => ({
+      symbol: sym,
+      asset_type: 'EQUITY',
+      description: sym,
+      currency: 'USD',
+      account: 'IBKR',
+      quantity: 10 + idx,
+      quantity_text: String(10 + idx),
+      avg_cost: 100,
+      cost_basis: 1000,
+      last_price: 110,
+      prev_close: 108,
+      market_value: 1100,
+      unrealized_pl: 100,
+      unrealized_pct: 10,
+      day_change: 20,
+      day_change_pct: 1.85,
+      weight: 100 / symbols.length,
+      annual_dividend: 0,
+      dividend_yield: 0,
+      quote_source: 'mock',
+      quote_as_of: '',
+      position_as_of: '',
+      last_verified_at: '',
+      lots: [],
+      fund: {},
+    }));
+
+    const onSelectSymbol = vi.fn();
+    render(
+      <MemoryRouter>
+        <ResearchHeroHeader
+          symbol="QQQE"
+          isETF={true}
+          positions={positions}
+          heldPos={positions[0]}
+          lastPx={110}
+          dayPct={1.85}
+          w52L={80}
+          w52H={120}
+          w52Pct={75}
+          privacy={false}
+          canTrade={true}
+          section="market"
+          onChangeSection={() => {}}
+          jumpInput=""
+          onJumpInputChange={() => {}}
+          onSelectSymbol={onSelectSymbol}
+          onOpenTrade={() => {}}
+        />
+      </MemoryRouter>
+    );
+
+    const strip = screen.getByTestId('desktop-symbol-strip');
+    Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 });
+    Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
+    strip.scrollLeft = 0;
+
+    // Trigger resize so overflow indicators update
+    fireEvent(window, new Event('resize'));
+
+    // Initially can scroll right, cannot scroll left
+    expect(screen.queryByRole('button', { name: '向左滑动标的' })).not.toBeInTheDocument();
+    const rightBtn = screen.getByRole('button', { name: '向右滑动标的' });
+    expect(rightBtn).toBeInTheDocument();
+
+    // Clicking right chevron slides strip right and reveals left chevron
+    fireEvent.click(rightBtn);
+    expect(strip.scrollLeft).toBeGreaterThan(0);
+    const leftBtn = screen.getByRole('button', { name: '向左滑动标的' });
+    expect(leftBtn).toBeInTheDocument();
+
+    // Vertical mouse wheel scrolls strip horizontally and prevents default page scroll
+    const beforeWheel = strip.scrollLeft;
+    const wheelEv = new WheelEvent('wheel', { deltaY: 120, cancelable: true, bubbles: true });
+    act(() => {
+      strip.dispatchEvent(wheelEv);
+    });
+    expect(wheelEv.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(beforeWheel + 120);
+
+    // Dragging slides horizontally and suppresses accidental symbol click
+    const beforeDrag = strip.scrollLeft;
+    fireEvent.mouseDown(strip, { button: 0, clientX: 300 });
+    fireEvent.mouseMove(window, { clientX: 220 });
+    fireEvent.mouseUp(window);
+    expect(strip.scrollLeft).toBe(beforeDrag + 80);
+
+    const googBtn = strip.querySelector<HTMLButtonElement>('button[data-symbol="GOOG"]')!;
+    fireEvent.click(googBtn);
+    expect(onSelectSymbol).not.toHaveBeenCalled();
+
+    // Normal click without drag still selects symbol cleanly
+    fireEvent.click(googBtn);
+    expect(onSelectSymbol).toHaveBeenCalledWith('GOOG');
   });
 });
