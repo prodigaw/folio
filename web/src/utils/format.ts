@@ -21,7 +21,26 @@ export function fmtCompactMoney(val: number | null | undefined, privacy = false,
 export function fmtPrice(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   const dp = Math.abs(val) < 1 && val !== 0 ? 4 : 2;
-  return `$${val.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
+  const sign = val < 0 ? '-' : '';
+  return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
+}
+
+export function fmtSignedDollar(val: number | null | undefined, decimals = 2, privacy = false): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (privacy) return '••••';
+  const sign = val > 0 ? '+' : val < 0 ? '-' : '';
+  return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+}
+
+/**
+ * Redacts absolute currency / USD amounts inside free-form briefing narrative text
+ * when global privacy mode is enabled, while preserving percentages, Beta, and structure.
+ */
+export function maskMoneyInText(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/[+-]?\$\s*[+-]?\d[\d,]*(?:\.\d+)?/g, '••••')
+    .replace(/[+-]?\d[\d,]*(?:\.\d+)?\s*USD\b/gi, '•••• USD');
 }
 
 export function fmtPct(val: number | null | undefined, signed = true): string {

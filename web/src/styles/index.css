@@ -248,48 +248,8 @@ html[data-theme="dark"][data-updown="cn"] {
   }
 }
 
-/* ---------- Surfaces ---------- */
-.card-surface {
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
-  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
-}
-
-.workstation-panel {
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
-  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
-}
-
-.workstation-panel:hover {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-card-hover);
-}
-
-/* Hero surface: accent-tinted gradient card for headline numbers */
-.hero-surface {
-  position: relative;
-  background:
-    radial-gradient(120% 140% at 0% 0%, var(--accent-soft), transparent 55%),
-    linear-gradient(180deg, var(--surface-raised), var(--surface));
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-}
-
-.subtle-surface {
-  background-color: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-}
-
 @utility glass-topbar {
-  background-color: color-mix(in srgb, var(--bg) 93%, transparent);
+  background-color: color-mix(in srgb, var(--bg) 97%, transparent);
   backdrop-filter: saturate(160%) blur(18px);
   -webkit-backdrop-filter: saturate(160%) blur(18px);
   @media (max-width: 767px) {
@@ -299,60 +259,102 @@ html[data-theme="dark"][data-updown="cn"] {
   }
 }
 
-.glass-dock {
-  background-color: color-mix(in srgb, var(--surface-raised) 94%, transparent);
-  backdrop-filter: saturate(180%) blur(22px);
-  -webkit-backdrop-filter: saturate(180%) blur(22px);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-popover);
-}
+/* ---------- Surfaces & Component Primitives (layered so Tailwind utilities always override!) ---------- */
+@layer components {
+  .card-surface {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+  }
 
-.popover-surface {
-  background-color: var(--surface-raised);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-popover);
-}
+  .workstation-panel {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+  }
 
-/* Interactive list row / nav item */
-.row-hover {
-  transition: background-color 140ms ease;
-}
-.row-hover:hover {
-  background-color: var(--surface-hover);
-}
+  .workstation-panel:hover {
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card-hover);
+  }
 
-.press {
-  transition: transform 120ms ease, opacity 140ms ease, background-color 140ms ease;
-}
-.press:active {
-  transform: scale(0.97);
-}
+  /* Hero surface: accent-tinted gradient card for headline numbers */
+  .hero-surface {
+    position: relative;
+    background:
+      radial-gradient(120% 140% at 0% 0%, var(--accent-soft), transparent 55%),
+      linear-gradient(180deg, var(--surface-raised), var(--surface));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
 
-/* Small uppercase eyebrow label */
-.eyebrow {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
+  .subtle-surface {
+    background-color: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+  }
 
-/* Form field base */
-.field {
-  height: 2.5rem;
-  width: 100%;
-  border-radius: var(--radius-control);
-  background-color: var(--surface-inset);
-  border: 1px solid var(--border);
-  color: var(--text);
-  padding-inline: 0.875rem;
-  font-size: 0.875rem;
-  outline: none;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
-}
-.field:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  .glass-dock {
+    background-color: color-mix(in srgb, var(--surface-raised) 96%, transparent);
+    backdrop-filter: saturate(180%) blur(22px);
+    -webkit-backdrop-filter: saturate(180%) blur(22px);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-popover);
+  }
+
+  .popover-surface {
+    background-color: var(--surface-raised);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-popover);
+  }
+
+  /* Interactive list row / nav item */
+  .row-hover {
+    transition: background-color 140ms ease;
+  }
+  .row-hover:hover {
+    background-color: var(--surface-hover);
+  }
+
+  .press {
+    transition: transform 120ms ease, opacity 140ms ease, background-color 140ms ease;
+  }
+  .press:active {
+    transform: scale(0.97);
+  }
+
+  /* Small uppercase eyebrow label */
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  /* Form field base — in @layer components so utility classes like pl-8 / pl-10 / h-9 / h-11 override cleanly */
+  .field {
+    height: 2.5rem;
+    width: 100%;
+    border-radius: var(--radius-control);
+    background-color: var(--surface-inset);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding-inline: 0.875rem;
+    font-size: 0.875rem;
+    outline: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .field:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
 }
 
 button:focus-visible,

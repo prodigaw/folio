@@ -182,7 +182,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form method="post" onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label
                 htmlFor="login-user"

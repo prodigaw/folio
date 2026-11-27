@@ -124,7 +124,7 @@ export const App: React.FC = () => {
     } else if (p === '/login') {
       document.title = '登录 · Folio';
     } else {
-      document.title = '驾驶舱 · Folio v4';
+      document.title = '驾驶舱 · Folio';
     }
   }, [location.pathname]);
 

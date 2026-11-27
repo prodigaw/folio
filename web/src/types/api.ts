@@ -936,6 +936,7 @@ export interface RebalanceRequest {
   extra_cash: number;
   drift_threshold: number;
   prefer_ibkr_fractional: boolean;
+  account?: string;
 }
 
 export interface RebalanceAction {
@@ -1032,6 +1033,7 @@ export interface OptionOverlayResult {
   annualized_yield_pct: number;
   breakeven_price: number;
   cost_basis_breakeven?: number | null;
+  incremental_max_profit?: number;
   max_profit: number;
   upside_cap_price?: number;
   delta: number;

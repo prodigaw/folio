@@ -950,19 +950,71 @@ func absNonZero(v float64) float64 {
 	return v
 }
 
-func demoSPXMovers() map[string]any {
+func demoSPXMovers(posBySym map[string]domain.AggregatedPosition, tzName string) map[string]any {
+	loc, err := time.LoadLocation(tzName)
+	if err != nil || strings.TrimSpace(tzName) == "" {
+		loc = time.UTC
+	}
+	type item struct {
+		sym, desc string
+		pct, last float64
+		vol       int64
+	}
+	// Seed with non-held SPX benchmark names, then merge held portfolio symbols using their single-source-of-truth prices!
+	candidates := []item{
+		{"PLTR", "PALANTIR TECH", 3.91, 64.80, 41200000},
+		{"LLY", "ELI LILLY & CO", 2.45, 824.10, 4120000},
+		{"JPM", "JPMORGAN CHASE", 1.62, 242.50, 9800000},
+		{"COST", "COSTCO WHOLESALE", 1.15, 926.40, 2150000},
+		{"TSLA", "TESLA INC", -3.14, 318.60, 64100000},
+		{"PEP", "PEPSICO INC", -1.42, 162.30, 5210000},
+		{"CVX", "CHEVRON CORP", -1.18, 154.90, 7450000},
+	}
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		seen[c.sym] = true
+	}
+	for sym, p := range posBySym {
+		if seen[sym] || p.AssetType == "ETF" || p.LastPrice == nil || p.DayChangePct == nil {
+			continue
+		}
+		seen[sym] = true
+		candidates = append(candidates, item{
+			sym:  sym,
+			desc: p.Description,
+			pct:  *p.DayChangePct,
+			last: *p.LastPrice,
+			vol:  28500000,
+		})
+	}
+
+	gainers := make([]map[string]any, 0, 5)
+	losers := make([]map[string]any, 0, 5)
+	var upList, dnList []item
+	for _, c := range candidates {
+		if c.pct >= 0 {
+			upList = append(upList, c)
+		} else {
+			dnList = append(dnList, c)
+		}
+	}
+	sort.Slice(upList, func(i, j int) bool { return upList[i].pct > upList[j].pct })
+	sort.Slice(dnList, func(i, j int) bool { return dnList[i].pct < dnList[j].pct })
+	for i := 0; i < len(upList) && i < 4; i++ {
+		c := upList[i]
+		gainers = append(gainers, map[string]any{
+			"symbol": c.sym, "description": c.desc, "pct": c.pct, "last": c.last, "volume": c.vol,
+		})
+	}
+	for i := 0; i < len(dnList) && i < 4; i++ {
+		c := dnList[i]
+		losers = append(losers, map[string]any{
+			"symbol": c.sym, "description": c.desc, "pct": c.pct, "last": c.last, "volume": c.vol,
+		})
+	}
 	return map[string]any{
-		"gainers": []map[string]any{
-			{"symbol": "NVDA", "description": "NVIDIA CORP", "pct": 4.82, "last": 146.20, "volume": 58420000},
-			{"symbol": "PLTR", "description": "PALANTIR TECH", "pct": 3.91, "last": 64.80, "volume": 41200000},
-			{"symbol": "AVGO", "description": "BROADCOM INC", "pct": 3.18, "last": 182.40, "volume": 24800000},
-			{"symbol": "LLY", "description": "ELI LILLY & CO", "pct": 2.45, "last": 824.10, "volume": 4120000},
-		},
-		"losers": []map[string]any{
-			{"symbol": "TSLA", "description": "TESLA INC", "pct": -3.14, "last": 318.60, "volume": 64100000},
-			{"symbol": "PEP", "description": "PEPSICO INC", "pct": -1.42, "last": 162.30, "volume": 5210000},
-			{"symbol": "CVX", "description": "CHEVRON CORP", "pct": -1.18, "last": 154.90, "volume": 7450000},
-		},
-		"note": fmt.Sprintf("S&P 500 成分广度快照（%s）", time.Now().Format("15:04")),
+		"gainers": gainers,
+		"losers":  losers,
+		"note":    fmt.Sprintf("演示示例广度快照（%s）", time.Now().In(loc).Format("15:04")),
 	}
 }

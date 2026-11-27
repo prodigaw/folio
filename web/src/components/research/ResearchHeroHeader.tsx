@@ -101,7 +101,7 @@ export const ResearchHeroHeader: React.FC<{
   const q = overview?.quote;
   const fund = overview?.fund;
   const quickSymbols =
-    positions.length > 0 ? positions.slice(0, 8).map((p) => p.symbol) : ['NVDA', 'AAPL', 'MSFT', 'VOO', 'SCHD'];
+    positions.length > 0 ? positions.map((p) => p.symbol) : ['NVDA', 'AAPL', 'MSFT', 'VOO', 'SCHD'];
   const heldTickerSet = new Set(positions.map((p) => p.symbol.toUpperCase()));
 
   const tabs: TabDef[] = [
@@ -529,7 +529,7 @@ export const ResearchHeroHeader: React.FC<{
 
               {/* Extended Hours Strip (Pre / Post / Overnight) */}
               {hasExtendedQuotes && (
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-0.5">
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                   {q?.pre && (
                     <span
                       className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"

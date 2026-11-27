@@ -316,7 +316,7 @@ export const LedgerPage: React.FC<{
                                   <TickerChip symbol={tr.symbol} />
                                   <div>
                                     <div className="num text-[13.5px] font-bold">{tr.symbol}</div>
-                                    <div className="num text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    <div className="num text-xs whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
                                       {tr.trade_date}
                                     </div>
                                   </div>

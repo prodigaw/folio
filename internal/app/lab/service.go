@@ -45,53 +45,103 @@ func NewService(
 	}
 }
 
-func (s *Service) portfolioAndMargins(ctx context.Context, isDemo bool) (domain.PortfolioSummary, []domain.MarginSnapshot, error) {
+func fmtUSD(v float64, signed bool) string {
+	sign := ""
+	if v < 0 {
+		sign = "-"
+	} else if signed && v > 0 {
+		sign = "+"
+	}
+	abs := math.Abs(v)
+	raw := fmt.Sprintf("%.2f", abs)
+	parts := strings.SplitN(raw, ".", 2)
+	intPart := parts[0]
+	n := len(intPart)
+	if n > 3 {
+		var b strings.Builder
+		rem := n % 3
+		if rem > 0 {
+			b.WriteString(intPart[:rem])
+		}
+		for i := rem; i < n; i += 3 {
+			if b.Len() > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(intPart[i : i+3])
+		}
+		intPart = b.String()
+	}
+	return sign + "$" + intPart + "." + parts[1]
+}
+
+func (s *Service) portfolioAndMargins(ctx context.Context, account string, isDemo bool) (domain.PortfolioSummary, []domain.MarginSnapshot, error) {
+	var pf domain.PortfolioSummary
+	var margins []domain.MarginSnapshot
 	if isDemo {
-		return s.demoSvc.PortfolioSummary(ctx), demo.BaseMarginSnapshots(), nil
+		pf = s.demoSvc.PortfolioSummary(ctx)
+		margins = demo.BuildDemoMarginSnapshots(pf)
+	} else {
+		var err error
+		pf, err = s.engine.PortfolioSummary(ctx)
+		if err != nil {
+			return domain.PortfolioSummary{}, nil, err
+		}
+		margins, _ = s.store.ListMarginSnapshots(ctx)
 	}
-	pf, err := s.engine.PortfolioSummary(ctx)
-	if err != nil {
-		return domain.PortfolioSummary{}, nil, err
+	if acct := strings.TrimSpace(account); acct != "" && !strings.EqualFold(acct, "ALL") {
+		pf = domain.FilterPortfolioByAccount(pf, acct)
+		margins = domain.FilterMarginsByAccount(margins, acct)
 	}
-	margins, _ := s.store.ListMarginSnapshots(ctx)
 	return pf, margins, nil
 }
 
-func (s *Service) TaxHarvest(ctx context.Context, stRate, ltRate float64, isDemo bool) (domain.TaxHarvestReport, error) {
-	pf, _, err := s.portfolioAndMargins(ctx, isDemo)
+func (s *Service) TaxHarvest(ctx context.Context, stRate, ltRate float64, account string, isDemo bool) (domain.TaxHarvestReport, error) {
+	pf, _, err := s.portfolioAndMargins(ctx, account, isDemo)
 	if err != nil {
 		return domain.TaxHarvestReport{}, err
 	}
 	var openLots []domain.OpenTaxLot
 	var txs []domain.BrokerTransaction
 	if s.ledgerSvc != nil {
-		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", "", "hifo", isDemo)
-		txs, _ = s.ledgerSvc.Transactions(ctx, "", "", "", 60, isDemo)
+		acctParam := strings.TrimSpace(account)
+		if strings.EqualFold(acctParam, "ALL") {
+			acctParam = ""
+		}
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, acctParam, "", "hifo", isDemo)
+		txs, _ = s.ledgerSvc.Transactions(ctx, "", "", acctParam, 60, isDemo)
 	}
 	return domain.ComputeTaxHarvest(pf, openLots, txs, stRate, ltRate, time.Now().UTC()), nil
 }
 
 func (s *Service) Rebalance(ctx context.Context, req domain.RebalanceRequest, isDemo bool) (domain.RebalancePlan, error) {
-	pf, _, err := s.portfolioAndMargins(ctx, isDemo)
+	pf, _, err := s.portfolioAndMargins(ctx, req.Account, isDemo)
 	if err != nil {
 		return domain.RebalancePlan{}, err
 	}
-	return domain.ComputeRebalance(pf, req), nil
+	var openLots []domain.OpenTaxLot
+	if s.ledgerSvc != nil {
+		acctParam := strings.TrimSpace(req.Account)
+		if strings.EqualFold(acctParam, "ALL") {
+			acctParam = ""
+		}
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, acctParam, "", "hifo", isDemo)
+	}
+	return domain.ComputeRebalanceWithLots(pf, openLots, req), nil
 }
 
-func (s *Service) StressTest(ctx context.Context, isDemo bool) (domain.StressTestReport, error) {
-	pf, margins, err := s.portfolioAndMargins(ctx, isDemo)
+func (s *Service) StressTest(ctx context.Context, account string, isDemo bool) (domain.StressTestReport, error) {
+	pf, margins, err := s.portfolioAndMargins(ctx, account, isDemo)
 	if err != nil {
 		return domain.StressTestReport{}, err
 	}
 	return domain.ComputeStressTest(pf, margins), nil
 }
 
-func (s *Service) ShareCard(ctx context.Context, rangeKey string, isDemo bool) (domain.SharePerformanceCard, error) {
+func (s *Service) ShareCard(ctx context.Context, rangeKey, account string, isDemo bool) (domain.SharePerformanceCard, error) {
 	if rangeKey == "" {
 		rangeKey = "1m"
 	}
-	pf, _, err := s.portfolioAndMargins(ctx, isDemo)
+	pf, _, err := s.portfolioAndMargins(ctx, account, isDemo)
 	if err != nil {
 		return domain.SharePerformanceCard{}, err
 	}
@@ -126,12 +176,12 @@ type PortfolioBriefing struct {
 	MCPContext    map[string]any          `json:"mcp_context"`
 }
 
-func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (PortfolioBriefing, error) {
-	pf, margins, err := s.portfolioAndMargins(ctx, isDemo)
+func (s *Service) Briefing(ctx context.Context, useLLM bool, account string, isDemo bool) (PortfolioBriefing, error) {
+	pf, margins, err := s.portfolioAndMargins(ctx, account, isDemo)
 	if err != nil {
 		return PortfolioBriefing{}, err
 	}
-	harvest, _ := s.TaxHarvest(ctx, 35, 15, isDemo)
+	harvest, _ := s.TaxHarvest(ctx, 35, 15, account, isDemo)
 	stress := domain.ComputeStressTest(pf, margins)
 	fx := domain.ComputeFXExposure(pf)
 
@@ -163,8 +213,8 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (Portf
 	})
 
 	attrBullets := []string{
-		fmt.Sprintf("总净资产 $%.2f（持仓 $%.2f / 现金 $%.2f，现金仓位 %.1f%%），共持有 %d 只美股/ETF。", nav, pf.MarketValue, pf.Cash, cashPct, len(pf.Positions)),
-		fmt.Sprintf("今日组合变动 %+.2f%%（%+.2f USD），组合加权 Beta %.2f，估算年化波动率 %.1f%%。", dayPct, pf.DayChange, stress.PortfolioBeta, stress.EstAnnualVolPct),
+		fmt.Sprintf("总净资产 %s（持仓 %s / 现金 %s，现金仓位 %.1f%%），共持有 %d 只美股/ETF。", fmtUSD(nav, false), fmtUSD(pf.MarketValue, false), fmtUSD(pf.Cash, false), cashPct, len(pf.Positions)),
+		fmt.Sprintf("今日组合变动 %+.2f%%（%s），组合加权 Beta %.2f，估算年化波动率 %.1f%%。", dayPct, fmtUSD(pf.DayChange, true), stress.PortfolioBeta, stress.EstAnnualVolPct),
 	}
 	if len(sortedByDay) > 0 {
 		top := sortedByDay[0]
@@ -188,7 +238,7 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (Portf
 
 	riskSeverity := "info"
 	riskBullets := []string{
-		fmt.Sprintf("前三大重仓合计占比 %.1f%%（集中度 HHI = %.0f）；95%% 月度在险价值 VaR ≈ -$%.2f，尾部 CVaR ≈ -$%.2f。", stress.Top3WeightPct, stress.ConcentrationHHI, stress.MonthlyVaR95, stress.MonthlyCVaR95),
+		fmt.Sprintf("前三大重仓合计占比 %.1f%%（集中度 HHI = %.0f）；95%% 月度在险价值 VaR ≈ %s，尾部 CVaR ≈ %s。", stress.Top3WeightPct, stress.ConcentrationHHI, fmtUSD(-stress.MonthlyVaR95, false), fmtUSD(-stress.MonthlyCVaR95, false)),
 	}
 	if stress.Top3WeightPct > 55 {
 		riskSeverity = "warning"
@@ -203,7 +253,7 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, isDemo bool) (Portf
 
 	taxBullets := []string{}
 	if harvest.CandidateCount > 0 {
-		taxBullets = append(taxBullets, fmt.Sprintf("扫描到 %d 笔可收割浮亏税批，累计潜在亏损 $%.2f，预计可抵扣税额 $%.2f（无洗售风险净可节税 $%.2f）。", harvest.CandidateCount, math.Abs(harvest.TotalHarvestLoss), harvest.TotalEstSavings, harvest.CleanSavings))
+		taxBullets = append(taxBullets, fmt.Sprintf("扫描到 %d 笔可收割浮亏税批，累计潜在亏损 %s，预计可抵扣税额 %s（无洗售风险净可节税 %s）。", harvest.CandidateCount, fmtUSD(math.Abs(harvest.TotalHarvestLoss), false), fmtUSD(harvest.TotalEstSavings, false), fmtUSD(harvest.CleanSavings, false)))
 	} else {
 		taxBullets = append(taxBullets, "当前未发现显著浮亏税批，HIFO 成本基数保持健康。")
 	}

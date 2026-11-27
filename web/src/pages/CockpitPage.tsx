@@ -382,12 +382,19 @@ export const CockpitPage: React.FC<{
                       <div className="num text-[32px] sm:text-[40px] font-bold tracking-[-0.025em] leading-none">
                         {fmtMoney(scoped.total, privacy)}
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div
+                        className="flex items-center gap-2"
+                        title={
+                          scoped.total - scoped.dayChg > 0
+                            ? `持仓日涨跌幅 ${fmtPct(scoped.dayPct)}（含现金总资产口径 ${fmtPct((scoped.dayChg / (scoped.total - scoped.dayChg)) * 100)}）`
+                            : undefined
+                        }
+                      >
                         <span
                           className="num text-sm sm:text-[15px] font-semibold"
                           style={{ color: directionColor(scoped.dayChg) }}
                         >
-                          今日 {fmtMoney(scoped.dayChg, privacy, true)}
+                          今日持仓 {fmtMoney(scoped.dayChg, privacy, true)}
                         </span>
                         <DeltaPill value={scoped.dayPct} text={fmtPct(scoped.dayPct)} />
                       </div>

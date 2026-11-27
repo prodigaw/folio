@@ -73,8 +73,15 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
       if (query.state.errorUpdateCount > 0) {
         return Math.min(refreshSec * 1000 * Math.pow(2, query.state.errorUpdateCount), 120_000);
       }
-      // Relax full polling when SSE live push is actively streaming ticks & batches
-      const effectiveSec = sseConnected ? Math.max(refreshSec, 25) : refreshSec;
+      const sess = query.state.data?.status?.market_session;
+      const isOffMarket = sess === 'closed' || sess === 'holiday';
+      if (sseConnected) {
+        // SSE actively pushes live ticks, batches, and sync_complete events;
+        // keep only a gentle safety-net sync (3 min in demo/closed/holiday, 60s when market active)
+        const safetySec = isDemo || isOffMarket ? 180 : Math.max(refreshSec, 60);
+        return safetySec * 1000;
+      }
+      const effectiveSec = isOffMarket ? Math.max(refreshSec, 30) : refreshSec;
       return effectiveSec * 1000;
     },
     refetchIntervalInBackground: false,
@@ -306,38 +313,38 @@ export function useMetricsQuery(enabled = true) {
   });
 }
 
-export function useTaxHarvestQuery(stRate: number, ltRate: number, enabled = true) {
+export function useTaxHarvestQuery(stRate: number, ltRate: number, account = 'ALL', enabled = true) {
   return useQuery({
-    queryKey: ['lab-tax-harvest', stRate, ltRate],
+    queryKey: ['lab-tax-harvest', stRate, ltRate, account],
     enabled,
-    queryFn: () => api.labTaxHarvest(stRate, ltRate),
+    queryFn: () => api.labTaxHarvest(stRate, ltRate, account),
     staleTime: 60_000,
   });
 }
 
-export function useStressTestQuery(enabled = true) {
+export function useStressTestQuery(account = 'ALL', enabled = true) {
   return useQuery({
-    queryKey: ['lab-stress-test'],
+    queryKey: ['lab-stress-test', account],
     enabled,
-    queryFn: () => api.labStressTest(),
+    queryFn: () => api.labStressTest(account),
     staleTime: 60_000,
   });
 }
 
-export function useBriefingQuery(enabled = true) {
+export function useBriefingQuery(account = 'ALL', enabled = true) {
   return useQuery({
-    queryKey: ['lab-briefing'],
+    queryKey: ['lab-briefing', account],
     enabled,
-    queryFn: () => api.labBriefing(false),
+    queryFn: () => api.labBriefing(false, account),
     staleTime: 60_000,
   });
 }
 
-export function useShareCardQuery(range: CurveRange = '1m', enabled = true) {
+export function useShareCardQuery(range: CurveRange = '1m', account = 'ALL', enabled = true) {
   return useQuery({
-    queryKey: ['share-card', range],
+    queryKey: ['share-card', range, account],
     enabled,
-    queryFn: () => api.shareCard(range),
+    queryFn: () => api.shareCard(range, account),
     staleTime: 60_000,
   });
 }

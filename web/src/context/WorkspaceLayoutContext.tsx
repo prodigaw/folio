@@ -395,7 +395,7 @@ export const WIDGET_CATALOG: WidgetCatalogMeta[] = [
     description: '支持 HIFO / FIFO / AVG 算法展开单笔抵扣税批',
     category: 'ledger',
     pages: ['ledger'],
-    defaultSpan: 7,
+    defaultSpan: 12,
     defaultSize: 'auto',
   },
   {
@@ -404,7 +404,7 @@ export const WIDGET_CATALOG: WidgetCatalogMeta[] = [
     description: '按当前税务算法排序下一笔卖出将最先扣减的批次',
     category: 'ledger',
     pages: ['ledger'],
-    defaultSpan: 5,
+    defaultSpan: 12,
     defaultSize: 'auto',
   },
   {
@@ -579,11 +579,11 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     { id: 'rad-cal', type: 'radar_calendar', span: 5, size: 'auto' },
   ];
 
-  // Ledger: 12 | 7+5 | 12 | 12 | 12 — dual dividend tables get full width
+  // Ledger: full-width stacked tables prevent column clipping at 1280px desktop viewports
   const baseLedger: WidgetInstance[] = [
     { id: 'led-kpis', type: 'ledger_kpis', span: 12, size: 'auto' },
-    { id: 'led-realized', type: 'ledger_realized', span: 7, size: 'auto' },
-    { id: 'led-lots', type: 'ledger_open_lots', span: 5, size: 'auto' },
+    { id: 'led-realized', type: 'ledger_realized', span: 12, size: 'auto' },
+    { id: 'led-lots', type: 'ledger_open_lots', span: 12, size: 'auto' },
     { id: 'led-div', type: 'ledger_dividends', span: 12, size: 'auto' },
     { id: 'led-divbars', type: 'dividend_bars', span: 12, size: 'sm' },
     { id: 'led-tx', type: 'ledger_transactions', span: 12, size: 'auto' },

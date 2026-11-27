@@ -266,6 +266,7 @@ type RebalanceRequest struct {
 	ExtraCash      float64           `json:"extra_cash"`
 	DriftThreshold float64           `json:"drift_threshold"` // e.g. 1.0 (%)
 	PreferIBKRFrac bool              `json:"prefer_ibkr_fractional"`
+	Account        string            `json:"account,omitempty"`
 }
 
 type RebalanceAction struct {
@@ -299,7 +300,199 @@ type RebalancePlan struct {
 	Actions         []RebalanceAction `json:"actions"`
 }
 
+// FilterPortfolioByAccount scopes a PortfolioSummary to a single account (by account_label or account_id).
+// When account is empty or "ALL", returns pf unchanged.
+func FilterPortfolioByAccount(pf PortfolioSummary, account string) PortfolioSummary {
+	acct := strings.TrimSpace(account)
+	if acct == "" || strings.EqualFold(acct, "ALL") {
+		return pf
+	}
+	matchAcct := func(id, label string) bool {
+		return strings.EqualFold(strings.TrimSpace(id), acct) || strings.EqualFold(strings.TrimSpace(label), acct)
+	}
+
+	var filteredPos []AggregatedPosition
+	totalMV := 0.0
+	totalCost := 0.0
+	pricedCost := 0.0
+	totalDayChg := 0.0
+	totalAnnualDiv := 0.0
+	pricedCount := 0
+
+	for _, p := range pf.Positions {
+		var subLots []PositionLot
+		for _, l := range p.Lots {
+			if matchAcct(l.AccountID, l.Account) {
+				subLots = append(subLots, l)
+			}
+		}
+		if len(subLots) == 0 {
+			continue
+		}
+		lotQty := 0.0
+		lotCost := 0.0
+		lotMV := 0.0
+		hasMV := false
+		for _, l := range subLots {
+			lotQty += l.Quantity
+			lotCost += l.CostBasis
+			if l.MarketValue != nil {
+				lotMV += *l.MarketValue
+				hasMV = true
+			}
+		}
+		if lotQty <= 0 {
+			continue
+		}
+		ratio := 0.0
+		if p.Quantity > 0 {
+			ratio = lotQty / p.Quantity
+		}
+		cp := p
+		cp.Quantity = math.Round(lotQty*10000) / 10000
+		cp.CostBasis = math.Round(lotCost*100) / 100
+		cp.AvgCost = math.Round((lotCost/lotQty)*10000) / 10000
+		cp.Lots = subLots
+		cp.Account = subLots[0].Account
+		cp.Brokers = []string{subLots[0].Broker}
+		cp.AnnualDividend = math.Round(p.AnnualDividend*ratio*100) / 100
+		totalCost += cp.CostBasis
+		totalAnnualDiv += cp.AnnualDividend
+
+		if hasMV {
+			pricedCount++
+			pricedCost += cp.CostBasis
+			mvVal := math.Round(lotMV*100) / 100
+			cp.MarketValue = &mvVal
+			totalMV += mvVal
+			unPL := math.Round((mvVal-cp.CostBasis)*100) / 100
+			cp.UnrealizedPL = &unPL
+			if cp.CostBasis > 0 {
+				unPct := math.Round((unPL/cp.CostBasis)*10000) / 100
+				cp.UnrealizedPct = &unPct
+			}
+			if p.DayChange != nil {
+				dc := math.Round((*p.DayChange)*ratio*100) / 100
+				cp.DayChange = &dc
+				totalDayChg += dc
+			}
+		}
+		filteredPos = append(filteredPos, cp)
+	}
+
+	sort.Slice(filteredPos, func(i, j int) bool {
+		mvi, mvj := 0.0, 0.0
+		if filteredPos[i].MarketValue != nil {
+			mvi = *filteredPos[i].MarketValue
+		}
+		if filteredPos[j].MarketValue != nil {
+			mvj = *filteredPos[j].MarketValue
+		}
+		return mvi > mvj
+	})
+	top5 := 0.0
+	if totalMV > 0 {
+		for i := range filteredPos {
+			if filteredPos[i].MarketValue != nil {
+				w := math.Round((*filteredPos[i].MarketValue/totalMV)*10000) / 100
+				filteredPos[i].Weight = &w
+				if i < 5 {
+					top5 += w
+				}
+			}
+		}
+	}
+
+	var filteredAccts []AccountSummary
+	acctCash := 0.0
+	foundCash := false
+	for _, a := range pf.AccountDetails {
+		if matchAcct(a.AccountID, a.AccountLabel) {
+			filteredAccts = append(filteredAccts, a)
+			acctCash += a.Cash
+			foundCash = true
+		}
+	}
+	if !foundCash {
+		for lbl, c := range pf.CashDetail.ByAccount {
+			if matchAcct(lbl, lbl) {
+				acctCash += c
+				foundCash = true
+			}
+		}
+	}
+
+	out := pf
+	out.Count = len(filteredPos)
+	out.PricedCount = pricedCount
+	if len(filteredPos) > 0 {
+		out.CoverageRatio = math.Round((float64(pricedCount)/float64(len(filteredPos)))*10000) / 10000
+	} else {
+		out.CoverageRatio = 1.0
+	}
+	out.MarketValue = math.Round(totalMV*100) / 100
+	out.CostBasis = math.Round(totalCost*100) / 100
+	out.PricedCostBasis = math.Round(pricedCost*100) / 100
+	out.Cash = math.Round(acctCash*100) / 100
+	out.TotalAssets = math.Round((out.MarketValue+out.Cash)*100) / 100
+	out.DayChange = math.Round(totalDayChg*100) / 100
+	if prevMV := out.MarketValue - out.DayChange; prevMV > 0 {
+		dcPct := math.Round((out.DayChange/prevMV)*10000) / 100
+		out.DayChangePct = &dcPct
+	} else {
+		out.DayChangePct = nil
+	}
+	if pricedCount > 0 {
+		unPL := math.Round((out.MarketValue-out.PricedCostBasis)*100) / 100
+		out.UnrealizedPL = &unPL
+		if out.PricedCostBasis > 0 {
+			unPct := math.Round((unPL/out.PricedCostBasis)*10000) / 100
+			out.UnrealizedPct = &unPct
+		} else {
+			out.UnrealizedPct = nil
+		}
+	} else {
+		out.UnrealizedPL = nil
+		out.UnrealizedPct = nil
+	}
+	out.AnnualDividend = math.Round(totalAnnualDiv*100) / 100
+	out.MonthlyDividend = math.Round((totalAnnualDiv/12.0)*100) / 100
+	if out.MarketValue > 0 && out.AnnualDividend > 0 {
+		out.PortfolioYield = math.Round((out.AnnualDividend/out.MarketValue)*10000) / 100
+	} else {
+		out.PortfolioYield = 0
+	}
+	out.Top5Concentration = math.Round(top5*100) / 100
+	out.Positions = filteredPos
+	if len(filteredAccts) > 0 {
+		out.AccountDetails = filteredAccts
+		out.Accounts = []string{filteredAccts[0].AccountLabel}
+	} else {
+		out.Accounts = []string{acct}
+	}
+	return out
+}
+
+// FilterMarginsByAccount filters margin snapshots to a specific account when set.
+func FilterMarginsByAccount(margins []MarginSnapshot, account string) []MarginSnapshot {
+	acct := strings.TrimSpace(account)
+	if acct == "" || strings.EqualFold(acct, "ALL") {
+		return margins
+	}
+	out := make([]MarginSnapshot, 0, len(margins))
+	for _, m := range margins {
+		if strings.EqualFold(strings.TrimSpace(m.AccountID), acct) || strings.EqualFold(strings.TrimSpace(m.AccountLabel), acct) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
+	return ComputeRebalanceWithLots(pf, nil, req)
+}
+
+func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req RebalanceRequest) RebalancePlan {
 	driftThr := req.DriftThreshold
 	if driftThr <= 0 {
 		driftThr = 1.0
@@ -330,6 +523,18 @@ func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
 		posBySym[strings.ToUpper(p.Symbol)] = p
 	}
 
+	// Build max open-lot unit cost per (symbol, account_id) for true cross-account HIFO sell ordering
+	maxLotCost := map[string]float64{}
+	for _, l := range openLots {
+		if l.Quantity <= 0 || l.UnitCost <= 0 {
+			continue
+		}
+		key := strings.ToUpper(strings.TrimSpace(l.Symbol)) + "|" + strings.TrimSpace(l.AccountID)
+		if l.UnitCost > maxLotCost[key] {
+			maxLotCost[key] = l.UnitCost
+		}
+	}
+
 	// If no targets provided, build sensible default balanced targets from current holdings
 	targets := req.Targets
 	if len(targets) == 0 && len(pf.Positions) > 0 {
@@ -337,6 +542,19 @@ func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
 		for _, p := range pf.Positions {
 			targets = append(targets, RebalanceTarget{Symbol: p.Symbol, TargetWeight: eq})
 		}
+	}
+
+	fallbackDefaultAcct := func() AccountSummary {
+		if ibkrAcct.AccountID != "" {
+			return ibkrAcct
+		}
+		if schwabAcct.AccountID != "" {
+			return schwabAcct
+		}
+		if len(pf.AccountDetails) > 0 {
+			return pf.AccountDetails[0]
+		}
+		return AccountSummary{AccountID: "default", Broker: "schwab", AccountLabel: "Schwab", Capabilities: BrokerCapabilitiesFor("schwab")}
 	}
 
 	targetSum := 0.0
@@ -373,44 +591,166 @@ func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
 		targetVal := projectedTotal * (t.TargetWeight / 100.0)
 		deltaVal := math.Round((targetVal-curMV)*100) / 100
 
-		// Choose target broker account
-		chosen := schwabAcct
-		if req.PreferIBKRFrac && ibkrAcct.AccountID != "" {
-			chosen = ibkrAcct
-		}
-		if held && len(pos.Lots) > 0 {
-			// For sells, route to an account that actually holds the symbol
-			if deltaVal < 0 {
-				bestSub := pos.Lots[0]
-				for _, sub := range pos.Lots {
-					if sub.Quantity > bestSub.Quantity {
-						bestSub = sub
-					}
-				}
-				chosen = AccountSummary{
-					AccountID:    bestSub.AccountID,
-					Broker:       bestSub.Broker,
-					AccountLabel: bestSub.Account,
-					Capabilities: BrokerCapabilitiesFor(bestSub.Broker),
-				}
-			}
-		}
+		// Resolve preferred account if explicitly specified
+		var preferredAcct AccountSummary
 		if t.PreferredAcct != "" {
 			for _, a := range pf.AccountDetails {
 				if a.AccountID == t.PreferredAcct || a.AccountLabel == t.PreferredAcct {
-					chosen = a
+					preferredAcct = a
 					break
 				}
 			}
 		}
-		if chosen.AccountID == "" {
-			if ibkrAcct.AccountID != "" {
-				chosen = ibkrAcct
-			} else if len(pf.AccountDetails) > 0 {
-				chosen = pf.AccountDetails[0]
-			} else {
-				chosen = AccountSummary{AccountID: "default", Broker: "schwab", AccountLabel: "Schwab", Capabilities: BrokerCapabilitiesFor("schwab")}
+
+		// Multi-account HIFO SELL routing: sort holding accounts by highest open-lot unit cost descending
+		if math.Abs(drift) >= driftThr && deltaVal <= -25 && px > 0 && held && len(pos.Lots) > 0 {
+			sellSubs := make([]PositionLot, 0, len(pos.Lots))
+			for _, sub := range pos.Lots {
+				if sub.Quantity <= 0 {
+					continue
+				}
+				if preferredAcct.AccountID != "" && sub.AccountID != preferredAcct.AccountID {
+					continue
+				}
+				sellSubs = append(sellSubs, sub)
 			}
+			if len(sellSubs) == 0 {
+				sellSubs = append(sellSubs, pos.Lots...)
+			}
+
+			subHifoCost := func(sub PositionLot) float64 {
+				if c, ok := maxLotCost[sym+"|"+sub.AccountID]; ok && c > 0 {
+					return c
+				}
+				return sub.AvgCost
+			}
+			sort.SliceStable(sellSubs, func(i, j int) bool {
+				ci, cj := subHifoCost(sellSubs[i]), subHifoCost(sellSubs[j])
+				if ci != cj {
+					return ci > cj // Highest unit cost first (True cross-account HIFO!)
+				}
+				return sellSubs[i].Quantity > sellSubs[j].Quantity
+			})
+
+			remVal := math.Abs(deltaVal)
+			soldTotalCash := 0.0
+			var legActions []RebalanceAction
+			for idx, sub := range sellSubs {
+				if remVal < 25 {
+					break
+				}
+				caps := BrokerCapabilitiesFor(sub.Broker)
+				wholeOnly := !caps.FractionalShares
+				var sh, cashAmt float64
+				if wholeOnly {
+					sh = math.Floor(remVal / px)
+					maxWhole := math.Floor(sub.Quantity)
+					if sh > maxWhole {
+						sh = maxWhole
+					}
+					if sh < 1 {
+						continue
+					}
+					cashAmt = math.Round(sh*px*100) / 100
+				} else {
+					sh = math.Round((remVal/px)*10000) / 10000
+					if sh > sub.Quantity {
+						sh = math.Round(sub.Quantity*10000) / 10000
+					}
+					if sh <= 0 || sh*px < 1 {
+						continue
+					}
+					cashAmt = math.Round(sh*px*100) / 100
+				}
+				remVal = math.Max(0, remVal-cashAmt)
+				soldTotalCash += cashAmt
+				totalSell += cashAmt
+
+				var note string
+				if len(sellSubs) > 1 {
+					if idx == 0 {
+						if wholeOnly {
+							note = "跨户 HIFO 优先高成本税批（Schwab 整股）"
+						} else {
+							note = "跨户 HIFO 优先高成本税批（IBKR 碎股）"
+						}
+					} else {
+						if wholeOnly {
+							note = "跨户 HIFO 续减次高成本批（Schwab 整股）"
+						} else {
+							note = "跨户 HIFO 续减次高成本批（IBKR 碎股）"
+						}
+					}
+				} else if wholeOnly {
+					note = "Schwab 整股减仓（按 HIFO 扣减最高成本税批）"
+				} else {
+					note = "IBKR 碎股精准减仓（按 HIFO 优先高成本税批）"
+				}
+
+				legActions = append(legActions, RebalanceAction{
+					Symbol:          sym,
+					Action:          "SELL",
+					Broker:          sub.Broker,
+					AccountID:       sub.AccountID,
+					AccountLabel:    sub.Account,
+					OrderMode:       "SHARES",
+					CurrentPrice:    px,
+					CurrentWeight:   curW,
+					TargetWeight:    t.TargetWeight,
+					DriftPct:        drift,
+					DeltaValue:      -cashAmt,
+					SuggestedShares: sh,
+					SuggestedCash:   cashAmt,
+					WholeShareOnly:  wholeOnly,
+					Note:            note,
+				})
+			}
+
+			if len(legActions) > 0 {
+				afterMV := math.Max(0, curMV-soldTotalCash)
+				afterW := 0.0
+				if projectedTotal > 0 {
+					afterW = math.Round((afterMV/projectedTotal)*10000) / 100
+				}
+				for i := range legActions {
+					legActions[i].AfterWeight = afterW
+				}
+				actions = append(actions, legActions...)
+				continue
+			}
+
+			// Could not execute whole share in any holding account
+			topSub := sellSubs[0]
+			caps := BrokerCapabilitiesFor(topSub.Broker)
+			actions = append(actions, RebalanceAction{
+				Symbol:         sym,
+				Action:         "HOLD",
+				Broker:         topSub.Broker,
+				AccountID:      topSub.AccountID,
+				AccountLabel:   topSub.Account,
+				OrderMode:      "SHARES",
+				CurrentPrice:   px,
+				CurrentWeight:  curW,
+				TargetWeight:   t.TargetWeight,
+				DriftPct:       drift,
+				DeltaValue:     deltaVal,
+				AfterWeight:    curW,
+				WholeShareOnly: !caps.FractionalShares,
+				Note:           "持仓账户仅支持整股，本次卖出偏离额不足 1 股",
+			})
+			continue
+		}
+
+		// BUY or HOLD path
+		chosen := schwabAcct
+		if req.PreferIBKRFrac && ibkrAcct.AccountID != "" {
+			chosen = ibkrAcct
+		}
+		if preferredAcct.AccountID != "" {
+			chosen = preferredAcct
+		}
+		if chosen.AccountID == "" {
+			chosen = fallbackDefaultAcct()
 		}
 
 		wholeOnly := !chosen.Capabilities.FractionalShares
@@ -420,57 +760,46 @@ func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
 		orderMode := "SHARES"
 		note := "偏离度在阈值内，无需调仓"
 
-		if math.Abs(drift) >= driftThr && math.Abs(deltaVal) >= 25 && px > 0 {
-			if deltaVal > 0 {
-				action = "BUY"
-				if wholeOnly {
-					shares = math.Floor(deltaVal / px)
-					cashAmt = math.Round(shares*px*100) / 100
-					if shares < 1 {
-						action = "HOLD"
-						note = "Schwab 仅支持整股，本次偏离额不足 1 股（可改走 IBKR 碎股）"
-					} else {
-						note = "Schwab 整股买入"
-					}
+		if math.Abs(drift) >= driftThr && deltaVal >= 25 && px > 0 {
+			action = "BUY"
+			if wholeOnly {
+				shares = math.Floor(deltaVal / px)
+				cashAmt = math.Round(shares*px*100) / 100
+				if shares < 1 {
+					action = "HOLD"
+					note = "Schwab 仅支持整股，本次偏离额不足 1 股（可改走 IBKR 碎股）"
 				} else {
-					orderMode = "DOLLARS"
-					cashAmt = math.Round(deltaVal*100) / 100
-					shares = math.Round((cashAmt/px)*10000) / 10000
-					note = "IBKR 支持按金额/碎股精准对齐"
+					note = "Schwab 整股买入"
 				}
 			} else {
-				action = "SELL"
-				absDelta := math.Abs(deltaVal)
-				if wholeOnly {
-					shares = math.Floor(absDelta / px)
-					if shares > pos.Quantity {
-						shares = math.Floor(pos.Quantity)
-					}
-					cashAmt = math.Round(shares*px*100) / 100
-					if shares < 1 {
-						action = "HOLD"
-						note = "Schwab 仅支持整股，卖出额不足 1 股"
-					} else {
-						note = "Schwab 整股减仓（按 HIFO 扣减最高成本税批）"
-					}
-				} else {
-					shares = math.Round((absDelta/px)*10000) / 10000
-					if shares > pos.Quantity {
-						shares = math.Round(pos.Quantity*10000) / 10000
-					}
-					cashAmt = math.Round(shares*px*100) / 100
-					note = "IBKR 碎股精准减仓（按 HIFO 优先高成本税批）"
+				orderMode = "DOLLARS"
+				cashAmt = math.Round(deltaVal*100) / 100
+				shares = math.Round((cashAmt/px)*10000) / 10000
+				note = "IBKR 按金额/碎股精准对齐"
+			}
+		}
+
+		// For HOLD on an already-held symbol, attribute to the account that actually holds it (never mislead with wrong broker!)
+		if action == "HOLD" && held && len(pos.Lots) > 0 && preferredAcct.AccountID == "" {
+			primaryLot := pos.Lots[0]
+			for _, sub := range pos.Lots[1:] {
+				if sub.Quantity > primaryLot.Quantity {
+					primaryLot = sub
 				}
 			}
+			chosen = AccountSummary{
+				AccountID:    primaryLot.AccountID,
+				Broker:       primaryLot.Broker,
+				AccountLabel: primaryLot.Account,
+				Capabilities: BrokerCapabilitiesFor(primaryLot.Broker),
+			}
+			wholeOnly = !chosen.Capabilities.FractionalShares
 		}
 
 		afterMV := curMV
 		if action == "BUY" {
 			afterMV += cashAmt
 			totalBuy += cashAmt
-		} else if action == "SELL" {
-			afterMV = math.Max(0, afterMV-cashAmt)
-			totalSell += cashAmt
 		}
 		afterW := 0.0
 		if projectedTotal > 0 {
@@ -497,7 +826,7 @@ func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
 		})
 	}
 
-	sort.Slice(actions, func(i, j int) bool {
+	sort.SliceStable(actions, func(i, j int) bool {
 		return math.Abs(actions[i].DeltaValue) > math.Abs(actions[j].DeltaValue)
 	})
 
@@ -735,27 +1064,28 @@ type OptionOverlayRequest struct {
 }
 
 type OptionOverlayResult struct {
-	Symbol             string   `json:"symbol"`
-	Strategy           string   `json:"strategy"`
-	SpotPrice          float64  `json:"spot_price"`
-	Strike             float64  `json:"strike"`
-	DTEDays            int      `json:"dte_days"`
-	IVPct              float64  `json:"iv_pct"`
-	Contracts          int      `json:"contracts"`
-	OptionPrice        float64  `json:"option_price"`
-	TotalPremium       float64  `json:"total_premium"`
-	CollateralRequired float64  `json:"collateral_required"`
-	PeriodReturnPct    float64  `json:"period_return_pct"`
-	AnnualizedYieldPct float64  `json:"annualized_yield_pct"`
-	BreakevenPrice     float64  `json:"breakeven_price"`
-	CostBasisBreakeven *float64 `json:"cost_basis_breakeven,omitempty"`
-	MaxProfit          float64  `json:"max_profit"`
-	UpsideCapPrice     float64  `json:"upside_cap_price,omitempty"`
-	Delta              float64  `json:"delta"`
-	Gamma              float64  `json:"gamma"`
-	ThetaPerDay        float64  `json:"theta_per_day"`
-	ThetaTotalPerDay   float64  `json:"theta_total_per_day"`
-	AssignmentProbPct  float64  `json:"assignment_prob_pct"`
+	Symbol               string   `json:"symbol"`
+	Strategy             string   `json:"strategy"`
+	SpotPrice            float64  `json:"spot_price"`
+	Strike               float64  `json:"strike"`
+	DTEDays              int      `json:"dte_days"`
+	IVPct                float64  `json:"iv_pct"`
+	Contracts            int      `json:"contracts"`
+	OptionPrice          float64  `json:"option_price"`
+	TotalPremium         float64  `json:"total_premium"`
+	CollateralRequired   float64  `json:"collateral_required"`
+	PeriodReturnPct      float64  `json:"period_return_pct"`
+	AnnualizedYieldPct   float64  `json:"annualized_yield_pct"`
+	BreakevenPrice       float64  `json:"breakeven_price"`
+	CostBasisBreakeven   *float64 `json:"cost_basis_breakeven,omitempty"`
+	IncrementalMaxProfit float64  `json:"incremental_max_profit"`
+	MaxProfit            float64  `json:"max_profit"`
+	UpsideCapPrice       float64  `json:"upside_cap_price,omitempty"`
+	Delta                float64  `json:"delta"`
+	Gamma                float64  `json:"gamma"`
+	ThetaPerDay          float64  `json:"theta_per_day"`
+	ThetaTotalPerDay     float64  `json:"theta_total_per_day"`
+	AssignmentProbPct    float64  `json:"assignment_prob_pct"`
 }
 
 func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
@@ -799,71 +1129,77 @@ func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
 	nd2 := normCDF(d2)
 	pdfD1 := normPDF(d1)
 
-	var optPx, delta, theta, assignProb, collateral, breakeven float64
+	var optPx, delta, longTheta, assignProb, collateral, breakeven float64
 	if strat == "COVERED_CALL" {
 		optPx = s*nd1 - k*math.Exp(-r*t)*nd2
 		delta = nd1
-		theta = (-(s*pdfD1*sigma)/(2*sqrtT) - r*k*math.Exp(-r*t)*nd2) / 365.0
+		longTheta = (-(s*pdfD1*sigma)/(2*sqrtT) - r*k*math.Exp(-r*t)*nd2) / 365.0
 		assignProb = nd2 * 100.0
 		collateral = s * 100.0 * float64(contracts)
 		breakeven = s - optPx
 	} else {
 		optPx = k*math.Exp(-r*t)*normCDF(-d2) - s*normCDF(-d1)
 		delta = nd1 - 1.0
-		theta = (-(s*pdfD1*sigma)/(2*sqrtT) + r*k*math.Exp(-r*t)*normCDF(-d2)) / 365.0
+		longTheta = (-(s*pdfD1*sigma)/(2*sqrtT) + r*k*math.Exp(-r*t)*normCDF(-d2)) / 365.0
 		assignProb = normCDF(-d2) * 100.0
 		collateral = k * 100.0 * float64(contracts)
 		breakeven = k - optPx
 	}
+	// Both Covered Call and Cash-Secured Put are SHORT option strategies:
+	// time decay works IN FAVOR of the seller (positive Theta per day).
+	sellerTheta := -longTheta
 	if optPx < 0.01 {
 		optPx = 0.01
 	}
 	gamma := pdfD1 / (s * sigma * sqrtT)
 	totalPrem := optPx * 100.0 * float64(contracts)
-	thetaTotal := theta * 100.0 * float64(contracts)
+	thetaTotal := sellerTheta * 100.0 * float64(contracts)
 	periodRet := 0.0
 	if collateral > 0 {
 		periodRet = (totalPrem / collateral) * 100.0
 	}
 	annYield := periodRet * (365.0 / float64(dte))
 
-	var maxProfit, upsideCap float64
+	var incrementalMaxProfit, maxProfit, upsideCap float64
 	var costBE *float64
 	if strat == "COVERED_CALL" {
 		upsideCap = k
-		baseForProfit := s
+		incrementalMaxProfit = ((k - s) + optPx) * 100.0 * float64(contracts)
 		if req.CostBasis > 0 {
-			baseForProfit = req.CostBasis
 			v := math.Round(math.Max(0, req.CostBasis-optPx)*100) / 100
 			costBE = &v
+			maxProfit = ((k - req.CostBasis) + optPx) * 100.0 * float64(contracts)
+		} else {
+			maxProfit = incrementalMaxProfit
 		}
-		maxProfit = ((k - baseForProfit) + optPx) * 100.0 * float64(contracts)
 	} else {
+		incrementalMaxProfit = totalPrem
 		maxProfit = totalPrem
 	}
 
 	return OptionOverlayResult{
-		Symbol:             strings.ToUpper(strings.TrimSpace(req.Symbol)),
-		Strategy:           strat,
-		SpotPrice:          math.Round(s*100) / 100,
-		Strike:             math.Round(k*100) / 100,
-		DTEDays:            dte,
-		IVPct:              math.Round(iv*100) / 100,
-		Contracts:          contracts,
-		OptionPrice:        math.Round(optPx*100) / 100,
-		TotalPremium:       math.Round(totalPrem*100) / 100,
-		CollateralRequired: math.Round(collateral*100) / 100,
-		PeriodReturnPct:    math.Round(periodRet*100) / 100,
-		AnnualizedYieldPct: math.Round(annYield*100) / 100,
-		BreakevenPrice:     math.Round(breakeven*100) / 100,
-		CostBasisBreakeven: costBE,
-		MaxProfit:          math.Round(maxProfit*100) / 100,
-		UpsideCapPrice:     math.Round(upsideCap*100) / 100,
-		Delta:              math.Round(delta*1000) / 1000,
-		Gamma:              math.Round(gamma*10000) / 10000,
-		ThetaPerDay:        math.Round(theta*1000) / 1000,
-		ThetaTotalPerDay:   math.Round(thetaTotal*100) / 100,
-		AssignmentProbPct:  math.Round(assignProb*10) / 10,
+		Symbol:               strings.ToUpper(strings.TrimSpace(req.Symbol)),
+		Strategy:             strat,
+		SpotPrice:            math.Round(s*100) / 100,
+		Strike:               math.Round(k*100) / 100,
+		DTEDays:              dte,
+		IVPct:                math.Round(iv*100) / 100,
+		Contracts:            contracts,
+		OptionPrice:          math.Round(optPx*100) / 100,
+		TotalPremium:         math.Round(totalPrem*100) / 100,
+		CollateralRequired:   math.Round(collateral*100) / 100,
+		PeriodReturnPct:      math.Round(periodRet*100) / 100,
+		AnnualizedYieldPct:   math.Round(annYield*100) / 100,
+		BreakevenPrice:       math.Round(breakeven*100) / 100,
+		CostBasisBreakeven:   costBE,
+		IncrementalMaxProfit: math.Round(incrementalMaxProfit*100) / 100,
+		MaxProfit:            math.Round(maxProfit*100) / 100,
+		UpsideCapPrice:       math.Round(upsideCap*100) / 100,
+		Delta:                math.Round(delta*1000) / 1000,
+		Gamma:                math.Round(gamma*10000) / 10000,
+		ThetaPerDay:          math.Round(sellerTheta*1000) / 1000,
+		ThetaTotalPerDay:     math.Round(thetaTotal*100) / 100,
+		AssignmentProbPct:    math.Round(assignProb*10) / 10,
 	}
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { X, AlertTriangle, CheckCircle2, Info, AlertCircle } from 'lucide-react';
 import { usePreferences } from '../../context/PreferencesContext';
 import { directionBg, directionColor } from '../../utils/format';
@@ -70,7 +70,7 @@ export const Button: React.FC<ButtonProps> = ({
       {...rest}
       disabled={disabled || loading}
       style={{ ...variantStyle[variant], ...rest.style }}
-      className={`press inline-flex items-center justify-center font-semibold tracking-tight select-none cursor-pointer whitespace-nowrap transition-[filter,background-color,color] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 ${hoverCls} ${sizeCls} ${
+      className={`press inline-flex items-center justify-center font-semibold tracking-tight select-none cursor-pointer whitespace-nowrap transition-[filter,background-color,color] disabled:opacity-40 disabled:saturate-50 disabled:cursor-not-allowed disabled:active:scale-100 ${hoverCls} ${sizeCls} ${
         block ? 'w-full' : ''
       } ${className}`}
     >
@@ -188,7 +188,7 @@ export const Card: React.FC<{
           <div className="min-w-0">
             {title && <h2 className="text-[14px] font-semibold tracking-tight leading-snug truncate">{title}</h2>}
             {subtitle && (
-              <p className="text-[11.5px] mt-0.5 leading-snug line-clamp-1" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-[11.5px] mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
                 {subtitle}
               </p>
             )}
@@ -263,12 +263,13 @@ export const SectionHeader: React.FC<{
   </div>
 );
 
-// --- Segmented Control ---
-function handleTabListKeyDown<T extends string>(
+// --- Segmented Control (semantically a radiogroup of mutually-exclusive choices) ---
+function handleGroupKeyDown<T extends string>(
   e: React.KeyboardEvent<HTMLDivElement>,
   values: T[],
   activeValue: T,
-  onChange: (val: T) => void
+  onChange: (val: T) => void,
+  itemSelector: string
 ) {
   if (values.length < 2) return;
   const idx = values.indexOf(activeValue);
@@ -280,8 +281,8 @@ function handleTabListKeyDown<T extends string>(
   if (nextIdx === -1 || nextIdx === idx) return;
   e.preventDefault();
   onChange(values[nextIdx]);
-  const tabEls = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-  tabEls[nextIdx]?.focus();
+  const els = e.currentTarget.querySelectorAll<HTMLButtonElement>(itemSelector);
+  els[nextIdx]?.focus();
 }
 
 export function SegmentedControl<T extends string>({
@@ -290,22 +291,26 @@ export function SegmentedControl<T extends string>({
   onChange,
   size = 'sm',
   block = false,
+  ariaLabel,
 }: {
   options: Array<{ value: T; label: string; badge?: string | number }>;
   value: T;
   onChange: (val: T) => void;
   size?: 'xs' | 'sm';
   block?: boolean;
+  ariaLabel?: string;
 }) {
   return (
     <div
-      role="tablist"
+      role="radiogroup"
+      aria-label={ariaLabel}
       onKeyDown={(e) =>
-        handleTabListKeyDown(
+        handleGroupKeyDown(
           e,
           options.map((o) => o.value),
           value,
-          onChange
+          onChange,
+          '[role="radio"]'
         )
       }
       className={`${block ? 'flex w-full' : 'inline-flex'} max-w-full overflow-x-auto no-scrollbar items-center rounded-full p-[3px] gap-[2px]`}
@@ -317,9 +322,9 @@ export function SegmentedControl<T extends string>({
           <button
             key={opt.value}
             type="button"
-            role="tab"
+            role="radio"
             tabIndex={active ? 0 : -1}
-            aria-selected={active}
+            aria-checked={active}
             onClick={() => onChange(opt.value)}
             style={
               active
@@ -409,26 +414,75 @@ export const EmptyState: React.FC<{
   </div>
 );
 
-// --- Modal (Desktop dialog / Mobile bottom sheet) ---
+// --- Modal (Desktop dialog / Mobile bottom sheet with ARIA label & Focus Trap) ---
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export const Modal: React.FC<{
   open: boolean;
   onClose: () => void;
   title?: string;
+  ariaLabel?: string;
   maxWidth?: string;
   alignTop?: boolean;
   children: React.ReactNode;
-}> = ({ open, onClose, title, maxWidth = 'max-w-lg', alignTop = false, children }) => {
+}> = ({ open, onClose, title, ariaLabel, maxWidth = 'max-w-lg', alignTop = false, children }) => {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusInitial = () => {
+      const el = dialogRef.current;
+      if (!el) return;
+      if (el.contains(document.activeElement)) return;
+      const first = el.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      if (first) first.focus();
+      else el.focus();
+    };
+    const raf = window.requestAnimationFrame(focusInitial);
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+          (node) => node.offsetParent !== null || node.getClientRects().length > 0
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !dialogRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (!active || active === last || !dialogRef.current.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
+      window.cancelAnimationFrame(raf);
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = prevOverflow;
+      if (prevFocused && document.contains(prevFocused)) {
+        prevFocused.focus();
+      }
     };
   }, [open, onClose]);
 
@@ -444,9 +498,13 @@ export const Modal: React.FC<{
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        className={`popover-surface w-full ${maxWidth} max-h-[92dvh] overflow-y-auto ${
+        aria-labelledby={title ? titleId : undefined}
+        aria-label={!title ? ariaLabel || '对话框' : undefined}
+        tabIndex={-1}
+        className={`popover-surface w-full ${maxWidth} max-h-[92dvh] overflow-y-auto outline-none ${
           alignTop ? 'rounded-3xl anim-pop' : 'rounded-t-[28px] sm:rounded-3xl anim-sheet'
         }`}
         style={{ paddingBottom: alignTop ? undefined : 'env(safe-area-inset-bottom)' }}
@@ -458,7 +516,9 @@ export const Modal: React.FC<{
         )}
         {title && (
           <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-4 pb-1">
-            <h3 className="text-[17px] font-semibold tracking-tight">{title}</h3>
+            <h3 id={titleId} className="text-[17px] font-semibold tracking-tight">
+              {title}
+            </h3>
             <button
               type="button"
               onClick={onClose}
@@ -578,6 +638,16 @@ export function PageHeaderCard<T extends string = string>({
   compactMobile?: boolean;
   tabSize?: 'md' | 'lg';
 }) {
+  const tabListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!tabListRef.current || activeTab === undefined) return;
+    const activeBtn = tabListRef.current.querySelector<HTMLElement>(`[data-page-tab="${activeTab}"]`);
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activeTab]);
+
   const metricColor = (tone?: PageHeaderMetric['tone']): string | undefined => {
     if (tone === 'up') return 'var(--market-up)';
     if (tone === 'down') return 'var(--market-down)';
@@ -633,20 +703,27 @@ export function PageHeaderCard<T extends string = string>({
 
       {tabs && tabs.length > 0 && activeTab !== undefined && onTabChange && (
         <div
+          ref={tabListRef}
           role="tablist"
           aria-label={tabAriaLabel}
           onKeyDown={(e) =>
-            handleTabListKeyDown(
+            handleGroupKeyDown(
               e,
               tabs.map((t) => t.value),
               activeTab,
-              onTabChange
+              onTabChange,
+              '[role="tab"]'
             )
           }
           className={`sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 sm:-mx-5 lg:-mx-6 px-3 sm:px-5 lg:px-6 ${
             tabSize === 'lg' ? 'py-2.5 gap-2' : 'py-2 gap-1.5'
-          } flex items-center overflow-x-auto no-scrollbar glass-topbar`}
-          style={{ borderBottom: '1px solid var(--border)' }}
+          } flex items-center overflow-x-auto no-scrollbar`}
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--bg) 97%, transparent)',
+            backdropFilter: 'saturate(150%) blur(16px)',
+            WebkitBackdropFilter: 'saturate(150%) blur(16px)',
+            borderBottom: '1px solid var(--border)',
+          }}
         >
           {tabs.map((t) => {
             const active = activeTab === t.value;

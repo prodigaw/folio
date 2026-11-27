@@ -343,30 +343,68 @@ export const WorkstationShell: React.FC<{
 
         <div className="p-3">
           <div
-            className={`rounded-2xl p-1.5 flex items-center gap-0.5 ${sidebarCollapsed ? 'flex-col' : 'justify-between'}`}
+            className={`rounded-2xl p-1.5 flex items-center gap-1 ${sidebarCollapsed ? 'flex-col' : 'justify-between'}`}
             style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
-            <ToolIcon label={privacy ? '显示金额' : '隐藏金额'} onClick={togglePrivacy} color={privacy ? 'var(--accent)' : undefined}>
-              {privacy ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </ToolIcon>
-            {!isDemo && (
-              <ToolIcon label="全量同步" onClick={onSync} disabled={syncing}>
-                <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-              </ToolIcon>
-            )}
-            {isDemo ? (
-              <ToolIcon label="登录管理员账号" onClick={() => navigate('/login')} color="var(--accent)">
-                <LogIn className="h-4 w-4" />
-              </ToolIcon>
-            ) : session?.auth_enabled ? (
-              <ToolIcon label="退出登录" onClick={onLogout} color="var(--status-danger)">
-                <LogOut className="h-4 w-4" />
-              </ToolIcon>
-            ) : null}
-            {sidebarCollapsed && (
-              <ToolIcon label="展开导航栏" onClick={() => setSidebarCollapsed(false)}>
-                <ChevronsRight className="h-4 w-4" />
-              </ToolIcon>
+            {sidebarCollapsed ? (
+              <>
+                <ToolIcon label={privacy ? '显示金额' : '隐藏金额'} onClick={togglePrivacy} color={privacy ? 'var(--accent)' : undefined}>
+                  {privacy ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </ToolIcon>
+                {!isDemo && (
+                  <ToolIcon label="全量同步" onClick={onSync} disabled={syncing}>
+                    <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+                  </ToolIcon>
+                )}
+                {isDemo ? (
+                  <ToolIcon label="登录管理员账号" onClick={() => navigate('/login')} color="var(--accent)">
+                    <LogIn className="h-4 w-4" />
+                  </ToolIcon>
+                ) : session?.auth_enabled ? (
+                  <ToolIcon label="退出登录" onClick={onLogout} color="var(--status-danger)">
+                    <LogOut className="h-4 w-4" />
+                  </ToolIcon>
+                ) : null}
+                <ToolIcon label="展开导航栏" onClick={() => setSidebarCollapsed(false)}>
+                  <ChevronsRight className="h-4 w-4" />
+                </ToolIcon>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={togglePrivacy}
+                  aria-label={privacy ? '显示金额' : '隐藏金额'}
+                  title={privacy ? '显示金额' : '隐藏金额'}
+                  className="press flex-1 inline-flex h-8 items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-medium cursor-pointer hover:bg-[var(--surface-hover)]"
+                  style={{ color: privacy ? 'var(--accent)' : 'var(--text-secondary)' }}
+                >
+                  {privacy ? <EyeOff className="h-3.5 w-3.5 shrink-0" /> : <Eye className="h-3.5 w-3.5 shrink-0" />}
+                  <span className="truncate">{privacy ? '已隐藏' : '隐藏金额'}</span>
+                </button>
+                {!isDemo && (
+                  <ToolIcon label="全量同步" onClick={onSync} disabled={syncing}>
+                    <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+                  </ToolIcon>
+                )}
+                {isDemo ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/login')}
+                    aria-label="登录管理员账号"
+                    title="登录管理员账号"
+                    className="press flex-1 inline-flex h-8 items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <LogIn className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">登录</span>
+                  </button>
+                ) : session?.auth_enabled ? (
+                  <ToolIcon label="退出登录" onClick={onLogout} color="var(--status-danger)">
+                    <LogOut className="h-4 w-4" />
+                  </ToolIcon>
+                ) : null}
+              </>
             )}
           </div>
         </div>
@@ -410,12 +448,13 @@ export const WorkstationShell: React.FC<{
 
               {topBar.showMarketIndices && pulseItems.length > 0 && (
                 <div className="hidden lg:flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
-                  {pulseItems.map((pt) => {
+                  {pulseItems.map((pt, idx) => {
                     const up = pt.change_pct >= 0;
+                    const hideOnCompactDesktop = idx >= 3;
                     return (
                       <div
                         key={pt.symbol}
-                        className="flex items-center gap-1.5 rounded-full px-2.5 h-7 text-[11.5px] shrink-0"
+                        className={`${hideOnCompactDesktop ? 'hidden 2xl:flex' : 'flex'} items-center gap-1 rounded-full px-2 h-7 text-[11px] shrink-0`}
                         style={{ backgroundColor: 'var(--surface-subtle)' }}
                       >
                         <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
@@ -436,13 +475,13 @@ export const WorkstationShell: React.FC<{
 
             {/* Right cluster */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Search: full pill on desktop, icon on mobile */}
+              {/* Search: compact pill on 1280px laptops, full pill on 2xl */}
               <button
                 type="button"
                 onClick={onOpenPalette}
                 title={`命令面板 (${PALETTE_SHORTCUT_LABEL})`}
                 aria-label="搜索与命令面板"
-                className="press inline-flex items-center gap-2 rounded-xl h-9 cursor-pointer hover:bg-[var(--surface-hover)] w-9 justify-center md:w-auto md:justify-start md:px-3 lg:min-w-[220px]"
+                className="press inline-flex items-center gap-1.5 rounded-xl h-9 cursor-pointer hover:bg-[var(--surface-hover)] w-9 justify-center md:w-auto md:justify-start md:px-2.5 lg:min-w-[148px] 2xl:min-w-[208px]"
                 style={{
                   backgroundColor: 'var(--surface-subtle)',
                   border: '1px solid var(--border)',
@@ -450,21 +489,24 @@ export const WorkstationShell: React.FC<{
                 }}
               >
                 <Search className="h-4 w-4 shrink-0" />
-                <span className="hidden md:inline text-[12.5px] flex-1 text-left">搜索股票或命令…</span>
+                <span className="hidden md:inline text-[12px] flex-1 text-left truncate">
+                  <span className="hidden 2xl:inline">搜索股票或命令…</span>
+                  <span className="2xl:hidden">搜索…</span>
+                </span>
                 <kbd
-                  className="hidden md:inline num text-[10.5px] rounded-md px-1.5 py-0.5 whitespace-nowrap"
+                  className="hidden md:inline num text-[10px] rounded-md px-1.5 py-0.5 whitespace-nowrap"
                   style={{ backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }}
                 >
                   {PALETTE_SHORTCUT_LABEL}
                 </kbd>
               </button>
 
-              {topBar.showAccountScope && accountSelect('hidden md:block h-9 max-w-[190px]')}
+              {topBar.showAccountScope && accountSelect('hidden md:block h-9 max-w-[148px] 2xl:max-w-[180px]')}
 
               {topBar.showSseBadge && (
                 <span
                   title={sseConnected ? 'SSE 实时推送已连接' : '使用定时轮询刷新'}
-                  className="hidden xl:inline-flex items-center gap-1.5 rounded-xl px-2.5 h-9 text-[12px] font-medium"
+                  className="hidden xl:inline-flex items-center gap-1.5 rounded-xl px-2 h-9 text-[12px] font-medium"
                   style={{
                     backgroundColor: sseConnected ? 'var(--status-success-soft)' : 'var(--surface-subtle)',
                     color: sseConnected ? 'var(--status-success)' : 'var(--text-muted)',
@@ -481,8 +523,8 @@ export const WorkstationShell: React.FC<{
                   onClick={toggleEditMode}
                   title={editMode ? '完成工作台布局编辑' : '自定义布局、尺寸与增删组件'}
                   aria-label={editMode ? '完成布局' : '自定义布局'}
-                  className={`press items-center gap-1.5 rounded-xl px-3 h-9 text-[12.5px] font-semibold cursor-pointer transition-colors ${
-                    editMode ? 'inline-flex' : 'hidden md:inline-flex hover:bg-[var(--surface-hover)]'
+                  className={`press items-center justify-center gap-1.5 rounded-xl h-9 text-[12.5px] font-semibold cursor-pointer transition-colors ${
+                    editMode ? 'inline-flex px-3' : 'hidden md:inline-flex w-9 2xl:w-auto 2xl:px-3 hover:bg-[var(--surface-hover)]'
                   }`}
                   style={
                     editMode
@@ -495,7 +537,7 @@ export const WorkstationShell: React.FC<{
                   }
                 >
                   {editMode ? <Check className="h-4 w-4" /> : <LayoutGrid className="h-4 w-4" />}
-                  <span className="hidden sm:inline">{editMode ? '完成布局' : '自定义布局'}</span>
+                  <span className={editMode ? 'inline' : 'hidden 2xl:inline'}>{editMode ? '完成布局' : '自定义布局'}</span>
                 </button>
               )}
 
@@ -616,7 +658,12 @@ export const WorkstationShell: React.FC<{
         </main>
       </div>
 
-      {/* ================= Mobile floating dock ================= */}
+      {/* ================= Mobile floating dock + bottom bleed-guard ================= */}
+      <div
+        aria-hidden="true"
+        className="md:hidden fixed inset-x-0 bottom-0 h-[calc(env(safe-area-inset-bottom)+18px)] pointer-events-none z-20"
+        style={{ background: 'linear-gradient(to top, var(--bg) 68%, transparent)' }}
+      />
       <nav
         aria-label="主导航"
         className="md:hidden fixed z-30 left-3 right-3 bottom-[calc(env(safe-area-inset-bottom)+10px)] glass-dock rounded-[22px] h-[var(--dock-h)] px-1.5 flex items-center justify-around"

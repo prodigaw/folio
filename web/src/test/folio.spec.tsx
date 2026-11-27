@@ -1301,7 +1301,7 @@ describe('ResearchPage tabbed stock view', () => {
     }
     expect(matrix).toBeInTheDocument();
     expect(matrix.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
-    fireEvent.click(screen.getByRole('tab', { name: 'HIFO成本' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'HIFO成本' }));
     expect(screen.getByText('HIFO批')).toBeInTheDocument();
     const nvdaRow = matrix.querySelector('.row-hover');
     expect(nvdaRow).not.toBeNull();
@@ -1638,8 +1638,24 @@ describe('ResearchPage tabbed stock view', () => {
     unmount();
   });
 
-  it('enforces LabPage total-asset rebalance weights, query error states, strict form validation, and tab keyboard nav', async () => {
+  it('enforces LabPage total-asset rebalance weights, query error states, strict form validation, seller Theta, alert formatting, and privacy redaction', async () => {
     const harvestSpy = vi.spyOn(api, 'labTaxHarvest').mockRejectedValueOnce(new Error('后端 500 模拟故障'));
+    vi.spyOn(api, 'alertsList').mockResolvedValue({
+      readonly: true,
+      rules: [
+        {
+          id: 'r-1',
+          symbol: 'VOO',
+          kind: 'PRICE_ABOVE',
+          threshold: 550,
+          channel: 'in_app',
+          enabled: true,
+          cooldown_sec: 1800,
+          note: '突破阻力位',
+        },
+      ],
+      events: [],
+    });
     const optSpy = vi.spyOn(api, 'labOptionOverlay').mockResolvedValue({
       symbol: 'VOO',
       strategy: 'COVERED_CALL',
@@ -1656,11 +1672,12 @@ describe('ResearchPage tabbed stock view', () => {
       breakeven_price: 497.5,
       cost_basis_breakeven: 447.5,
       max_profit: 8750,
+      incremental_max_profit: 3750,
       upside_cap_price: 535,
       delta: 0.22,
       gamma: 0.012,
-      theta_per_day: -0.08,
-      theta_total_per_day: -8.0,
+      theta_per_day: 0.08,
+      theta_total_per_day: 8.0,
       assignment_prob_pct: 19.4,
     });
     vi.spyOn(api, 'labBriefing').mockResolvedValue({
@@ -1668,7 +1685,13 @@ describe('ResearchPage tabbed stock view', () => {
       market_session: 'closed',
       headline: 'Folio 组合简报',
       ai_provider: 'deterministic-engine',
-      sections: [],
+      sections: [
+        {
+          title: '组合核心画像',
+          severity: 'info',
+          bullets: ['总资产 $100,000.00（股票市值 $90,000.00 + 现金 $10,000.00），组合 Beta 1.05。'],
+        },
+      ],
       fx_exposure: [],
       mcp_context: {},
     });
@@ -1801,6 +1824,12 @@ describe('ResearchPage tabbed stock view', () => {
     expect(screen.getByText(/占总资产 60\.0%/)).toBeInTheDocument();
     expect((screen.getByLabelText('VOO 目标权重') as HTMLInputElement).value).toBe('60');
 
+    // 4b. Alerts tab displays localized Chinese labels and formatted units (P2-06)
+    fireEvent.click(screen.getByRole('tab', { name: /实时告警/ }));
+    expect(await screen.findByText('股价上破 ≥')).toBeInTheDocument();
+    expect(screen.getByText('$550.00')).toBeInTheDocument();
+    expect(screen.getByText('站内提醒')).toBeInTheDocument();
+
     // 5. Switch to copilot tab and verify option calculator rejects empty spot without silent fallback
     fireEvent.click(screen.getByRole('tab', { name: /简报与测算/ }));
     const spotInput = screen.getByLabelText('现价 ($)') as HTMLInputElement;
@@ -1809,14 +1838,78 @@ describe('ResearchPage tabbed stock view', () => {
     expect(screen.getByText('现价不能为空且必须大于 0')).toBeInTheDocument();
     expect(optSpy).not.toHaveBeenCalled();
 
-    // Valid option calc renders unit-clarified Scheme B metrics
+    // Covered Call shortfall warning when contracts * 100 > held quantity (VOO holds 120 shares -> 2 contracts needs 200)
+    const contractsInput = screen.getByLabelText(/合约张数/) as HTMLInputElement;
+    fireEvent.change(contractsInput, { target: { value: '2' } });
+    expect(screen.getByText(/存在 80 股未覆盖缺口/)).toBeInTheDocument();
+    fireEvent.change(contractsInput, { target: { value: '1' } });
+
+    // Valid option calc renders positive seller Theta & incremental max profit
     fireEvent.change(spotInput, { target: { value: '500' } });
     fireEvent.click(screen.getByRole('button', { name: /计算权利金与希腊字母/ }));
     expect(await screen.findByText(/按成本价真实保本: \$447\.50/)).toBeInTheDocument();
-    expect(screen.getByText(/合计 \$-8\.00\/日/)).toBeInTheDocument();
+    expect(screen.getByText(/合计 \+\$8\.00\/日/)).toBeInTheDocument();
+    expect(screen.getByText('$3,750.00')).toBeInTheDocument();
+    expect(screen.getByText(/含浮盈总收益 \$8,750\.00/)).toBeInTheDocument();
+
+    // Verify SegmentedControl uses ARIA radiogroup/radio instead of tablist
+    expect(screen.getAllByRole('radiogroup').length).toBeGreaterThan(0);
 
     expect(harvestSpy).toHaveBeenCalled();
     unmount();
+    vi.restoreAllMocks();
+  });
+
+  it('redacts dollar amounts in LabPage briefing and option cost basis when privacy mode is enabled', async () => {
+    window.localStorage.setItem('folio.privacy', '1');
+    vi.spyOn(api, 'alertsList').mockResolvedValue({ readonly: true, rules: [], events: [] });
+    vi.spyOn(api, 'labBriefing').mockResolvedValue({
+      generated_at: '2026-11-26T00:00:00Z',
+      market_session: 'closed',
+      headline: 'Folio 组合简报',
+      ai_provider: 'deterministic-engine',
+      sections: [
+        {
+          title: '组合核心画像',
+          severity: 'info',
+          bullets: ['总资产 $418,450.25（现金 $38,200.00），组合 Beta 1.32，集中度 58.1%。'],
+        },
+      ],
+      fx_exposure: [],
+      mcp_context: { total_assets: 418450.25 },
+    });
+    vi.spyOn(api, 'shareCard').mockResolvedValue({
+      generated_at: '2026-11-26T00:00:00Z',
+      range: '1m',
+      twr_pct: 3.2,
+      benchmark_symbol: 'SPY',
+      max_drawdown_pct: -2.1,
+      win_rate_pct: 60,
+      annualized_vol_pct: 14,
+      holding_count: 1,
+      cash_ratio_pct: 10,
+      top_holdings: [],
+      top_sectors: [],
+      privacy_note: '',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/lab?tab=copilot']}>
+          <PreferencesProvider>
+            <LabPage state={undefined} isDemo={true} canTrade={false} onOpenTrade={() => {}} />
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('隐私遮罩')).toBeInTheDocument();
+    expect(await screen.findByText(/总资产 ••••（现金 ••••），组合 Beta 1\.32，集中度 58\.1%。/)).toBeInTheDocument();
+    expect(screen.queryByText(/418,450/)).not.toBeInTheDocument();
+
+    unmount();
+    window.localStorage.removeItem('folio.privacy');
     vi.restoreAllMocks();
   });
 });

@@ -83,6 +83,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
+      if (method !== 'GET') {
+        headers['X-Requested-With'] = 'Folio';
+      }
       let payload: string | undefined;
       if (opts.body !== undefined) {
         headers['Content-Type'] = 'application/json';
@@ -329,16 +332,31 @@ export const api = {
     request<{ saved: boolean; updated_at: string }>('/api/v1/workspace/layout', { method: 'PUT', body: { layout } }),
 
   // P4 Strategy & Risk Lab
-  labTaxHarvest: (stRate = 35, ltRate = 15) =>
-    request<TaxHarvestReport>(`/api/v1/lab/tax-harvest?st_rate=${stRate}&lt_rate=${ltRate}`),
+  labTaxHarvest: (stRate = 35, ltRate = 15, account = '') => {
+    const q = new URLSearchParams({ st_rate: String(stRate), lt_rate: String(ltRate) });
+    if (account && account !== 'ALL') q.set('account', account);
+    return request<TaxHarvestReport>(`/api/v1/lab/tax-harvest?${q.toString()}`);
+  },
   labRebalance: (req: RebalanceRequest) =>
     request<RebalancePlan>('/api/v1/lab/rebalance', { method: 'POST', body: req }),
-  labStressTest: () => request<StressTestReport>('/api/v1/lab/stress-test'),
+  labStressTest: (account = '') => {
+    const q = new URLSearchParams();
+    if (account && account !== 'ALL') q.set('account', account);
+    const s = q.toString();
+    return request<StressTestReport>(`/api/v1/lab/stress-test${s ? `?${s}` : ''}`);
+  },
   labOptionOverlay: (req: OptionOverlayRequest) =>
     request<OptionOverlayResult>('/api/v1/lab/option-overlay', { method: 'POST', body: req }),
-  labBriefing: (llm = false) => request<PortfolioBriefing>(`/api/v1/lab/briefing?llm=${llm ? 1 : 0}`),
-  shareCard: (range: CurveRange = '1m') =>
-    request<SharePerformanceCard>(`/api/v1/share/card?range=${encodeURIComponent(range)}`),
+  labBriefing: (llm = false, account = '') => {
+    const q = new URLSearchParams({ llm: llm ? '1' : '0' });
+    if (account && account !== 'ALL') q.set('account', account);
+    return request<PortfolioBriefing>(`/api/v1/lab/briefing?${q.toString()}`);
+  },
+  shareCard: (range: CurveRange = '1m', account = '') => {
+    const q = new URLSearchParams({ range });
+    if (account && account !== 'ALL') q.set('account', account);
+    return request<SharePerformanceCard>(`/api/v1/share/card?${q.toString()}`);
+  },
 
   // P4 Multi-Channel Real-Time Alerts
   alertsList: () => request<AlertsResponse>('/api/v1/alerts'),

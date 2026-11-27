@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -61,6 +61,7 @@ export const RadarPage: React.FC<{
 
   const [calDays, setCalDays] = useState<14 | 30 | 60>(14);
   const [sessTab, setSessTab] = useState<SessionTab>('regular');
+  const userPickedSessRef = useRef(false);
   const [watchFilter, setWatchFilter] = useState<'all' | 'held'>('all');
 
   const changeTab = (next: RadarTab) => {
@@ -74,6 +75,14 @@ export const RadarPage: React.FC<{
   const { data: movers, isLoading: moversLoading } = useMoversQuery(tab === 'movers' || editMode);
   const { data: watchlist, isLoading: watchLoading } = useUSWatchlistQuery(tab === 'watchlist' || editMode);
   const { data: calendar, isLoading: calLoading } = useCalendarQuery(calDays, tab === 'calendar' || editMode);
+
+  useEffect(() => {
+    if (userPickedSessRef.current) return;
+    const raw = movers?.session || state?.status?.market_session;
+    if (raw === 'pre' || raw === 'regular' || raw === 'post' || raw === 'overnight') {
+      setSessTab(raw);
+    }
+  }, [movers?.session, state?.status?.market_session]);
 
   const spx = radar?.movers?.spx_movers ?? movers?.spx_movers;
   const sessionList = movers?.by_session?.[sessTab] ?? [];
@@ -307,7 +316,10 @@ export const RadarPage: React.FC<{
               <SegmentedControl<SessionTab>
                 size="xs"
                 value={sessTab}
-                onChange={setSessTab}
+                onChange={(next) => {
+                  userPickedSessRef.current = true;
+                  setSessTab(next);
+                }}
                 options={[
                   { value: 'pre', label: '盘前' },
                   { value: 'regular', label: '盘中' },

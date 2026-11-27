@@ -387,7 +387,7 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		}
 		return s.mcpHoldings(ctx, args.Symbol, args.SortBy, args.Limit)
 	case "get_daily_briefing":
-		return s.labSvc.Briefing(ctx, false, false)
+		return s.labSvc.Briefing(ctx, false, "", false)
 	case "get_portfolio_xray":
 		var args struct {
 			Account string `json:"account"`

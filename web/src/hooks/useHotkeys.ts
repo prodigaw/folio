@@ -37,6 +37,7 @@ export function useGlobalHotkeys(onOpenCommandPalette: () => void, modalOpen: bo
         else if (k === 'r') { e.preventDefault(); navigate('/research/NVDA'); }
         else if (k === 'l') { e.preventDefault(); navigate('/ledger'); }
         else if (k === 'd' || k === 'i') { e.preventDefault(); navigate('/radar'); }
+        else if (k === 'b') { e.preventDefault(); navigate('/lab'); }
         else if (k === 's') { e.preventDefault(); navigate('/settings'); }
         return;
       }

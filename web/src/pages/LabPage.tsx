@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Bell,
@@ -39,7 +39,17 @@ import type {
   StateResponse,
 } from '../types/api';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
-import { directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty, fmtRelativeTime } from '../utils/format';
+import {
+  directionColor,
+  fmtCompactMoney,
+  fmtMoney,
+  fmtPct,
+  fmtPrice,
+  fmtQty,
+  fmtRelativeTime,
+  fmtSignedDollar,
+  maskMoneyInText,
+} from '../utils/format';
 import { escapeXml } from '../utils/url';
 import {
   Badge,
@@ -58,6 +68,80 @@ import { TickerBadge } from '../components/ui/TickerBadge';
 
 type LabTab = 'harvest' | 'rebalance' | 'stress' | 'alerts' | 'copilot';
 const LAB_TABS: LabTab[] = ['harvest', 'rebalance', 'stress', 'alerts', 'copilot'];
+
+const ETF_TICKERS = new Set(['VOO', 'SPY', 'IVV', 'VTI', 'QQQ', 'QQQM', 'SCHD', 'VYM', 'DGRO', 'HDV', 'SGOV', 'TLT', 'DIA', 'IWM']);
+
+const ALERT_KIND_LABEL: Record<string, string> = {
+  PRICE_ABOVE: '股价上破 ≥',
+  PRICE_BELOW: '股价下破 ≤',
+  DAY_CHG_ABOVE: '日涨幅 ≥',
+  DAY_CHG_BELOW: '日跌幅 ≥',
+  DRAWDOWN_EXCEEDS: '组合回撤 ≥',
+  MARGIN_BUFFER_BELOW: '保证金缓冲 ≤',
+};
+
+const ALERT_CHANNEL_LABEL: Record<string, string> = {
+  in_app: '站内提醒',
+  telegram: 'Telegram',
+  bark: 'Bark iOS',
+  webhook: 'Webhook',
+};
+
+function fmtAlertThreshold(kind: string, val: number): string {
+  if (kind === 'PRICE_ABOVE' || kind === 'PRICE_BELOW') return fmtPrice(val);
+  if (kind === 'DAY_CHG_BELOW' || kind === 'DRAWDOWN_EXCEEDS') return `-${Math.abs(val).toFixed(1)}%`;
+  if (kind === 'DAY_CHG_ABOVE') return `+${Math.abs(val).toFixed(1)}%`;
+  if (kind === 'MARGIN_BUFFER_BELOW') return `${val.toFixed(0)}%`;
+  return String(val);
+}
+
+function defaultIvForSymbol(sym: string, assetType?: string): string {
+  const up = sym.trim().toUpperCase();
+  if (assetType === 'ETF' || ETF_TICKERS.has(up)) return '18';
+  return '38';
+}
+
+function defaultAlertThreshold(kind: AlertRuleKind, price?: number | null): string {
+  if (kind === 'PRICE_ABOVE') return price && price > 0 ? String(Math.round(price * 1.05)) : '150';
+  if (kind === 'PRICE_BELOW') return price && price > 0 ? String(Math.round(price * 0.95)) : '100';
+  if (kind === 'MARGIN_BUFFER_BELOW') return '35';
+  return '3.5';
+}
+
+function redactMcpDollarFields(val: unknown): unknown {
+  const secretKeys = new Set([
+    'est_tax_savings',
+    'impact_dollar',
+    'projected_nav',
+    'total_assets',
+    'market_value',
+    'cash',
+    'cost_basis',
+    'unrealized_pl',
+    'daily_var_95',
+    'monthly_var_95',
+    'monthly_cvar_95',
+  ]);
+  if (Array.isArray(val)) return val.map(redactMcpDollarFields);
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (secretKeys.has(k)) {
+        out[k] = '[REDACTED_PRIVACY_MODE]';
+      } else {
+        out[k] = redactMcpDollarFields(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
+function formatAccountBrokerSubtitle(accountLabel: string, broker: string): string {
+  const bUp = (broker || '').toUpperCase();
+  if (!bUp || accountLabel.toUpperCase().includes(bUp)) return accountLabel;
+  return `${accountLabel} · ${bUp}`;
+}
 
 function readCssToken(name: string, fallback: string): string {
   if (typeof window === 'undefined' || typeof document === 'undefined') return fallback;
@@ -114,7 +198,7 @@ export const LabPage: React.FC<{
 }> = ({ state, isDemo, canTrade, onOpenTrade }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
-  const { privacy, toast } = usePreferences();
+  const { privacy, accountScope, toast } = usePreferences();
 
   const rawTab = searchParams.get('tab') as LabTab | null;
   const tab: LabTab = rawTab && LAB_TABS.includes(rawTab) ? rawTab : 'harvest';
@@ -125,17 +209,47 @@ export const LabPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
 
-  const positions = state?.portfolio?.positions ?? [];
-  const totalAssets = useMemo(() => {
+  // Scope positions & total assets to the global topbar account selector!
+  const scopedPortfolio = useMemo(() => {
     const pf = state?.portfolio;
-    if (!pf) return 0;
-    if (pf.total_assets > 0) return pf.total_assets;
-    return (pf.market_value ?? 0) + (pf.cash ?? 0);
-  }, [state?.portfolio]);
-  const currentCashPct = useMemo(() => {
-    const cash = state?.portfolio?.cash ?? 0;
-    return totalAssets > 0 ? Math.max(0, (cash / totalAssets) * 100) : 0;
-  }, [state?.portfolio?.cash, totalAssets]);
+    const allPos = pf?.positions ?? [];
+    if (!pf || !accountScope || accountScope === 'ALL') {
+      const tot = pf ? (pf.total_assets > 0 ? pf.total_assets : (pf.market_value ?? 0) + (pf.cash ?? 0)) : 0;
+      return { positions: allPos, totalAssets: tot, cash: pf?.cash ?? 0 };
+    }
+    let mv = 0;
+    const filtered: AggregatedPosition[] = [];
+    for (const p of allPos) {
+      const subLots = (p.lots ?? []).filter((l) => l.account === accountScope || l.account_id === accountScope);
+      if (subLots.length === 0) continue;
+      const lotQty = subLots.reduce((s, l) => s + l.quantity, 0);
+      const lotMV = subLots.reduce((s, l) => s + (l.market_value ?? 0), 0);
+      const lotCost = subLots.reduce((s, l) => s + l.cost_basis, 0);
+      mv += lotMV;
+      filtered.push({
+        ...p,
+        quantity: lotQty,
+        market_value: lotMV,
+        cost_basis: lotCost,
+        avg_cost: lotQty > 0 ? lotCost / lotQty : p.avg_cost,
+        lots: subLots,
+      });
+    }
+    const cash = pf.cash_detail?.by_account?.[accountScope] ?? 0;
+    const tot = mv + cash;
+    const withW = filtered.map((p) => ({
+      ...p,
+      weight: mv > 0 && p.market_value != null ? Math.round((p.market_value / mv) * 10000) / 100 : p.weight,
+    }));
+    return { positions: withW, totalAssets: tot, cash };
+  }, [state?.portfolio, accountScope]);
+
+  const positions = scopedPortfolio.positions;
+  const totalAssets = scopedPortfolio.totalAssets;
+  const currentCashPct = useMemo(
+    () => (totalAssets > 0 ? Math.max(0, (scopedPortfolio.cash / totalAssets) * 100) : 0),
+    [scopedPortfolio.cash, totalAssets]
+  );
 
   // --- Tab 1: Tax-Loss Harvesting (strict draft validation + error state) ---
   const [stRateText, setStRateText] = useState('35');
@@ -164,7 +278,7 @@ export const LabPage: React.FC<{
     isError: harvestError,
     error: harvestErrObj,
     refetch: refetchHarvest,
-  } = useTaxHarvestQuery(appliedStRate, appliedLtRate, tab === 'harvest');
+  } = useTaxHarvestQuery(appliedStRate, appliedLtRate, accountScope, tab === 'harvest');
 
   // --- Tab 2: Multi-Broker Rebalancer (total-assets unified basis + strict validation) ---
   const [targetWeightTexts, setTargetWeightTexts] = useState<Record<string, string>>({});
@@ -174,12 +288,20 @@ export const LabPage: React.FC<{
   const [preferIbkr, setPreferIbkr] = useState(true);
   const [rebalPlan, setRebalPlan] = useState<RebalancePlan | null>(null);
   const [rebalBusy, setRebalBusy] = useState(false);
+  const prevAccountScopeRef = useRef(accountScope);
 
   useEffect(() => {
+    const scopeChanged = prevAccountScopeRef.current !== accountScope;
+    if (scopeChanged) {
+      prevAccountScopeRef.current = accountScope;
+      setRebalPlan(null);
+      setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets));
+      return;
+    }
     if (positions.length > 0 && Object.keys(targetWeightTexts).length === 0) {
       setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets));
     }
-  }, [positions, totalAssets, targetWeightTexts]);
+  }, [positions, totalAssets, targetWeightTexts, accountScope]);
 
   const extraCashNum = parseStrictNumber(extraCashText);
   const driftThresholdNum = parseStrictNumber(driftThresholdText);
@@ -239,6 +361,7 @@ export const LabPage: React.FC<{
         extra_cash: extraCashNum,
         drift_threshold: driftThresholdNum,
         prefer_ibkr_fractional: preferIbkr,
+        account: accountScope !== 'ALL' ? accountScope : undefined,
       });
       setRebalPlan(plan);
     } catch (err) {
@@ -255,19 +378,21 @@ export const LabPage: React.FC<{
     isError: stressError,
     error: stressErrObj,
     refetch: refetchStress,
-  } = useStressTestQuery(tab === 'stress');
+  } = useStressTestQuery(accountScope, tab === 'stress');
 
-  // --- Tab 4: Multi-Channel Alerts ---
+  // --- Tab 4: Multi-Channel Alerts (preload count so tab badge never jumps on click) ---
   const {
     data: alertsData,
     isLoading: alertsLoading,
     isError: alertsError,
     error: alertsErrObj,
     refetch: refetchAlerts,
-  } = useAlertsQuery(tab === 'alerts');
+  } = useAlertsQuery(true);
   const [newSym, setNewSym] = useState(positions[0]?.symbol || 'NVDA');
   const [newKind, setNewKind] = useState<AlertRuleKind>('PRICE_ABOVE');
-  const [newThreshold, setNewThreshold] = useState('150');
+  const [newThreshold, setNewThreshold] = useState(() =>
+    defaultAlertThreshold('PRICE_ABOVE', positions[0]?.last_price)
+  );
   const [newChannel, setNewChannel] = useState<AlertChannel>('in_app');
   const [newWebhook, setNewWebhook] = useState('');
   const [newNote, setNewNote] = useState('');
@@ -342,20 +467,22 @@ export const LabPage: React.FC<{
     isError: briefingError,
     error: briefingErrObj,
     refetch: refetchBriefing,
-  } = useBriefingQuery(tab === 'copilot');
+  } = useBriefingQuery(accountScope, tab === 'copilot');
   const {
     data: shareCard,
     isLoading: shareCardLoading,
     isError: shareCardError,
     error: shareCardErrObj,
     refetch: refetchShareCard,
-  } = useShareCardQuery(shareRange, tab === 'copilot');
+  } = useShareCardQuery(shareRange, accountScope, tab === 'copilot');
   const [optSym, setOptSym] = useState(positions[0]?.symbol || 'NVDA');
   const [optStrategy, setOptStrategy] = useState<'COVERED_CALL' | 'CASH_SECURED_PUT'>('COVERED_CALL');
   const [optSpot, setOptSpot] = useState(String(positions[0]?.last_price ?? 140));
   const [optStrike, setOptStrike] = useState(String(Math.round((positions[0]?.last_price ?? 140) * 1.07)));
   const [optDte, setOptDte] = useState('30');
-  const [optIv, setOptIv] = useState('42');
+  const [optIv, setOptIv] = useState(() =>
+    defaultIvForSymbol(positions[0]?.symbol || 'NVDA', positions[0]?.asset_type)
+  );
   const [optContracts, setOptContracts] = useState('1');
   const [optCostBasis, setOptCostBasis] = useState(
     positions[0]?.avg_cost ? positions[0].avg_cost.toFixed(2) : ''
@@ -363,10 +490,21 @@ export const LabPage: React.FC<{
   const [optFormError, setOptFormError] = useState('');
   const [optResult, setOptResult] = useState<OptionOverlayResult | null>(null);
 
+  const optHeldPosition = useMemo(
+    () => positions.find((p) => p.symbol.toUpperCase() === optSym.trim().toUpperCase()),
+    [positions, optSym]
+  );
+  const optContractsNum = parseStrictNumber(optContracts) ?? 1;
+  const optCoverageShortfall =
+    optStrategy === 'COVERED_CALL' &&
+    optContractsNum >= 1 &&
+    (optHeldPosition?.quantity ?? 0) < optContractsNum * 100;
+
   const handleOptSymChange = (val: string) => {
     const up = val.toUpperCase();
     setOptSym(up);
     const held = positions.find((p) => p.symbol.toUpperCase() === up.trim());
+    setOptIv(defaultIvForSymbol(up, held?.asset_type));
     if (held) {
       if (held.last_price) {
         setOptSpot(held.last_price.toFixed(2));
@@ -433,8 +571,12 @@ export const LabPage: React.FC<{
   const copyMcpContext = async () => {
     if (!briefing?.mcp_context) return;
     try {
-      await navigator.clipboard.writeText(JSON.stringify(briefing.mcp_context, null, 2));
-      toast('已复制结构化 MCP 组合上下文 JSON', 'success');
+      const payload = privacy ? redactMcpDollarFields(briefing.mcp_context) : briefing.mcp_context;
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      toast(
+        privacy ? '已复制脱敏版 MCP 组合上下文 JSON（隐私模式已隐藏绝对金额）' : '已复制结构化 MCP 组合上下文 JSON',
+        'success'
+      );
     } catch {
       toast('浏览器剪贴板权限受限，请手动复制', 'warning');
     }
@@ -494,9 +636,16 @@ export const LabPage: React.FC<{
         title="策略、风控与诊断实验室"
         subtitle="HIFO 洗售扫描 · 多券商智能再平衡 · 极端压测与蒙特卡洛 · 实时告警 · 诊断简报与收益测算"
         badge={
-          <Badge tone="accent">
-            <Sparkles className="h-3 w-3 mr-0.5" /> Strategy & Risk Lab
-          </Badge>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone="accent">
+              <Sparkles className="h-3 w-3 mr-0.5" /> Strategy & Risk Lab
+            </Badge>
+            {accountScope !== 'ALL' && (
+              <Badge tone="info" dot>
+                当前口径：{accountScope}
+              </Badge>
+            )}
+          </div>
         }
         activeTab={tab}
         onTabChange={setTab}
@@ -652,13 +801,18 @@ export const LabPage: React.FC<{
                           <TickerBadge symbol={c.symbol} size="sm" />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="num text-[16px] font-bold tracking-tight">{c.symbol}</span>
+                              <Link
+                                to={`/research/${encodeURIComponent(c.symbol)}`}
+                                className="num text-[16px] font-bold tracking-tight hover:underline"
+                              >
+                                {c.symbol}
+                              </Link>
                               <Badge tone={c.term === 'LONG' ? 'info' : 'warning'}>
                                 {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
                               </Badge>
                             </div>
                             <div className="text-[12px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                              {c.account_label} · {c.broker.toUpperCase()} · {c.open_date}
+                              {formatAccountBrokerSubtitle(c.account_label, c.broker)} · {c.open_date}
                             </div>
                           </div>
                         </div>
@@ -678,7 +832,7 @@ export const LabPage: React.FC<{
                           <div style={{ color: 'var(--text-muted)' }}>股数 / 成本 → 现价</div>
                           <div className="num font-semibold mt-0.5">{fmtQty(c.quantity)} 股</div>
                           <div className="num text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                            {fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
+                            {privacy ? '••••' : fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
                           </div>
                         </div>
                         <div className="text-right">
@@ -704,13 +858,14 @@ export const LabPage: React.FC<{
                           {c.replacement_tickers.length > 0 && (
                             <div className="flex flex-wrap gap-1.5">
                               {c.replacement_tickers.map((rt) => (
-                                <span
+                                <Link
                                   key={rt}
-                                  className="rounded-full px-2.5 py-0.5 text-[11px] mono"
-                                  style={{ backgroundColor: 'var(--surface-inset)', color: 'var(--text-secondary)' }}
+                                  to={`/research/${encodeURIComponent(rt)}`}
+                                  className="rounded-full px-2.5 py-0.5 text-[11px] mono hover:underline"
+                                  style={{ backgroundColor: 'var(--surface-inset)', color: 'var(--accent)' }}
                                 >
                                   替代: {rt}
-                                </span>
+                                </Link>
                               ))}
                             </div>
                           )}
@@ -719,6 +874,7 @@ export const LabPage: React.FC<{
                           size="sm"
                           variant="secondary"
                           disabled={!canTrade}
+                          title={!canTrade ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单' : '进入委托抽屉预检卖出'}
                           onClick={() =>
                             onOpenTrade({
                               symbol: c.symbol,
@@ -756,26 +912,31 @@ export const LabPage: React.FC<{
                             <div className="flex items-center gap-2.5">
                               <TickerBadge symbol={c.symbol} size="sm" />
                               <div>
-                                <div className="num text-[14px] font-bold tracking-tight">{c.symbol}</div>
+                                <Link
+                                  to={`/research/${encodeURIComponent(c.symbol)}`}
+                                  className="num text-[14px] font-bold tracking-tight hover:underline"
+                                >
+                                  {c.symbol}
+                                </Link>
                                 <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                  {c.account_label} · {c.broker.toUpperCase()}
+                                  {formatAccountBrokerSubtitle(c.account_label, c.broker)}
                                 </div>
                               </div>
                             </div>
                           </td>
                           <td>
-                            <div className="num text-[13px] mb-1">{c.open_date}</div>
+                            <div className="num text-[13px] mb-1 whitespace-nowrap">{c.open_date}</div>
                             <Badge tone={c.term === 'LONG' ? 'info' : 'warning'}>
                               {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
                             </Badge>
                           </td>
-                          <td className="text-right num">
+                          <td className="text-right num whitespace-nowrap">
                             <div className="font-semibold">{fmtQty(c.quantity)} 股</div>
                             <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
+                              {privacy ? '••••' : fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
                             </div>
                           </td>
-                          <td className="text-right num">
+                          <td className="text-right num whitespace-nowrap">
                             <div className="font-semibold" style={{ color: 'var(--market-down)' }}>
                               {fmtMoney(c.unrealized_loss, privacy)}
                             </div>
@@ -783,7 +944,7 @@ export const LabPage: React.FC<{
                               <DeltaPill value={c.loss_pct} text={fmtPct(c.loss_pct)} />
                             </div>
                           </td>
-                          <td className="text-right num text-[14px] font-bold" style={{ color: 'var(--status-success)' }}>
+                          <td className="text-right num text-[14px] font-bold whitespace-nowrap" style={{ color: 'var(--status-success)' }}>
                             {fmtMoney(c.est_tax_savings, privacy)}
                           </td>
                           <td className="max-w-[280px]">
@@ -800,26 +961,28 @@ export const LabPage: React.FC<{
                             {c.replacement_tickers.length > 0 && (
                               <div className="mt-1.5 flex flex-wrap gap-1.5">
                                 {c.replacement_tickers.map((rt) => (
-                                  <span
+                                  <Link
                                     key={rt}
-                                    className="rounded-full px-2.5 py-0.5 text-[11px] mono"
+                                    to={`/research/${encodeURIComponent(rt)}`}
+                                    className="rounded-full px-2.5 py-0.5 text-[11px] mono hover:underline"
                                     style={{
                                       backgroundColor: 'var(--surface-subtle)',
-                                      color: 'var(--text-secondary)',
+                                      color: 'var(--accent)',
                                       boxShadow: 'inset 0 0 0 1px var(--border)',
                                     }}
                                   >
                                     替代: {rt}
-                                  </span>
+                                  </Link>
                                 ))}
                               </div>
                             )}
                           </td>
-                          <td className="text-right">
+                          <td className="text-right whitespace-nowrap">
                             <Button
                               size="sm"
                               variant="secondary"
                               disabled={!canTrade}
+                              title={!canTrade ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单' : '进入委托抽屉预检卖出'}
                               onClick={() =>
                                 onOpenTrade({
                                   symbol: c.symbol,
@@ -948,6 +1111,38 @@ export const LabPage: React.FC<{
                   />
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    loading={rebalBusy}
+                    disabled={rebalFormInvalid}
+                    onClick={() => void runRebalance()}
+                  >
+                    <Scale className="h-4 w-4" /> 生成多券商调仓计划
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets))}
+                  >
+                    按当前总资产重置
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      if (positions.length === 0) return;
+                      const eq = Math.round((90 / positions.length) * 10) / 10;
+                      const next: Record<string, string> = {};
+                      positions.forEach((p) => (next[p.symbol] = formatWeightDraft(eq)));
+                      setTargetWeightTexts(next);
+                    }}
+                  >
+                    等权重置 (90%)
+                  </Button>
+                </div>
+
                 {positions.length > 5 && (
                   <div className="relative">
                     <Search
@@ -965,7 +1160,7 @@ export const LabPage: React.FC<{
                   </div>
                 )}
 
-                <div className="max-h-[460px] overflow-y-auto space-y-2 pr-1">
+                <div className="max-h-[360px] overflow-y-auto space-y-2 pr-1">
                   {filteredRebalPositions.map((p) => {
                     const curAssetW = assetWeightPct(p, totalAssets);
                     const rawTgt = targetWeightTexts[p.symbol] ?? '';
@@ -985,7 +1180,12 @@ export const LabPage: React.FC<{
                           <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
+                              <Link
+                                to={`/research/${encodeURIComponent(p.symbol)}`}
+                                className="num text-[14px] font-bold tracking-tight hover:underline"
+                              >
+                                {p.symbol}
+                              </Link>
                               <span className="num text-[12px]" style={{ color: 'var(--text-muted)' }}>
                                 {fmtPrice(p.last_price)}
                               </span>
@@ -1029,38 +1229,6 @@ export const LabPage: React.FC<{
                     );
                   })}
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    variant="primary"
-                    size="md"
-                    loading={rebalBusy}
-                    disabled={rebalFormInvalid}
-                    onClick={() => void runRebalance()}
-                  >
-                    <Scale className="h-4 w-4" /> 生成多券商调仓计划
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets))}
-                  >
-                    按当前总资产重置
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      if (positions.length === 0) return;
-                      const eq = Math.round((90 / positions.length) * 10) / 10;
-                      const next: Record<string, string> = {};
-                      positions.forEach((p) => (next[p.symbol] = formatWeightDraft(eq)));
-                      setTargetWeightTexts(next);
-                    }}
-                  >
-                    等权重置 (90%)
-                  </Button>
-                </div>
               </div>
             </Card>
           </div>
@@ -1069,7 +1237,11 @@ export const LabPage: React.FC<{
             <Card
               icon={<Sparkles className="h-4 w-4" />}
               title="可执行多券商调仓指令单"
-              subtitle="遵循 Schwab 整股与 IBKR 碎股规则，点击「送入委托单」直达委托抽屉预检"
+              subtitle={
+                canTrade
+                  ? '遵循 Schwab 整股与 IBKR 碎股规则，卖出优先按 HIFO 跨账户分拆，点击「送入委托单」直达预检'
+                  : '遵循 Schwab 整股与 IBKR 碎股规则与 HIFO 跨账户路由（访客演示模式为只读，登录后可一键预检下单）'
+              }
             >
               {!rebalPlan ? (
                 <EmptyState
@@ -1111,9 +1283,9 @@ export const LabPage: React.FC<{
 
                   {/* Mobile rebalance action cards */}
                   <div className="md:hidden space-y-2.5">
-                    {rebalPlan.actions.map((a) => (
+                    {rebalPlan.actions.map((a, idx) => (
                       <div
-                        key={a.symbol}
+                        key={`${a.symbol}-${a.account_id}-${a.action}-${idx}`}
                         className="rounded-2xl p-3.5 space-y-2.5"
                         style={{
                           backgroundColor: 'var(--surface-subtle)',
@@ -1125,7 +1297,12 @@ export const LabPage: React.FC<{
                             <TickerBadge symbol={a.symbol} size="sm" />
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
-                                <span className="num text-[15px] font-bold tracking-tight">{a.symbol}</span>
+                                <Link
+                                  to={`/research/${encodeURIComponent(a.symbol)}`}
+                                  className="num text-[15px] font-bold tracking-tight hover:underline"
+                                >
+                                  {a.symbol}
+                                </Link>
                                 <Badge tone={a.action === 'BUY' ? 'up' : a.action === 'SELL' ? 'down' : 'neutral'}>
                                   {a.action}
                                 </Badge>
@@ -1137,7 +1314,7 @@ export const LabPage: React.FC<{
                             </div>
                           </div>
                           {a.action !== 'HOLD' && (
-                            <div className="text-right num">
+                            <div className="text-right num shrink-0">
                               <div className="text-[14px] font-semibold">{fmtQty(a.suggested_shares)} 股</div>
                               <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                                 {fmtMoney(a.suggested_cash, privacy)}
@@ -1155,6 +1332,7 @@ export const LabPage: React.FC<{
                               size="sm"
                               variant="soft"
                               disabled={!canTrade}
+                              title={!canTrade ? '访客演示模式为只读沙盒，登录主账号后可送入委托预检' : undefined}
                               onClick={() =>
                                 onOpenTrade({
                                   symbol: a.symbol,
@@ -1178,54 +1356,69 @@ export const LabPage: React.FC<{
                       <thead className="sticky top-0 z-[1]">
                         <tr>
                           <th>标的 / 路由</th>
-                          <th>动作</th>
-                          <th className="text-right">当前 → 目标 → 调后 (占总资产)</th>
-                          <th className="text-right">建议股数 / 金额</th>
-                          <th className="text-right">操作</th>
+                          <th className="whitespace-nowrap">动作</th>
+                          <th className="text-right whitespace-nowrap" title="均按含现金总资产口径计算">
+                            当前 → 目标 → 调后
+                          </th>
+                          <th className="text-right whitespace-nowrap">建议股数 / 金额</th>
+                          <th className="text-right whitespace-nowrap">操作</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {rebalPlan.actions.map((a) => (
-                          <tr key={a.symbol}>
-                            <td>
-                              <div className="flex items-center gap-2.5">
+                        {rebalPlan.actions.map((a, idx) => (
+                          <tr key={`${a.symbol}-${a.account_id}-${a.action}-${idx}`}>
+                            <td className="max-w-[230px]">
+                              <div className="flex items-center gap-2.5 min-w-0">
                                 <TickerBadge symbol={a.symbol} size="sm" />
-                                <div>
-                                  <div className="num text-[14px] font-bold tracking-tight">{a.symbol}</div>
-                                  <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <Link
+                                      to={`/research/${encodeURIComponent(a.symbol)}`}
+                                      className="num text-[14px] font-bold tracking-tight hover:underline"
+                                    >
+                                      {a.symbol}
+                                    </Link>
+                                    <Badge tone="neutral">{a.whole_share_only ? '整股' : '碎股'}</Badge>
+                                  </div>
+                                  <div
+                                    className="text-[11.5px] mt-0.5 truncate"
+                                    style={{ color: 'var(--text-muted)' }}
+                                    title={`${a.account_label}${a.note ? ` · ${a.note}` : ''}`}
+                                  >
                                     {a.account_label}
                                     {a.note ? ` · ${a.note}` : ''}
                                   </div>
                                 </div>
                               </div>
                             </td>
-                            <td>
+                            <td className="whitespace-nowrap">
                               <Badge tone={a.action === 'BUY' ? 'up' : a.action === 'SELL' ? 'down' : 'neutral'}>
                                 {a.action}
                               </Badge>
                             </td>
-                            <td className="text-right num text-[13px]">
+                            <td className="text-right num text-[12.5px] whitespace-nowrap">
                               {a.current_weight.toFixed(1)}% → {a.target_weight.toFixed(1)}% →{' '}
                               <strong>{a.after_weight.toFixed(1)}%</strong>
                             </td>
-                            <td className="text-right num">
+                            <td className="text-right num whitespace-nowrap">
                               {a.action === 'HOLD' ? (
                                 <span style={{ color: 'var(--text-muted)' }}>—</span>
                               ) : (
                                 <>
                                   <div className="font-semibold">{fmtQty(a.suggested_shares)} 股</div>
-                                  <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                                  <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                                     {fmtMoney(a.suggested_cash, privacy)}
                                   </div>
                                 </>
                               )}
                             </td>
-                            <td className="text-right">
+                            <td className="text-right whitespace-nowrap">
                               {a.action !== 'HOLD' && (
                                 <Button
                                   size="sm"
                                   variant="soft"
                                   disabled={!canTrade}
+                                  title={!canTrade ? '访客演示模式为只读沙盒，登录主账号后可送入委托预检' : undefined}
                                   onClick={() =>
                                     onOpenTrade({
                                       symbol: a.symbol,
@@ -1279,10 +1472,29 @@ export const LabPage: React.FC<{
           ) : (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                <MetricTile label="组合加权 Beta" value={stress.portfolio_beta.toFixed(2)} hero />
-                <MetricTile label="估算年化波动率" value={`${stress.est_annual_vol_pct.toFixed(1)}%`} />
-                <MetricTile label="月度 95% VaR" value={`-${fmtMoney(stress.monthly_var_95, privacy)}`} tone="market-down" />
-                <MetricTile label="月度 95% CVaR" value={`-${fmtMoney(stress.monthly_cvar_95, privacy)}`} tone="status-danger" />
+                <MetricTile
+                  label="组合加权 Beta"
+                  value={stress.portfolio_beta.toFixed(2)}
+                  sub="相对标普 500 基准"
+                  hero
+                />
+                <MetricTile
+                  label="估算年化波动率"
+                  value={`${stress.est_annual_vol_pct.toFixed(1)}%`}
+                  sub="按行业 Beta 加权估算"
+                />
+                <MetricTile
+                  label="月度 95% VaR"
+                  value={`-${fmtMoney(stress.monthly_var_95, privacy)}`}
+                  sub="95% 置信度单月在险价值"
+                  tone="market-down"
+                />
+                <MetricTile
+                  label="月度 95% CVaR"
+                  value={`-${fmtMoney(stress.monthly_cvar_95, privacy)}`}
+                  sub="极端 5% 尾部平均亏损"
+                  tone="status-danger"
+                />
                 <MetricTile
                   label="前三大集中度 / HHI"
                   value={`${stress.top3_weight_pct.toFixed(1)}%`}
@@ -1296,7 +1508,7 @@ export const LabPage: React.FC<{
                   <Card
                     icon={<ShieldAlert className="h-4 w-4" />}
                     title="极端历史危机压力测试"
-                    subtitle="按 GICS 行业敏感度与个股 Beta 测算组合冲击与 Margin Call 预警"
+                    subtitle="按 GICS 行业敏感度与个股 Beta 测算组合冲击与 Margin Call 预警（条形图比例尺 0% → -50%+）"
                   >
                     <div className="space-y-3">
                       {stress.scenarios.map((sc) => {
@@ -1317,9 +1529,13 @@ export const LabPage: React.FC<{
                                   <Badge tone="neutral" className="num">
                                     大盘 {fmtPct(sc.market_shock_pct)}
                                   </Badge>
-                                  {sc.margin_call_risk && (
+                                  {sc.margin_call_risk ? (
                                     <Badge tone="danger" dot>
                                       <ShieldAlert className="h-3 w-3" /> Margin Call 风险
+                                    </Badge>
+                                  ) : (
+                                    <Badge tone="success" dot>
+                                      保证金安全
                                     </Badge>
                                   )}
                                 </div>
@@ -1441,7 +1657,12 @@ export const LabPage: React.FC<{
                     <select
                       disabled={isDemo}
                       value={newKind}
-                      onChange={(e) => setNewKind(e.target.value as AlertRuleKind)}
+                      onChange={(e) => {
+                        const nextKind = e.target.value as AlertRuleKind;
+                        setNewKind(nextKind);
+                        const held = positions.find((p) => p.symbol.toUpperCase() === newSym.trim().toUpperCase());
+                        setNewThreshold(defaultAlertThreshold(nextKind, held?.last_price));
+                      }}
                       className="field disabled:opacity-50"
                     >
                       <option value="PRICE_ABOVE">股价上破 ≥ ($)</option>
@@ -1460,7 +1681,14 @@ export const LabPage: React.FC<{
                       type="text"
                       disabled={isDemo || newKind === 'DRAWDOWN_EXCEEDS' || newKind === 'MARGIN_BUFFER_BELOW'}
                       value={newKind === 'DRAWDOWN_EXCEEDS' || newKind === 'MARGIN_BUFFER_BELOW' ? 'PORTFOLIO' : newSym}
-                      onChange={(e) => setNewSym(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        const up = e.target.value.toUpperCase();
+                        setNewSym(up);
+                        if (newKind === 'PRICE_ABOVE' || newKind === 'PRICE_BELOW') {
+                          const held = positions.find((p) => p.symbol.toUpperCase() === up.trim());
+                          if (held?.last_price) setNewThreshold(defaultAlertThreshold(newKind, held.last_price));
+                        }
+                      }}
                       className="field uppercase mono font-semibold disabled:opacity-50"
                     />
                   </label>
@@ -1584,10 +1812,19 @@ export const LabPage: React.FC<{
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="num text-[14px] font-bold tracking-tight">{r.symbol || 'PORTFOLIO'}</span>
-                          <Badge tone="accent">{r.kind}</Badge>
-                          <span className="num text-[14px] font-semibold">{r.threshold}</span>
-                          <Badge tone="neutral">{r.channel}</Badge>
+                          {r.symbol ? (
+                            <Link
+                              to={`/research/${encodeURIComponent(r.symbol)}`}
+                              className="num text-[14px] font-bold tracking-tight hover:underline"
+                            >
+                              {r.symbol}
+                            </Link>
+                          ) : (
+                            <span className="num text-[14px] font-bold tracking-tight">PORTFOLIO</span>
+                          )}
+                          <Badge tone="accent">{ALERT_KIND_LABEL[r.kind] || r.kind}</Badge>
+                          <span className="num text-[14px] font-semibold">{fmtAlertThreshold(r.kind, r.threshold)}</span>
+                          <Badge tone="neutral">{ALERT_CHANNEL_LABEL[r.channel] || r.channel}</Badge>
                         </div>
                         {r.note && (
                           <div className="text-[12px] mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
@@ -1633,7 +1870,9 @@ export const LabPage: React.FC<{
                           style={{ backgroundColor: ev.error ? 'var(--status-danger)' : 'var(--status-success)' }}
                         />
                         <div className="min-w-0">
-                          <div className="text-[13px] font-medium leading-snug">{ev.message}</div>
+                          <div className="text-[13px] font-medium leading-snug">
+                            {privacy ? maskMoneyInText(ev.message) : ev.message}
+                          </div>
                           {ev.error && (
                             <div className="text-[12px] mt-0.5" style={{ color: 'var(--status-danger)' }}>
                               推送失败: {ev.error}
@@ -1655,457 +1894,498 @@ export const LabPage: React.FC<{
 
       {/* TAB 5: AI Briefing + MCP Context + Option Overlay + FX + Share Card */}
       {tab === 'copilot' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-7 space-y-4">
-            <Card
-              icon={<Bot className="h-4 w-4" />}
-              title={briefing?.headline || '智能组合诊断与风控简报'}
-              subtitle={
-                briefing?.ai_narrative
-                  ? `AI 增强引擎：${briefing.ai_provider} · 支持一键复制 MCP 上下文 JSON`
-                  : `规则引擎确定性诊断 (${briefing?.ai_provider || 'deterministic-engine'}) · 支持一键复制 MCP 上下文 JSON`
-              }
-              action={
-                <div className="flex items-center gap-1.5">
-                  <Button size="sm" variant="soft" disabled={!briefing?.mcp_context} onClick={() => void copyMcpContext()}>
-                    <Copy className="h-3.5 w-3.5" /> 复制 MCP JSON
-                  </Button>
-                  <IconButton size="sm" label="刷新诊断简报" onClick={() => void refetchBriefing()}>
-                    <RefreshCw className="h-4 w-4" />
-                  </IconButton>
-                </div>
-              }
-            >
-              {briefingLoading ? (
-                <div className="space-y-3">
-                  <Skeleton className="h-24" />
-                  <Skeleton className="h-32" />
-                  <div className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                    正在生成组合诊断简报…
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-7 space-y-4">
+              <Card
+                icon={<Bot className="h-4 w-4" />}
+                title={briefing?.headline || '智能组合诊断与风控简报'}
+                subtitle={
+                  briefing?.ai_narrative
+                    ? `AI 增强引擎：${briefing.ai_provider} · 支持一键复制 MCP 上下文 JSON`
+                    : `规则引擎确定性诊断 (${briefing?.ai_provider || 'deterministic-engine'}) · 支持一键复制 MCP 上下文 JSON`
+                }
+                action={
+                  <div className="flex items-center gap-1.5">
+                    {privacy && <Badge tone="warning">隐私遮罩</Badge>}
+                    <Button size="sm" variant="soft" disabled={!briefing?.mcp_context} onClick={() => void copyMcpContext()}>
+                      <Copy className="h-3.5 w-3.5" /> 复制 MCP JSON
+                    </Button>
+                    <IconButton size="sm" label="刷新诊断简报" onClick={() => void refetchBriefing()}>
+                      <RefreshCw className="h-4 w-4" />
+                    </IconButton>
                   </div>
-                </div>
-              ) : briefingError || !briefing ? (
-                <QueryErrorPanel
-                  title="无法生成组合诊断简报"
-                  message={briefingErrObj instanceof Error ? briefingErrObj.message : '接口请求异常，请重试'}
-                  onRetry={() => void refetchBriefing()}
-                />
-              ) : (
-                <div className="space-y-3.5">
-                  {briefing.ai_narrative && (
-                    <div className="hero-surface p-4 text-[13.5px] leading-relaxed">
-                      {briefing.ai_narrative}
+                }
+              >
+                {briefingLoading ? (
+                  <div className="space-y-3">
+                    <Skeleton className="h-24" />
+                    <Skeleton className="h-32" />
+                    <div className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      正在生成组合诊断简报…
+                    </div>
+                  </div>
+                ) : briefingError || !briefing ? (
+                  <QueryErrorPanel
+                    title="无法生成组合诊断简报"
+                    message={briefingErrObj instanceof Error ? briefingErrObj.message : '接口请求异常，请重试'}
+                    onRetry={() => void refetchBriefing()}
+                  />
+                ) : (
+                  <div className="space-y-3.5">
+                    {briefing.ai_narrative && (
+                      <div className="hero-surface p-4 text-[13.5px] leading-relaxed">
+                        {privacy ? maskMoneyInText(briefing.ai_narrative) : briefing.ai_narrative}
+                      </div>
+                    )}
+                    {briefing.sections.map((sec) => (
+                      <div
+                        key={sec.title}
+                        className="rounded-2xl p-4 space-y-2"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="flex items-center gap-2">
+                          <Badge
+                            dot
+                            tone={
+                              sec.severity === 'danger'
+                                ? 'danger'
+                                : sec.severity === 'warning'
+                                ? 'warning'
+                                : sec.severity === 'success'
+                                ? 'success'
+                                : 'info'
+                            }
+                          >
+                            {sec.title}
+                          </Badge>
+                        </div>
+                        <ul className="list-disc pl-4 space-y-1.5 text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {sec.bullets.map((b, idx) => (
+                            <li key={idx}>{privacy ? maskMoneyInText(b) : b}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            </div>
+
+            <div className="lg:col-span-5 space-y-4">
+              <Card
+                icon={<Calculator className="h-4 w-4" />}
+                title="Covered Call / CSP 收益增强测算器 (Black-Scholes)"
+                subtitle="纯数学测算权利金年化收益率、Delta/Theta、担保金与下行保护位（不涉及实盘期权交易）"
+              >
+                <div className="space-y-3.5 text-xs">
+                  <SegmentedControl<'COVERED_CALL' | 'CASH_SECURED_PUT'>
+                    size="sm"
+                    block
+                    value={optStrategy}
+                    onChange={setOptStrategy}
+                    options={[
+                      { value: 'COVERED_CALL', label: '备兑看涨 (Covered Call)' },
+                      { value: 'CASH_SECURED_PUT', label: '现金担保卖沽 (CSP)' },
+                    ]}
+                  />
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        标的
+                      </span>
+                      <input
+                        value={optSym}
+                        onChange={(e) => handleOptSymChange(e.target.value)}
+                        className="field mono uppercase font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        现价 ($)
+                      </span>
+                      <input
+                        type="number"
+                        step="any"
+                        value={optSpot}
+                        onChange={(e) => {
+                          setOptSpot(e.target.value);
+                          setOptFormError('');
+                        }}
+                        className="field num font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        行权价 ($)
+                      </span>
+                      <input
+                        type="number"
+                        step="any"
+                        value={optStrike}
+                        onChange={(e) => {
+                          setOptStrike(e.target.value);
+                          setOptFormError('');
+                        }}
+                        className="field num font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        到期天数
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1825}
+                        value={optDte}
+                        onChange={(e) => {
+                          setOptDte(e.target.value);
+                          setOptFormError('');
+                        }}
+                        className="field num font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        IV (%)
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        step="any"
+                        value={optIv}
+                        onChange={(e) => {
+                          setOptIv(e.target.value);
+                          setOptFormError('');
+                        }}
+                        className="field num font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        合约张数 (×100股)
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={optContracts}
+                        onChange={(e) => {
+                          setOptContracts(e.target.value);
+                          setOptFormError('');
+                        }}
+                        className="field num font-semibold"
+                      />
+                    </label>
+                  </div>
+                  {optStrategy === 'COVERED_CALL' && (
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        持仓均价成本 ($/股，可选，用于计算真实保本价)
+                      </span>
+                      <input
+                        type={privacy ? 'password' : 'number'}
+                        min={0}
+                        step="any"
+                        placeholder="留空则按现价计算下行保护位"
+                        value={optCostBasis}
+                        onChange={(e) => {
+                          setOptCostBasis(e.target.value);
+                          setOptFormError('');
+                        }}
+                        className="field num font-semibold"
+                      />
+                    </label>
+                  )}
+                  {optCoverageShortfall && (
+                    <div
+                      role="status"
+                      className="rounded-xl px-3 py-2 text-[12px] leading-snug"
+                      style={{
+                        backgroundColor: 'var(--status-warning-soft)',
+                        color: 'var(--status-warning)',
+                      }}
+                    >
+                      当前持仓仅 {fmtQty(optHeldPosition?.quantity ?? 0)} 股（需 {optContractsNum * 100} 股覆盖{' '}
+                      {optContractsNum} 张 Covered Call），存在{' '}
+                      {fmtQty(Math.max(0, optContractsNum * 100 - (optHeldPosition?.quantity ?? 0)))} 股未覆盖缺口。
                     </div>
                   )}
-                  {briefing.sections.map((sec) => (
+                  {optFormError && (
                     <div
-                      key={sec.title}
-                      className="rounded-2xl p-4 space-y-2"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
+                      role="alert"
+                      className="rounded-xl px-3 py-2 text-[12px] font-medium"
+                      style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
                     >
-                      <div className="flex items-center gap-2">
-                        <Badge
-                          dot
-                          tone={
-                            sec.severity === 'danger'
-                              ? 'danger'
-                              : sec.severity === 'warning'
-                              ? 'warning'
-                              : sec.severity === 'success'
-                              ? 'success'
-                              : 'info'
-                          }
-                        >
-                          {sec.title}
-                        </Badge>
-                      </div>
-                      <ul className="list-disc pl-4 space-y-1.5 text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                        {sec.bullets.map((b, idx) => (
-                          <li key={idx}>{b}</li>
-                        ))}
-                      </ul>
+                      {optFormError}
                     </div>
-                  ))}
-                </div>
-              )}
-            </Card>
+                  )}
+                  <Button size="md" variant="primary" block onClick={() => void runOptionCalc()}>
+                    <Calculator className="h-4 w-4" /> 计算权利金与希腊字母
+                  </Button>
 
-            <Card
-              icon={<Globe className="h-4 w-4" />}
-              title="跨境多币种净值折算与 ±5% 汇率冲击"
-              subtitle="面向跨境美元资产投资者的多币种购买力对照"
-            >
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
-                {(briefing?.fx_exposure ?? []).map((fx) => (
-                  <div
-                    key={fx.code}
-                    className="rounded-2xl p-3.5 space-y-1.5"
-                    style={{
-                      backgroundColor: 'var(--surface-subtle)',
-                      boxShadow: 'inset 0 0 0 1px var(--border)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[13px] font-bold tracking-tight">{fx.code}</span>
-                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        ×{fx.rate_per_usd}
-                      </span>
-                    </div>
-                    <div className="num text-[17px] font-semibold tracking-tight truncate">
-                      {privacy ? '••••' : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
-                    </div>
-                    {fx.code !== 'USD' ? (
-                      <div className="text-[11.5px] num truncate" style={{ color: 'var(--text-muted)' }}>
-                        ±5%汇兑: {privacy ? '••' : `${fx.symbol}${Math.round(fx.fx_shock_5pct_impact).toLocaleString()}`}
-                      </div>
-                    ) : (
-                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        基准记账本位币
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </Card>
-          </div>
-
-          <div className="lg:col-span-5 space-y-4">
-            <Card
-              icon={<Calculator className="h-4 w-4" />}
-              title="Covered Call / CSP 收益增强测算器 (Black-Scholes)"
-              subtitle="纯数学测算权利金年化收益率、Delta/Theta、担保金与下行保护位（不涉及实盘期权交易）"
-            >
-              <div className="space-y-3.5 text-xs">
-                <SegmentedControl<'COVERED_CALL' | 'CASH_SECURED_PUT'>
-                  size="sm"
-                  block
-                  value={optStrategy}
-                  onChange={setOptStrategy}
-                  options={[
-                    { value: 'COVERED_CALL', label: '备兑看涨 (Covered Call)' },
-                    { value: 'CASH_SECURED_PUT', label: '现金担保卖沽 (CSP)' },
-                  ]}
-                />
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      标的
-                    </span>
-                    <input
-                      value={optSym}
-                      onChange={(e) => handleOptSymChange(e.target.value)}
-                      className="field mono uppercase font-semibold"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      现价 ($)
-                    </span>
-                    <input
-                      type="number"
-                      step="any"
-                      value={optSpot}
-                      onChange={(e) => {
-                        setOptSpot(e.target.value);
-                        setOptFormError('');
-                      }}
-                      className="field num font-semibold"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      行权价 ($)
-                    </span>
-                    <input
-                      type="number"
-                      step="any"
-                      value={optStrike}
-                      onChange={(e) => {
-                        setOptStrike(e.target.value);
-                        setOptFormError('');
-                      }}
-                      className="field num font-semibold"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      到期天数
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={1825}
-                      value={optDte}
-                      onChange={(e) => {
-                        setOptDte(e.target.value);
-                        setOptFormError('');
-                      }}
-                      className="field num font-semibold"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      IV (%)
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={500}
-                      step="any"
-                      value={optIv}
-                      onChange={(e) => {
-                        setOptIv(e.target.value);
-                        setOptFormError('');
-                      }}
-                      className="field num font-semibold"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      合约张数 (×100股)
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={10000}
-                      value={optContracts}
-                      onChange={(e) => {
-                        setOptContracts(e.target.value);
-                        setOptFormError('');
-                      }}
-                      className="field num font-semibold"
-                    />
-                  </label>
-                </div>
-                {optStrategy === 'COVERED_CALL' && (
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      持仓均价成本 ($/股，可选，用于计算真实保本价)
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      placeholder="留空则按现价计算下行保护位"
-                      value={optCostBasis}
-                      onChange={(e) => {
-                        setOptCostBasis(e.target.value);
-                        setOptFormError('');
-                      }}
-                      className="field num font-semibold"
-                    />
-                  </label>
-                )}
-                {optFormError && (
-                  <div
-                    role="alert"
-                    className="rounded-xl px-3 py-2 text-[12px] font-medium"
-                    style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
-                  >
-                    {optFormError}
-                  </div>
-                )}
-                <Button size="md" variant="primary" block onClick={() => void runOptionCalc()}>
-                  <Calculator className="h-4 w-4" /> 计算权利金与希腊字母
-                </Button>
-
-                {optResult && (
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
-                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        总权利金 ({optResult.contracts} 张) / 年化
-                      </div>
-                      <div className="num text-[16px] font-bold mt-1" style={{ color: 'var(--status-success)' }}>
-                        ${optResult.total_premium.toFixed(2)} · {optResult.annualized_yield_pct.toFixed(1)}%
-                      </div>
-                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        每股 ${optResult.option_price.toFixed(2)} · 周期 {optResult.period_return_pct.toFixed(2)}%
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
-                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        Delta (每股) / 指派概率
-                      </div>
-                      <div className="num text-[16px] font-bold mt-1">
-                        Δ {optResult.delta.toFixed(2)} · {optResult.assignment_prob_pct.toFixed(1)}%
-                      </div>
-                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        Gamma {optResult.gamma.toFixed(4)} /股
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
-                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {optResult.strategy === 'COVERED_CALL' ? '按现价下行保护位' : '行权净持仓成本'}
-                      </div>
-                      <div className="num text-[16px] font-bold mt-1">${optResult.breakeven_price.toFixed(2)}</div>
-                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        {optResult.strategy === 'COVERED_CALL'
-                          ? optResult.cost_basis_breakeven != null
-                            ? `按成本价真实保本: $${optResult.cost_basis_breakeven.toFixed(2)}`
-                            : '现价 − 每股权利金'
-                          : '行权价 − 每股权利金'}
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
-                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        日衰减 Theta
-                      </div>
-                      <div className="num text-[16px] font-bold mt-1">${optResult.theta_per_day.toFixed(3)}/股</div>
-                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        合计 ${(optResult.theta_total_per_day ?? optResult.theta_per_day * 100 * optResult.contracts).toFixed(2)}/日
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
-                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        最大理论收益 ({optResult.contracts} 张)
-                      </div>
-                      <div className="num text-[15px] font-bold mt-1">
-                        {fmtMoney(optResult.max_profit ?? optResult.total_premium, privacy)}
-                      </div>
-                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        {optResult.strategy === 'COVERED_CALL' && optResult.upside_cap_price
-                          ? `上行封顶价 $${optResult.upside_cap_price.toFixed(2)}`
-                          : '到期未行权全额留存权利金'}
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
-                      <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {optResult.strategy === 'COVERED_CALL' ? '对应现货名义市值' : '所需担保现金占用'}
-                      </div>
-                      <div className="num text-[15px] font-bold mt-1">
-                        {fmtMoney(optResult.collateral_required, privacy)}
-                      </div>
-                      <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        对应 {optResult.contracts * 100} 股标的
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </Card>
-
-            <Card
-              icon={<Share2 className="h-4 w-4" />}
-              title="零金额脱敏业绩分享名片"
-              subtitle="仅展示收益率、Alpha、最大回撤与权重比例，绝不泄露金额"
-              action={
-                <SegmentedControl<CurveRange>
-                  size="xs"
-                  value={shareRange}
-                  onChange={setShareRange}
-                  options={[
-                    { value: '1w', label: '1W' },
-                    { value: '1m', label: '1M' },
-                    { value: '6m', label: '6M' },
-                    { value: 'ytd', label: 'YTD' },
-                  ]}
-                />
-              }
-            >
-              {shareCardLoading ? (
-                <Skeleton className="h-44" />
-              ) : shareCardError ? (
-                <QueryErrorPanel
-                  title="无法加载脱敏业绩名片"
-                  message={shareCardErrObj instanceof Error ? shareCardErrObj.message : '接口请求异常'}
-                  onRetry={() => void refetchShareCard()}
-                />
-              ) : shareCard && (
-                <div className="space-y-3.5">
-                  <div className="hero-surface p-5 space-y-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="eyebrow" style={{ color: 'var(--accent)' }}>
-                        VERIFIED · {shareCard.range.toUpperCase()}
-                      </span>
-                      <Badge tone="neutral">零金额脱敏</Badge>
-                    </div>
-
-                    <div>
-                      <div className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                        TWR 区间收益率
+                  {optResult && (
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <div
+                        className="rounded-2xl p-3.5"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          总权利金 ({optResult.contracts} 张) / 年化
+                        </div>
+                        <div className="num text-[16px] font-bold mt-1" style={{ color: 'var(--status-success)' }}>
+                          {fmtMoney(optResult.total_premium, privacy)} · {optResult.annualized_yield_pct.toFixed(1)}%
+                        </div>
+                        <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          每股 {fmtPrice(optResult.option_price)} · 周期 {optResult.period_return_pct.toFixed(2)}%
+                        </div>
                       </div>
                       <div
-                        className="num text-[32px] sm:text-[36px] font-bold tracking-tight leading-none mt-1"
-                        style={{ color: shareCard.twr_pct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                        className="rounded-2xl p-3.5"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                       >
-                        {fmtPct(shareCard.twr_pct)}
+                        <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          Delta (每股) / 指派概率
+                        </div>
+                        <div className="num text-[16px] font-bold mt-1">
+                          Δ {optResult.delta.toFixed(2)} · {optResult.assignment_prob_pct.toFixed(1)}%
+                        </div>
+                        <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          Gamma {optResult.gamma.toFixed(4)} /股
+                        </div>
                       </div>
-                    </div>
-
-                    <div
-                      className="grid grid-cols-3 gap-2 pt-3 text-[12px]"
-                      style={{ borderTop: '1px solid var(--border)' }}
-                    >
-                      <div>
-                        <div style={{ color: 'var(--text-muted)' }}>Alpha vs {shareCard.benchmark_symbol}</div>
+                      <div
+                        className="rounded-2xl p-3.5"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          {optResult.strategy === 'COVERED_CALL' ? '按现价下行保护位' : '行权净持仓成本'}
+                        </div>
+                        <div className="num text-[16px] font-bold mt-1">{fmtPrice(optResult.breakeven_price)}</div>
+                        <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {optResult.strategy === 'COVERED_CALL'
+                            ? optResult.cost_basis_breakeven != null
+                              ? `按成本价真实保本: ${privacy ? '••••' : fmtPrice(optResult.cost_basis_breakeven)}`
+                              : '现价 − 每股权利金'
+                            : '行权价 − 每股权利金'}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-2xl p-3.5"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          卖方时间收益 Theta (日)
+                        </div>
                         <div
-                          className="num font-semibold mt-0.5"
-                          style={{ color: directionColor(shareCard.alpha_pct) }}
+                          className="num text-[16px] font-bold mt-1"
+                          style={{ color: optResult.theta_per_day >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}
                         >
-                          {shareCard.alpha_pct != null ? fmtPct(shareCard.alpha_pct) : '—'}
+                          {fmtSignedDollar(optResult.theta_per_day, 3)}/股
+                        </div>
+                        <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          合计{' '}
+                          {fmtSignedDollar(
+                            optResult.theta_total_per_day ?? optResult.theta_per_day * 100 * optResult.contracts,
+                            2,
+                            privacy
+                          )}
+                          /日
                         </div>
                       </div>
-                      <div>
-                        <div style={{ color: 'var(--text-muted)' }}>最大回撤</div>
-                        <div className="num font-semibold mt-0.5" style={{ color: 'var(--market-down)' }}>
-                          {fmtPct(shareCard.max_drawdown_pct)}
+                      <div
+                        className="rounded-2xl p-3.5"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          期权增量最大收益 ({optResult.contracts} 张)
+                        </div>
+                        <div className="num text-[15px] font-bold mt-1">
+                          {fmtMoney(
+                            optResult.incremental_max_profit ?? optResult.max_profit ?? optResult.total_premium,
+                            privacy
+                          )}
+                        </div>
+                        <div className="num text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
+                          {optResult.strategy === 'COVERED_CALL' && optResult.upside_cap_price ? (
+                            <>
+                              上行封顶价 {fmtPrice(optResult.upside_cap_price)}
+                              {optResult.cost_basis_breakeven != null &&
+                                optResult.max_profit != null &&
+                                optResult.incremental_max_profit != null &&
+                                Math.abs(optResult.max_profit - optResult.incremental_max_profit) > 0.01 && (
+                                  <span> · 含浮盈总收益 {fmtMoney(optResult.max_profit, privacy)}</span>
+                                )}
+                            </>
+                          ) : (
+                            '到期未行权全额留存权利金'
+                          )}
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div style={{ color: 'var(--text-muted)' }}>胜率 / 现金</div>
-                        <div className="num font-semibold mt-0.5">
-                          {shareCard.win_rate_pct.toFixed(0)}% · {shareCard.cash_ratio_pct.toFixed(0)}%
+                      <div
+                        className="rounded-2xl p-3.5"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          {optResult.strategy === 'COVERED_CALL' ? '对应现货名义市值' : '所需担保现金占用'}
+                        </div>
+                        <div className="num text-[15px] font-bold mt-1">
+                          {fmtMoney(optResult.collateral_required, privacy)}
+                        </div>
+                        <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          对应 {optResult.contracts * 100} 股标的
                         </div>
                       </div>
                     </div>
-
-                    {shareCard.top_holdings.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {shareCard.top_holdings.slice(0, 5).map((h) => (
-                          <span
-                            key={h.name}
-                            className="num inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                            style={{
-                              backgroundColor: 'var(--surface-subtle)',
-                              boxShadow: 'inset 0 0 0 1px var(--border)',
-                            }}
-                          >
-                            <strong>{h.name}</strong>
-                            <span style={{ color: 'var(--text-secondary)' }}>{h.weight_pct.toFixed(1)}%</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <Button size="md" variant="secondary" block onClick={downloadShareCardSvg}>
-                    <Share2 className="h-4 w-4" /> <Download className="h-4 w-4" /> 导出脱敏业绩名片 (SVG)
-                  </Button>
+                  )}
                 </div>
-              )}
-            </Card>
+              </Card>
+
+              <Card
+                icon={<Share2 className="h-4 w-4" />}
+                title="零金额脱敏业绩分享名片"
+                subtitle="仅展示收益率、Alpha、最大回撤与权重比例，绝不泄露金额"
+                action={
+                  <SegmentedControl<CurveRange>
+                    size="xs"
+                    value={shareRange}
+                    onChange={setShareRange}
+                    options={[
+                      { value: '1w', label: '1W' },
+                      { value: '1m', label: '1M' },
+                      { value: '6m', label: '6M' },
+                      { value: 'ytd', label: 'YTD' },
+                    ]}
+                  />
+                }
+              >
+                {shareCardLoading ? (
+                  <Skeleton className="h-44" />
+                ) : shareCardError ? (
+                  <QueryErrorPanel
+                    title="无法加载脱敏业绩名片"
+                    message={shareCardErrObj instanceof Error ? shareCardErrObj.message : '接口请求异常'}
+                    onRetry={() => void refetchShareCard()}
+                  />
+                ) : shareCard && (
+                  <div className="space-y-3.5">
+                    <div className="hero-surface p-5 space-y-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="eyebrow" style={{ color: 'var(--accent)' }}>
+                          VERIFIED · {shareCard.range.toUpperCase()}
+                        </span>
+                        <Badge tone="neutral">零金额脱敏</Badge>
+                      </div>
+
+                      <div>
+                        <div className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          TWR 区间收益率
+                        </div>
+                        <div
+                          className="num text-[32px] sm:text-[36px] font-bold tracking-tight leading-none mt-1"
+                          style={{ color: shareCard.twr_pct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                        >
+                          {fmtPct(shareCard.twr_pct)}
+                        </div>
+                      </div>
+
+                      <div
+                        className="grid grid-cols-3 gap-2 pt-3 text-[12px]"
+                        style={{ borderTop: '1px solid var(--border)' }}
+                      >
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>Alpha vs {shareCard.benchmark_symbol}</div>
+                          <div
+                            className="num font-semibold mt-0.5"
+                            style={{ color: directionColor(shareCard.alpha_pct) }}
+                          >
+                            {shareCard.alpha_pct != null ? fmtPct(shareCard.alpha_pct) : '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>最大回撤</div>
+                          <div className="num font-semibold mt-0.5" style={{ color: 'var(--market-down)' }}>
+                            {fmtPct(shareCard.max_drawdown_pct)}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div style={{ color: 'var(--text-muted)' }}>胜率 / 现金</div>
+                          <div className="num font-semibold mt-0.5">
+                            {shareCard.win_rate_pct.toFixed(0)}% · {shareCard.cash_ratio_pct.toFixed(0)}%
+                          </div>
+                        </div>
+                      </div>
+
+                      {shareCard.top_holdings.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {shareCard.top_holdings.slice(0, 5).map((h) => (
+                            <span
+                              key={h.name}
+                              className="num inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--surface-subtle)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }}
+                            >
+                              <strong>{h.name}</strong>
+                              <span style={{ color: 'var(--text-secondary)' }}>{h.weight_pct.toFixed(1)}%</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <Button size="md" variant="secondary" block onClick={downloadShareCardSvg}>
+                      <Share2 className="h-4 w-4" /> <Download className="h-4 w-4" /> 导出脱敏业绩名片 (SVG)
+                    </Button>
+                  </div>
+                )}
+              </Card>
+            </div>
           </div>
+
+          <Card
+            icon={<Globe className="h-4 w-4" />}
+            title="跨境多币种净值折算与 ±5% 汇率冲击"
+            subtitle="面向跨境美元资产投资者的多币种购买力对照（按参考静态汇率折算）"
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {(briefing?.fx_exposure ?? []).map((fx) => (
+                <div
+                  key={fx.code}
+                  className="rounded-2xl p-3.5 space-y-1.5 min-w-0"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[13px] font-bold tracking-tight">{fx.code}</span>
+                    <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      ×{fx.rate_per_usd}
+                    </span>
+                  </div>
+                  <div className="num text-[16px] xl:text-[17px] font-semibold tracking-tight whitespace-nowrap">
+                    {privacy ? '••••' : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
+                  </div>
+                  {fx.code !== 'USD' ? (
+                    <div className="text-[11.5px] num whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                      ±5%汇兑: {privacy ? '••' : `${fx.symbol}${Math.round(fx.fx_shock_5pct_impact).toLocaleString()}`}
+                    </div>
+                  ) : (
+                    <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      基准记账本位币
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </Card>
         </div>
       )}
     </div>
@@ -2162,10 +2442,27 @@ const MetricTile: React.FC<{
   );
 };
 
+function buildNiceTicks(minVal: number, maxVal: number, count = 4): number[] {
+  const rawStep = (maxVal - minVal) / Math.max(1, count - 1);
+  if (!(rawStep > 0) || !Number.isFinite(rawStep)) return [minVal, maxVal];
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / mag;
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  const step = niceNorm * mag;
+  const start = Math.floor(minVal / step) * step;
+  const end = Math.ceil(maxVal / step) * step;
+  const ticks: number[] = [];
+  for (let v = start; v <= end + step * 0.01 && ticks.length < 7; v += step) {
+    ticks.push(v);
+  }
+  return ticks.length >= 2 ? ticks : [minVal, maxVal];
+}
+
 const MonteCarloFanChart: React.FC<{
   points: Array<{ month: number; p10: number; p25: number; p50: number; p75: number; p90: number }>;
   privacy: boolean;
 }> = ({ points, privacy }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   if (points.length < 2) return null;
   const W = 460;
   const H = 224;
@@ -2174,8 +2471,11 @@ const MonteCarloFanChart: React.FC<{
   const padTop = 26;
   const padBot = 26;
   const allVals = points.flatMap((p) => [p.p10, p.p90]);
-  const minV = Math.min(...allVals) * 0.96;
-  const maxV = Math.max(...allVals) * 1.04;
+  const rawMin = Math.min(...allVals) * 0.96;
+  const rawMax = Math.max(...allVals) * 1.04;
+  const yTicks = buildNiceTicks(rawMin, rawMax, 4);
+  const minV = yTicks[0];
+  const maxV = yTicks[yTicks.length - 1];
   const span = Math.max(1, maxV - minV);
   const maxMonth = Math.max(12, points[points.length - 1].month || 12);
   const xAt = (m: number) => padLeft + (m / maxMonth) * (W - padLeft - padRight);
@@ -2196,7 +2496,8 @@ const MonteCarloFanChart: React.FC<{
   const last = points[points.length - 1];
   const lastX = xAt(last.month);
   const baseY = yAt(first.p50);
-  const yTicks = [0, 0.33, 0.67, 1].map((r) => minV + r * span);
+  const activePt = hoverIdx != null && points[hoverIdx] ? points[hoverIdx] : null;
+  const plotW = W - padLeft - padRight;
 
   return (
     <div className="space-y-2">
@@ -2215,9 +2516,23 @@ const MonteCarloFanChart: React.FC<{
             悲观 P10
           </span>
         </div>
-        <span className="num">基准净值: {fmtCompactMoney(first.p50, privacy)}</span>
+        {activePt ? (
+          <span className="num" style={{ color: 'var(--text-secondary)' }}>
+            M+{activePt.month}: P10 {fmtCompactMoney(activePt.p10, privacy)} · P50{' '}
+            <strong style={{ color: 'var(--text)' }}>{fmtCompactMoney(activePt.p50, privacy)}</strong> · P90{' '}
+            {fmtCompactMoney(activePt.p90, privacy)}
+          </span>
+        ) : (
+          <span className="num">基准净值: {fmtCompactMoney(first.p50, privacy)}</span>
+        )}
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-52" role="img" aria-label="12个月蒙特卡洛分位预测图">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-52 select-none"
+        role="img"
+        aria-label="12个月蒙特卡洛分位预测图"
+        onMouseLeave={() => setHoverIdx(null)}
+      >
         {yTicks.map((val, idx) => {
           const y = yAt(val);
           return (
@@ -2259,6 +2574,23 @@ const MonteCarloFanChart: React.FC<{
         <polyline points={upperLine} fill="none" stroke="var(--market-up)" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.85" />
         <polyline points={lowerLine} fill="none" stroke="var(--market-down)" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.85" />
         <polyline points={medianLine} fill="none" stroke="var(--accent)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        {activePt && (
+          <g>
+            <line
+              x1={xAt(activePt.month)}
+              y1={padTop}
+              x2={xAt(activePt.month)}
+              y2={H - padBot}
+              stroke="var(--text-muted)"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+              opacity="0.7"
+            />
+            <circle cx={xAt(activePt.month)} cy={yAt(activePt.p90)} r="3.6" fill="var(--market-up)" />
+            <circle cx={xAt(activePt.month)} cy={yAt(activePt.p50)} r="4.2" fill="var(--accent)" />
+            <circle cx={xAt(activePt.month)} cy={yAt(activePt.p10)} r="3.6" fill="var(--market-down)" />
+          </g>
+        )}
         <circle cx={lastX} cy={yAt(last.p90)} r="3.2" fill="var(--market-up)" />
         <circle cx={lastX} cy={yAt(last.p50)} r="3.6" fill="var(--accent)" />
         <circle cx={lastX} cy={yAt(last.p10)} r="3.2" fill="var(--market-down)" />
@@ -2280,6 +2612,26 @@ const MonteCarloFanChart: React.FC<{
         <text x={lastX} y={H - 6} textAnchor="end" fontSize="11" fill="var(--text-muted)">
           +12M
         </text>
+        {/* Interactive hit zones for each month */}
+        {points.map((pt, idx) => {
+          const stepW = plotW / Math.max(1, points.length - 1);
+          const cx = xAt(pt.month);
+          const rx = Math.max(padLeft, cx - stepW / 2);
+          const rw = Math.min(W - padRight, cx + stepW / 2) - rx;
+          return (
+            <rect
+              key={pt.month}
+              x={rx}
+              y={padTop}
+              width={Math.max(4, rw)}
+              height={H - padTop - padBot}
+              fill="transparent"
+              style={{ cursor: 'crosshair' }}
+              onMouseEnter={() => setHoverIdx(idx)}
+              onClick={() => setHoverIdx((cur) => (cur === idx ? null : idx))}
+            />
+          );
+        })}
       </svg>
     </div>
   );

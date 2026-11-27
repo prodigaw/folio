@@ -54,26 +54,26 @@ func BaseTransactions(now time.Time) []domain.BrokerTransaction {
 	return []domain.BrokerTransaction{
 		mkFlow("demo-dep-1", "schwab", sAcct, sLbl, "DEPOSIT", 60000, "ACH 转入资金（Schwab）", 120),
 		mkFlow("demo-dep-2", "ibkr", iAcct, iLbl, "DEPOSIT", 35000, "电汇入金（IBKR）", 115),
-		mkTrade("demo-t1", "schwab", sAcct, sLbl, "NVDA", "BUY", 180.425, 86.20, 0, 110),
+		mkTrade("demo-t1", "schwab", sAcct, sLbl, "NVDA", "BUY", 180, 86.20, 0, 110),
 		mkTrade("demo-t2", "schwab", sAcct, sLbl, "NVDA", "BUY", 45, 132.50, 0, 72),
 		mkTrade("demo-t3", "schwab", sAcct, sLbl, "NVDA", "SELL", 45, 141.80, 0.08, 28), // HIFO matches 132.50 lot!
 		mkTrade("demo-t4", "ibkr", iAcct, iLbl, "NVDA", "BUY", 60.75, 118.20, 1.00, 56),
-		mkTrade("demo-t5", "schwab", sAcct, sLbl, "VOO", "BUY", 45.12, 448.60, 0, 102),
+		mkTrade("demo-t5", "schwab", sAcct, sLbl, "VOO", "BUY", 45, 448.60, 0, 102),
 		mkTrade("demo-t6", "ibkr", iAcct, iLbl, "VOO", "BUY", 20.38, 492.10, 0.50, 44),
-		mkTrade("demo-t7", "schwab", sAcct, sLbl, "AAPL", "BUY", 85.50, 176.40, 0, 96),
+		mkTrade("demo-t7", "schwab", sAcct, sLbl, "AAPL", "BUY", 85, 176.40, 0, 96),
 		mkTrade("demo-t8", "schwab", sAcct, sLbl, "AAPL", "BUY", 15, 229.80, 0, 41),
 		mkTrade("demo-t9", "schwab", sAcct, sLbl, "AAPL", "SELL", 15, 224.20, 0.04, 19), // Small loss under HIFO
 		mkTrade("demo-t10", "schwab", sAcct, sLbl, "MSFT", "BUY", 40, 362.80, 0, 88),
-		mkTrade("demo-t11", "schwab", sAcct, sLbl, "GOOGL", "BUY", 75.25, 142.30, 0, 82),
-		mkTrade("demo-t12", "ibkr", iAcct, iLbl, "SCHD", "BUY", 190.40, 75.20, 0.95, 76),
+		mkTrade("demo-t11", "schwab", sAcct, sLbl, "GOOGL", "BUY", 75, 142.30, 0, 82),
+		mkTrade("demo-t12", "ibkr", iAcct, iLbl, "SCHD", "BUY", 190.40, 38.50, 0, 76),
 		mkTrade("demo-t13", "ibkr", iAcct, iLbl, "AMZN", "BUY", 52.625, 158.90, 0.35, 63),
 		mkTrade("demo-t14", "ibkr", iAcct, iLbl, "META", "BUY", 18.25, 412.00, 0.35, 58),
 		mkTrade("demo-t15", "ibkr", iAcct, iLbl, "AVGO", "BUY", 32.15, 154.00, 0.35, 38),
 		mkTrade("demo-t16", "ibkr", iAcct, iLbl, "AVGO", "SELL", 8.00, 176.50, 0.15, 11),
 		mkTrade("demo-t17", "ibkr", iAcct, iLbl, "PLTR", "BUY", 25.00, 46.80, 0.35, 31),
 		mkTrade("demo-t18", "ibkr", iAcct, iLbl, "PLTR", "SELL", 25.00, 62.40, 0.20, 6),
-		mkDiv("demo-d1", "schwab", sAcct, sLbl, "VOO", 77.15, 52),
-		mkDiv("demo-d2", "ibkr", iAcct, iLbl, "SCHD", 141.85, 49),
+		mkDiv("demo-d1", "schwab", sAcct, sLbl, "VOO", 76.95, 52),
+		mkDiv("demo-d2", "ibkr", iAcct, iLbl, "SCHD", 49.50, 49),
 		mkDiv("demo-d3", "schwab", sAcct, sLbl, "MSFT", 33.20, 34),
 		mkDiv("demo-d4", "schwab", sAcct, sLbl, "AAPL", 21.38, 22),
 		mkDiv("demo-d5", "ibkr", iAcct, iLbl, "VOO", 34.85, 15),
@@ -85,9 +85,9 @@ func DemoOrderBook(sym string, price float64) map[string]any {
 	if price <= 0 {
 		price = 150.0
 	}
-	bids := make([]map[string]any, 0, 8)
-	asks := make([]map[string]any, 0, 8)
-	for i := 0; i < 8; i++ {
+	bids := make([]map[string]any, 0, 10)
+	asks := make([]map[string]any, 0, 10)
+	for i := 0; i < 10; i++ {
 		step := float64(i)*0.02 + 0.01
 		bids = append(bids, map[string]any{
 			"price":  math.Round((price-step)*100) / 100,

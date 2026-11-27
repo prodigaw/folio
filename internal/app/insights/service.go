@@ -1128,7 +1128,8 @@ func (s *Service) Calendar(ctx context.Context, symbols []string, days int, forc
 // Movers returns BOTH active session leaderboard AND `by_session` (pre/regular/post/overnight)
 // so switching tabs in MoversPanel works authentically across all 4 sessions!
 func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, force bool, isDemo bool) map[string]any {
-	session := s.clock.EffectiveSession(time.Now())
+	rawSession := s.clock.EffectiveSession(time.Now())
+	session := rawSession
 	if session == "closed" || session == "holiday" {
 		session = "post"
 	}
@@ -1137,7 +1138,7 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 	bySession := buildPortfolioBySessionMovers(summary)
 
 	if isDemo || s.cfgMgr.IsMock() {
-		return s.mockMovers(summary, session, bySession)
+		return s.mockMovers(summary, rawSession, session, bySession)
 	}
 
 	if !force {
@@ -1510,22 +1511,54 @@ func buildPortfolioBySessionMovers(summary domain.PortfolioSummary) map[string][
 	return out
 }
 
-func (s *Service) mockMovers(summary domain.PortfolioSummary, session string, bySession map[string][]map[string]any) map[string]any {
+func (s *Service) mockMovers(summary domain.PortfolioSummary, rawSession, activeSession string, bySession map[string][]map[string]any) map[string]any {
+	posBySym := map[string]domain.AggregatedPosition{}
+	for _, p := range summary.Positions {
+		posBySym[strings.ToUpper(p.Symbol)] = p
+	}
 	board := []map[string]any{}
-	if len(summary.Positions) > 0 {
-		board = append(board, map[string]any{"symbol": summary.Positions[0].Symbol, "side": "gain", "rank": 11, "pct": 3.84, "price": 146.20})
+	sorted := append([]domain.AggregatedPosition(nil), summary.Positions...)
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := 0.0, 0.0
+		if sorted[i].DayChangePct != nil {
+			a = math.Abs(*sorted[i].DayChangePct)
+		}
+		if sorted[j].DayChangePct != nil {
+			b = math.Abs(*sorted[j].DayChangePct)
+		}
+		return a > b
+	})
+	for idx, p := range sorted {
+		if idx >= 2 {
+			break
+		}
+		pct := 0.0
+		if p.DayChangePct != nil {
+			pct = *p.DayChangePct
+		}
+		px := 0.0
+		if p.LastPrice != nil {
+			px = *p.LastPrice
+		}
+		side := "gain"
+		if pct < 0 {
+			side = "loss"
+		}
+		board = append(board, map[string]any{"symbol": p.Symbol, "side": side, "rank": idx + 1, "pct": pct, "price": px})
 	}
-	if len(summary.Positions) > 1 {
-		board = append(board, map[string]any{"symbol": summary.Positions[1].Symbol, "side": "loss", "rank": 29, "pct": -1.92, "price": 538.40})
+	label := domain.SessionLabel(rawSession)
+	if rawSession == "closed" || rawSession == "holiday" {
+		label = domain.SessionLabel(rawSession) + "（最近交易日快照）"
 	}
+	tzName := s.cfgMgr.Current().App.DisplayTimezone
 	return map[string]any{
-		"session":    session,
-		"label":      domain.SessionLabel(session),
+		"session":    activeSession,
+		"label":      label,
 		"board":      board,
-		"top":        []map[string]any{{"symbol": "NVDA", "pct": 6.45, "side": "gain"}, {"symbol": "TSLA", "pct": -4.12, "side": "loss"}},
+		"top":        board,
 		"by_session": bySession,
-		"spx_movers": demoSPXMovers(),
-		"checked":    200,
+		"spx_movers": demoSPXMovers(posBySym, tzName),
+		"checked":    len(demo.DemoUniverse),
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 		"errors":     []string{},
 	}

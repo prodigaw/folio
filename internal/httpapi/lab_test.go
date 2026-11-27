@@ -218,3 +218,143 @@ func TestPublicDemoDisabledBlocksStateAndExportCSV(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditFixesHIFORebalanceSellerThetaAndDemoReconciliation(t *testing.T) {
+	// 1. Cross-account HIFO sell routing sells highest-cost account (IBKR) first, and HOLD preserves true holding account
+	pf := domain.PortfolioSummary{
+		TotalAssets: 100000,
+		MarketValue: 90000,
+		Cash:        10000,
+		AccountDetails: []domain.AccountSummary{
+			{AccountID: "schwab:1", Broker: "schwab", AccountLabel: "Schwab · …4402", Cash: 6000, Capabilities: domain.BrokerCapabilitiesFor("schwab")},
+			{AccountID: "ibkr:1", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Cash: 4000, Capabilities: domain.BrokerCapabilitiesFor("ibkr")},
+		},
+		Positions: []domain.AggregatedPosition{
+			{
+				Symbol:      "VOO",
+				Quantity:    65.38,
+				LastPrice:   float64Ptr(600),
+				MarketValue: float64Ptr(39228),
+				Lots: []domain.PositionLot{
+					{AccountID: "schwab:1", Broker: "schwab", Account: "Schwab · …4402", Quantity: 45, AvgCost: 448.60, CostBasis: 20187, MarketValue: float64Ptr(27000)},
+					{AccountID: "ibkr:1", Broker: "ibkr", Account: "IBKR · U***8801", Quantity: 20.38, AvgCost: 492.10, CostBasis: 10029, MarketValue: float64Ptr(12228)},
+				},
+			},
+			{
+				Symbol:      "MSFT",
+				Quantity:    40,
+				LastPrice:   float64Ptr(400),
+				MarketValue: float64Ptr(16000),
+				Lots: []domain.PositionLot{
+					{AccountID: "schwab:1", Broker: "schwab", Account: "Schwab · …4402", Quantity: 40, AvgCost: 362.80, CostBasis: 14512, MarketValue: float64Ptr(16000)},
+				},
+			},
+		},
+	}
+	plan := domain.ComputeRebalanceWithLots(pf, nil, domain.RebalanceRequest{
+		Targets: []domain.RebalanceTarget{
+			{Symbol: "VOO", TargetWeight: 10},
+			{Symbol: "MSFT", TargetWeight: 16},
+		},
+		DriftThreshold: 1.0,
+		PreferIBKRFrac: true,
+	})
+	var vooSells []domain.RebalanceAction
+	var msftHold *domain.RebalanceAction
+	for i := range plan.Actions {
+		a := plan.Actions[i]
+		if a.Symbol == "VOO" && a.Action == "SELL" {
+			vooSells = append(vooSells, a)
+		}
+		if a.Symbol == "MSFT" {
+			msftHold = &plan.Actions[i]
+		}
+	}
+	if len(vooSells) != 2 {
+		t.Fatalf("expected VOO cross-account HIFO sell split into 2 legs (IBKR first, Schwab second), got %+v", vooSells)
+	}
+	foundIBKRFirst := false
+	for _, leg := range vooSells {
+		if leg.Broker == "ibkr" && leg.SuggestedShares == 20.38 {
+			foundIBKRFirst = true
+		}
+	}
+	if !foundIBKRFirst {
+		t.Fatalf("expected IBKR high-cost lot (20.38 sh) to be exhausted first, got %+v", vooSells)
+	}
+	if msftHold == nil || msftHold.Action != "HOLD" || msftHold.Broker != "schwab" {
+		t.Fatalf("expected Schwab-only MSFT HOLD to stay attributed to schwab, got %+v", msftHold)
+	}
+
+	// 2. Covered Call & CSP Seller Theta must be positive, and incremental_max_profit separated from cost-basis max_profit
+	cc := domain.EstimateOptionOverlay(domain.OptionOverlayRequest{
+		Symbol: "VOO", Strategy: "COVERED_CALL", SpotPrice: 658.87, Strike: 705, DTEDays: 30, IVPct: 20, Contracts: 1, CostBasis: 462.13,
+	})
+	if cc.ThetaPerDay <= 0 || cc.ThetaTotalPerDay <= 0 {
+		t.Fatalf("expected positive seller Theta for Covered Call, got per_day=%.4f total=%.2f", cc.ThetaPerDay, cc.ThetaTotalPerDay)
+	}
+	if cc.IncrementalMaxProfit >= cc.MaxProfit {
+		t.Fatalf("expected incremental_max_profit (%.2f) < cost-basis max_profit (%.2f)", cc.IncrementalMaxProfit, cc.MaxProfit)
+	}
+
+	// 3. Demo state margin snapshots reconcile exactly with portfolio.total_assets, Schwab holds whole shares, security.txt returns 200
+	h, _, _ := buildTestServerWithOptions(t, true, true, true)
+	recState := httptest.NewRecorder()
+	h.ServeHTTP(recState, httptest.NewRequest(http.MethodGet, "/api/v1/state", nil))
+	if recState.Code != 200 {
+		t.Fatalf("demo state failed: %d", recState.Code)
+	}
+	var stateEnv struct {
+		Data struct {
+			Portfolio struct {
+				TotalAssets float64 `json:"total_assets"`
+				Positions   []struct {
+					Symbol string `json:"symbol"`
+					Lots   []struct {
+						Broker   string  `json:"broker"`
+						Quantity float64 `json:"quantity"`
+					} `json:"lots"`
+				} `json:"positions"`
+			} `json:"portfolio"`
+			MarginSnapshots []struct {
+				Equity float64 `json:"equity"`
+			} `json:"margin_snapshots"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recState.Body.Bytes(), &stateEnv); err != nil {
+		t.Fatal(err)
+	}
+	marginSum := 0.0
+	for _, m := range stateEnv.Data.MarginSnapshots {
+		marginSum += m.Equity
+	}
+	diff := marginSum - stateEnv.Data.Portfolio.TotalAssets
+	if diff < -0.05 || diff > 0.05 {
+		t.Fatalf("demo margin equity sum %.2f != total_assets %.2f", marginSum, stateEnv.Data.Portfolio.TotalAssets)
+	}
+	for _, p := range stateEnv.Data.Portfolio.Positions {
+		for _, l := range p.Lots {
+			if l.Broker == "schwab" && l.Quantity != float64(int64(l.Quantity)) {
+				t.Fatalf("expected whole shares in Schwab demo account, got %s qty=%.4f", p.Symbol, l.Quantity)
+			}
+		}
+	}
+
+	// 4. Account-scoped lab endpoint responds to ?account= filter
+	recAll := httptest.NewRecorder()
+	h.ServeHTTP(recAll, httptest.NewRequest(http.MethodGet, "/api/v1/lab/stress-test", nil))
+	recSchwab := httptest.NewRecorder()
+	h.ServeHTTP(recSchwab, httptest.NewRequest(http.MethodGet, "/api/v1/lab/stress-test?account=demo:schwab:4402", nil))
+	if recAll.Code != 200 || recSchwab.Code != 200 || recAll.Body.String() == recSchwab.Body.String() {
+		t.Fatalf("expected account-scoped stress-test to differ from ALL portfolio")
+	}
+
+	// 5. /.well-known/security.txt returns 200
+	recSec := httptest.NewRecorder()
+	h.ServeHTTP(recSec, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
+	if recSec.Code != 200 || !strings.Contains(recSec.Body.String(), "Contact:") {
+		t.Fatalf("expected 200 security.txt, got %d %s", recSec.Code, recSec.Body.String())
+	}
+}
+
+func float64Ptr(v float64) *float64 { return &v }

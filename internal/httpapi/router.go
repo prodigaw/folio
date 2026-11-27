@@ -276,6 +276,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /mcp", s.handleMCPMethodNotAllowed)
 	mux.HandleFunc("DELETE /mcp", s.handleMCPDelete)
 
+	// RFC 9116 security.txt
+	mux.HandleFunc("GET /.well-known/security.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Contact: mailto:security@example.com\nPreferred-Languages: zh, en\nCanonical: https://folio.example.com/.well-known/security.txt\n"))
+	})
+
 	// Android APK / downloads static mount
 	mux.HandleFunc("GET /static/download/", s.handleDownloads)
 

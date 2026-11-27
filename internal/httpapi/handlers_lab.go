@@ -105,7 +105,8 @@ func (s *Server) handleLabTaxHarvest(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "长期税率 lt_rate 须为 0%–35% 之间的有效数字")
 		return
 	}
-	rep, err := s.labSvc.TaxHarvest(r.Context(), stRate, ltRate, id.IsDemo)
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	rep, err := s.labSvc.TaxHarvest(r.Context(), stRate, ltRate, account, id.IsDemo)
 	if err != nil {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "lab_error", "策略分析计算失败")
@@ -120,6 +121,9 @@ func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
 	if err := DecodeJSON(r, 64*1024, &req); err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	if req.Account == "" {
+		req.Account = strings.TrimSpace(r.URL.Query().Get("account"))
 	}
 	if math.IsNaN(req.ExtraCash) || math.IsInf(req.ExtraCash, 0) || req.ExtraCash < 0 {
 		WriteError(w, http.StatusBadRequest, "invalid_rebalance_param", "模拟追加现金不能为负数")
@@ -152,7 +156,8 @@ func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLabStressTest(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	rep, err := s.labSvc.StressTest(r.Context(), id.IsDemo)
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	rep, err := s.labSvc.StressTest(r.Context(), account, id.IsDemo)
 	if err != nil {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "lab_error", "策略分析计算失败")
@@ -202,7 +207,8 @@ func (s *Server) handleLabOptionOverlay(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleLabBriefing(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	useLLM := r.URL.Query().Get("llm") == "1"
-	rep, err := s.labSvc.Briefing(r.Context(), useLLM, id.IsDemo)
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	rep, err := s.labSvc.Briefing(r.Context(), useLLM, account, id.IsDemo)
 	if err != nil {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "lab_error", "策略分析计算失败")
@@ -217,7 +223,8 @@ func (s *Server) handleShareCard(w http.ResponseWriter, r *http.Request) {
 	if rangeKey == "" {
 		rangeKey = "1m"
 	}
-	card, err := s.labSvc.ShareCard(r.Context(), rangeKey, id.IsDemo)
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	card, err := s.labSvc.ShareCard(r.Context(), rangeKey, account, id.IsDemo)
 	if err != nil {
 		slog.Error("share card error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "share_error", "生成业绩名片失败")

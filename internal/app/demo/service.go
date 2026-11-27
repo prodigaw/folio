@@ -44,18 +44,18 @@ func NewService(cfgMgr *config.Manager, clock *domain.MarketClock, mm *moomoo.Re
 	}
 }
 
-// BasePositions returns multi-broker (Schwab + IBKR) US spot & fractional holdings.
+// BasePositions returns multi-broker (Schwab whole-share + IBKR fractional) US holdings.
 func BasePositions() []domain.AccountPosition {
 	now := time.Now().UTC()
 	return []domain.AccountPosition{
-		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "NVDA", AssetType: "EQUITY", Description: "NVIDIA CORP", Quantity: decimal.NewFromFloat(180.4250), AvgCost: decimal.NewFromFloat(89.50), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "NVDA", AssetType: "EQUITY", Description: "NVIDIA CORP", Quantity: decimal.NewFromFloat(180), AvgCost: decimal.NewFromFloat(86.20), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
 		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "NVDA", AssetType: "EQUITY", Description: "NVIDIA CORP", Quantity: decimal.NewFromFloat(60.7500), AvgCost: decimal.NewFromFloat(118.20), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
-		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "VOO", AssetType: "ETF", Description: "VANGUARD S&P 500 ETF", Quantity: decimal.NewFromFloat(45.1200), AvgCost: decimal.NewFromFloat(448.60), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "VOO", AssetType: "ETF", Description: "VANGUARD S&P 500 ETF", Quantity: decimal.NewFromFloat(45), AvgCost: decimal.NewFromFloat(448.60), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
 		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "VOO", AssetType: "ETF", Description: "VANGUARD S&P 500 ETF", Quantity: decimal.NewFromFloat(20.3800), AvgCost: decimal.NewFromFloat(492.10), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
-		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "AAPL", AssetType: "EQUITY", Description: "APPLE INC", Quantity: decimal.NewFromFloat(85.5000), AvgCost: decimal.NewFromFloat(176.40), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
-		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "MSFT", AssetType: "EQUITY", Description: "MICROSOFT CORP", Quantity: decimal.NewFromFloat(40.0000), AvgCost: decimal.NewFromFloat(362.80), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
-		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "SCHD", AssetType: "ETF", Description: "SCHWAB US DIVIDEND EQUITY ETF", Quantity: decimal.NewFromFloat(190.4000), AvgCost: decimal.NewFromFloat(75.20), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
-		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "GOOGL", AssetType: "EQUITY", Description: "ALPHABET INC CL A", Quantity: decimal.NewFromFloat(75.2500), AvgCost: decimal.NewFromFloat(142.30), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "AAPL", AssetType: "EQUITY", Description: "APPLE INC", Quantity: decimal.NewFromFloat(85), AvgCost: decimal.NewFromFloat(176.40), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "MSFT", AssetType: "EQUITY", Description: "MICROSOFT CORP", Quantity: decimal.NewFromFloat(40), AvgCost: decimal.NewFromFloat(362.80), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "SCHD", AssetType: "ETF", Description: "SCHWAB US DIVIDEND EQUITY ETF", Quantity: decimal.NewFromFloat(190.4000), AvgCost: decimal.NewFromFloat(38.50), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
+		{AccountID: "demo:schwab:4402", Broker: "schwab", AccountLabel: "Schwab · …4402", Symbol: "GOOGL", AssetType: "EQUITY", Description: "ALPHABET INC CL A", Quantity: decimal.NewFromFloat(75), AvgCost: decimal.NewFromFloat(142.30), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
 		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "AMZN", AssetType: "EQUITY", Description: "AMAZON.COM INC", Quantity: decimal.NewFromFloat(52.6250), AvgCost: decimal.NewFromFloat(158.90), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
 		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "META", AssetType: "EQUITY", Description: "META PLATFORMS INC", Quantity: decimal.NewFromFloat(18.2500), AvgCost: decimal.NewFromFloat(412.00), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
 		{AccountID: "demo:ibkr:8801", Broker: "ibkr", AccountLabel: "IBKR · U***8801", Symbol: "AVGO", AssetType: "EQUITY", Description: "BROADCOM INC", Quantity: decimal.NewFromFloat(24.1500), AvgCost: decimal.NewFromFloat(149.20), Currency: "USD", Source: "demo", PositionChangedAt: now, LastVerifiedAt: now},
@@ -183,7 +183,7 @@ func BaseFundamentals(nowET time.Time) map[string]domain.FundamentalData {
 		"META":  build("META", "Communication Services", "Internet Content & Information", []string{"社交媒体", "数字广告", "开源大模型"}, 0.50, 19),
 		"AVGO":  build("AVGO", "Technology", "Semiconductors", []string{"AI 芯片", "定制ASIC", "网络交换"}, 0.59, 14),
 		"VOO":   build("VOO", "Other", "Index ETF", []string{"标普500", "大盘核心", "低费率ETF"}, 1.71, 9),
-		"SCHD":  build("SCHD", "Other", "Dividend ETF", []string{"高股息", "价值红利", "防御配置"}, 0.745, 6),
+		"SCHD":  build("SCHD", "Other", "Dividend ETF", []string{"高股息", "价值红利", "防御配置"}, 0.26, 6),
 		"BRK.B": build("BRK.B", "Financial Services", "Insurance - Diversified", []string{"价值投资"}, 0, 0),
 		"LLY":   build("LLY", "Healthcare", "Drug Manufacturers", []string{"创新药"}, 1.30, 0),
 		"TSLA":  build("TSLA", "Consumer Cyclical", "Electric Vehicles", []string{"新能源汽车"}, 0, 0),
@@ -329,12 +329,85 @@ func (s *Service) GetQuotes(ctx context.Context) map[string]domain.Quote {
 	return out
 }
 
+// BuildDemoMarginSnapshots dynamically derives per-account equity, maintenance requirement,
+// buying power, and cushion from the live/demo PortfolioSummary so cross-module totals reconcile to the exact cent.
+func BuildDemoMarginSnapshots(pf domain.PortfolioSummary) []domain.MarginSnapshot {
+	now := time.Now().UTC().Format(time.RFC3339)
+	mvByAcct := map[string]float64{}
+	for _, p := range pf.Positions {
+		for _, l := range p.Lots {
+			if l.MarketValue != nil {
+				mvByAcct[l.AccountID] += *l.MarketValue
+			}
+		}
+	}
+
+	makeSnap := func(acctID, acctLabel, broker string, cash, marginBal, accruedInt float64) domain.MarginSnapshot {
+		mv := math.Round(mvByAcct[acctID]*100) / 100
+		equity := math.Round((mv+cash)*100) / 100
+		maintReq := math.Round(mv*0.25*100) / 100
+		excess := math.Max(0, equity-maintReq)
+		bp := math.Round(math.Max(cash, excess*0.65)*100) / 100
+		sma := math.Round(bp*0.5*100) / 100
+		cushion := 0.0
+		marginUsage := 0.0
+		if equity > 0 {
+			cushion = math.Round(((equity-maintReq)/equity)*10000) / 100
+			marginUsage = math.Round((marginBal/equity)*10000) / 100
+		}
+		return domain.MarginSnapshot{
+			AccountID:       acctID,
+			AccountLabel:    acctLabel,
+			Broker:          broker,
+			AccountType:     "MARGIN",
+			IsDayTrader:     false,
+			Equity:          equity,
+			CashBalance:     cash,
+			BuyingPower:     bp,
+			StockBP:         bp,
+			DayTradingBP:    0,
+			MarginBalance:   marginBal,
+			MaintenanceReq:  maintReq,
+			MaintenanceCall: 0,
+			RegTCall:        0,
+			IsInCall:        false,
+			SMA:             sma,
+			AccruedInterest: accruedInt,
+			MarginUsagePct:  marginUsage,
+			CushionPct:      cushion,
+			UpdatedAt:       now,
+		}
+	}
+
+	return []domain.MarginSnapshot{
+		makeSnap("demo:schwab:4402", "Schwab · …4402", "schwab", 9420.50, 0, 0),
+		makeSnap("demo:ibkr:8801", "IBKR · U***8801", "ibkr", 6000.00, 0, 14.25),
+	}
+}
+
+// MarginSnapshots builds dynamically reconciled demo margin snapshots for current demo quotes.
+func (s *Service) MarginSnapshots(ctx context.Context) []domain.MarginSnapshot {
+	return BuildDemoMarginSnapshots(s.PortfolioSummary(ctx))
+}
+
 // PortfolioSummary builds Visitor Demo portfolio using the EXACT same domain serializer as Live.
 func (s *Service) PortfolioSummary(ctx context.Context) domain.PortfolioSummary {
 	qMap := s.GetQuotes(ctx)
 	fMap := BaseFundamentals(s.clock.NowET())
 	pf := domain.BuildPortfolioSummary(BasePositions(), qMap, fMap, BaseCash())
-	pf.AccountDetails = BaseAccountDetails()
+	snaps := BuildDemoMarginSnapshots(pf)
+	snapByID := map[string]domain.MarginSnapshot{}
+	for _, m := range snaps {
+		snapByID[m.AccountID] = m
+	}
+	details := BaseAccountDetails()
+	for i := range details {
+		if m, ok := snapByID[details[i].AccountID]; ok {
+			details[i].LiquidationValue = m.Equity
+			details[i].BuyingPower = m.BuyingPower
+		}
+	}
+	pf.AccountDetails = details
 	// Populate HifoNextCost from BaseTransactions
 	rep := domain.ComputeTaxLots(BaseTransactions(time.Now().UTC()), "hifo")
 	nextCostBySym := map[string]float64{}

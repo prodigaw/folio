@@ -8,6 +8,7 @@ import {
   Download,
   EyeOff,
   FileSpreadsheet,
+  FlaskConical,
   LayoutGrid,
   Loader2,
   PlusCircle,
@@ -209,6 +210,7 @@ export const CommandPalette: React.FC<{
       { id: 'nav:research', group: '工作台导航', label: '个股深度投研工作台', shortcut: 'g r', icon: <CandlestickChart className="h-4 w-4" />, run: () => { navigate(`/research/${encodeURIComponent(topSym)}`); onClose(); } },
       { id: 'nav:ledger', group: '工作台导航', label: '账本、HIFO 税批与股息', shortcut: 'g l', icon: <FileSpreadsheet className="h-4 w-4" />, run: () => { navigate('/ledger'); onClose(); } },
       { id: 'nav:radar', group: '工作台导航', label: '市场雷达、美股自选与日历', shortcut: 'g d', icon: <Radar className="h-4 w-4" />, run: () => { navigate('/radar'); onClose(); } },
+      { id: 'nav:lab', group: '工作台导航', label: '策略与风控实验室 Lab', sub: '税损收割 · 智能再平衡 · 压力测试 · 告警 · 组合简报', shortcut: 'g b', icon: <FlaskConical className="h-4 w-4" />, run: () => { navigate('/lab'); onClose(); } },
       { id: 'nav:settings', group: '工作台导航', label: '系统设置与热配置', shortcut: 'g s', icon: <Settings className="h-4 w-4" />, run: () => { navigate('/settings'); onClose(); } },
     ];
 

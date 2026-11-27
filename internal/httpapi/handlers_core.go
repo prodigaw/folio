@@ -126,14 +126,19 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 
 	if id.IsDemo {
 		pf := s.demoSvc.PortfolioSummary(ctx)
+		demoMargins := demo.BuildDemoMarginSnapshots(pf)
 		if slim {
 			slimPortfolio(&pf)
 		}
 		session := s.clock.EffectiveSession(time.Now())
+		demoSSE := 0
+		if s.hub != nil {
+			_, demoSSE = s.hub.RoleCounts()
+		}
 		WriteOK(w, http.StatusOK, map[string]any{
 			"is_demo":          true,
 			"portfolio":        pf,
-			"margin_snapshots": demo.BaseMarginSnapshots(),
+			"margin_snapshots": demoMargins,
 			"pulse":            quotes.GenerateMockPulse(),
 			"status": map[string]any{
 				"mode":           "demo",
@@ -148,10 +153,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 					"schwab": map[string]any{"broker": "schwab", "label": "Charles Schwab", "enabled": true, "mode": "demo"},
 					"ibkr":   map[string]any{"broker": "ibkr", "label": "Interactive Brokers", "enabled": true, "mode": "demo", "fractional": true},
 				},
-				"sse_clients": 0,
-				"moomoo":      map[string]any{"enabled": false, "group": "Schwab", "manage_mode": "mirror", "prune_scope": "ours", "present": 9},
+				"sse_clients": demoSSE,
+				"moomoo":      map[string]any{"enabled": false, "group": "Demo", "present": pf.Count},
 				"quotes":      map[string]any{"provider": "demo", "last_source": "demo", "last_at": time.Now().UTC().Format(time.RFC3339), "priced": pf.PricedCount, "total": pf.Count, "errors": []string{}},
-				"insights":    map[string]any{"enabled": true, "trading_days": s.clock.CalendarMeta()},
+				"insights":    map[string]any{"enabled": true, "trading_days": map[string]any{"source": "demo"}},
 				"trading":     map[string]any{"mode": "disabled", "enabled": false, "can_trade": false, "reason": "访客演示模式下不开放交易功能"},
 				"updated_at":  time.Now().UTC().Format(time.RFC3339),
 			},

@@ -129,7 +129,7 @@ export const SettingsPage: React.FC<{
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState('');
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
-  const [apkMeta, setApkMeta] = useState<{ version_name?: string; url?: string; size?: number } | null>(null);
+  const [apkMeta, setApkMeta] = useState<{ version_name?: string; url?: string; size?: number; sha256?: string } | null>(null);
 
   useEffect(() => {
     if (tab !== 'system') return;
@@ -1226,7 +1226,7 @@ export const SettingsPage: React.FC<{
           {/* Android Zero-Maintenance Client */}
           <Card
             title="Android 免维护客户端方案 (零独立代码维护 · 随服务端自动热更新)"
-            subtitle="提供原生级 PWA (WebAPK) 与 21KB 纯在线 WebView 壳两种免维护形态，服务端发版后手机打开即同步最新界面"
+            subtitle="提供原生级 PWA (WebAPK) 与超轻量纯在线 WebView 壳两种免维护形态，服务端发版后手机打开即同步最新界面"
             icon={<Smartphone className="h-4 w-4" />}
             action={
               <Badge tone={isStandalone ? 'success' : 'info'} dot>
@@ -1281,6 +1281,11 @@ export const SettingsPage: React.FC<{
                     </code>
                     （内部不打包静态网页，启动直接加载线上最新工作台并支持 CSV 导入导出），安装一次后<strong>常规前端迭代无需重新编译 APK</strong>。
                   </p>
+                  {apkMeta?.sha256 && (
+                    <div className="mono text-[11px] break-all" style={{ color: 'var(--text-muted)' }}>
+                      SHA-256: {apkMeta.sha256}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <a
