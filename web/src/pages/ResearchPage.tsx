@@ -294,6 +294,7 @@ export const ResearchPage: React.FC<{
               extendedHours={klineExtendedHours}
               onToggleExtendedHours={() => setKlineExtendedHours(!klineExtendedHours)}
               mainHeight={klineH}
+              timezone={state?.server?.display_tz || 'Asia/Shanghai'}
             />
 
             {/* Cleanly organized Robinhood-style Key Stats & Momentum BELOW the chart */}

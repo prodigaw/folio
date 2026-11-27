@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -583,7 +584,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 	}
 
 	cacheKey := fmt.Sprintf("%s:%d:%d:%v:%s", sym, ktype, num, extended, endStr)
-	ttl := 20 * time.Second
+	ttl := 15 * time.Second
 	if ktype == 2 || ktype == 3 || ktype == 4 || ktype == 5 || ktype == 11 {
 		ttl = 60 * time.Second
 	}
@@ -634,11 +635,33 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		defer cancel()
 
 		// 1) Schwab Market Data pricehistory (PRIMARY: supports complete IPO-to-date history)
+		cfg := s.cfgMgr.Current()
 		if s.schwabCli != nil && s.schwabCli.Enabled() {
 			bars, err := s.schwabCli.GetPriceHistory(fetchCtx, sym, ktype, num, extended, endStr)
 			if err == nil && len(bars) > 0 {
-				s.putKlineCache(isDemo, cacheKey, bars, "schwab")
-				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "schwab"}, nil
+				src := "schwab"
+				// If Schwab intraday bars are missing today's active session candles, supplement newer bars from moomoo.
+				if endStr == "" && (ktype == 6 || ktype == 8) && s.intradayNeedsFreshnessFallback(bars, extended) && s.moomooCli != nil && s.moomooCli.Enabled() {
+					code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+					mmNum := num
+					if mmNum <= 0 || mmNum > 370 {
+						mmNum = 370
+					}
+					if mmBars, mmErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, s.clock.NowET().Format("2006-01-02"), extended); mmErr == nil && len(mmBars) > 0 {
+						if mmBars[len(mmBars)-1].Time > bars[len(bars)-1].Time {
+							bars = mergeKlineBars(bars, mmBars)
+							if num > 0 && len(bars) > num {
+								bars = bars[len(bars)-num:]
+							}
+							src = "schwab+moomoo"
+						}
+					}
+				}
+				if endStr == "" && ktype == 2 {
+					bars = s.enrichLiveDailyBar(fetchCtx, sym, bars)
+				}
+				s.putKlineCache(isDemo, cacheKey, bars, src)
+				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: src}, nil
 			}
 			if err != nil {
 				slog.Warn("schwab klines failed, falling back to moomoo", "symbol", sym, "ktype", ktype, "err", err)
@@ -646,7 +669,6 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		}
 
 		// 2) Moomoo REST history-kline (FALLBACK)
-		cfg := s.cfgMgr.Current()
 		if s.moomooCli != nil && s.moomooCli.Enabled() {
 			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 			targetEnd := endStr
@@ -659,6 +681,9 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			}
 			bars, err := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, extended)
 			if err == nil && len(bars) > 0 {
+				if endStr == "" && ktype == 2 {
+					bars = s.enrichLiveDailyBar(fetchCtx, sym, bars)
+				}
 				s.putKlineCache(isDemo, cacheKey, bars, "moomoo")
 				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "moomoo"}, nil
 			}
@@ -704,6 +729,150 @@ func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar,
 		delete(cache, oldestKey)
 	}
 	cache[key] = klineEntry{fetchedAt: time.Now(), bars: storedBars, source: source}
+}
+
+// intradayNeedsFreshnessFallback returns true when the US market is in an active session today
+// but the primary K-line bars end strictly before today's session start (e.g. stuck on prior close).
+func (s *Service) intradayNeedsFreshnessFallback(bars []domain.KlineBar, extended bool) bool {
+	if len(bars) == 0 || s.clock == nil {
+		return false
+	}
+	now := time.Now()
+	nowET := s.clock.InET(now)
+	trading, _ := s.clock.IsTradingDay(nowET)
+	if !trading {
+		return false
+	}
+	session := s.clock.EffectiveSession(now)
+	lastTS := bars[len(bars)-1].Time
+
+	switch session {
+	case "regular", "post":
+		openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, nowET.Location())
+		if nowET.After(openET.Add(5*time.Minute)) && lastTS < openET.Unix() {
+			return true
+		}
+	case "pre":
+		if extended {
+			preET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 4, 0, 0, 0, nowET.Location())
+			if nowET.After(preET.Add(15*time.Minute)) && lastTS < preET.Unix() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mergeKlineBars merges supplemental bars into base bars sorted ascending by timestamp,
+// preferring newer supplemental bars on duplicate timestamps.
+func mergeKlineBars(base, extra []domain.KlineBar) []domain.KlineBar {
+	combined := make([]domain.KlineBar, 0, len(base)+len(extra))
+	combined = append(combined, base...)
+	combined = append(combined, extra...)
+	sort.SliceStable(combined, func(i, j int) bool {
+		return combined[i].Time < combined[j].Time
+	})
+	out := combined[:0]
+	for _, b := range combined {
+		if len(out) > 0 && out[len(out)-1].Time == b.Time {
+			out[len(out)-1] = b
+		} else {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// enrichLiveDailyBar appends or updates today's in-progress daily candle from the latest
+// post-open live quote in SQLite when upstream daily history has not emitted today's bar yet.
+func (s *Service) enrichLiveDailyBar(ctx context.Context, sym string, bars []domain.KlineBar) []domain.KlineBar {
+	if s.store == nil || s.clock == nil || len(bars) == 0 {
+		return bars
+	}
+	now := time.Now()
+	session := s.clock.EffectiveSession(now)
+	if session != "regular" && session != "post" {
+		return bars
+	}
+	nowET := s.clock.InET(now)
+	openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, nowET.Location())
+	if nowET.Before(openET) {
+		return bars
+	}
+	stored, err := s.store.GetQuotes(ctx)
+	if err != nil {
+		return bars
+	}
+	q, ok := stored[sym]
+	if !ok || q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
+		return bars
+	}
+	asOf, err := time.Parse(time.RFC3339, q.AsOf)
+	if err != nil || asOf.Before(openET) {
+		return bars
+	}
+
+	last := domain.Float64(*q.LastPrice, 4)
+	open := metricFloat(q.Metrics, "open")
+	high := metricFloat(q.Metrics, "high")
+	low := metricFloat(q.Metrics, "low")
+	vol := metricFloat(q.Metrics, "vol")
+
+	if open <= 0 {
+		open = last
+	}
+	if high <= 0 || high < math.Max(open, last) {
+		high = math.Max(open, last)
+	}
+	if low <= 0 || low > math.Min(open, last) {
+		low = math.Min(open, last)
+	}
+
+	todayET := nowET.Format("2006-01-02")
+	lastIdx := len(bars) - 1
+	lastTime := time.Unix(bars[lastIdx].Time, 0)
+	lastDateET := s.clock.InET(lastTime).Format("2006-01-02")
+	lastDateUTC := lastTime.UTC().Format("2006-01-02")
+	if lastDateET == todayET || lastDateUTC == todayET {
+		out := append([]domain.KlineBar(nil), bars...)
+		out[lastIdx].Close = last
+		if high > out[lastIdx].High {
+			out[lastIdx].High = high
+		}
+		if low > 0 && (out[lastIdx].Low <= 0 || low < out[lastIdx].Low) {
+			out[lastIdx].Low = low
+		}
+		if vol > out[lastIdx].Volume {
+			out[lastIdx].Volume = vol
+		}
+		return out
+	}
+	if lastDateET < todayET && lastDateUTC < todayET {
+		out := append([]domain.KlineBar(nil), bars...)
+		// Anchor at 09:30 ET (= 13:30/14:30 UTC = 21:30/22:30 Asia/Shanghai) so the calendar date matches in ET, UTC, and Beijing Time.
+		out = append(out, domain.KlineBar{
+			Time:   openET.Unix(),
+			Open:   open,
+			High:   high,
+			Low:    low,
+			Close:  last,
+			Volume: vol,
+		})
+		return out
+	}
+	return bars
+}
+
+func metricFloat(m map[string]any, key string) float64 {
+	if m == nil {
+		return 0
+	}
+	d, ok := domain.ParseDecimal(m[key])
+	if !ok {
+		return 0
+	}
+	f, _ := d.Float64()
+	return f
 }
 
 // BaseMockPrices defines realistic reference prices, beta, and multi-period baseline for US mega-caps & ETFs.

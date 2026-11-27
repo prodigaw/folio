@@ -232,3 +232,21 @@ func TestRefreshBenchmarksExcludesSPYAndUsesNDX(t *testing.T) {
 		t.Fatalf("expected moomoo-supplemented [$SPX, .NDX, $VIX], got %+v", items2)
 	}
 }
+
+func TestMergeKlineBarsAppendsNewerIntradayCandles(t *testing.T) {
+	base := []domain.KlineBar{
+		{Time: 1700000000, Open: 100, High: 101, Low: 99, Close: 100.5, Volume: 1000},
+		{Time: 1700000300, Open: 100.5, High: 102, Low: 100, Close: 101.5, Volume: 2000},
+	}
+	extra := []domain.KlineBar{
+		{Time: 1700000300, Open: 100.5, High: 102.2, Low: 100, Close: 101.8, Volume: 2200},
+		{Time: 1700000600, Open: 101.8, High: 103, Low: 101.5, Close: 102.5, Volume: 3000},
+	}
+	merged := mergeKlineBars(base, extra)
+	if len(merged) != 3 {
+		t.Fatalf("expected 3 deduplicated bars, got %d: %+v", len(merged), merged)
+	}
+	if merged[1].Close != 101.8 || merged[2].Time != 1700000600 || merged[2].Close != 102.5 {
+		t.Fatalf("unexpected merged bars: %+v", merged)
+	}
+}

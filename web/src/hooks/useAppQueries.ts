@@ -188,7 +188,9 @@ export function useKlinesQuery(
     queryKey: ['klines', symbol.toUpperCase(), ktype, extended ? 'ext' : 'reg', num > 0 ? num : 'all', endDate || 'latest'],
     enabled: enabled && Boolean(symbol),
     queryFn: () => api.klines(symbol, ktype, num, extended, endDate),
-    staleTime: isLongHorizon ? 60_000 : 20_000,
+    staleTime: isLongHorizon ? 60_000 : 15_000,
+    refetchInterval: !endDate ? (isLongHorizon ? 60_000 : 15_000) : false,
+    refetchIntervalInBackground: false,
   });
 }
 

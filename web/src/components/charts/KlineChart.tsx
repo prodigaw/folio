@@ -73,20 +73,61 @@ const DRAWING_TOOLS: Array<{ id: string; label: string }> = [
   { id: 'brush', label: '画笔' },
 ];
 
-function fmtBarTimestamp(tsMs: number, range: KlineRange): string {
-  const d = new Date(tsMs);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  if (range === 'year') return `${y}年`;
-  if (range === 'quarter') return `${y} Q${Math.floor(d.getMonth() / 3) + 1}`;
-  if (range === 'month') return `${y}-${m}`;
-  if (range === '5m') {
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    return `${y}-${m}-${day} ${hh}:${mm}`;
+export const DEFAULT_KLINE_TIMEZONE = 'Asia/Shanghai';
+
+export function resolveTimezoneLabel(timezone: string): string {
+  const tz = timezone.trim();
+  if (!tz || tz === 'Asia/Shanghai' || tz === 'Asia/Hong_Kong' || tz === 'Asia/Chongqing') {
+    return '北京时间 (UTC+8)';
   }
-  return `${y}-${m}-${day}`;
+  if (tz === 'America/New_York' || tz === 'US/Eastern') {
+    return '美东时间 (ET)';
+  }
+  return tz;
+}
+
+export function fmtBarTimestamp(
+  tsMs: number,
+  range: KlineRange,
+  timezone: string = DEFAULT_KLINE_TIMEZONE
+): string {
+  const tz = timezone?.trim() || DEFAULT_KLINE_TIMEZONE;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(tsMs));
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const y = get('year');
+    const m = get('month');
+    const day = get('day');
+    const hh = get('hour') === '24' ? '00' : get('hour');
+    const mm = get('minute');
+    if (range === 'year') return `${y}年`;
+    if (range === 'quarter') return `${y} Q${Math.floor((Number(m) - 1) / 3) + 1}`;
+    if (range === 'month') return `${y}-${m}`;
+    if (range === '5m') return `${y}-${m}-${day} ${hh}:${mm}`;
+    return `${y}-${m}-${day}`;
+  } catch {
+    const d = new Date(tsMs);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    if (range === 'year') return `${y}年`;
+    if (range === 'quarter') return `${y} Q${Math.floor(d.getMonth() / 3) + 1}`;
+    if (range === 'month') return `${y}-${m}`;
+    if (range === '5m') {
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${y}-${m}-${day} ${hh}:${mm}`;
+    }
+    return `${y}-${m}-${day}`;
+  }
 }
 
 function toKLinePeriod(range: KlineRange): Period {
@@ -175,6 +216,7 @@ export const KlineChart: React.FC<{
   extendedHours?: boolean;
   onToggleExtendedHours?: () => void;
   mainHeight?: number;
+  timezone?: string;
 }> = ({
   title,
   subtitle,
@@ -188,6 +230,7 @@ export const KlineChart: React.FC<{
   extendedHours,
   onToggleExtendedHours,
   mainHeight: customMainHeight,
+  timezone = DEFAULT_KLINE_TIMEZONE,
 }) => {
   const {
     resolvedTheme,
@@ -201,11 +244,14 @@ export const KlineChart: React.FC<{
     updateKlineSettings,
   } = usePreferences();
 
+  const resolvedTimezone = timezone?.trim() || DEFAULT_KLINE_TIMEZONE;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const barsRef = useRef<KLineData[]>([]);
   const klineRangeRef = useRef<KlineRange>(klineRange);
   klineRangeRef.current = klineRange;
+  const timezoneRef = useRef<string>(resolvedTimezone);
+  timezoneRef.current = resolvedTimezone;
   const lastViewportKeyRef = useRef<string>('');
   const lastDataSigRef = useRef<string>('');
 
@@ -414,7 +460,10 @@ export const KlineChart: React.FC<{
               return [
                 {
                   title: { text: '时间 ', color: p.textMuted },
-                  value: { text: fmtBarTimestamp(current.timestamp, klineRangeRef.current), color: p.textColor },
+                  value: {
+                    text: fmtBarTimestamp(current.timestamp, klineRangeRef.current, timezoneRef.current),
+                    color: p.textColor,
+                  },
                 },
                 {
                   title: { text: '开盘 ', color: p.textMuted },
@@ -571,6 +620,7 @@ export const KlineChart: React.FC<{
 
     const chart = init(el, {
       locale: 'zh-CN',
+      timezone: resolvedTimezone,
       styles: buildStyles(),
       layout: {
         barSpaceLimit: { min: 0.05, max: 40 },
@@ -771,13 +821,14 @@ export const KlineChart: React.FC<{
     setActiveDrawTool(null);
   }, [symbol]);
 
-  // 3. Sync theme, updown semantic colors, and static Y-axis width dynamically
+  // 3. Sync theme, updown semantic colors, timezone (default Beijing Time), and static Y-axis width dynamically
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
+    chart.setTimezone(resolvedTimezone);
     chart.setStyles(buildStyles());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedTheme, updown, fixedYAxisWidth]);
+  }, [resolvedTheme, updown, fixedYAxisWidth, resolvedTimezone]);
 
   // 6. Sync main-pane indicators (MA/EMA/BOLL/VWAP), Volume pane, and Sub-pane (MACD/RSI/KDJ/ATR)
   useEffect(() => {
@@ -1433,6 +1484,13 @@ export const KlineChart: React.FC<{
                 );
               })}
             </div>
+            <span
+              data-testid="kline-timezone-label"
+              className="shrink-0 text-[10.5px] font-medium whitespace-nowrap"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {resolveTimezoneLabel(resolvedTimezone)}
+            </span>
           </div>
         </div>
       )}

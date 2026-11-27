@@ -166,3 +166,46 @@ func TestNormalizeSchwabBarsSortsAndDeduplicates(t *testing.T) {
 		t.Fatalf("unexpected normalized bars: %+v", got)
 	}
 }
+
+func TestGetPriceHistoryIntradayOmitsPeriodForLiveTodayCandles(t *testing.T) {
+	var seen5mQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/marketdata/v1/pricehistory" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("frequencyType") == "minute" && q.Get("frequency") == "5" {
+			seen5mQueries = append(seen5mQueries, r.URL.RawQuery)
+			if q.Get("period") != "" {
+				t.Errorf("expected first 5m live query to omit period param, got %q", r.URL.RawQuery)
+			}
+			if q.Get("startDate") == "" || q.Get("endDate") == "" {
+				t.Errorf("expected first 5m live query to set explicit startDate & endDate, got %q", r.URL.RawQuery)
+			}
+			nowSec := time.Now().UTC().Unix()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"empty": false,
+				"candles": []map[string]any{
+					{"datetime": (nowSec - 600) * 1000, "open": 270.0, "high": 271.5, "low": 269.5, "close": 271.0, "volume": 120000},
+					{"datetime": (nowSec - 300) * 1000, "open": 271.0, "high": 272.5, "low": 270.8, "close": 272.14, "volume": 150000},
+				},
+			})
+			return
+		}
+		http.Error(w, "unexpected query", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	cli := newTestSchwabClient(t, srv.URL)
+	bars, err := cli.GetPriceHistory(context.Background(), "GOOG", 6, 0, true)
+	if err != nil {
+		t.Fatalf("GetPriceHistory 5m failed: %v", err)
+	}
+	if len(bars) != 2 || bars[1].Close != 272.14 {
+		t.Fatalf("expected 2 live 5m bars ending at 272.14, got %+v", bars)
+	}
+	if len(seen5mQueries) != 1 {
+		t.Fatalf("expected single direct startDate+endDate query, got %d", len(seen5mQueries))
+	}
+}

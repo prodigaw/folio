@@ -210,8 +210,8 @@ func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num 
 
 	// Earliest positive epoch ms (1970-01-02 UTC) to request complete historical depth since IPO.
 	const fullHistoryStartMs = "86400000"
-	nowMs := strconv.FormatInt(time.Now().UTC().UnixMilli(), 10)
-	endMs := nowMs
+	nowUTC := time.Now().UTC()
+	endMs := strconv.FormatInt(nowUTC.Add(24*time.Hour).UnixMilli(), 10)
 	if !endDay.IsZero() {
 		endMs = strconv.FormatInt(endDay.UnixMilli(), 10)
 	}
@@ -221,25 +221,33 @@ func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num 
 
 	switch ktype {
 	case 8: // 60m: Schwab minute API supports {1,5,10,15,30}; fetch 30m bars and aggregate into 60m
+		// Always query explicit startDate+endDate WITHOUT period first: Schwab's period=10
+		// anchors to the previous trading day's close and omits today's live intraday candles.
+		endAnchor := nowUTC.Add(15 * time.Minute)
 		if !endDay.IsZero() {
-			q := buildBase()
-			q.Set("periodType", "day")
-			q.Set("frequencyType", "minute")
-			q.Set("frequency", "30")
-			q.Set("startDate", strconv.FormatInt(endDay.AddDate(0, 0, -14).UnixMilli(), 10))
-			q.Set("endDate", endMs)
-			bars, err = fetchCandles(q)
+			endAnchor = endDay
 		}
-		if len(bars) == 0 {
-			q := buildBase()
-			q.Set("periodType", "day")
-			q.Set("period", "10")
-			q.Set("frequencyType", "minute")
-			q.Set("frequency", "30")
+		q := buildBase()
+		q.Set("periodType", "day")
+		q.Set("frequencyType", "minute")
+		q.Set("frequency", "30")
+		q.Set("startDate", strconv.FormatInt(endAnchor.AddDate(0, 0, -14).UnixMilli(), 10))
+		q.Set("endDate", strconv.FormatInt(endAnchor.UnixMilli(), 10))
+		bars, err = fetchCandles(q)
+		if err != nil || len(bars) == 0 {
+			q2 := buildBase()
+			q2.Set("periodType", "day")
+			q2.Set("period", "10")
+			q2.Set("frequencyType", "minute")
+			q2.Set("frequency", "30")
 			if !endDay.IsZero() {
-				q.Set("endDate", endMs)
+				q2.Set("endDate", endMs)
 			}
-			bars, err = fetchCandles(q)
+			if bars2, err2 := fetchCandles(q2); err2 == nil && len(bars2) > 0 {
+				bars, err = bars2, nil
+			} else if err == nil {
+				err = err2
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -247,25 +255,33 @@ func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num 
 		bars = aggregateBarsToHourly(bars)
 
 	case 6: // 5m intraday
+		// Always query explicit startDate+endDate WITHOUT period first so today's pre-market
+		// and opening 5m candles are included in real time.
+		endAnchor := nowUTC.Add(15 * time.Minute)
 		if !endDay.IsZero() {
-			q := buildBase()
-			q.Set("periodType", "day")
-			q.Set("frequencyType", "minute")
-			q.Set("frequency", "5")
-			q.Set("startDate", strconv.FormatInt(endDay.AddDate(0, 0, -10).UnixMilli(), 10))
-			q.Set("endDate", endMs)
-			bars, err = fetchCandles(q)
+			endAnchor = endDay
 		}
-		if len(bars) == 0 {
-			q := buildBase()
-			q.Set("periodType", "day")
-			q.Set("period", "10")
-			q.Set("frequencyType", "minute")
-			q.Set("frequency", "5")
+		q := buildBase()
+		q.Set("periodType", "day")
+		q.Set("frequencyType", "minute")
+		q.Set("frequency", "5")
+		q.Set("startDate", strconv.FormatInt(endAnchor.AddDate(0, 0, -10).UnixMilli(), 10))
+		q.Set("endDate", strconv.FormatInt(endAnchor.UnixMilli(), 10))
+		bars, err = fetchCandles(q)
+		if err != nil || len(bars) == 0 {
+			q2 := buildBase()
+			q2.Set("periodType", "day")
+			q2.Set("period", "10")
+			q2.Set("frequencyType", "minute")
+			q2.Set("frequency", "5")
 			if !endDay.IsZero() {
-				q.Set("endDate", endMs)
+				q2.Set("endDate", endMs)
 			}
-			bars, err = fetchCandles(q)
+			if bars2, err2 := fetchCandles(q2); err2 == nil && len(bars2) > 0 {
+				bars, err = bars2, nil
+			} else if err == nil {
+				err = err2
+			}
 		}
 		if err != nil {
 			return nil, err

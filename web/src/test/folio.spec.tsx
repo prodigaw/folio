@@ -3,7 +3,13 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { computeKLineATR, computeKLineVWAP, ensureKLineExtensionsRegistered } from '../components/charts/klineExtensions';
-import { KlineChart, resolveDefaultVisibleBars } from '../components/charts/KlineChart';
+import {
+  DEFAULT_KLINE_TIMEZONE,
+  fmtBarTimestamp,
+  KlineChart,
+  resolveDefaultVisibleBars,
+  resolveTimezoneLabel,
+} from '../components/charts/KlineChart';
 import { layoutTreemap } from '../utils/treemap';
 import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute } from '../utils/url';
@@ -162,6 +168,16 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(resolveDefaultVisibleBars('quarter', false)).toBe(48);
     expect(resolveDefaultVisibleBars('year', false)).toBeNull();
     expect(resolveDefaultVisibleBars('5m', false)).toBe(96);
+  });
+
+  it('formats K-line timestamps consistently in Beijing Time (Asia/Shanghai) by default', () => {
+    // 2026-11-27 09:30 ET (EST, UTC-5) = 2026-11-27 14:30 UTC = 2026-11-27 22:30 Beijing Time
+    const openTsMs = Date.UTC(2026, 10, 27, 14, 30, 0);
+    expect(DEFAULT_KLINE_TIMEZONE).toBe('Asia/Shanghai');
+    expect(fmtBarTimestamp(openTsMs, '5m')).toBe('2026-11-27 22:30');
+    expect(fmtBarTimestamp(openTsMs, 'day')).toBe('2026-11-27');
+    expect(fmtBarTimestamp(openTsMs, '5m', 'America/New_York')).toBe('2026-11-27 09:30');
+    expect(resolveTimezoneLabel('Asia/Shanghai')).toBe('北京时间 (UTC+8)');
   });
 });
 
