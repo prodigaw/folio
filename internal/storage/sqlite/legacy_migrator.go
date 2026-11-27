@@ -35,12 +35,24 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		return rep, fmt.Errorf("open legacy db read-only: %w", err)
 	}
 	defer oldDB.Close()
+	if err := oldDB.PingContext(ctx); err != nil {
+		return rep, fmt.Errorf("ping legacy db: %w", err)
+	}
+
+	isMissingTable := func(qErr error) bool {
+		return qErr != nil && strings.Contains(strings.ToLower(qErr.Error()), "no such table")
+	}
 
 	// 1. Positions (split lots JSON into normalized account_positions!)
 	posRows, err := oldDB.QueryContext(ctx, `
-		SELECT account, symbol, asset_type, description, quantity, avg_cost, currency, source, as_of, COALESCE(lots, '')
+		SELECT COALESCE(account, ''), COALESCE(symbol, ''), COALESCE(asset_type, ''), COALESCE(description, ''),
+		       COALESCE(quantity, '0'), COALESCE(avg_cost, '0'), COALESCE(currency, 'USD'), COALESCE(source, ''),
+		       COALESCE(as_of, ''), COALESCE(lots, '')
 		FROM positions
 	`)
+	if err != nil && !isMissingTable(err) {
+		return rep, fmt.Errorf("query legacy positions: %w", err)
+	}
 	if err == nil {
 		var incoming []domain.AccountPosition
 		for posRows.Next() {
@@ -95,7 +107,10 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 	}
 
 	// 2. Quotes
-	qRows, err := oldDB.QueryContext(ctx, `SELECT symbol, last, prev_close, source, as_of, error, extra FROM quotes`)
+	qRows, err := oldDB.QueryContext(ctx, `SELECT COALESCE(symbol, ''), last, prev_close, COALESCE(source, ''), COALESCE(as_of, ''), COALESCE(error, ''), extra FROM quotes`)
+	if err != nil && !isMissingTable(err) {
+		return rep, fmt.Errorf("query legacy quotes: %w", err)
+	}
 	if err == nil {
 		var qs []domain.Quote
 		for qRows.Next() {
@@ -126,9 +141,13 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 
 	// 3. Watchlist ownership state (preserves added_by_us!)
 	wRows, err := oldDB.QueryContext(ctx, `
-		SELECT symbol, group_name, added_by_us, present, last_action, last_action_at, last_error
+		SELECT COALESCE(symbol, ''), COALESCE(group_name, ''), COALESCE(added_by_us, 0), COALESCE(present, 0),
+		       COALESCE(last_action, ''), COALESCE(last_action_at, ''), COALESCE(last_error, '')
 		FROM watch_state
 	`)
+	if err != nil && !isMissingTable(err) {
+		return rep, fmt.Errorf("query legacy watch_state: %w", err)
+	}
 	if err == nil {
 		for wRows.Next() {
 			var sym, grp, act, actAt, wErr string
@@ -139,13 +158,24 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 			if grp == "" {
 				grp = "Schwab"
 			}
-			action := "keep"
-			if added != 0 {
-				action = "add"
-			} else if pres == 0 {
-				action = "remove"
+			if added != 0 && wErr != "" {
+				if err := s.RecordWatchlistAction(ctx, "moomoo", grp, sym, "add", pres != 0, ""); err != nil {
+					return rep, fmt.Errorf("migrate watchlist %s: %w", sym, err)
+				}
+				if err := s.RecordWatchlistAction(ctx, "moomoo", grp, sym, "keep", pres != 0, wErr); err != nil {
+					return rep, fmt.Errorf("migrate watchlist %s err: %w", sym, err)
+				}
+			} else {
+				action := "keep"
+				if added != 0 {
+					action = "add"
+				} else if pres == 0 {
+					action = "remove"
+				}
+				if err := s.RecordWatchlistAction(ctx, "moomoo", grp, sym, action, pres != 0, wErr); err != nil {
+					return rep, fmt.Errorf("migrate watchlist %s: %w", sym, err)
+				}
 			}
-			_ = s.RecordWatchlistAction(ctx, "moomoo", grp, sym, action, pres != 0, wErr)
 			rep.WatchlistImported++
 		}
 		wRows.Close()
@@ -153,7 +183,10 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 
 	// 4. Daily & intraday snapshots
 	var snaps []domain.EquitySnapshot
-	dRows, err := oldDB.QueryContext(ctx, `SELECT day, market_value, cost_basis, unrealized_pl, day_change, COALESCE(cash, '0'), COALESCE(total, '0') FROM snapshots`)
+	dRows, err := oldDB.QueryContext(ctx, `SELECT COALESCE(day, ''), COALESCE(market_value, '0'), COALESCE(cost_basis, '0'), COALESCE(unrealized_pl, '0'), COALESCE(day_change, '0'), COALESCE(cash, '0'), COALESCE(total, '0') FROM snapshots`)
+	if err != nil && !isMissingTable(err) {
+		return rep, fmt.Errorf("query legacy snapshots: %w", err)
+	}
 	if err == nil {
 		for dRows.Next() {
 			var day, mv, cb, pl, dc, cash, tot string
@@ -183,7 +216,10 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		}
 		dRows.Close()
 	}
-	iRows, err := oldDB.QueryContext(ctx, `SELECT ts, market_value, cost_basis, unrealized_pl, day_change, COALESCE(cash, '0'), COALESCE(total, '0') FROM snapshots_intraday`)
+	iRows, err := oldDB.QueryContext(ctx, `SELECT ts, COALESCE(market_value, '0'), COALESCE(cost_basis, '0'), COALESCE(unrealized_pl, '0'), COALESCE(day_change, '0'), COALESCE(cash, '0'), COALESCE(total, '0') FROM snapshots_intraday`)
+	if err != nil && !isMissingTable(err) {
+		return rep, fmt.Errorf("query legacy intraday snapshots: %w", err)
+	}
 	if err == nil {
 		for iRows.Next() {
 			var ts int64
@@ -221,7 +257,10 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 	}
 
 	// 5. Fundamentals (dividends, sectors, plates, ETF top-holdings & sector distributions, style box, splits, buybacks)
-	fRows, err := oldDB.QueryContext(ctx, `SELECT symbol, data, updated_at FROM fundamentals`)
+	fRows, err := oldDB.QueryContext(ctx, `SELECT COALESCE(symbol, ''), COALESCE(data, '{}'), COALESCE(updated_at, '') FROM fundamentals`)
+	if err != nil && !isMissingTable(err) {
+		return rep, fmt.Errorf("query legacy fundamentals: %w", err)
+	}
 	if err == nil {
 		var fItems []domain.FundamentalData
 		for fRows.Next() {

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"folio/internal/app/metrics"
@@ -38,6 +41,7 @@ type Service struct {
 	hub     *stream.Hub
 	metrics *metrics.Collector
 	httpCli *http.Client
+	evalMu  sync.Mutex
 }
 
 func NewService(store *sqlite.Store, hub *stream.Hub, m *metrics.Collector) *Service {
@@ -49,11 +53,42 @@ func NewService(store *sqlite.Store, hub *stream.Hub, m *metrics.Collector) *Ser
 	}
 }
 
+// MaskWebhookURL hides secret webhook tokens/paths while preserving scheme and host for UI display.
+func MaskWebhookURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "••••"
+	}
+	return u.Scheme + "://" + u.Host + "/••••"
+}
+
+func sanitizeWebhookErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	var uErr *url.Error
+	if errors.As(err, &uErr) && uErr.Err != nil {
+		return uErr.Op + ": " + uErr.Err.Error()
+	}
+	return err.Error()
+}
+
 func (s *Service) ListRules(ctx context.Context, isDemo bool) ([]sqlite.AlertRuleRecord, error) {
 	if isDemo {
 		return demoAlertRules(), nil
 	}
-	return s.store.ListAlertRules(ctx)
+	rules, err := s.store.ListAlertRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rules {
+		rules[i].WebhookURL = MaskWebhookURL(rules[i].WebhookURL)
+	}
+	return rules, nil
 }
 
 func (s *Service) ListEvents(ctx context.Context, limit int, isDemo bool) ([]sqlite.AlertEventRecord, error) {
@@ -80,6 +115,18 @@ func (s *Service) SaveRule(ctx context.Context, r sqlite.AlertRuleRecord) (sqlit
 		return sqlite.AlertRuleRecord{}, fmt.Errorf("不支持的推送渠道: %s", r.Channel)
 	}
 	if r.Channel != "in_app" {
+		if r.ID != "" && strings.Contains(r.WebhookURL, "••••") {
+			existing, err := s.store.ListAlertRules(ctx)
+			if err != nil {
+				return sqlite.AlertRuleRecord{}, err
+			}
+			for _, ex := range existing {
+				if ex.ID == r.ID {
+					r.WebhookURL = ex.WebhookURL
+					break
+				}
+			}
+		}
 		if err := validateWebhookURL(r.WebhookURL); err != nil {
 			return sqlite.AlertRuleRecord{}, err
 		}
@@ -97,6 +144,7 @@ func (s *Service) SaveRule(ctx context.Context, r sqlite.AlertRuleRecord) (sqlit
 	if err := s.store.UpsertAlertRule(ctx, r); err != nil {
 		return sqlite.AlertRuleRecord{}, err
 	}
+	r.WebhookURL = MaskWebhookURL(r.WebhookURL)
 	return r, nil
 }
 
@@ -106,6 +154,9 @@ func (s *Service) DeleteRule(ctx context.Context, id string) error {
 
 // Evaluate checks all enabled rules against current portfolio, quotes, and margin snapshots.
 func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quotes map[string]domain.Quote, margins []domain.MarginSnapshot) ([]sqlite.AlertEventRecord, error) {
+	s.evalMu.Lock()
+	defer s.evalMu.Unlock()
+
 	rules, err := s.store.ListAlertRules(ctx)
 	if err != nil || len(rules) == 0 {
 		return nil, err
@@ -136,12 +187,15 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 			continue
 		}
 
+		// Record cooldown timestamp before synchronous external webhook dispatch to avoid duplicate alerts.
+		_ = s.store.MarkAlertTriggered(ctx, r.ID, nowISO)
+
 		deliv := true
 		errMsg := ""
 		if r.Channel != "in_app" && strings.TrimSpace(r.WebhookURL) != "" {
 			if err := s.dispatchWebhook(ctx, r, msg, val); err != nil {
 				deliv = false
-				errMsg = err.Error()
+				errMsg = sanitizeWebhookErr(err)
 			}
 		}
 
@@ -155,7 +209,6 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 			Error:          errMsg,
 			CreatedAt:      nowISO,
 		}
-		_ = s.store.MarkAlertTriggered(ctx, r.ID, nowISO)
 		_ = s.store.RecordAlertEvent(ctx, ev)
 		s.store.AddSystemEvent(ctx, "warn", "alert", msg, map[string]any{"rule_id": r.ID, "symbol": r.Symbol, "value": val})
 		s.metrics.RecordAlertTriggered()
@@ -213,8 +266,12 @@ func evaluateSingleRule(
 		}
 	case "MARGIN_BUFFER_BELOW":
 		for _, m := range margins {
-			if m.MaintenanceReq > 0 && m.CushionPct > 0 && m.CushionPct <= r.Threshold {
-				return true, m.CushionPct, fmt.Sprintf("保证金安全垫告警：账户 %s 缓冲率 %.1f%% ≤ 阈值 %.1f%%", m.AccountID, m.CushionPct, r.Threshold)
+			if m.IsInCall || (m.MaintenanceReq > 0 && m.CushionPct <= r.Threshold) {
+				lbl := strings.TrimSpace(m.AccountLabel)
+				if lbl == "" {
+					lbl = m.AccountID
+				}
+				return true, m.CushionPct, fmt.Sprintf("保证金安全垫告警：账户 %s 缓冲率 %.1f%% ≤ 阈值 %.1f%%", lbl, m.CushionPct, r.Threshold)
 			}
 		}
 	}

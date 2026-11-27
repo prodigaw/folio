@@ -110,45 +110,60 @@ func VerifyTOTP(secret, rawCode string, now time.Time, skewSteps int) (int64, bo
 	return matchedStep, matched
 }
 
-// GenerateRecoveryCodes generates count one-time backup codes (XXXX-XXXX) and their SHA-256 hashes.
+// GenerateRecoveryCodes generates count 12-char one-time backup codes (XXXX-XXXX-XXXX) and salted hashes.
 func GenerateRecoveryCodes(count int) (plain []string, hashes []string, err error) {
 	if count <= 0 {
 		count = 8
 	}
 	plain = make([]string, 0, count)
 	hashes = make([]string, 0, count)
-	buf := make([]byte, 8)
+	buf := make([]byte, 12)
 	nChars := byte(len(recoveryChars))
 	for i := 0; i < count; i++ {
 		if _, err = rand.Read(buf); err != nil {
 			return nil, nil, fmt.Errorf("generate recovery code: %w", err)
 		}
 		var sb strings.Builder
-		sb.Grow(9)
+		sb.Grow(14)
 		for j, b := range buf {
-			if j == 4 {
+			if j == 4 || j == 8 {
 				sb.WriteByte('-')
 			}
 			sb.WriteByte(recoveryChars[int(b%nChars)])
 		}
 		code := sb.String()
+		salt, err := RandomTokenHex(8)
+		if err != nil {
+			return nil, nil, fmt.Errorf("generate recovery code salt: %w", err)
+		}
+		norm := normalizeRecoveryCode(code)
 		plain = append(plain, code)
-		hashes = append(hashes, HashToken(normalizeRecoveryCode(code)))
+		hashes = append(hashes, "v2$"+salt+"$"+HashToken(salt+":"+norm))
 	}
 	return plain, hashes, nil
 }
 
-// VerifyAndConsumeRecoveryCode verifies rawInput against stored SHA-256 hashes in constant time
-// and returns the remaining unused hashes if a match is found.
+// VerifyAndConsumeRecoveryCode verifies rawInput against stored recovery hashes (v2 salted or legacy 8-char SHA-256)
+// in constant time and returns the remaining unused hashes if a match is found.
 func VerifyAndConsumeRecoveryCode(hashes []string, rawInput string) ([]string, bool) {
 	norm := normalizeRecoveryCode(rawInput)
-	if len(norm) != 8 {
+	if len(norm) != 8 && len(norm) != 12 {
 		return hashes, false
 	}
-	candHash := []byte(HashToken(norm))
+	legacyCand := []byte(HashToken(norm))
 	matchIdx := -1
 	for i, h := range hashes {
-		if subtle.ConstantTimeCompare(candHash, []byte(h)) == 1 {
+		if strings.HasPrefix(h, "v2$") {
+			parts := strings.Split(h, "$")
+			if len(parts) == 3 {
+				cand := []byte(HashToken(parts[1] + ":" + norm))
+				if subtle.ConstantTimeCompare(cand, []byte(parts[2])) == 1 {
+					matchIdx = i
+				}
+			}
+			continue
+		}
+		if len(norm) == 8 && subtle.ConstantTimeCompare(legacyCand, []byte(h)) == 1 {
 			matchIdx = i
 		}
 	}

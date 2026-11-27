@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"folio/internal/security"
 )
 
 func (s *Server) handleIBKRStatus(w http.ResponseWriter, r *http.Request) {
@@ -29,12 +31,12 @@ func (s *Server) handleIBKROAuthStart(w http.ResponseWriter, r *http.Request) {
 	}
 	redirectURI := strings.TrimSpace(s.cfgMgr.Current().IBKR.OAuthRedirectURI)
 	if redirectURI == "" {
-		redirectURI = deriveIBKRCallbackURL(r)
+		redirectURI = deriveIBKRCallbackURL(r, s.cfgMgr.Current().App.TrustedProxies)
 	}
-	res, err := s.ibkrCli.StartMCPOAuth(r.Context(), redirectURI)
+	res, err := s.ibkrCli.StartMCPOAuthWithSession(r.Context(), redirectURI, GetIdentity(r).SessionID)
 	if err != nil {
 		slog.Error("ibkr mcp oauth start failed", "err", err)
-		WriteError(w, http.StatusBadGateway, "ibkr_oauth_start_error", err.Error())
+		WriteError(w, http.StatusBadGateway, "ibkr_oauth_start_error", "IBKR OAuth 授权发起失败")
 		return
 	}
 	WriteOK(w, http.StatusOK, res)
@@ -57,7 +59,7 @@ func (s *Server) handleIBKROAuthCallback(w http.ResponseWriter, r *http.Request)
 	}
 	code := strings.TrimSpace(q.Get("code"))
 	state := strings.TrimSpace(q.Get("state"))
-	ts, err := s.ibkrCli.CompleteMCPOAuth(r.Context(), code, state)
+	ts, err := s.ibkrCli.CompleteMCPOAuthWithSession(r.Context(), code, state, GetIdentity(r).SessionID)
 	if err != nil {
 		slog.Error("ibkr mcp oauth callback failed", "err", err)
 		http.Redirect(w, r, "/settings?tab=brokers&ibkr_oauth=error&msg="+url.QueryEscape(err.Error()), http.StatusFound)
@@ -75,12 +77,12 @@ func (s *Server) handleIBKROAuthCallback(w http.ResponseWriter, r *http.Request)
 		s.sched.WakeAll()
 	}
 	if s.engine != nil && s.ibkrCli.Enabled() {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		s.goBackground("ibkr-oauth-sync", func(bgCtx context.Context) {
+			ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 			defer cancel()
 			s.engine.RefreshPositions(ctx, "ibkr-oauth")
 			s.engine.RefreshQuotes(ctx)
-		}()
+		})
 	}
 
 	http.Redirect(w, r, "/settings?tab=brokers&ibkr_oauth=ok", http.StatusFound)
@@ -92,7 +94,8 @@ func (s *Server) handleIBKROAuthDisconnect(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := s.ibkrCli.DisconnectMCP(r.Context()); err != nil {
-		WriteError(w, http.StatusInternalServerError, "ibkr_disconnect_error", err.Error())
+		slog.Error("ibkr mcp disconnect failed", "err", err)
+		WriteError(w, http.StatusInternalServerError, "ibkr_disconnect_error", "断开 IBKR 连接失败")
 		return
 	}
 	if s.store != nil {
@@ -112,7 +115,8 @@ func (s *Server) handleIBKRKeepalive(w http.ResponseWriter, r *http.Request) {
 	if s.ibkrCli.IsMCPMode() {
 		tokStat, err := s.ibkrCli.KeepaliveMCP(r.Context(), true)
 		if err != nil {
-			WriteError(w, http.StatusBadGateway, "ibkr_keepalive_error", err.Error())
+			slog.Warn("ibkr mcp keepalive failed", "err", err)
+			WriteError(w, http.StatusBadGateway, "ibkr_keepalive_error", "IBKR 会话保活失败")
 			return
 		}
 		WriteOK(w, http.StatusOK, map[string]any{
@@ -123,7 +127,8 @@ func (s *Server) handleIBKRKeepalive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ibkrCli.Tickle(r.Context()); err != nil {
-		WriteError(w, http.StatusBadGateway, "ibkr_tickle_error", err.Error())
+		slog.Warn("ibkr tickle failed", "err", err)
+		WriteError(w, http.StatusBadGateway, "ibkr_tickle_error", "IBKR 会话保活失败")
 		return
 	}
 	WriteOK(w, http.StatusOK, map[string]any{
@@ -132,23 +137,47 @@ func (s *Server) handleIBKRKeepalive(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func deriveIBKRCallbackURL(r *http.Request) string {
-	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = strings.TrimSpace(r.Host)
+func isValidCallbackHost(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n/@\\?#,") {
+		return false
 	}
-	if idx := strings.Index(host, ","); idx >= 0 {
-		host = strings.TrimSpace(host[:idx])
+	u, err := url.Parse("http://" + raw)
+	return err == nil && u.Host == raw && u.Hostname() != ""
+}
+
+func deriveIBKRCallbackURL(r *http.Request, trustedProxies []string) string {
+	trusted := security.IsTrustedProxy(r.RemoteAddr, trustedProxies)
+	host := ""
+	if trusted {
+		cand := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+		if idx := strings.Index(cand, ","); idx >= 0 {
+			cand = strings.TrimSpace(cand[:idx])
+		}
+		if isValidCallbackHost(cand) {
+			host = cand
+		}
+	}
+	if host == "" {
+		cand := strings.TrimSpace(r.Host)
+		if isValidCallbackHost(cand) {
+			host = cand
+		}
 	}
 	if host == "" {
 		host = "127.0.0.1:8787"
 	}
-	scheme := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
-	if idx := strings.Index(scheme, ","); idx >= 0 {
-		scheme = strings.TrimSpace(scheme[:idx])
+	scheme := ""
+	if trusted {
+		cand := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+		if idx := strings.Index(cand, ","); idx >= 0 {
+			cand = strings.TrimSpace(cand[:idx])
+		}
+		if cand == "http" || cand == "https" {
+			scheme = cand
+		}
 	}
-	if scheme != "http" && scheme != "https" {
-		if r.TLS != nil {
+	if scheme == "" {
+		if r.TLS != nil || (trusted && security.IsSecureRequest(r, trustedProxies)) {
 			scheme = "https"
 		} else {
 			hOnly := host

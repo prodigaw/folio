@@ -31,6 +31,7 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 		}
 	}
 
+	var firstErr error
 	for i := 0; i < len(clean); i += 50 {
 		end := i + 50
 		if end > len(clean) {
@@ -44,11 +45,17 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 		}
 		b, _, err := c.doJSON(ctx, http.MethodGet, "/marketdata/v1/quotes", q, nil, true)
 		if err != nil {
-			return out, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		var raw map[string]map[string]any
 		if err := json.Unmarshal(b, &raw); err != nil {
-			return out, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		nowISO := time.Now().UTC().Format(time.RFC3339)
 		for symKey, item := range raw {
@@ -123,7 +130,7 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 			}
 		}
 	}
-	return out, nil
+	return out, firstErr
 }
 
 // GetPriceHistory pulls OHLCV bars from Schwab /marketdata/v1/pricehistory

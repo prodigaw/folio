@@ -49,7 +49,7 @@ func (c *Client) FetchTransactions(ctx context.Context, accountHash string, star
 				out = append(out, tx)
 			}
 		}
-		winEnd = winStart.Add(-time.Second)
+		winEnd = winStart
 	}
 	return out, nil
 }
@@ -81,7 +81,7 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 	orderID := strField(raw, "orderId")
 
 	var sym, assetType, side string
-	var qty, price, fees float64
+	var qty, signedQty, price, fees float64
 
 	if items, ok := raw["transferItems"].([]any); ok {
 		for _, itRaw := range items {
@@ -122,15 +122,20 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 			pVal := domain.Float64(domain.D(it["price"]), 4)
 			pe := strings.ToUpper(strField(it, "positionEffect"))
 			if qVal != 0 {
+				signedQty = qVal
 				qty = math.Abs(qVal)
 				if pVal > 0 {
 					price = pVal
 				}
-				if pe == "OPENING" || qVal > 0 {
+				if qVal > 0 {
 					side = "BUY"
-				} else if pe == "CLOSING" || qVal < 0 {
+				} else if qVal < 0 {
 					side = "SELL"
 				}
+			} else if pe == "OPENING" {
+				side = "BUY"
+			} else if pe == "CLOSING" {
+				side = "SELL"
 			}
 		}
 	}
@@ -140,6 +145,8 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 	}
 
 	normType := rawType
+	subTag := rawType + "/" + subType
+	lowDesc := strings.ToLower(desc)
 	switch rawType {
 	case "TRADE":
 		normType = "TRADE"
@@ -151,14 +158,27 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 			}
 		}
 	case "DIVIDEND_OR_INTEREST":
-		lowDesc := strings.ToLower(desc)
-		if strings.Contains(lowDesc, "margin interest") || strings.Contains(lowDesc, "debit interest") || (sym == "" && netAmt < 0) {
+		switch {
+		case strings.Contains(lowDesc, "margin interest") || strings.Contains(lowDesc, "debit interest") || (sym == "" && netAmt < 0 && !strings.Contains(lowDesc, "tax") && !strings.Contains(lowDesc, "adr")):
 			normType = "INTEREST"
-		} else if strings.Contains(lowDesc, "reinvest") && qty > 0 {
+		case strings.Contains(lowDesc, "adr fee") || strings.Contains(lowDesc, "adr pass") || strings.Contains(lowDesc, "custody fee"):
+			normType = "TAX"
+			subTag = "ADR_FEE|" + rawType + "/" + subType
+		case strings.Contains(lowDesc, "withhold") || strings.Contains(lowDesc, "foreign tax") || strings.Contains(lowDesc, "nra") || strings.Contains(lowDesc, "tax withheld"):
+			normType = "TAX"
+			subTag = "WITHHOLDING|" + rawType + "/" + subType
+		case strings.Contains(lowDesc, "reinvest") && qty > 0:
 			normType = "DIVIDEND"
 			side = "REINVEST"
-		} else {
+		default:
 			normType = "DIVIDEND"
+		}
+	case "TAX", "FOREIGN_TAX", "WITHHOLDING":
+		normType = "TAX"
+		if strings.Contains(lowDesc, "adr") || strings.Contains(lowDesc, "custody") {
+			subTag = "ADR_FEE|" + rawType + "/" + subType
+		} else {
+			subTag = "WITHHOLDING|" + rawType + "/" + subType
 		}
 	case "ELECTRONIC_FUND", "ACH_RECEIPT", "WIRE_IN":
 		if netAmt >= 0 {
@@ -169,14 +189,26 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 	case "ACH_DISBURSEMENT", "WIRE_OUT":
 		normType = "WITHDRAWAL"
 	case "JOURNAL":
-		if strings.Contains(strings.ToLower(desc), "interest") {
+		switch {
+		case strings.Contains(lowDesc, "adr fee") || strings.Contains(lowDesc, "adr pass") || strings.Contains(lowDesc, "custody fee"):
+			normType = "TAX"
+			subTag = "ADR_FEE|" + rawType + "/" + subType
+		case strings.Contains(lowDesc, "withhold") || strings.Contains(lowDesc, "foreign tax") || strings.Contains(lowDesc, "nra"):
+			normType = "TAX"
+			subTag = "WITHHOLDING|" + rawType + "/" + subType
+		case strings.Contains(lowDesc, "interest"):
 			normType = "INTEREST"
-		} else {
+		default:
 			normType = "JOURNAL"
 		}
 	case "RECEIVE_AND_DELIVER":
-		if strings.Contains(strings.ToLower(desc), "split") {
+		if strings.Contains(lowDesc, "split") || strings.Contains(subType, "SPLIT") {
 			normType = "SPLIT"
+			subTag = "SPLIT_DELTA|" + rawType + "/" + subType
+			if signedQty != 0 {
+				qty = signedQty
+			}
+			side = ""
 		} else {
 			normType = "JOURNAL"
 		}
@@ -192,7 +224,7 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 		AccountID:      acctHash,
 		AccountLabel:   acctLabel,
 		TxType:         normType,
-		SubType:        rawType + "/" + subType,
+		SubType:        subTag,
 		Symbol:         sym,
 		AssetType:      assetType,
 		Side:           side,

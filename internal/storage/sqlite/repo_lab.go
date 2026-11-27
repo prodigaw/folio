@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -199,27 +200,55 @@ type HousekeepingStats struct {
 	ExpiredInsights int64 `json:"expired_insights"`
 	ExpiredSessions int64 `json:"expired_sessions"`
 	OldAuditEvents  int64 `json:"old_audit_events"`
+	StaleQuotes     int64 `json:"stale_quotes"`
 }
 
 func (s *Store) PurgeExpiredCaches(ctx context.Context) (HousekeepingStats, error) {
-	nowISO := time.Now().UTC().Format(time.RFC3339)
-	revokedCutoff := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	now := time.Now().UTC()
+	nowISO := now.Format(time.RFC3339)
+	revokedCutoff := now.Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	quoteCutoff := now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 	var st HousekeepingStats
 
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		if res, err := tx.ExecContext(ctx, `DELETE FROM research_cache WHERE expires_at <> '' AND expires_at < ?`, nowISO); err == nil {
-			st.ExpiredResearch, _ = res.RowsAffected()
+		res, err := tx.ExecContext(ctx, `DELETE FROM research_cache WHERE expires_at <> '' AND expires_at < ?`, nowISO)
+		if err != nil {
+			return fmt.Errorf("purge research_cache: %w", err)
 		}
-		if res, err := tx.ExecContext(ctx, `DELETE FROM insight_cache WHERE expires_at <> '' AND expires_at < ?`, nowISO); err == nil {
-			st.ExpiredInsights, _ = res.RowsAffected()
+		st.ExpiredResearch, _ = res.RowsAffected()
+
+		res, err = tx.ExecContext(ctx, `DELETE FROM insight_cache WHERE expires_at <> '' AND expires_at < ?`, nowISO)
+		if err != nil {
+			return fmt.Errorf("purge insight_cache: %w", err)
 		}
-		if res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR (revoked_at <> '' AND revoked_at < ?)`, nowISO, revokedCutoff); err == nil {
-			st.ExpiredSessions, _ = res.RowsAffected()
+		st.ExpiredInsights, _ = res.RowsAffected()
+
+		res, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR (revoked_at <> '' AND revoked_at < ?)`, nowISO, revokedCutoff)
+		if err != nil {
+			return fmt.Errorf("purge sessions: %w", err)
 		}
-		if res, err := tx.ExecContext(ctx, `DELETE FROM order_audit_events WHERE id NOT IN (SELECT id FROM order_audit_events ORDER BY id DESC LIMIT 2000)`); err == nil {
-			st.OldAuditEvents, _ = res.RowsAffected()
+		st.ExpiredSessions, _ = res.RowsAffected()
+
+		res, err = tx.ExecContext(ctx, `DELETE FROM order_audit_events WHERE id NOT IN (SELECT id FROM order_audit_events ORDER BY id DESC LIMIT 2000)`)
+		if err != nil {
+			return fmt.Errorf("purge order_audit_events: %w", err)
 		}
-		_, _ = tx.ExecContext(ctx, `PRAGMA optimize`)
+		st.OldAuditEvents, _ = res.RowsAffected()
+
+		res, err = tx.ExecContext(ctx, `
+			DELETE FROM quotes
+			WHERE as_of <> '' AND as_of < ?
+			  AND symbol NOT IN (SELECT DISTINCT symbol FROM account_positions)
+			  AND symbol NOT IN ('SPY','QQQ','DIA','IWM','$SPX','$NDX','$VIX','^GSPC','^NDX','^VIX')
+		`, quoteCutoff)
+		if err != nil {
+			return fmt.Errorf("purge stale quotes: %w", err)
+		}
+		st.StaleQuotes, _ = res.RowsAffected()
+
+		if _, err := tx.ExecContext(ctx, `PRAGMA optimize`); err != nil {
+			return fmt.Errorf("pragma optimize: %w", err)
+		}
 		return nil
 	})
 	return st, err

@@ -439,18 +439,26 @@ func (s *Store) saveCashBalancesInternal(ctx context.Context, brokerFilter strin
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO cash_balances (account_id, currency, amount, buying_power, liquidation_value, source, is_stale, updated_at)
 				VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+				ON CONFLICT(account_id, currency) DO UPDATE SET
+					amount = excluded.amount,
+					buying_power = excluded.buying_power,
+					liquidation_value = excluded.liquidation_value,
+					source = excluded.source,
+					is_stale = 0,
+					updated_at = excluded.updated_at
 			`, b.AccountID, cur, amt.StringFixed(2), bp.StringFixed(2), liq.StringFixed(2), source, nowISO); err != nil {
 				return err
 			}
 		}
 
-		// Compute aggregate across ALL persisted cash_balances for deduplicated cash_ledger
+		// Compute aggregate across ALL persisted USD cash_balances for deduplicated cash_ledger
 		total := domain.Zero
 		byAcct := map[string]string{}
 		rows, err := tx.QueryContext(ctx, `
 			SELECT c.account_id, COALESCE(a.account_number_masked, c.account_id), c.amount
 			FROM cash_balances c
 			LEFT JOIN accounts a ON a.id = c.account_id
+			WHERE UPPER(COALESCE(c.currency, 'USD')) IN ('USD', '')
 		`)
 		if err != nil {
 			return err
@@ -465,6 +473,10 @@ func (s *Store) saveCashBalancesInternal(ctx context.Context, brokerFilter strin
 			total = total.Add(amt)
 			prev := domain.D(byAcct[lbl])
 			byAcct[lbl] = domain.Q2(prev.Add(amt)).StringFixed(2)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
 		rows.Close()
 
@@ -486,7 +498,9 @@ func (s *Store) saveCashBalancesInternal(ctx context.Context, brokerFilter strin
 				return err
 			}
 			_, _ = tx.ExecContext(ctx, `
-				DELETE FROM cash_ledger WHERE id NOT IN (SELECT id FROM cash_ledger ORDER BY id DESC LIMIT 500)
+				DELETE FROM cash_ledger
+				WHERE flow_type = 'snapshot'
+				  AND id NOT IN (SELECT id FROM cash_ledger WHERE flow_type = 'snapshot' ORDER BY id DESC LIMIT 500)
 			`)
 		}
 		return nil
@@ -501,13 +515,29 @@ func (s *Store) MarkCashStale(ctx context.Context) error {
 	})
 }
 
-// GetCashSummary returns the aggregated cash balance summary across accounts.
+// MarkBrokerCashStale marks cash balances stale only for a specific broker.
+func (s *Store) MarkBrokerCashStale(ctx context.Context, broker string) error {
+	b := strings.ToLower(strings.TrimSpace(broker))
+	if b == "" {
+		return nil
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE cash_balances SET is_stale = 1
+			WHERE account_id IN (SELECT id FROM accounts WHERE LOWER(broker) = ?)
+		`, b)
+		return err
+	})
+}
+
+// GetCashSummary returns the aggregated USD cash balance summary across accounts.
 func (s *Store) GetCashSummary(ctx context.Context) (domain.CashSummary, error) {
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT c.account_id, COALESCE(a.account_number_masked, c.account_id),
 		       c.amount, c.source, c.is_stale, c.updated_at
 		FROM cash_balances c
 		LEFT JOIN accounts a ON a.id = c.account_id
+		WHERE UPPER(COALESCE(c.currency, 'USD')) IN ('USD', '')
 		ORDER BY a.account_number_masked ASC
 	`)
 	if err != nil {

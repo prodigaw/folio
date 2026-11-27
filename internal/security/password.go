@@ -25,7 +25,11 @@ const (
 
 // Precomputed dummy Argon2id hash executed when username does not match,
 // eliminating the username enumeration timing side-channel found in the legacy app.
-var dummyHash string
+var (
+	dummyHash string
+	// argonSem caps concurrent 64 MiB Argon2id evaluations so burst login floods cannot OOM a 512M host.
+	argonSem = make(chan struct{}, 3)
+)
 
 func init() {
 	h, err := HashPassword("folio-timing-equalizer-dummy-secret")
@@ -61,11 +65,9 @@ func VerifyCredentials(expectedUser, expectedHash, inputUser, inputPassword stri
 	userOK := subtle.ConstantTimeCompare([]byte(expU), []byte(inU)) == 1
 
 	hashToCheck := strings.TrimSpace(expectedHash)
-	if !userOK {
-		// Always run full KDF against dummy hash to equalize response latency
-		if dummyHash != "" {
-			hashToCheck = dummyHash
-		}
+	if !userOK && hashToCheck == "" && dummyHash != "" {
+		// Run dummy hash when stored hash is empty so response latency stays constant
+		hashToCheck = dummyHash
 	}
 	passOK := VerifyPassword(hashToCheck, inputPassword)
 	return userOK && passOK
@@ -113,7 +115,9 @@ func verifyArgon2id(encoded, password string) bool {
 	if err != nil || len(expectedDK) == 0 {
 		return false
 	}
+	argonSem <- struct{}{}
 	dk := argon2.IDKey([]byte(password), salt, t, mem, p, uint32(len(expectedDK)))
+	<-argonSem
 	return subtle.ConstantTimeCompare(dk, expectedDK) == 1
 }
 

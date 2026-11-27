@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // Embed full IANA tzdata so Asia/Shanghai & America/New_York work everywhere
@@ -64,6 +65,9 @@ type runtimeBundle struct {
 	labSvc    *lab.Service
 	streamer  *schwab.Streamer
 	sched     *scheduler.Scheduler
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	bgWG      *sync.WaitGroup
 }
 
 func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
@@ -80,8 +84,25 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	}
 
 	if overrides, err := store.GetRuntimeSettings(context.Background()); err == nil && len(overrides) > 0 {
-		if merged, _, vErr := config.ValidateAndApplyOverrides(baseCfg, nil, overrides); vErr == nil {
+		if merged, _, vErr := config.ValidateAndApplyOverrides(baseCfg, overrides, nil); vErr == nil {
 			cfgMgr.ReplaceCurrent(merged)
+		} else {
+			slog.Warn("apply runtime settings overrides failed", "err", vErr)
+		}
+	}
+
+	effectiveCfg := cfgMgr.Current()
+	if effectiveCfg.Web.AuthEnabled() {
+		pwdDigest := security.HashToken(effectiveCfg.Web.EffectivePasswordHash())
+		prevDigest, hasPrev, mErr := store.GetSystemMeta(context.Background(), "_auth_pwd_digest")
+		if mErr == nil {
+			if hasPrev && prevDigest != "" && prevDigest != pwdDigest {
+				_ = store.RevokeAllSessions(context.Background())
+				slog.Info("owner password hash changed; existing web sessions revoked")
+			}
+			if !hasPrev || prevDigest != pwdDigest {
+				_ = store.SetSystemMeta(context.Background(), "_auth_pwd_digest", pwdDigest)
+			}
 		}
 	}
 
@@ -90,6 +111,9 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 		_ = store.Close()
 		return nil, err
 	}
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	bgWG := &sync.WaitGroup{}
 
 	clock := domain.NewMarketClock()
 	schwabCli := schwab.NewClient(cfgMgr, store, keys)
@@ -146,8 +170,15 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 		},
 		OnOrderEvent: func(msgType string) {
 			hub.BroadcastOwner("order_update", map[string]any{"event": msgType, "ts": time.Now().UTC().Format(time.RFC3339)})
+			bgWG.Add(1)
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer bgWG.Done()
+				defer func() {
+					if rec := recover(); rec != nil {
+						slog.Error("order event check fills panic", "panic", rec)
+					}
+				}()
+				ctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
 				defer cancel()
 				engine.CheckFills(ctx)
 			}()
@@ -181,6 +212,9 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 		labSvc:    labSvc,
 		streamer:  streamer,
 		sched:     sched,
+		bgCtx:     bgCtx,
+		bgCancel:  bgCancel,
+		bgWG:      bgWG,
 	}, nil
 }
 
@@ -188,6 +222,12 @@ func (b *runtimeBundle) Close() {
 	b.sched.Stop()
 	if b.coalescer != nil {
 		b.coalescer.Stop()
+	}
+	if b.bgCancel != nil {
+		b.bgCancel()
+	}
+	if b.bgWG != nil {
+		b.bgWG.Wait()
 	}
 	if b.hub != nil {
 		b.hub.CloseAll()
@@ -292,6 +332,7 @@ func cmdServe(args []string) error {
 		Addr:              addr,
 		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
@@ -299,6 +340,9 @@ func cmdServe(args []string) error {
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("Folio server listening", "url", "http://"+addr, "mode", bundle.engine.ModeName(), "auth", cfg.Web.AuthEnabled())
+		if !cfg.Web.AuthEnabled() && h != "127.0.0.1" && h != "localhost" && h != "::1" {
+			slog.Warn("SECURITY WARNING: Web authentication is DISABLED while binding to a non-loopback address! Do not expose this port directly to untrusted networks.", "addr", addr)
+		}
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
@@ -307,6 +351,7 @@ func cmdServe(args []string) error {
 	select {
 	case <-ctx.Done():
 		slog.Info("shutting down Folio server...")
+		apiSrv.ShutdownBackground()
 		bundle.hub.CloseAll()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -576,10 +621,27 @@ func cmdExportWatchlist(args []string) error {
 }
 
 func cmdHashPassword(args []string) error {
-	if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-		return fmt.Errorf("请提供待加密口令：folio hash-password '<password>'")
+	var raw string
+	if len(args) >= 1 && strings.TrimSpace(args[0]) != "" {
+		fmt.Fprintln(os.Stderr, "警告：通过命令行参数传入密码可能留在 shell 历史记录中，建议使用 stdin 管道传入：echo '<password>' | folio hash-password")
+		raw = args[0]
+	} else {
+		stat, err := os.Stdin.Stat()
+		if err == nil && (stat.Mode()&os.ModeCharDevice) == 0 {
+			reader := bufio.NewReader(os.Stdin)
+			line, _ := reader.ReadString('\n')
+			raw = strings.TrimRight(line, "\r\n")
+		} else {
+			fmt.Fprint(os.Stderr, "请输入待加密口令并按回车: ")
+			reader := bufio.NewReader(os.Stdin)
+			line, _ := reader.ReadString('\n')
+			raw = strings.TrimRight(line, "\r\n")
+		}
 	}
-	h, err := security.HashPassword(args[0])
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("请提供待加密口令：printf '%%s' '<password>' | folio hash-password")
+	}
+	h, err := security.HashPassword(raw)
 	if err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"folio/internal/domain"
@@ -102,8 +103,8 @@ func (s *Store) GetAuthMFA(ctx context.Context, username string) (AuthMFARecord,
 	var recoveryJSON string
 	err := s.reader.QueryRowContext(ctx, `
 		SELECT username, method, enabled, secret_enc, recovery_hashes_json, last_used_step, created_at, updated_at
-		FROM auth_mfa WHERE username = ?
-	`, username).Scan(&rec.Username, &rec.Method, &enabledInt, &rec.SecretEnc, &recoveryJSON, &rec.LastUsedStep, &rec.CreatedAt, &rec.UpdatedAt)
+		FROM auth_mfa WHERE LOWER(username) = LOWER(?)
+	`, strings.TrimSpace(username)).Scan(&rec.Username, &rec.Method, &enabledInt, &rec.SecretEnc, &recoveryJSON, &rec.LastUsedStep, &rec.CreatedAt, &rec.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return AuthMFARecord{}, false, nil
 	}
@@ -119,6 +120,10 @@ func (s *Store) GetAuthMFA(ctx context.Context, username string) (AuthMFARecord,
 
 func (s *Store) UpsertAuthMFA(ctx context.Context, rec AuthMFARecord) error {
 	nowISO := time.Now().UTC().Format(time.RFC3339)
+	normUser := strings.ToLower(strings.TrimSpace(rec.Username))
+	if normUser == "" {
+		normUser = strings.TrimSpace(rec.Username)
+	}
 	if rec.Method == "" {
 		rec.Method = "totp"
 	}
@@ -139,6 +144,9 @@ func (s *Store) UpsertAuthMFA(ctx context.Context, rec AuthMFARecord) error {
 		enabledInt = 1
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_mfa WHERE LOWER(username) = LOWER(?) AND username <> ?`, normUser, normUser); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO auth_mfa (username, method, enabled, secret_enc, recovery_hashes_json, last_used_step, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -149,7 +157,7 @@ func (s *Store) UpsertAuthMFA(ctx context.Context, rec AuthMFARecord) error {
 				recovery_hashes_json = excluded.recovery_hashes_json,
 				last_used_step = excluded.last_used_step,
 				updated_at = excluded.updated_at
-		`, rec.Username, rec.Method, enabledInt, rec.SecretEnc, string(hb), rec.LastUsedStep, rec.CreatedAt, rec.UpdatedAt)
+		`, normUser, rec.Method, enabledInt, rec.SecretEnc, string(hb), rec.LastUsedStep, rec.CreatedAt, rec.UpdatedAt)
 		return err
 	})
 }
@@ -157,9 +165,82 @@ func (s *Store) UpsertAuthMFA(ctx context.Context, rec AuthMFARecord) error {
 func (s *Store) UpdateAuthMFALastStep(ctx context.Context, username string, step int64) error {
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE auth_mfa SET last_used_step = ?, updated_at = ? WHERE username = ?`, step, nowISO, username)
+		_, err := tx.ExecContext(ctx, `UPDATE auth_mfa SET last_used_step = ?, updated_at = ? WHERE LOWER(username) = LOWER(?)`, step, nowISO, strings.TrimSpace(username))
 		return err
 	})
+}
+
+// ConsumeAuthMFAStep atomically claims a TOTP step if and only if step > last_used_step (replay protection).
+func (s *Store) ConsumeAuthMFAStep(ctx context.Context, username string, step int64) (bool, error) {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	var claimed bool
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE auth_mfa
+			SET last_used_step = ?, updated_at = ?
+			WHERE LOWER(username) = LOWER(?) AND enabled = 1 AND last_used_step < ?
+		`, step, nowISO, strings.TrimSpace(username), step)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		claimed = n > 0
+		return nil
+	})
+	return claimed, err
+}
+
+// ConsumeAuthMFARecoveryCode atomically verifies and removes one recovery code inside a single writer transaction.
+func (s *Store) ConsumeAuthMFARecoveryCode(ctx context.Context, username, rawCode string, verify func([]string, string) ([]string, bool)) (bool, int, error) {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	var used bool
+	var remCount int
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var enabledInt int
+		var recoveryJSON string
+		err := tx.QueryRowContext(ctx, `
+			SELECT enabled, recovery_hashes_json
+			FROM auth_mfa WHERE LOWER(username) = LOWER(?)
+		`, strings.TrimSpace(username)).Scan(&enabledInt, &recoveryJSON)
+		if err == sql.ErrNoRows || enabledInt == 0 {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var hashes []string
+		if recoveryJSON != "" {
+			_ = json.Unmarshal([]byte(recoveryJSON), &hashes)
+		}
+		remCount = len(hashes)
+		if len(hashes) == 0 {
+			return nil
+		}
+		rem, ok := verify(hashes, rawCode)
+		if !ok {
+			return nil
+		}
+		if rem == nil {
+			rem = []string{}
+		}
+		hb, err := json.Marshal(rem)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE auth_mfa SET recovery_hashes_json = ?, updated_at = ?
+			WHERE LOWER(username) = LOWER(?)
+		`, string(hb), nowISO, strings.TrimSpace(username)); err != nil {
+			return err
+		}
+		used = true
+		remCount = len(rem)
+		return nil
+	})
+	return used, remCount, err
 }
 
 func (s *Store) UpdateAuthMFARecoveryHashes(ctx context.Context, username string, hashes []string) error {
@@ -172,21 +253,21 @@ func (s *Store) UpdateAuthMFARecoveryHashes(ctx context.Context, username string
 		return err
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE auth_mfa SET recovery_hashes_json = ?, updated_at = ? WHERE username = ?`, string(hb), nowISO, username)
+		_, err := tx.ExecContext(ctx, `UPDATE auth_mfa SET recovery_hashes_json = ?, updated_at = ? WHERE LOWER(username) = LOWER(?)`, string(hb), nowISO, strings.TrimSpace(username))
 		return err
 	})
 }
 
 func (s *Store) DeleteAuthMFA(ctx context.Context, username string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM auth_mfa WHERE username = ?`, username)
+		_, err := tx.ExecContext(ctx, `DELETE FROM auth_mfa WHERE LOWER(username) = LOWER(?)`, strings.TrimSpace(username))
 		return err
 	})
 }
 
 // Runtime settings overrides (clean dedicated table, no KV junk drawer).
 func (s *Store) GetRuntimeSettings(ctx context.Context) (map[string]any, error) {
-	rows, err := s.reader.QueryContext(ctx, `SELECT key, value_json FROM runtime_settings`)
+	rows, err := s.reader.QueryContext(ctx, `SELECT key, value_json FROM runtime_settings WHERE key NOT LIKE '\_%' ESCAPE '\'`)
 	if err != nil {
 		return nil, err
 	}
@@ -208,10 +289,13 @@ func (s *Store) GetRuntimeSettings(ctx context.Context) (map[string]any, error) 
 func (s *Store) ReplaceRuntimeSettings(ctx context.Context, overrides map[string]any) error {
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM runtime_settings`); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM runtime_settings WHERE key NOT LIKE '\_%' ESCAPE '\'`); err != nil {
 			return err
 		}
 		for k, v := range overrides {
+			if strings.HasPrefix(k, "_") {
+				continue
+			}
 			b, err := json.Marshal(v)
 			if err != nil {
 				return err
@@ -223,6 +307,39 @@ func (s *Store) ReplaceRuntimeSettings(ctx context.Context, overrides map[string
 			}
 		}
 		return nil
+	})
+}
+
+func (s *Store) GetSystemMeta(ctx context.Context, key string) (string, bool, error) {
+	metaKey := "_" + strings.TrimPrefix(strings.TrimSpace(key), "_")
+	var v string
+	err := s.reader.QueryRowContext(ctx, `SELECT value_json FROM runtime_settings WHERE key = ?`, metaKey).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var str string
+	if json.Unmarshal([]byte(v), &str) == nil {
+		return str, true, nil
+	}
+	return v, true, nil
+}
+
+func (s *Store) SetSystemMeta(ctx context.Context, key, val string) error {
+	metaKey := "_" + strings.TrimPrefix(strings.TrimSpace(key), "_")
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	b, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO runtime_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+		`, metaKey, string(b), nowISO)
+		return err
 	})
 }
 

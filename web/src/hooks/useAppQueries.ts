@@ -49,6 +49,43 @@ export function clearCachedState() {
   }
 }
 
+function mergeSlimState(
+  prev: StateResponse | undefined,
+  next: StateResponse,
+  isSlim: boolean
+): StateResponse {
+  if (!isSlim || !prev || prev.is_demo !== next.is_demo) return next;
+  const prevPosBySym = new Map(
+    (prev.portfolio?.positions ?? []).map((p) => [p.symbol.toUpperCase(), p])
+  );
+  const nextPositions = (next.portfolio?.positions ?? []).map((pos) => {
+    const oldPos = prevPosBySym.get(pos.symbol.toUpperCase());
+    if (!oldPos?.fund) return pos;
+    const f = { ...(pos.fund ?? {}) };
+    if (f.div_history === undefined && oldPos.fund.div_history !== undefined) f.div_history = oldPos.fund.div_history;
+    if (f.holdings === undefined && oldPos.fund.holdings !== undefined) f.holdings = oldPos.fund.holdings;
+    if (f.etf_dist === undefined && oldPos.fund.etf_dist !== undefined) f.etf_dist = oldPos.fund.etf_dist;
+    if (f.splits === undefined && oldPos.fund.splits !== undefined) f.splits = oldPos.fund.splits;
+    if (f.buybacks === undefined && oldPos.fund.buybacks !== undefined) f.buybacks = oldPos.fund.buybacks;
+    if (f.plates === undefined && oldPos.fund.plates !== undefined) f.plates = oldPos.fund.plates;
+    return { ...pos, fund: f };
+  });
+  const nextEvents =
+    (next.events?.length ?? 0) < (prev.events?.length ?? 0) &&
+    next.events?.[0]?.id &&
+    prev.events?.[0]?.id === next.events[0].id
+      ? prev.events
+      : next.events;
+  return {
+    ...next,
+    events: nextEvents,
+    portfolio: {
+      ...next.portfolio,
+      positions: nextPositions,
+    },
+  };
+}
+
 export function useSessionQuery() {
   return useQuery({
     queryKey: ['session'],
@@ -59,15 +96,19 @@ export function useSessionQuery() {
 }
 
 export function useStateQuery(enabled = true, isDemo = false, sseConnected = false) {
+  const qc = useQueryClient();
   const { refreshSec } = usePreferences();
+  const stateKey = ['state', isDemo ? 'demo' : 'live'] as const;
   return useQuery({
-    queryKey: ['state', isDemo ? 'demo' : 'live'],
+    queryKey: stateKey,
     enabled,
     placeholderData: () => readCachedState(isDemo),
     queryFn: async () => {
+      const prev = qc.getQueryData<StateResponse>(stateKey);
       const data = await api.state(sseConnected);
-      writeCachedState(isDemo, data);
-      return data;
+      const merged = mergeSlimState(prev, data, sseConnected);
+      writeCachedState(isDemo, merged);
+      return merged;
     },
     refetchInterval: (query) => {
       if (query.state.errorUpdateCount > 0) {

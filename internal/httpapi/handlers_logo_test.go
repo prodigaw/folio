@@ -63,6 +63,7 @@ func TestLogoProxyFetchCacheFallbackAndValidation(t *testing.T) {
 		cfgMgr: cfgMgr,
 		logos:  newLogoProxy(),
 	}
+	srv.logos.client = up1.Client()
 	srv.logos.sources = []string{
 		up1.URL + "/%s.png",
 		up2.URL + "/%s",

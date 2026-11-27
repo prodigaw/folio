@@ -138,7 +138,7 @@ export const QuickPeekDrawer: React.FC<{
                 style={{ borderTop: '1px solid var(--border)' }}
               >
                 <StatTile label="持仓市值" value={fmtMoney(position.market_value, privacy)} size="md" />
-                <StatTile label="持有股数" value={`${fmtQty(position.quantity)} 股`} size="md" />
+                <StatTile label="持有股数" value={`${fmtQty(position.quantity, privacy)} 股`} size="md" />
                 <StatTile
                   label="浮动盈亏"
                   value={fmtMoney(position.unrealized_pl, privacy, true)}
@@ -155,7 +155,7 @@ export const QuickPeekDrawer: React.FC<{
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     综合均价
                   </div>
-                  <div className="font-semibold mt-0.5 truncate">{fmtPrice(position.avg_cost)}</div>
+                  <div className="font-semibold mt-0.5 truncate">{fmtPrice(position.avg_cost, privacy)}</div>
                 </div>
                 <div className="min-w-0">
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -165,7 +165,7 @@ export const QuickPeekDrawer: React.FC<{
                     className="font-semibold mt-0.5 truncate"
                     style={{ color: position.hifo_next_cost ? 'var(--status-warning)' : 'var(--text-secondary)' }}
                   >
-                    {position.hifo_next_cost ? fmtPrice(position.hifo_next_cost) : '单批成本'}
+                    {position.hifo_next_cost ? fmtPrice(position.hifo_next_cost, privacy) : '单批成本'}
                   </div>
                 </div>
                 <div className="min-w-0">
@@ -201,7 +201,7 @@ export const QuickPeekDrawer: React.FC<{
                             </Badge>
                           </div>
                           <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                            {fmtQty(lot.quantity)} 股 · 均 {fmtPrice(lot.avg_cost)} · {lot.share_pct.toFixed(0)}%
+                            {fmtQty(lot.quantity, privacy)} 股 · 均 {fmtPrice(lot.avg_cost, privacy)} · {lot.share_pct.toFixed(0)}%
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -390,7 +390,7 @@ export const QuickPeekDrawer: React.FC<{
                   <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> 未平仓 HIFO 税批
                 </span>
                 {execs?.hifo_next_cost && (
-                  <Badge tone="warning">优先扣减成本 {fmtPrice(execs.hifo_next_cost)}</Badge>
+                  <Badge tone="warning">优先扣减成本 {fmtPrice(execs.hifo_next_cost, privacy)}</Badge>
                 )}
               </div>
               {execLoading ? (
@@ -428,7 +428,7 @@ export const QuickPeekDrawer: React.FC<{
                         </div>
                         <div className="text-right shrink-0">
                           <div className="font-semibold">
-                            {lot.quantity_text} 股 @ {fmtPrice(lot.unit_cost)}
+                            {privacy ? '••••' : lot.quantity_text} 股 @ {fmtPrice(lot.unit_cost, privacy)}
                           </div>
                           {lotPlPct !== null && (
                             <div

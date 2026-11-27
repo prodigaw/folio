@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
@@ -94,16 +95,84 @@ func ipInNets(ipStr string, nets []*net.IPNet) bool {
 	return false
 }
 
+func stripIPPort(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.Trim(s, "[]")
+	if zone := strings.IndexByte(s, '%'); zone > 0 {
+		s = s[:zone]
+	}
+	return s
+}
+
+// NormalizeRateLimitKey normalizes IPv4 to canonical address and IPv6 to its /64 prefix
+// so attackers rotating interface IDs inside a /64 cannot bypass per-IP rate limits.
+func NormalizeRateLimitKey(ipStr string) string {
+	clean := stripIPPort(ipStr)
+	if clean == "" {
+		return ""
+	}
+	ip := net.ParseIP(clean)
+	if ip == nil {
+		return clean
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4.String()
+	}
+	masked := ip.Mask(net.CIDRMask(64, 128))
+	if masked == nil {
+		return ip.String()
+	}
+	return masked.String() + "/64"
+}
+
+// IsTrustedProxy reports whether ipStr belongs to the configured trusted proxy list.
+func IsTrustedProxy(ipStr string, trustedProxies []string) bool {
+	if len(trustedProxies) == 0 {
+		return false
+	}
+	return ipInNets(stripIPPort(ipStr), parseTrustedProxies(trustedProxies))
+}
+
+func rightmostUntrustedXFF(r *http.Request, trustedNets []*net.IPNet) string {
+	if r == nil {
+		return ""
+	}
+	var all []string
+	for _, hdr := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(hdr, ",") {
+			cand := stripIPPort(part)
+			if ip := net.ParseIP(cand); ip != nil {
+				if ip4 := ip.To4(); ip4 != nil {
+					all = append(all, ip4.String())
+				} else {
+					all = append(all, ip.String())
+				}
+			}
+		}
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if !ipInNets(all[i], trustedNets) {
+			return all[i]
+		}
+	}
+	if len(all) > 0 {
+		return all[0]
+	}
+	return ""
+}
+
 // RemotePeerIP extracts the immediate TCP peer IP without port.
 func RemotePeerIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err != nil {
-		return strings.Trim(strings.TrimSpace(r.RemoteAddr), "[]")
-	}
-	return strings.Trim(host, "[]")
+	return stripIPPort(r.RemoteAddr)
 }
 
 // IsSecureRequest reports whether the request arrived over HTTPS directly or via a trusted reverse proxy.
@@ -117,16 +186,29 @@ func IsSecureRequest(r *http.Request, trustedProxies []string) bool {
 	if len(trustedProxies) == 0 {
 		return false
 	}
+	trustedNets := parseTrustedProxies(trustedProxies)
 	peer := RemotePeerIP(r)
-	if !ipInNets(peer, parseTrustedProxies(trustedProxies)) {
+	if !ipInNets(peer, trustedNets) {
 		return false
 	}
-	xfp := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
-	if xfp == "https" {
-		return true
+	if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
+		first := strings.ToLower(strings.TrimSpace(strings.Split(xfp, ",")[0]))
+		if first == "https" {
+			return true
+		}
 	}
-	cfv := strings.ToLower(strings.TrimSpace(r.Header.Get("CF-Visitor")))
-	return strings.Contains(cfv, `"https"`)
+	if cfvRaw := strings.TrimSpace(r.Header.Get("CF-Visitor")); cfvRaw != "" {
+		var cfv struct {
+			Scheme string `json:"scheme"`
+		}
+		if json.Unmarshal([]byte(cfvRaw), &cfv) == nil && strings.EqualFold(strings.TrimSpace(cfv.Scheme), "https") {
+			rightmost := rightmostUntrustedXFF(r, trustedNets)
+			if isCloudflareIP(peer) || (rightmost != "" && isCloudflareIP(rightmost)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // LoginRateLimiter implements a bounded sliding-window rate limiter per client IP
@@ -140,6 +222,7 @@ type LoginRateLimiter struct {
 	maxIPs         int
 	trustedProxies []*net.IPNet
 	failures       map[string][]time.Time
+	inflight       map[string]int
 }
 
 func NewLoginRateLimiter(maxFailures int, window time.Duration, trustedProxies []string) *LoginRateLimiter {
@@ -155,6 +238,7 @@ func NewLoginRateLimiter(maxFailures int, window time.Duration, trustedProxies [
 		maxIPs:         1024,
 		trustedProxies: parseTrustedProxies(trustedProxies),
 		failures:       map[string][]time.Time{},
+		inflight:       map[string]int{},
 	}
 }
 
@@ -169,33 +253,18 @@ func (l *LoginRateLimiter) ClientIP(r *http.Request) string {
 		return host
 	}
 
-	// Determine rightmost non-trusted hop from X-Forwarded-For first
-	var rightmostUntrusted string
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		for i := len(parts) - 1; i >= 0; i-- {
-			cand := strings.TrimSpace(parts[i])
-			if net.ParseIP(cand) == nil {
-				continue
-			}
-			if !l.isTrustedProxy(cand) {
-				rightmostUntrusted = cand
-				break
-			}
-		}
-		if rightmostUntrusted == "" && len(parts) > 0 {
-			cand := strings.TrimSpace(parts[0])
-			if net.ParseIP(cand) != nil {
-				rightmostUntrusted = cand
-			}
-		}
-	}
+	rightmostUntrusted := rightmostUntrustedXFF(r, l.trustedProxies)
 
 	// Only honor CF-Connecting-IP if traffic genuinely came from a Cloudflare edge IP (or peer is Cloudflare),
 	// preventing direct-to-VPS callers from spoofing CF-Connecting-IP to bypass rate limiting.
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" && net.ParseIP(cf) != nil {
-		if isCloudflareIP(host) || (rightmostUntrusted != "" && isCloudflareIP(rightmostUntrusted)) {
-			return cf
+	if cf := stripIPPort(r.Header.Get("CF-Connecting-IP")); cf != "" {
+		if ip := net.ParseIP(cf); ip != nil {
+			if isCloudflareIP(host) || (rightmostUntrusted != "" && isCloudflareIP(rightmostUntrusted)) {
+				if ip4 := ip.To4(); ip4 != nil {
+					return ip4.String()
+				}
+				return ip.String()
+			}
 		}
 	}
 
@@ -205,19 +274,62 @@ func (l *LoginRateLimiter) ClientIP(r *http.Request) string {
 	return host
 }
 
-// Allow returns true if ip is allowed to attempt login, plus Retry-After seconds if blocked.
-func (l *LoginRateLimiter) Allow(ip string) (bool, int) {
+// TryBeginAttempt atomically reserves an auth attempt slot (preventing concurrent burst bypass)
+// and returns a finish callback to either record a failure or release the slot.
+func (l *LoginRateLimiter) TryBeginAttempt(ip string) (func(failed bool), bool, int) {
+	key := NormalizeRateLimitKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	cutoff := now.Add(-l.window)
-	list := pruneTimes(l.failures[ip], cutoff)
+	list := pruneTimes(l.failures[key], cutoff)
 	if len(list) == 0 {
-		delete(l.failures, ip)
+		delete(l.failures, key)
+	} else {
+		l.failures[key] = list
+	}
+	if len(list)+l.inflight[key] >= l.maxFailures {
+		retryAfter := 1
+		if len(list) > 0 {
+			retryAfter = int(l.window.Seconds() - now.Sub(list[0]).Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+		}
+		return nil, false, retryAfter
+	}
+	l.inflight[key]++
+	var once sync.Once
+	return func(failed bool) {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if l.inflight[key] <= 1 {
+				delete(l.inflight, key)
+			} else {
+				l.inflight[key]--
+			}
+			if failed {
+				l.recordFailureLocked(key, time.Now())
+			}
+		})
+	}, true, 0
+}
+
+// Allow returns true if ip is allowed to attempt login, plus Retry-After seconds if blocked.
+func (l *LoginRateLimiter) Allow(ip string) (bool, int) {
+	key := NormalizeRateLimitKey(ip)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-l.window)
+	list := pruneTimes(l.failures[key], cutoff)
+	if len(list) == 0 {
+		delete(l.failures, key)
 		return true, 0
 	}
-	l.failures[ip] = list
-	if len(list) >= l.maxFailures {
+	l.failures[key] = list
+	if len(list)+l.inflight[key] >= l.maxFailures {
 		retryAfter := int(l.window.Seconds() - now.Sub(list[0]).Seconds())
 		if retryAfter < 1 {
 			retryAfter = 1
@@ -228,9 +340,13 @@ func (l *LoginRateLimiter) Allow(ip string) (bool, int) {
 }
 
 func (l *LoginRateLimiter) RecordFailure(ip string) {
+	key := NormalizeRateLimitKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := time.Now()
+	l.recordFailureLocked(key, time.Now())
+}
+
+func (l *LoginRateLimiter) recordFailureLocked(key string, now time.Time) {
 	cutoff := now.Add(-l.window)
 	if len(l.failures) >= l.maxIPs {
 		for k, v := range l.failures {
@@ -242,21 +358,22 @@ func (l *LoginRateLimiter) RecordFailure(ip string) {
 			}
 		}
 		if len(l.failures) >= l.maxIPs {
-			for k := range l.failures {
-				delete(l.failures, k)
-				break
+			evictKey := pickOldestEvictionKey(l.failures, l.maxFailures)
+			if evictKey != "" {
+				delete(l.failures, evictKey)
 			}
 		}
 	}
-	list := pruneTimes(l.failures[ip], cutoff)
+	list := pruneTimes(l.failures[key], cutoff)
 	list = append(list, now)
-	l.failures[ip] = list
+	l.failures[key] = list
 }
 
 func (l *LoginRateLimiter) Clear(ip string) {
+	key := NormalizeRateLimitKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.failures, ip)
+	delete(l.failures, key)
 }
 
 // RequestRateLimiter is a bounded sliding-window per-IP request limiter for public/demo APIs.
@@ -288,8 +405,17 @@ func NewRequestRateLimiter(maxReqs int, window time.Duration, maxIPs int) *Reque
 
 // AllowAndRecord atomically checks quota for ip and records the request if allowed.
 func (l *RequestRateLimiter) AllowAndRecord(ip string) (bool, int) {
-	if ip == "" {
+	return l.AllowAndRecordN(ip, 1)
+}
+
+// AllowAndRecordN atomically checks quota for ip and records cost request units if allowed.
+func (l *RequestRateLimiter) AllowAndRecordN(ip string, cost int) (bool, int) {
+	key := NormalizeRateLimitKey(ip)
+	if key == "" {
 		return true, 0
+	}
+	if cost < 1 {
+		cost = 1
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -306,25 +432,55 @@ func (l *RequestRateLimiter) AllowAndRecord(ip string) (bool, int) {
 			}
 		}
 		if len(l.hits) >= l.maxIPs {
-			for k := range l.hits {
-				delete(l.hits, k)
-				break
+			evictKey := pickOldestEvictionKey(l.hits, l.maxReqs)
+			if evictKey != "" {
+				delete(l.hits, evictKey)
 			}
 		}
 	}
 
-	list := pruneTimes(l.hits[ip], cutoff)
-	if len(list) >= l.maxReqs {
-		l.hits[ip] = list
-		retryAfter := int(l.window.Seconds() - now.Sub(list[0]).Seconds())
-		if retryAfter < 1 {
-			retryAfter = 1
+	list := pruneTimes(l.hits[key], cutoff)
+	if len(list)+cost > l.maxReqs {
+		l.hits[key] = list
+		retryAfter := 1
+		if len(list) > 0 {
+			retryAfter = int(l.window.Seconds() - now.Sub(list[0]).Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
 		}
 		return false, retryAfter
 	}
-	list = append(list, now)
-	l.hits[ip] = list
+	for i := 0; i < cost; i++ {
+		list = append(list, now)
+	}
+	l.hits[key] = list
 	return true, 0
+}
+
+func pickOldestEvictionKey(buckets map[string][]time.Time, blockThreshold int) string {
+	var bestUnblocked, bestAny string
+	var unblockedLast, anyLast time.Time
+	for k, ts := range buckets {
+		if len(ts) == 0 {
+			return k
+		}
+		last := ts[len(ts)-1]
+		if bestAny == "" || last.Before(anyLast) {
+			bestAny = k
+			anyLast = last
+		}
+		if len(ts) < blockThreshold {
+			if bestUnblocked == "" || last.Before(unblockedLast) {
+				bestUnblocked = k
+				unblockedLast = last
+			}
+		}
+	}
+	if bestUnblocked != "" {
+		return bestUnblocked
+	}
+	return bestAny
 }
 
 func pruneTimes(ts []time.Time, cutoff time.Time) []time.Time {

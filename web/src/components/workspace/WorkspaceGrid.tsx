@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -395,8 +395,17 @@ const WidgetFrame: React.FC<{
   children,
 }) => {
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const cleanupResizeRef = useRef<(() => void) | null>(null);
+  const dropHandledRef = useRef(false);
   const [liveHeight, setLiveHeight] = useState<number | null>(null);
   const [liveSpan, setLiveSpan] = useState<WidgetSpan | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupResizeRef.current?.();
+      cleanupResizeRef.current = null;
+    };
+  }, []);
 
   const meta = useMemo(() => getCatalogMeta(widget.type), [widget.type]);
   const displayName = widget.title || meta?.name || widget.type;
@@ -407,6 +416,7 @@ const WidgetFrame: React.FC<{
   const startVerticalResize = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    cleanupResizeRef.current?.();
     const startY = e.clientY;
     const startH = frameRef.current?.getBoundingClientRect().height || activeHeight || 320;
     let latestH = Math.round(startH);
@@ -415,20 +425,28 @@ const WidgetFrame: React.FC<{
       latestH = Math.max(180, Math.min(920, Math.round(startH + (ev.clientY - startY))));
       setLiveHeight(latestH);
     };
-    const onUpEvt = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMoveEvt);
       window.removeEventListener('pointerup', onUpEvt);
+      window.removeEventListener('pointercancel', onUpEvt);
+      cleanupResizeRef.current = null;
+    };
+    const onUpEvt = () => {
+      cleanup();
       setLiveHeight(null);
       onUpdate({ customHeight: latestH });
     };
+    cleanupResizeRef.current = cleanup;
     window.addEventListener('pointermove', onMoveEvt);
     window.addEventListener('pointerup', onUpEvt);
+    window.addEventListener('pointercancel', onUpEvt);
   };
 
   // Horizontal edge drag resize handler (snaps across 12-col spans)
   const startHorizontalResize = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    cleanupResizeRef.current?.();
     const el = frameRef.current;
     const parentW = el?.parentElement?.getBoundingClientRect().width || 1200;
     const colW = parentW / 12;
@@ -451,16 +469,23 @@ const WidgetFrame: React.FC<{
       latestSpan = best;
       setLiveSpan(best);
     };
-    const onUpEvt = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMoveEvt);
       window.removeEventListener('pointerup', onUpEvt);
+      window.removeEventListener('pointercancel', onUpEvt);
+      cleanupResizeRef.current = null;
+    };
+    const onUpEvt = () => {
+      cleanup();
       setLiveSpan(null);
       if (latestSpan !== widget.span) {
         onUpdate({ span: latestSpan });
       }
     };
+    cleanupResizeRef.current = cleanup;
     window.addEventListener('pointermove', onMoveEvt);
     window.addEventListener('pointerup', onUpEvt);
+    window.addEventListener('pointercancel', onUpEvt);
   };
 
   const accentStyle = getAccentStyle(widget.accent);
@@ -473,6 +498,7 @@ const WidgetFrame: React.FC<{
       draggable={editMode}
       onDragStart={(e) => {
         if (!editMode) return;
+        dropHandledRef.current = false;
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', widget.id);
         onDragStart();
@@ -485,9 +511,16 @@ const WidgetFrame: React.FC<{
       onDrop={(e) => {
         if (!editMode) return;
         e.preventDefault();
+        dropHandledRef.current = true;
         onDragEnd();
       }}
-      onDragEnd={onDragEnd}
+      onDragEnd={() => {
+        if (dropHandledRef.current) {
+          dropHandledRef.current = false;
+          return;
+        }
+        onDragEnd();
+      }}
       className={`workspace-widget-container relative min-w-0 flex flex-col transition-all ${getSpanClass(activeSpan)} ${
         editMode ? 'workspace-widget-editing p-1.5' : ''
       } ${isDropTarget ? 'workspace-widget-drop-target' : ''} ${isDragging ? 'opacity-50 scale-[0.99]' : ''}`}

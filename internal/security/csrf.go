@@ -43,21 +43,40 @@ func ApplySecurityHeadersForRequest(w http.ResponseWriter, r *http.Request, trus
 // ValidateCSRFOrigin protects state-mutating HTTP methods (POST/PUT/PATCH/DELETE)
 // against Cross-Site Request Forgery by enforcing Sec-Fetch-Site / Origin / Referer same-origin checks.
 func ValidateCSRFOrigin(r *http.Request, allowedOrigins []string) bool {
+	return ValidateCSRFOriginForRequest(r, allowedOrigins, nil)
+}
+
+// ValidateCSRFOriginForRequest enforces same-origin checks including HTTPS scheme matching behind trusted proxies.
+func ValidateCSRFOriginForRequest(r *http.Request, allowedOrigins, trustedProxies []string) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
 
-	// Non-browser API clients using explicit Bearer header without cookies or Origin skip browser CSRF check
-	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") &&
+	_, err := r.Cookie("folio_session")
+	hasSessionCookie := err == nil
+
+	// Non-browser API clients using explicit Bearer header without cookies or browser metadata skip browser CSRF check
+	if !hasSessionCookie &&
+		len(r.Header.Get("Authorization")) > 7 &&
+		strings.EqualFold(r.Header.Get("Authorization")[:7], "Bearer ") &&
 		r.Header.Get("Origin") == "" &&
+		r.Header.Get("Referer") == "" &&
 		r.Header.Get("Sec-Fetch-Site") == "" {
 		return true
 	}
 
+	expectedScheme := "http"
+	if IsSecureRequest(r, trustedProxies) || strings.EqualFold(r.URL.Scheme, "https") {
+		expectedScheme = "https"
+	}
+
 	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
-		if sfs == "same-origin" || sfs == "none" {
+		if sfs == "same-origin" {
 			return true
+		}
+		if sfs == "none" {
+			return false
 		}
 		// Both cross-site AND same-site (e.g. sibling subdomain) MUST match explicit CORS allowlist
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -65,27 +84,33 @@ func ValidateCSRFOrigin(r *http.Request, allowedOrigins []string) bool {
 	}
 
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		return isOriginAllowed(origin, r, allowedOrigins)
+		return isOriginAllowed(origin, r, expectedScheme, allowedOrigins)
 	}
 
 	if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
 		u, err := url.Parse(ref)
-		if err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
-			return strings.EqualFold(u.Host, r.Host) || isExplicitlyAllowedOrigin(u.Scheme+"://"+u.Host, allowedOrigins)
+		if err == nil && u.Host != "" && u.User == nil && (u.Scheme == "http" || u.Scheme == "https") {
+			if strings.EqualFold(u.Scheme, expectedScheme) && strings.EqualFold(u.Host, r.Host) {
+				return true
+			}
+			return isExplicitlyAllowedOrigin(u.Scheme+"://"+u.Host, allowedOrigins)
 		}
 		return false
 	}
 
-	// Same-origin non-CORS scripts / CLI curl without browser fetch metadata
+	// Reject cookie-authenticated mutating requests that lack all fetch/origin metadata and X-Requested-With.
+	if hasSessionCookie && strings.TrimSpace(r.Header.Get("X-Requested-With")) == "" {
+		return false
+	}
 	return true
 }
 
-func isOriginAllowed(origin string, r *http.Request, allowed []string) bool {
+func isOriginAllowed(origin string, r *http.Request, expectedScheme string, allowed []string) bool {
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	if strings.EqualFold(u.Host, r.Host) {
+	if strings.EqualFold(u.Scheme, expectedScheme) && strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
 	return isExplicitlyAllowedOrigin(origin, allowed)
@@ -93,7 +118,10 @@ func isOriginAllowed(origin string, r *http.Request, allowed []string) bool {
 
 func isExplicitlyAllowedOrigin(origin string, allowed []string) bool {
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	norm := strings.TrimRight(origin, "/")

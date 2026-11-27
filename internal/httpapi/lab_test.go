@@ -85,7 +85,7 @@ func TestP1ToP4BackendLabAlertsMetricsWorkspaceAndSSEIsolation(t *testing.T) {
 	// Strict validation checks: invalid tax rates, rebalance weights > 100, and invalid option params return 400
 	for _, badURL := range []string{
 		"/api/v1/lab/tax-harvest?st_rate=abc",
-		"/api/v1/lab/tax-harvest?st_rate=9",
+		"/api/v1/lab/tax-harvest?st_rate=-1",
 		"/api/v1/lab/tax-harvest?st_rate=56",
 		"/api/v1/lab/tax-harvest?lt_rate=-1",
 		"/api/v1/lab/tax-harvest?lt_rate=36",

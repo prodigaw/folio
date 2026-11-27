@@ -49,7 +49,7 @@ type SchwabConfig struct {
 	IncludeAssetTypes   []string `yaml:"include_asset_types" json:"include_asset_types"`
 	ExcludeSymbols      []string `yaml:"exclude_symbols" json:"exclude_symbols"`
 	VerifySSL           bool     `yaml:"verify_ssl" json:"verify_ssl"`
-	Proxy               string   `yaml:"proxy" json:"proxy"`
+	Proxy               string   `yaml:"proxy" json:"-"`
 	PollSecondsMarket   int      `yaml:"poll_seconds_market" json:"poll_seconds_market"`
 	PollSecondsOffhours int      `yaml:"poll_seconds_offhours" json:"poll_seconds_offhours"`
 	OrdersPollSeconds   int      `yaml:"orders_poll_seconds" json:"orders_poll_seconds"`

@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -98,6 +101,11 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("streamer worker panic recovered", "panic", rec, "stack", string(debug.Stack()))
+				}
+			}()
 			s.streamer.Run(ctx)
 		}()
 	}
@@ -106,6 +114,11 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("scheduler warmup panic recovered", "panic", rec, "stack", string(debug.Stack()))
+			}
+		}()
 		slog.Info("scheduler warmup started", "mode", s.engine.ModeName())
 		s.engine.FullSync(ctx, "startup")
 		if ctx.Err() != nil {
@@ -113,7 +126,7 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 		}
 		slog.Info("scheduler warmup complete")
 
-		s.spawn(ctx, "positions", 5*time.Second, s.runPositions, func() time.Duration {
+		s.spawn(ctx, "positions", 45*time.Second, s.runPositions, func() time.Duration {
 			c := s.cfgMgr.Current().Schwab
 			if s.clock.IsActiveHours(time.Now()) {
 				return time.Duration(c.PollSecondsMarket) * time.Second
@@ -121,7 +134,7 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 			return time.Duration(c.PollSecondsOffhours) * time.Second
 		})
 
-		s.spawn(ctx, "orders_fills", 10*time.Second, s.runFills, func() time.Duration {
+		s.spawn(ctx, "orders_fills", 15*time.Second, s.runFills, func() time.Duration {
 			c := s.cfgMgr.Current().Schwab
 			if s.clock.IsActiveHours(time.Now()) {
 				return time.Duration(c.OrdersPollSeconds) * time.Second
@@ -129,18 +142,18 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 			return 60 * time.Second
 		})
 
-		s.spawn(ctx, "transactions", 20*time.Second, s.runTransactions, func() time.Duration {
+		s.spawn(ctx, "transactions", 5*time.Minute, s.runTransactions, func() time.Duration {
 			if s.clock.IsActiveHours(time.Now()) {
 				return 15 * time.Minute
 			}
 			return 2 * time.Hour
 		})
 
-		s.spawn(ctx, "watchlist", 12*time.Second, s.runWatchlist, func() time.Duration {
+		s.spawn(ctx, "watchlist", 45*time.Second, s.runWatchlist, func() time.Duration {
 			return 15 * time.Second
 		})
 
-		s.spawn(ctx, "quotes", 8*time.Second, s.runQuotes, func() time.Duration {
+		s.spawn(ctx, "quotes", 20*time.Second, s.runQuotes, func() time.Duration {
 			c := s.cfgMgr.Current()
 			sess := s.clock.EffectiveSession(time.Now())
 			if sess == "pre" || sess == "regular" || sess == "post" || sess == "overnight" {
@@ -149,7 +162,7 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 			return 300 * time.Second
 		})
 
-		s.spawn(ctx, "benchmarks", 15*time.Second, s.runBenchmarks, func() time.Duration {
+		s.spawn(ctx, "benchmarks", 60*time.Second, s.runBenchmarks, func() time.Duration {
 			if s.clock.IsActiveHours(time.Now()) {
 				return 60 * time.Second
 			}
@@ -282,7 +295,15 @@ func (s *Scheduler) spawn(ctx context.Context, name string, initialDelay time.Du
 			if ctx.Err() != nil {
 				return
 			}
-			err := fn(ctx)
+			err := func() (runErr error) {
+				defer func() {
+					if rec := recover(); rec != nil {
+						slog.Error("scheduler worker panic recovered", "worker", name, "panic", rec, "stack", string(debug.Stack()))
+						runErr = fmt.Errorf("panic recovered: %v", rec)
+					}
+				}()
+				return fn(ctx)
+			}()
 			s.mu.Lock()
 			st := s.statuses[name]
 			st.RunCount++
@@ -422,12 +443,34 @@ func (s *Scheduler) runHousekeeping(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if st.ExpiredResearch+st.ExpiredInsights+st.ExpiredSessions+st.OldAuditEvents > 0 {
+	_ = s.store.CheckpointWAL(ctx)
+
+	var purgedLogos int64
+	if s.cfgMgr != nil {
+		logoDir := filepath.Join(s.cfgMgr.Current().App.DataDir, "logos")
+		cutoff := time.Now().Add(-30 * 24 * time.Hour)
+		if entries, rErr := os.ReadDir(logoDir); rErr == nil {
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				if info, iErr := ent.Info(); iErr == nil && info.ModTime().Before(cutoff) {
+					if os.Remove(filepath.Join(logoDir, ent.Name())) == nil {
+						purgedLogos++
+					}
+				}
+			}
+		}
+	}
+
+	if st.ExpiredResearch+st.ExpiredInsights+st.ExpiredSessions+st.OldAuditEvents+st.StaleQuotes+purgedLogos > 0 {
 		slog.Info("sqlite housekeeping complete",
 			"research", st.ExpiredResearch,
 			"insights", st.ExpiredInsights,
 			"sessions", st.ExpiredSessions,
 			"audits", st.OldAuditEvents,
+			"stale_quotes", st.StaleQuotes,
+			"purged_logos", purgedLogos,
 		)
 	}
 	return nil

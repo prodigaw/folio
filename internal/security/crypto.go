@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,23 +32,47 @@ func LoadOrCreateKeyRing(dataDir string) (*KeyRing, error) {
 		return nil, fmt.Errorf("mkdir data dir: %w", err)
 	}
 	keyPath := filepath.Join(dataDir, "master.key")
-	if b, err := os.ReadFile(keyPath); err == nil {
-		raw, decErr := hex.DecodeString(strings.TrimSpace(string(b)))
-		if decErr == nil && len(raw) == 32 {
-			return &KeyRing{key: raw}, nil
+	readKey := func() (*KeyRing, error) {
+		b, err := os.ReadFile(keyPath)
+		if err != nil {
+			return nil, err
 		}
+		raw, decErr := hex.DecodeString(strings.TrimSpace(string(b)))
+		if decErr != nil || len(raw) != 32 {
+			return nil, fmt.Errorf("invalid master key in %s: refusing to overwrite existing key", keyPath)
+		}
+		_ = os.Chmod(keyPath, 0o600)
+		return &KeyRing{key: raw}, nil
 	}
+
+	if kr, err := readKey(); err == nil {
+		return kr, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("load master key: %w", err)
+	}
+
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("generate master key: %w", err)
 	}
-	tmpPath := keyPath + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(hex.EncodeToString(raw)+"\n"), 0o600); err != nil {
+	f, err := os.OpenFile(keyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return readKey()
+		}
+		return nil, fmt.Errorf("create master key: %w", err)
+	}
+	if _, err := f.Write([]byte(hex.EncodeToString(raw) + "\n")); err != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
 		return nil, fmt.Errorf("write master key: %w", err)
 	}
-	if err := os.Rename(tmpPath, keyPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return nil, fmt.Errorf("commit master key: %w", err)
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("sync master key: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("close master key: %w", err)
 	}
 	return &KeyRing{key: raw}, nil
 }
@@ -55,7 +80,9 @@ func LoadOrCreateKeyRing(dataDir string) (*KeyRing, error) {
 // NewEphemeralKeyRing creates an in-memory key ring for unit tests.
 func NewEphemeralKeyRing() *KeyRing {
 	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
+	if _, err := rand.Read(raw); err != nil {
+		panic(fmt.Sprintf("rand.Read failed: %v", err))
+	}
 	return &KeyRing{key: raw}
 }
 

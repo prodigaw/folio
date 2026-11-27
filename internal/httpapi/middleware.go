@@ -3,9 +3,11 @@ package httpapi
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +50,7 @@ func ChainMiddleware(cfgMgr *config.Manager, authSvc *auth.Service, next http.Ha
 	}
 	demoLimiter := security.NewRequestRateLimiter(180, time.Minute, 2048)
 	h := next
+	h = bodyLimitMiddleware(h)
 	h = demoRateLimitMiddleware(authSvc, demoLimiter, h)
 	h = identityMiddleware(authSvc, h)
 	h = csrfMiddleware(cfgMgr, h)
@@ -95,15 +98,46 @@ func metricsMiddleware(col *metrics.Collector, next http.Handler) http.Handler {
 	})
 }
 
+type recoveryResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (rw *recoveryResponseWriter) WriteHeader(code int) {
+	rw.wroteHeader = true
+	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *recoveryResponseWriter) Write(p []byte) (int, error) {
+	rw.wroteHeader = true
+	return rw.ResponseWriter.Write(p)
+}
+
+func (rw *recoveryResponseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
+func (rw *recoveryResponseWriter) Flush() {
+	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 func recoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := &recoveryResponseWriter{ResponseWriter: w}
 		defer func() {
 			if rec := recover(); rec != nil {
-				slog.Error("http panic recovered", "path", r.URL.Path, "panic", rec)
-				WriteError(w, http.StatusInternalServerError, "internal_error", "服务器内部错误")
+				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+					panic(rec)
+				}
+				slog.Error("http panic recovered", "path", r.URL.Path, "panic", rec, "stack", string(debug.Stack()))
+				if !rw.wroteHeader {
+					WriteError(w, http.StatusInternalServerError, "internal_error", "服务器内部错误")
+				}
 			}
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(rw, r)
 	})
 }
 
@@ -118,10 +152,23 @@ func securityHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.H
 	})
 }
 
+func bodyLimitMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			limit := int64(2 << 20)
+			if strings.Contains(r.URL.Path, "/import") {
+				limit = 20 << 20
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func demoRateLimitMiddleware(authSvc *auth.Service, limiter *security.RequestRateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if !strings.HasPrefix(p, "/api/") || p == "/api/v1/health" || p == "/api/health" || p == "/api/v1/auth/login" || p == "/api/v1/auth/logout" || p == "/api/v1/ibkr/oauth/callback" || strings.HasPrefix(p, "/api/v1/logo/") {
+		if !strings.HasPrefix(p, "/api/") || p == "/api/v1/health" || p == "/api/health" || p == "/api/v1/auth/login" || p == "/api/v1/auth/logout" || strings.HasPrefix(p, "/api/v1/logo/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -144,13 +191,15 @@ func demoRateLimitMiddleware(authSvc *auth.Service, limiter *security.RequestRat
 
 func corsMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		allowed := cfgMgr.Current().App.CORSOrigins
+		if len(allowed) > 0 {
+			w.Header().Add("Vary", "Origin")
+		}
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
-			allowed := cfgMgr.Current().App.CORSOrigins
 			for _, a := range allowed {
 				if strings.EqualFold(strings.TrimRight(strings.TrimSpace(a), "/"), strings.TrimRight(origin, "/")) {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
-					w.Header().Set("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
@@ -160,6 +209,8 @@ func corsMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 			}
 		}
 		if r.Method == http.MethodOptions {
+			w.Header().Add("Vary", "Access-Control-Request-Method")
+			w.Header().Add("Vary", "Access-Control-Request-Headers")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -191,7 +242,8 @@ func csrfMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !security.ValidateCSRFOrigin(r, cfgMgr.Current().App.CORSOrigins) {
+		cfg := cfgMgr.Current()
+		if !security.ValidateCSRFOriginForRequest(r, cfg.App.CORSOrigins, cfg.App.TrustedProxies) {
 			WriteError(w, http.StatusForbidden, "csrf_blocked", "跨站写请求已被安全策略拦截")
 			return
 		}

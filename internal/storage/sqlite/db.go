@@ -124,27 +124,40 @@ func (s *Store) migrate() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
+	var curVersion int
+	_ = s.writer.QueryRow("PRAGMA user_version").Scan(&curVersion)
+
 	if _, err := s.writer.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema.sql: %w", err)
 	}
+	for _, dropStmt := range []string{
+		`DROP INDEX IF EXISTS idx_watchlist_group`,
+		`DROP INDEX IF EXISTS idx_sessions_token_hash`,
+		`DROP INDEX IF EXISTS idx_system_events_id`,
+		`DROP INDEX IF EXISTS idx_alert_events_created`,
+	} {
+		_, _ = s.writer.Exec(dropStmt)
+	}
 
 	// Idempotent column migrations for existing v1 databases upgrading to v2
-	cols, err := s.tableColumns("trade_orders")
-	if err != nil {
-		return fmt.Errorf("inspect trade_orders columns: %w", err)
-	}
-	addCols := []struct {
-		name string
-		ddl  string
-	}{
-		{"broker", "ALTER TABLE trade_orders ADD COLUMN broker TEXT NOT NULL DEFAULT 'schwab'"},
-		{"order_mode", "ALTER TABLE trade_orders ADD COLUMN order_mode TEXT NOT NULL DEFAULT 'SHARES'"},
-		{"cash_amount", "ALTER TABLE trade_orders ADD COLUMN cash_amount TEXT"},
-	}
-	for _, c := range addCols {
-		if !cols[c.name] {
-			if _, err := s.writer.Exec(c.ddl); err != nil {
-				return fmt.Errorf("alter trade_orders add %s: %w", c.name, err)
+	if curVersion < CurrentSchemaVersion {
+		cols, err := s.tableColumns("trade_orders")
+		if err != nil {
+			return fmt.Errorf("inspect trade_orders columns: %w", err)
+		}
+		addCols := []struct {
+			name string
+			ddl  string
+		}{
+			{"broker", "ALTER TABLE trade_orders ADD COLUMN broker TEXT NOT NULL DEFAULT 'schwab'"},
+			{"order_mode", "ALTER TABLE trade_orders ADD COLUMN order_mode TEXT NOT NULL DEFAULT 'SHARES'"},
+			{"cash_amount", "ALTER TABLE trade_orders ADD COLUMN cash_amount TEXT"},
+		}
+		for _, c := range addCols {
+			if !cols[c.name] {
+				if _, err := s.writer.Exec(c.ddl); err != nil {
+					return fmt.Errorf("alter trade_orders add %s: %w", c.name, err)
+				}
 			}
 		}
 	}
@@ -201,6 +214,10 @@ func (s *Store) migrateScientificBrokerIDs() error {
 			})
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
@@ -212,13 +229,18 @@ func (s *Store) migrateScientificBrokerIDs() error {
 	if err != nil {
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
 	for _, p := range pending {
 		if p.newTxID != p.oldTxID {
 			var exists int
 			_ = tx.QueryRow(`SELECT COUNT(1) FROM broker_transactions WHERE tx_id = ?`, p.newTxID).Scan(&exists)
 			if exists > 0 {
 				if _, err := tx.Exec(`DELETE FROM broker_transactions WHERE tx_id = ?`, p.oldTxID); err != nil {
-					_ = tx.Rollback()
 					return err
 				}
 				continue
@@ -228,11 +250,14 @@ func (s *Store) migrateScientificBrokerIDs() error {
 			`UPDATE broker_transactions SET tx_id = ?, order_id = ? WHERE tx_id = ?`,
 			p.newTxID, p.newOrderID, p.oldTxID,
 		); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func normalizeSciIntString(s string) string {
@@ -277,17 +302,36 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		s.writeErrors.Add(1)
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = sqlTx.Rollback()
+		}
+	}()
 	if err := fn(sqlTx); err != nil {
-		_ = sqlTx.Rollback()
 		s.writeErrors.Add(1)
 		s.writeNanos.Add(time.Since(started).Nanoseconds())
 		return err
 	}
 	err = sqlTx.Commit()
+	if err == nil {
+		committed = true
+	}
 	s.writeCount.Add(1)
 	if err != nil {
 		s.writeErrors.Add(1)
 	}
 	s.writeNanos.Add(time.Since(started).Nanoseconds())
+	return err
+}
+
+// CheckpointWAL truncates the SQLite WAL file during periodic housekeeping.
+func (s *Store) CheckpointWAL(ctx context.Context) error {
+	if s.writer == nil {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	return err
 }

@@ -91,3 +91,125 @@ func TestMultiBrokerOrderValidationRules(t *testing.T) {
 		t.Fatalf("IBKR dollar order failed: spec=%+v err=%v", specDollar, err)
 	}
 }
+
+func TestComputeTaxLotsSplitDeltaAndRatio(t *testing.T) {
+	// Case A: Schwab SPLIT_DELTA| adds share delta to open lots while preserving total cost basis.
+	deltaTxs := []domain.BrokerTransaction{
+		{
+			TxID: "b1", Broker: "schwab", AccountID: "acct1", AccountLabel: "Schwab · …4402",
+			TxType: "TRADE", Symbol: "NVDA", Side: "BUY", Quantity: 10, Price: 1000, NetAmount: -10000,
+			TradeDate: "2024-06-01", TxTime: "2024-06-01T14:00:00Z",
+		},
+		{
+			TxID: "s1", Broker: "schwab", AccountID: "acct1", AccountLabel: "Schwab · …4402",
+			TxType: "SPLIT", SubType: "SPLIT_DELTA|FORWARD", Symbol: "NVDA", Quantity: 90,
+			TradeDate: "2024-06-10", TxTime: "2024-06-10T08:00:00Z",
+		},
+	}
+	repDelta := domain.ComputeTaxLots(deltaTxs, "hifo")
+	if len(repDelta.OpenLots) != 1 {
+		t.Fatalf("expected 1 open lot after SPLIT_DELTA, got %d", len(repDelta.OpenLots))
+	}
+	lotA := repDelta.OpenLots[0]
+	if math.Abs(lotA.Quantity-100) > 1e-4 || math.Abs(lotA.UnitCost-100) > 1e-4 || math.Abs(lotA.TotalCost-10000) > 0.01 {
+		t.Fatalf("unexpected SPLIT_DELTA lot: %+v", lotA)
+	}
+
+	// Case B: Legacy ratio split (SubType empty, Quantity multiplier = 4) preserves cost conservation.
+	ratioTxs := []domain.BrokerTransaction{
+		{
+			TxID: "b2", Broker: "ibkr", AccountID: "acct2", AccountLabel: "U***8801",
+			TxType: "TRADE", Symbol: "AAPL", Side: "BUY", Quantity: 10, Price: 400, NetAmount: -4000,
+			TradeDate: "2024-07-01", TxTime: "2024-07-01T14:00:00Z",
+		},
+		{
+			TxID: "s2", Broker: "ibkr", AccountID: "acct2", AccountLabel: "U***8801",
+			TxType: "SPLIT", SubType: "", Symbol: "AAPL", Quantity: 4,
+			TradeDate: "2024-07-15", TxTime: "2024-07-15T08:00:00Z",
+		},
+	}
+	repRatio := domain.ComputeTaxLots(ratioTxs, "hifo")
+	if len(repRatio.OpenLots) != 1 {
+		t.Fatalf("expected 1 open lot after ratio split, got %d", len(repRatio.OpenLots))
+	}
+	lotB := repRatio.OpenLots[0]
+	if math.Abs(lotB.Quantity-40) > 1e-4 || math.Abs(lotB.UnitCost-100) > 1e-4 || math.Abs(lotB.TotalCost-4000) > 0.01 {
+		t.Fatalf("unexpected ratio split lot: %+v", lotB)
+	}
+}
+
+func TestComputeTaxLotsAverageCostConservation(t *testing.T) {
+	txs := []domain.BrokerTransaction{
+		{
+			TxID: "b1", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "MSFT", Side: "BUY", Quantity: 10, Price: 100, NetAmount: -1000,
+			TradeDate: "2026-01-02", TxTime: "2026-01-02T15:00:00Z",
+		},
+		{
+			TxID: "b2", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "MSFT", Side: "BUY", Quantity: 10, Price: 200, NetAmount: -2000,
+			TradeDate: "2026-01-10", TxTime: "2026-01-10T15:00:00Z",
+		},
+		{
+			TxID: "s1", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "MSFT", Side: "SELL", Quantity: 5, Price: 210, NetAmount: 1050,
+			TradeDate: "2026-02-01", TxTime: "2026-02-01T15:00:00Z",
+		},
+		{
+			TxID: "b3", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "MSFT", Side: "BUY", Quantity: 15, Price: 90, NetAmount: -1350,
+			TradeDate: "2026-02-15", TxTime: "2026-02-15T15:00:00Z",
+		},
+		{
+			TxID: "s2", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "MSFT", Side: "SELL", Quantity: 10, Price: 150, NetAmount: 1500,
+			TradeDate: "2026-03-01", TxTime: "2026-03-01T15:00:00Z",
+		},
+	}
+
+	avg := domain.ComputeTaxLots(txs, "avg")
+	// Total buys = 4350; sell1 cost = 5*150=750 (+300 PL), remaining 15@150=2250;
+	// buy3 +1350 -> 30@120=3600; sell2 cost = 10*120=1200 (+300 PL); total PL=600, open cost=2400.
+	if math.Abs(avg.Summary.TotalRealizedPL-600.0) > 0.01 {
+		t.Fatalf("avg realized P&L got %.2f want 600.00", avg.Summary.TotalRealizedPL)
+	}
+	openCost := 0.0
+	openQty := 0.0
+	for _, l := range avg.OpenLots {
+		openCost += l.TotalCost
+		openQty += l.Quantity
+	}
+	if math.Abs(openQty-20.0) > 1e-4 || math.Abs(openCost-2400.0) > 0.01 {
+		t.Fatalf("avg open conservation mismatch: qty=%.4f cost=%.2f want 20 / 2400.00", openQty, openCost)
+	}
+}
+
+func TestComputeTaxLotsSameDayOrderingAndUTC(t *testing.T) {
+	// SELL appears before BUY in input slice, and timestamps mix +08:00 vs UTC:
+	// "2026-04-01T23:00:00+08:00" == "2026-04-01T15:00:00Z", so BUY and SELL share
+	// the exact UTC instant and txOrderPriority must execute BUY before SELL.
+	txs := []domain.BrokerTransaction{
+		{
+			TxID: "sell-first-in-slice", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "QQQ", Side: "SELL", Quantity: 10, Price: 120, NetAmount: 1200,
+			TradeDate: "2026-04-01", TxTime: "2026-04-01T15:00:00Z",
+		},
+		{
+			TxID: "buy-second-in-slice", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "QQQ", Side: "BUY", Quantity: 10, Price: 100, NetAmount: -1000,
+			TradeDate: "2026-04-01", TxTime: "2026-04-01T23:00:00+08:00",
+		},
+	}
+
+	rep := domain.ComputeTaxLots(txs, "hifo")
+	if len(rep.OpenLots) != 0 {
+		t.Fatalf("expected all shares closed by same-instant BUY->SELL, open=%+v", rep.OpenLots)
+	}
+	if len(rep.RealizedTrades) != 1 {
+		t.Fatalf("expected 1 realized trade, got %d", len(rep.RealizedTrades))
+	}
+	rt := rep.RealizedTrades[0]
+	if math.Abs(rt.CostBasis-1000.0) > 0.01 || math.Abs(rt.RealizedPL-200.0) > 0.01 {
+		t.Fatalf("unexpected cost/PL after UTC + priority sort: %+v", rt)
+	}
+}

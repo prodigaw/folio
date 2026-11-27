@@ -1038,6 +1038,8 @@ export const EquityCurveChart: React.FC<{
             onTouchMove={(e) => {
               if (e.touches[0]) handlePointer(e.touches[0].clientX);
             }}
+            onTouchEnd={() => setHoverIdx(null)}
+            onTouchCancel={() => setHoverIdx(null)}
           >
             <defs>
               <linearGradient id={gradTotalId} x1="0" y1="0" x2="0" y2="1">

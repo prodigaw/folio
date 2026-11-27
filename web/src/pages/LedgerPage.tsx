@@ -325,10 +325,10 @@ export const LedgerPage: React.FC<{
                               <td className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                                 {tr.account_label}
                               </td>
-                              <td className="num text-right font-semibold">{tr.quantity_text}</td>
+                              <td className="num text-right font-semibold">{privacy ? '••••' : tr.quantity_text}</td>
                               <td className="num text-right text-xs">
                                 <div className="font-semibold text-[13px]">{fmtPrice(tr.sell_price)}</div>
-                                <div style={{ color: 'var(--text-muted)' }}>成本 {fmtPrice(tr.avg_cost_basis)}</div>
+                                <div style={{ color: 'var(--text-muted)' }}>成本 {fmtPrice(tr.avg_cost_basis, privacy)}</div>
                               </td>
                               <td className="num text-right">
                                 <div className="font-semibold" style={{ color: directionColor(tr.realized_pl) }}>
@@ -354,9 +354,9 @@ export const LedgerPage: React.FC<{
                                       </span>
                                     </span>
                                   </td>
-                                  <td className="num text-right text-xs font-medium">{fmtQty(ml.quantity)}</td>
+                                  <td className="num text-right text-xs font-medium">{fmtQty(ml.quantity, privacy)}</td>
                                   <td className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
-                                    成本 {fmtPrice(ml.unit_cost)}
+                                    成本 {fmtPrice(ml.unit_cost, privacy)}
                                   </td>
                                   <td
                                     className="num text-right text-xs font-semibold"
@@ -428,7 +428,7 @@ export const LedgerPage: React.FC<{
                             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                               卖出股数
                             </div>
-                            <div className="num font-semibold mt-0.5">{tr.quantity_text}</div>
+                            <div className="num font-semibold mt-0.5">{privacy ? '••••' : tr.quantity_text}</div>
                           </div>
                           <div>
                             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -440,7 +440,7 @@ export const LedgerPage: React.FC<{
                             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                               匹配成本
                             </div>
-                            <div className="num font-semibold mt-0.5">{fmtPrice(tr.avg_cost_basis)}</div>
+                            <div className="num font-semibold mt-0.5">{fmtPrice(tr.avg_cost_basis, privacy)}</div>
                           </div>
                         </div>
 
@@ -476,7 +476,7 @@ export const LedgerPage: React.FC<{
                                         开仓 {ml.open_date} · 持有 {ml.holding_days} 天
                                       </div>
                                       <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                                        {fmtQty(ml.quantity)} 股 @ 成本 {fmtPrice(ml.unit_cost)}
+                                        {fmtQty(ml.quantity, privacy)} 股 @ 成本 {fmtPrice(ml.unit_cost, privacy)}
                                       </div>
                                     </div>
                                     <div className="text-right shrink-0 space-y-1">
@@ -547,9 +547,9 @@ export const LedgerPage: React.FC<{
                               </div>
                             </div>
                           </td>
-                          <td className="num text-right font-semibold">{l.quantity_text}</td>
+                          <td className="num text-right font-semibold">{privacy ? '••••' : l.quantity_text}</td>
                           <td className="num text-right">
-                            <div className="font-semibold">{fmtPrice(l.unit_cost)}</div>
+                            <div className="font-semibold">{fmtPrice(l.unit_cost, privacy)}</div>
                             <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                               总成本 {fmtMoney(l.total_cost, privacy)}
                             </div>
@@ -588,9 +588,9 @@ export const LedgerPage: React.FC<{
                         </div>
 
                         <div className="text-right shrink-0">
-                          <div className="num text-[15px] font-semibold">{fmtPrice(l.unit_cost)}</div>
+                          <div className="num text-[15px] font-semibold">{fmtPrice(l.unit_cost, privacy)}</div>
                           <div className="num text-xs" style={{ color: 'var(--text-muted)' }}>
-                            余量 {l.quantity_text} 股
+                            余量 {privacy ? '••••' : l.quantity_text} 股
                           </div>
                         </div>
                       </div>
@@ -970,7 +970,7 @@ export const LedgerPage: React.FC<{
                                       {u.estimated && <Badge tone="neutral">预估</Badge>}
                                     </div>
                                   </td>
-                                  <td className="num text-right font-medium">{fmtQty(u.shares_held)}</td>
+                                  <td className="num text-right font-medium">{fmtQty(u.shares_held, privacy)}</td>
                                   <td className="num text-right">{fmtPrice(u.per_share)}</td>
                                   <td className="num text-right font-semibold" style={{ color: 'var(--accent)' }}>
                                     {fmtMoney(u.projected_cash, privacy)}
@@ -1000,7 +1000,7 @@ export const LedgerPage: React.FC<{
                                     {u.estimated && <Badge tone="neutral">预估</Badge>}
                                   </div>
                                   <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                                    除息 {u.ex_date} · {fmtQty(u.shares_held)} 股 × {fmtPrice(u.per_share)}
+                                    除息 {u.ex_date} · {fmtQty(u.shares_held, privacy)} 股 × {fmtPrice(u.per_share)}
                                   </div>
                                 </div>
                               </div>
@@ -1022,13 +1022,33 @@ export const LedgerPage: React.FC<{
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 190, lg: 250, xl: 310, auto: 184 });
+        const rawPos = state?.portfolio?.positions ?? [];
+        const scopedPos =
+          !accountScope || accountScope === 'ALL'
+            ? rawPos
+            : rawPos.flatMap((p) => {
+                const lots = (p.lots ?? []).filter(
+                  (l) => l.account === accountScope || l.account_id === accountScope
+                );
+                if (lots.length === 0) return [];
+                const lotQty = lots.reduce((s, l) => s + l.quantity, 0);
+                const ratio = p.quantity > 0 ? lotQty / p.quantity : 0;
+                return [
+                  {
+                    ...p,
+                    quantity: lotQty,
+                    annual_dividend: (p.annual_dividend ?? 0) * ratio,
+                    lots,
+                  },
+                ];
+              });
         return (
           <Card
             icon={<Coins className="h-4 w-4" />}
             title={widget.title || '近 12 个月派息现金流柱图'}
             subtitle={widget.subtitle || '按月度汇总持仓历史与预估现金派息'}
           >
-            <DividendBarChart positions={state?.portfolio?.positions ?? []} privacy={privacy} height={h} />
+            <DividendBarChart positions={scopedPos} privacy={privacy} height={h} />
           </Card>
         );
       }

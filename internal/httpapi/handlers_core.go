@@ -42,8 +42,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	cfg := s.cfgMgr.Current()
+	isOwner := id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner
+	displayTZ := "Asia/Shanghai"
+	refreshSec := 5
+	ledgerMethod := "hifo"
+	if isOwner {
+		displayTZ = cfg.App.DisplayTimezone
+		refreshSec = cfg.Web.RefreshSeconds
+		ledgerMethod = cfg.Ledger.CostBasisMethod
+	}
 	payload := map[string]any{
-		"authenticated":   id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner,
+		"authenticated":   isOwner,
 		"mode":            id.Mode,
 		"user":            id.Username,
 		"auth_enabled":    id.AuthEnabled,
@@ -51,9 +60,9 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 		"has_auth_hint":   id.HasAuthHint,
 		"public_demo":     cfg.Web.PublicDemo,
 		"mock":            s.cfgMgr.IsMock(),
-		"display_tz":      cfg.App.DisplayTimezone,
-		"refresh_seconds": cfg.Web.RefreshSeconds,
-		"ledger_method":   cfg.Ledger.CostBasisMethod,
+		"display_tz":      displayTZ,
+		"refresh_seconds": refreshSec,
+		"ledger_method":   ledgerMethod,
 		"version":         "4.0.0",
 	}
 	if id.Mode == auth.ModeOwner {
@@ -197,7 +206,7 @@ func (s *Server) handleAuthMFAEnable(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	res, err := s.authSvc.ConfirmMFAEnable(r.Context(), id.Username, id.TokenHash, body.Password, body.Code)
+	res, err := s.authSvc.ConfirmMFAEnable(r.Context(), r, id.Username, id.TokenHash, body.Password, body.Code)
 	if err != nil {
 		writeAuthError(w, err, "启用 MFA 失败")
 		return
@@ -215,7 +224,7 @@ func (s *Server) handleAuthMFARegenerateRecovery(w http.ResponseWriter, r *http.
 		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	codes, err := s.authSvc.RegenerateRecoveryCodes(r.Context(), id.Username, body.Password, body.Code)
+	codes, err := s.authSvc.RegenerateRecoveryCodes(r.Context(), r, id.Username, body.Password, body.Code)
 	if err != nil {
 		writeAuthError(w, err, "重置恢复码失败")
 		return
@@ -236,7 +245,7 @@ func (s *Server) handleAuthMFADisable(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	if err := s.authSvc.DisableMFA(r.Context(), id.Username, body.Password, body.Code); err != nil {
+	if err := s.authSvc.DisableMFA(r.Context(), r, id.Username, id.TokenHash, body.Password, body.Code); err != nil {
 		writeAuthError(w, err, "关闭 MFA 失败")
 		return
 	}
@@ -324,7 +333,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	evLimit := 25
 	if slim {
-		evLimit = 8
+		evLimit = 15
 	}
 	events, _ := s.store.ListSystemEvents(ctx, evLimit)
 	margins, _ := s.store.ListMarginSnapshots(ctx)
@@ -491,7 +500,7 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 
 	var bars []domain.KlineBar
 	var src string
-	if id.IsDemo && !s.demoSvc.SymbolAllowedInDemo(sym) {
+	if id.IsDemo {
 		bars, src, err = s.quoteSvc.SyntheticKlines(sym, ktype, num, endDate)
 	} else {
 		bars, src, err = s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo, endDate)
@@ -622,7 +631,10 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		What string `json:"what"`
 	}
-	_ = DecodeJSON(r, 16*1024, &body)
+	if err := DecodeJSON(r, 16*1024, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	what := strings.ToLower(strings.TrimSpace(body.What))
 	if what == "" {
 		what = "full"
@@ -718,7 +730,7 @@ func (s *Server) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func slimPortfolio(pf *domain.PortfolioSummary) {
-	heavyKeys := []string{"div_history", "holdings", "etf_dist", "splits", "buybacks", "plates"}
+	heavyKeys := []string{"holdings", "etf_dist", "splits", "buybacks", "plates"}
 	for i := range pf.Positions {
 		if pf.Positions[i].Fund != nil {
 			trimmed := make(map[string]any, len(pf.Positions[i].Fund))

@@ -2,6 +2,7 @@ package quotes
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,11 @@ func (c *Coalescer) Start() {
 
 	go func() {
 		defer close(c.doneCh)
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("quote coalescer panic recovered", "panic", rec)
+			}
+		}()
 		ticker := time.NewTicker(c.interval)
 		defer ticker.Stop()
 		for {
@@ -98,6 +104,15 @@ func (c *Coalescer) Flush(ctx context.Context) int {
 		if c.onFlush != nil {
 			c.onFlush()
 		}
+	} else {
+		slog.Warn("quote coalescer upsert failed; requeuing", "count", len(batch), "err", err)
+		c.mu.Lock()
+		for _, q := range batch {
+			if _, newer := c.pending[q.Symbol]; !newer {
+				c.pending[q.Symbol] = q
+			}
+		}
+		c.mu.Unlock()
 	}
 	return len(batch)
 }

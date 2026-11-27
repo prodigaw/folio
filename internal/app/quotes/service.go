@@ -18,6 +18,7 @@ import (
 	"folio/internal/domain"
 	"folio/internal/storage/sqlite"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/singleflight"
 )
 
 // AllowedKTypes strictly enforces the supported K-line interval whitelist.
@@ -69,6 +70,8 @@ type Service struct {
 	pulseAt        time.Time
 	authKlineCache map[string]klineEntry
 	demoKlineCache map[string]klineEntry
+	klineSF        singleflight.Group
+	benchSF        singleflight.Group
 }
 
 func NewService(
@@ -158,7 +161,8 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 		snap, err := s.moomooCli.Snapshot(ctx, codes)
 		if err != nil {
 			errs = append(errs, "moomoo行情: "+err.Error())
-		} else {
+		}
+		if len(snap) > 0 {
 			for code, sym := range codeToSym {
 				q, ok := snap[code]
 				if !ok || q.LastPrice == nil {
@@ -192,7 +196,8 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 		sq, err := s.schwabCli.GetMarketQuotes(ctx, schwabTargets)
 		if err != nil {
 			errs = append(errs, "嘉信行情: "+err.Error())
-		} else {
+		}
+		if len(sq) > 0 {
 			for _, sym := range schwabTargets {
 				q, ok := sq[sym]
 				if !ok || q.LastPrice == nil {
@@ -282,89 +287,58 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 		if s.hub != nil {
 			s.hub.Broadcast("pulse", pulse)
 		}
-		return pulse
+		return append([]PulseItem(nil), pulse...)
 	}
 
-	var pulse []PulseItem
-	hasNDX := false
-	if s.schwabCli != nil && s.schwabCli.Enabled() {
-		if qs, err := s.schwabCli.GetMarketQuotes(ctx, []string{"$SPX", "$NDX", "$VIX"}); err == nil {
-			specs := []struct{ reqSym, outSym, label string }{
-				{"$SPX", "$SPX", "标普500"},
-				{"$NDX", ".NDX", "纳指100"},
-				{"$VIX", "$VIX", "VIX恐慌"},
-			}
-			for _, sp := range specs {
-				if q, ok := qs[sp.reqSym]; ok {
-					pricePtr := q.LastPrice
-					if pricePtr == nil {
-						pricePtr = q.PrevClose
-					}
-					if pricePtr == nil {
-						continue
-					}
-					p := domain.Float64(*pricePtr, 2)
-					prev := p
-					if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
-						prev = domain.Float64(*q.PrevClose, 2)
-					}
-					chg := math.Round((p-prev)*100) / 100
-					chgPct := 0.0
-					if prev > 0 {
-						chgPct = math.Round(((p/prev)-1)*10000) / 100
-					}
-					if sp.outSym == ".NDX" {
-						hasNDX = true
-					}
-					pulse = append(pulse, PulseItem{
-						Symbol: sp.outSym, Label: sp.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "schwab",
-					})
-				}
-			}
-		} else {
-			slog.Warn("schwab benchmark pulse failed", "err", err)
-		}
-	}
+	v, _, _ := s.benchSF.Do("benchmarks", func() (any, error) {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
 
-	// If Schwab returned pulse items without $NDX, supplement .NDX from moomoo US..NDX
-	if len(pulse) > 0 && !hasNDX && s.moomooCli != nil && s.moomooCli.Enabled() {
-		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US..NDX"}); err == nil {
-			if q, ok := snap["US..NDX"]; ok && q.LastPrice != nil {
-				p := domain.Float64(*q.LastPrice, 2)
-				prev := p
-				if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
-					prev = domain.Float64(*q.PrevClose, 2)
+		var pulse []PulseItem
+		hasNDX := false
+		if s.schwabCli != nil && s.schwabCli.Enabled() {
+			if qs, err := s.schwabCli.GetMarketQuotes(bgCtx, []string{"$SPX", "$NDX", "$VIX"}); err == nil {
+				specs := []struct{ reqSym, outSym, label string }{
+					{"$SPX", "$SPX", "标普500"},
+					{"$NDX", ".NDX", "纳指100"},
+					{"$VIX", "$VIX", "VIX恐慌"},
 				}
-				chg := math.Round((p-prev)*100) / 100
-				chgPct := 0.0
-				if prev > 0 {
-					chgPct = math.Round(((p/prev)-1)*10000) / 100
-				}
-				ndxItem := PulseItem{
-					Symbol: ".NDX", Label: "纳指100", Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "moomoo",
-				}
-				// Insert right after $SPX (index 1) so display order matches 标普500 / 纳指100 / VIX
-				if len(pulse) >= 1 && pulse[0].Symbol == "$SPX" {
-					pulse = append(pulse[:1], append([]PulseItem{ndxItem}, pulse[1:]...)...)
-				} else {
-					pulse = append(pulse, ndxItem)
+				for _, sp := range specs {
+					if q, ok := qs[sp.reqSym]; ok {
+						pricePtr := q.LastPrice
+						if pricePtr == nil {
+							pricePtr = q.PrevClose
+						}
+						if pricePtr == nil {
+							continue
+						}
+						p := domain.Float64(*pricePtr, 2)
+						prev := p
+						if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
+							prev = domain.Float64(*q.PrevClose, 2)
+						}
+						chg := math.Round((p-prev)*100) / 100
+						chgPct := 0.0
+						if prev > 0 {
+							chgPct = math.Round(((p/prev)-1)*10000) / 100
+						}
+						if sp.outSym == ".NDX" {
+							hasNDX = true
+						}
+						pulse = append(pulse, PulseItem{
+							Symbol: sp.outSym, Label: sp.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "schwab",
+						})
+					}
 				}
 			} else {
-				slog.Warn("moomoo .NDX pulse supplement missing US..NDX", "count", len(snap))
+				slog.Warn("schwab benchmark pulse failed", "err", err)
 			}
-		} else {
-			slog.Warn("moomoo .NDX pulse supplement failed", "err", err)
 		}
-	}
 
-	// Fallback pulse via moomoo snapshot if Schwab unavailable
-	if len(pulse) == 0 && s.moomooCli != nil && s.moomooCli.Enabled() {
-		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US..SPX", "US..NDX"}); err == nil {
-			for _, spec := range []struct{ code, sym, label string }{
-				{"US..SPX", "$SPX", "标普500"},
-				{"US..NDX", ".NDX", "纳指100"},
-			} {
-				if q, ok := snap[spec.code]; ok && q.LastPrice != nil {
+		// If Schwab returned pulse items without $NDX, supplement .NDX from moomoo US..NDX
+		if len(pulse) > 0 && !hasNDX && s.moomooCli != nil && s.moomooCli.Enabled() {
+			if snap, err := s.moomooCli.Snapshot(bgCtx, []string{"US..NDX"}); err == nil {
+				if q, ok := snap["US..NDX"]; ok && q.LastPrice != nil {
 					p := domain.Float64(*q.LastPrice, 2)
 					prev := p
 					if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
@@ -375,70 +349,110 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 					if prev > 0 {
 						chgPct = math.Round(((p/prev)-1)*10000) / 100
 					}
-					pulse = append(pulse, PulseItem{
-						Symbol: spec.sym, Label: spec.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "moomoo",
-					})
+					ndxItem := PulseItem{
+						Symbol: ".NDX", Label: "纳指100", Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "moomoo",
+					}
+					// Insert right after $SPX (index 1) so display order matches 标普500 / 纳指100 / VIX
+					if len(pulse) >= 1 && pulse[0].Symbol == "$SPX" {
+						pulse = append(pulse[:1], append([]PulseItem{ndxItem}, pulse[1:]...)...)
+					} else {
+						pulse = append(pulse, ndxItem)
+					}
+				} else {
+					slog.Warn("moomoo .NDX pulse supplement missing US..NDX", "count", len(snap))
+				}
+			} else {
+				slog.Warn("moomoo .NDX pulse supplement failed", "err", err)
+			}
+		}
+
+		// Fallback pulse via moomoo snapshot if Schwab unavailable
+		if len(pulse) == 0 && s.moomooCli != nil && s.moomooCli.Enabled() {
+			if snap, err := s.moomooCli.Snapshot(bgCtx, []string{"US..SPX", "US..NDX"}); err == nil {
+				for _, spec := range []struct{ code, sym, label string }{
+					{"US..SPX", "$SPX", "标普500"},
+					{"US..NDX", ".NDX", "纳指100"},
+				} {
+					if q, ok := snap[spec.code]; ok && q.LastPrice != nil {
+						p := domain.Float64(*q.LastPrice, 2)
+						prev := p
+						if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
+							prev = domain.Float64(*q.PrevClose, 2)
+						}
+						chg := math.Round((p-prev)*100) / 100
+						chgPct := 0.0
+						if prev > 0 {
+							chgPct = math.Round(((p/prev)-1)*10000) / 100
+						}
+						pulse = append(pulse, PulseItem{
+							Symbol: spec.sym, Label: spec.label, Price: p, PrevClose: prev, Change: chg, ChangePct: chgPct, Source: "moomoo",
+						})
+					}
+				}
+			} else {
+				slog.Warn("moomoo benchmark pulse fallback failed", "err", err)
+			}
+		}
+
+		// Cache SPY & QQQ daily benchmark bars (at most once per 4 hours unless empty)
+		for _, sym := range []string{"SPY", "QQQ"} {
+			existing, _ := s.store.QueryBenchmarkBars(bgCtx, sym, "daily", time.Now().AddDate(-1, 0, -5).Format("2006-01-02"))
+			needRefresh := len(existing) < 20
+			if !needRefresh && len(existing) > 0 {
+				lastUpd := existing[len(existing)-1].UpdatedAt
+				if t, err := time.Parse(time.RFC3339, lastUpd); err != nil || time.Since(t) > 4*time.Hour {
+					needRefresh = true
 				}
 			}
-		} else {
-			slog.Warn("moomoo benchmark pulse fallback failed", "err", err)
-		}
-	}
-
-	// Cache SPY & QQQ daily benchmark bars (at most once per 4 hours unless empty)
-	for _, sym := range []string{"SPY", "QQQ"} {
-		existing, _ := s.store.QueryBenchmarkBars(ctx, sym, "daily", time.Now().AddDate(-1, 0, -5).Format("2006-01-02"))
-		needRefresh := len(existing) < 20
-		if !needRefresh && len(existing) > 0 {
-			lastUpd := existing[len(existing)-1].UpdatedAt
-			if t, err := time.Parse(time.RFC3339, lastUpd); err != nil || time.Since(t) > 4*time.Hour {
-				needRefresh = true
-			}
-		}
-		if needRefresh {
-			var kbars []domain.KlineBar
-			var err error
-			if s.schwabCli != nil && s.schwabCli.Enabled() {
-				kbars, err = s.schwabCli.GetPriceHistory(ctx, sym, 2, 260, false)
-			}
-			if (err != nil || len(kbars) == 0) && s.moomooCli != nil && s.moomooCli.Enabled() {
-				kbars, err = s.moomooCli.Klines(ctx, "US."+sym, 2, 260, s.clock.NowET().Format("2006-01-02"), false)
-			}
-			if err == nil && len(kbars) > 0 {
-				bBars := make([]domain.BenchmarkBar, 0, len(kbars))
-				for _, kb := range kbars {
-					bBars = append(bBars, domain.BenchmarkBar{
-						Symbol:      sym,
-						Granularity: "daily",
-						BarDate:     time.Unix(kb.Time, 0).UTC().Format("2006-01-02"),
-						Timestamp:   kb.Time,
-						Open:        kb.Open,
-						High:        kb.High,
-						Low:         kb.Low,
-						Close:       kb.Close,
-						Volume:      kb.Volume,
-					})
+			if needRefresh {
+				var kbars []domain.KlineBar
+				var err error
+				if s.schwabCli != nil && s.schwabCli.Enabled() {
+					kbars, err = s.schwabCli.GetPriceHistory(bgCtx, sym, 2, 260, false)
 				}
-				_ = s.store.UpsertBenchmarkBars(ctx, bBars)
+				if (err != nil || len(kbars) == 0) && s.moomooCli != nil && s.moomooCli.Enabled() {
+					kbars, err = s.moomooCli.Klines(bgCtx, "US."+sym, 2, 260, s.clock.NowET().Format("2006-01-02"), false)
+				}
+				if err == nil && len(kbars) > 0 {
+					bBars := make([]domain.BenchmarkBar, 0, len(kbars))
+					for _, kb := range kbars {
+						bBars = append(bBars, domain.BenchmarkBar{
+							Symbol:      sym,
+							Granularity: "daily",
+							BarDate:     time.Unix(kb.Time, 0).UTC().Format("2006-01-02"),
+							Timestamp:   kb.Time,
+							Open:        kb.Open,
+							High:        kb.High,
+							Low:         kb.Low,
+							Close:       kb.Close,
+							Volume:      kb.Volume,
+						})
+					}
+					_ = s.store.UpsertBenchmarkBars(bgCtx, bBars)
+				}
 			}
 		}
-	}
 
-	if len(pulse) > 0 {
-		summary := make([]string, 0, len(pulse))
-		for _, it := range pulse {
-			summary = append(summary, fmt.Sprintf("%s=%.2f(%s)", it.Symbol, it.Price, it.Source))
+		if len(pulse) > 0 {
+			summary := make([]string, 0, len(pulse))
+			for _, it := range pulse {
+				summary = append(summary, fmt.Sprintf("%s=%.2f(%s)", it.Symbol, it.Price, it.Source))
+			}
+			slog.Info("benchmarks pulse refreshed", "items", strings.Join(summary, ", "))
+			s.mu.Lock()
+			s.pulseCache = append([]PulseItem(nil), pulse...)
+			s.pulseAt = time.Now()
+			s.mu.Unlock()
+			if s.hub != nil {
+				s.hub.Broadcast("pulse", pulse)
+			}
 		}
-		slog.Info("benchmarks pulse refreshed", "items", strings.Join(summary, ", "))
-		s.mu.Lock()
-		s.pulseCache = pulse
-		s.pulseAt = time.Now()
-		s.mu.Unlock()
-		if s.hub != nil {
-			s.hub.Broadcast("pulse", pulse)
-		}
+		return pulse, nil
+	})
+	if res, ok := v.([]PulseItem); ok {
+		return append([]PulseItem(nil), res...)
 	}
-	return pulse
+	return nil
 }
 
 func (s *Service) GetPulse(ctx context.Context) []PulseItem {
@@ -586,73 +600,110 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		cache = s.demoKlineCache
 	}
 	if hit, ok := cache[cacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
+		barsCopy := append([]domain.KlineBar(nil), hit.bars...)
 		s.mu.RUnlock()
-		return hit.bars, hit.source, nil
+		return barsCopy, hit.source, nil
 	}
 	s.mu.RUnlock()
 
 	if s.cfgMgr.IsMock() {
 		bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, num), endStr)
 		s.putKlineCache(isDemo, cacheKey, bars, "mock")
-		return bars, "mock", nil
+		return append([]domain.KlineBar(nil), bars...), "mock", nil
 	}
 
-	// 1) Schwab Market Data pricehistory (PRIMARY: supports complete IPO-to-date history)
-	if s.schwabCli != nil && s.schwabCli.Enabled() {
-		bars, err := s.schwabCli.GetPriceHistory(ctx, sym, ktype, num, extended, endStr)
-		if err == nil && len(bars) > 0 {
-			s.putKlineCache(isDemo, cacheKey, bars, "schwab")
-			return bars, "schwab", nil
-		}
-		if err != nil {
-			slog.Warn("schwab klines failed, falling back to moomoo", "symbol", sym, "ktype", ktype, "err", err)
-		}
+	sfKey := fmt.Sprintf("%v:%s", isDemo, cacheKey)
+	type sfRes struct {
+		bars   []domain.KlineBar
+		source string
 	}
+	v, sfErr, _ := s.klineSF.Do(sfKey, func() (any, error) {
+		s.mu.RLock()
+		c := s.authKlineCache
+		if isDemo {
+			c = s.demoKlineCache
+		}
+		if hit, ok := c[cacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
+			barsCopy := append([]domain.KlineBar(nil), hit.bars...)
+			s.mu.RUnlock()
+			return sfRes{bars: barsCopy, source: hit.source}, nil
+		}
+		s.mu.RUnlock()
 
-	// 2) Moomoo REST history-kline (FALLBACK)
-	cfg := s.cfgMgr.Current()
-	if s.moomooCli != nil && s.moomooCli.Enabled() {
-		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-		targetEnd := endStr
-		if targetEnd == "" {
-			targetEnd = s.clock.NowET().Format("2006-01-02")
-		}
-		mmNum := num
-		if mmNum <= 0 || mmNum > 370 {
-			mmNum = 370
-		}
-		bars, err := s.moomooCli.Klines(ctx, code, ktype, mmNum, targetEnd, extended)
-		if err == nil && len(bars) > 0 {
-			s.putKlineCache(isDemo, cacheKey, bars, "moomoo")
-			return bars, "moomoo", nil
-		}
-		if err != nil {
-			slog.Warn("moomoo klines fallback failed", "symbol", sym, "ktype", ktype, "err", err)
-		}
-	}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
 
-	if isDemo {
-		bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, num), endStr)
-		s.putKlineCache(true, cacheKey, bars, "demo")
-		return bars, "demo", nil
+		// 1) Schwab Market Data pricehistory (PRIMARY: supports complete IPO-to-date history)
+		if s.schwabCli != nil && s.schwabCli.Enabled() {
+			bars, err := s.schwabCli.GetPriceHistory(fetchCtx, sym, ktype, num, extended, endStr)
+			if err == nil && len(bars) > 0 {
+				s.putKlineCache(isDemo, cacheKey, bars, "schwab")
+				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "schwab"}, nil
+			}
+			if err != nil {
+				slog.Warn("schwab klines failed, falling back to moomoo", "symbol", sym, "ktype", ktype, "err", err)
+			}
+		}
+
+		// 2) Moomoo REST history-kline (FALLBACK)
+		cfg := s.cfgMgr.Current()
+		if s.moomooCli != nil && s.moomooCli.Enabled() {
+			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+			targetEnd := endStr
+			if targetEnd == "" {
+				targetEnd = s.clock.NowET().Format("2006-01-02")
+			}
+			mmNum := num
+			if mmNum <= 0 || mmNum > 370 {
+				mmNum = 370
+			}
+			bars, err := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, extended)
+			if err == nil && len(bars) > 0 {
+				s.putKlineCache(isDemo, cacheKey, bars, "moomoo")
+				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "moomoo"}, nil
+			}
+			if err != nil {
+				slog.Warn("moomoo klines fallback failed", "symbol", sym, "ktype", ktype, "err", err)
+			}
+		}
+
+		if isDemo {
+			bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, num), endStr)
+			s.putKlineCache(true, cacheKey, bars, "demo")
+			return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "demo"}, nil
+		}
+		return nil, fmt.Errorf("当前未启用嘉信或 moomoo 行情通道，无法获取历史 K 线")
+	})
+	if sfErr != nil {
+		return nil, "", sfErr
 	}
-	return nil, "", fmt.Errorf("当前未启用嘉信或 moomoo 行情通道，无法获取历史 K 线")
+	res := v.(sfRes)
+	return append([]domain.KlineBar(nil), res.bars...), res.source, nil
 }
 
 func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar, source string) {
+	storedBars := append([]domain.KlineBar(nil), bars...)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cache := s.authKlineCache
 	if isDemo {
 		cache = s.demoKlineCache
 	}
-	if len(cache) >= 256 {
-		for k := range cache {
-			delete(cache, k)
+	for len(cache) >= 256 {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, entry := range cache {
+			if oldestKey == "" || entry.fetchedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = entry.fetchedAt
+			}
+		}
+		if oldestKey == "" {
 			break
 		}
+		delete(cache, oldestKey)
 	}
-	cache[key] = klineEntry{fetchedAt: time.Now(), bars: bars, source: source}
+	cache[key] = klineEntry{fetchedAt: time.Now(), bars: storedBars, source: source}
 }
 
 // BaseMockPrices defines realistic reference prices, beta, and multi-period baseline for US mega-caps & ETFs.

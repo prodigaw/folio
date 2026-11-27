@@ -39,13 +39,50 @@ func NormalizeCostBasisMethod(m string) string {
 // shopspring/decimal across chronological broker transactions.
 // Default method is HIFO (Highest-In, First-Out — matching Charles Schwab "High Cost" setting),
 // with tie-breaking by oldest open date first.
+func txOrderPriority(tx BrokerTransaction) int {
+	t := strings.ToUpper(strings.TrimSpace(tx.TxType))
+	switch t {
+	case "SPLIT":
+		return 0
+	case "TRADE":
+		side := strings.ToUpper(strings.TrimSpace(tx.Side))
+		if side == "" {
+			if tx.NetAmount < 0 {
+				side = "BUY"
+			} else if tx.NetAmount > 0 {
+				side = "SELL"
+			}
+		}
+		if side == "SELL" {
+			return 2
+		}
+		return 1
+	case "DIVIDEND":
+		if strings.ToUpper(strings.TrimSpace(tx.Side)) == "REINVEST" {
+			return 1
+		}
+		return 3
+	default:
+		return 4
+	}
+}
+
 func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 	normMethod := NormalizeCostBasisMethod(method)
 	ordered := make([]BrokerTransaction, len(txs))
 	copy(ordered, txs)
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].TxTime != ordered[j].TxTime {
-			return ordered[i].TxTime < ordered[j].TxTime
+	sort.SliceStable(ordered, func(i, j int) bool {
+		ti := parseTxTime(ordered[i].TxTime, ordered[i].TradeDate)
+		tj := parseTxTime(ordered[j].TxTime, ordered[j].TradeDate)
+		if !ti.Equal(tj) {
+			if ti.IsZero() != tj.IsZero() {
+				return tj.IsZero()
+			}
+			return ti.Before(tj)
+		}
+		pi, pj := txOrderPriority(ordered[i]), txOrderPriority(ordered[j])
+		if pi != pj {
+			return pi < pj
 		}
 		return ordered[i].TxID < ordered[j].TxID
 	})
@@ -96,16 +133,37 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 			marginInterest = marginInterest.Add(decimal.NewFromFloat(tx.NetAmount))
 			continue
 		case "SPLIT":
-			if sym == "" || tx.Quantity <= 0 {
+			if sym == "" {
 				continue
 			}
-			// Quantity represents split multiplier when price == 0 (e.g. 10-for-1 = 10),
-			// or new added shares when existing qty > 0.
 			k := poolKey{accountID: tx.AccountID, symbol: sym}
 			lots := pools[k]
 			if len(lots) == 0 {
 				continue
 			}
+			sub := strings.ToUpper(strings.TrimSpace(tx.SubType))
+			if strings.Contains(sub, "SPLIT_DELTA") {
+				curQty := Zero
+				for _, l := range lots {
+					if l.qty.GreaterThan(Zero) {
+						curQty = curQty.Add(l.qty)
+					}
+				}
+				delta := decimal.NewFromFloat(tx.Quantity)
+				newQty := curQty.Add(delta)
+				if curQty.GreaterThan(Zero) && newQty.GreaterThan(Zero) {
+					ratio := newQty.Div(curQty)
+					for _, l := range lots {
+						l.qty = Q4(l.qty.Mul(ratio))
+						l.unitCost = Q6(l.unitCost.Div(ratio))
+					}
+				}
+				continue
+			}
+			if tx.Quantity <= 0 {
+				continue
+			}
+			// Quantity represents split multiplier (e.g. 10-for-1 = 10, 1-for-10 = 0.1).
 			ratio := decimal.NewFromFloat(tx.Quantity)
 			if ratio.GreaterThan(Zero) && !ratio.Equal(decimal.NewFromInt(1)) {
 				for _, l := range lots {
@@ -189,9 +247,15 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				}
 				avgUnit := Zero
 				if poolQty.GreaterThan(Zero) {
-					avgUnit = poolCost.Div(poolQty)
+					avgUnit = Q6(poolCost.Div(poolQty))
 				}
-				// Consume FIFO shares physically while pricing at weighted avg cost
+				for _, l := range lots {
+					if l.qty.GreaterThan(Zero) {
+						l.unitCost = avgUnit
+					}
+				}
+				// Consume FIFO shares physically while pricing at weighted avg cost,
+				// allocating net realized P&L accurately per consumed lot's holding term.
 				for _, l := range lots {
 					if remaining.LessThanOrEqual(Zero) {
 						break
@@ -209,21 +273,24 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 					matchedCost = matchedCost.Add(costSlice)
 					holdDays := calcHoldingDays(l.openTime, txTime)
 					term := termLabel(holdDays)
-					if term == "LONG" {
-						hasLong = true
-					} else {
-						hasShort = true
-					}
 					sliceProceeds := Zero
 					if qty.GreaterThan(Zero) {
 						sliceProceeds = proceeds.Mul(take.Div(qty))
+					}
+					slicePL := sliceProceeds.Sub(costSlice)
+					if term == "LONG" {
+						hasLong = true
+						longTermPL = longTermPL.Add(slicePL)
+					} else {
+						hasShort = true
+						shortTermPL = shortTermPL.Add(slicePL)
 					}
 					matchedList = append(matchedList, MatchedLotDetail{
 						LotID:       l.lotID,
 						OpenDate:    l.openDate,
 						Quantity:    Float64(take, 4),
 						UnitCost:    Float64(avgUnit, 4),
-						RealizedPL:  Float64(sliceProceeds.Sub(costSlice), 2),
+						RealizedPL:  Float64(slicePL, 2),
 						HoldingDays: holdDays,
 						Term:        term,
 					})
@@ -314,13 +381,6 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 
 			pl := Q2(proceeds.Sub(matchedCost))
 			totalRealized = totalRealized.Add(pl)
-			if normMethod == "avg" {
-				if hasLong && !hasShort {
-					longTermPL = longTermPL.Add(pl)
-				} else {
-					shortTermPL = shortTermPL.Add(pl)
-				}
-			}
 
 			plPct := 0.0
 			if matchedCost.GreaterThan(Zero) {
@@ -400,10 +460,12 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 		return openLots[i].OpenDate < openLots[j].OpenDate
 	})
 
-	// Reverse realized trades newest first
-	sort.Slice(realized, func(i, j int) bool {
-		if realized[i].TxTime != realized[j].TxTime {
-			return realized[i].TxTime > realized[j].TxTime
+	// Reverse realized trades newest first (by parsed UTC instant)
+	sort.SliceStable(realized, func(i, j int) bool {
+		ti := parseTxTime(realized[i].TxTime, realized[i].TradeDate)
+		tj := parseTxTime(realized[j].TxTime, realized[j].TradeDate)
+		if !ti.Equal(tj) {
+			return ti.After(tj)
 		}
 		return realized[i].TxID > realized[j].TxID
 	})
@@ -574,13 +636,34 @@ func PreviewHIFOSell(openLots []OpenTaxLot, accountID, symbol string, qty, estPr
 }
 
 func parseTxTime(txTime, tradeDate string) time.Time {
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
-		if t, err := time.Parse(layout, strings.TrimSpace(txTime)); err == nil {
+	s := strings.TrimSpace(txTime)
+	if s != "" {
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02T15:04:05-0700",
+			"2006-01-02T15:04:05+0000",
+			"2006-01-02 15:04:05-07:00",
+			"2006-01-02 15:04:05",
+			"2006-01-02T15:04:05",
+			"20060102;150405",
+			"20060102150405",
+			"2006-01-02",
+			"20060102",
+		} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.UTC()
+			}
+		}
+	}
+	td := strings.TrimSpace(tradeDate)
+	if len(td) >= 10 {
+		if t, err := time.Parse("2006-01-02", td[:10]); err == nil {
 			return t.UTC()
 		}
 	}
-	if len(tradeDate) >= 10 {
-		if t, err := time.Parse("2006-01-02", tradeDate[:10]); err == nil {
+	if len(td) == 8 {
+		if t, err := time.Parse("20060102", td); err == nil {
 			return t.UTC()
 		}
 	}

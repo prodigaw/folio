@@ -49,6 +49,7 @@ type previewRecord struct {
 type Service struct {
 	cfgMgr    *config.Manager
 	store     *sqlite.Store
+	clock     *domain.MarketClock
 	registry  *broker.Registry
 	schwabCli *schwab.Client
 	quoteSvc  *quotes.Service
@@ -61,6 +62,9 @@ type Service struct {
 	inflightIdem map[string]bool
 	acctCacheAt  time.Time
 	acctCache    []domain.TradeAccount
+
+	acctLocksMu sync.Mutex
+	acctLocks   map[string]*sync.Mutex
 }
 
 func NewService(
@@ -76,6 +80,7 @@ func NewService(
 	return &Service{
 		cfgMgr:       cfgMgr,
 		store:        store,
+		clock:        domain.NewMarketClock(),
 		registry:     registry,
 		schwabCli:    schwabCli,
 		quoteSvc:     quoteSvc,
@@ -84,7 +89,35 @@ func NewService(
 		hub:          hub,
 		previews:     map[string]previewRecord{},
 		inflightIdem: map[string]bool{},
+		acctLocks:    map[string]*sync.Mutex{},
 	}
+}
+
+func (s *Service) accountLock(acctID string) *sync.Mutex {
+	k := strings.TrimSpace(acctID)
+	s.acctLocksMu.Lock()
+	defer s.acctLocksMu.Unlock()
+	if s.acctLocks == nil {
+		s.acctLocks = map[string]*sync.Mutex{}
+	}
+	lk, ok := s.acctLocks[k]
+	if !ok {
+		lk = &sync.Mutex{}
+		s.acctLocks[k] = lk
+	}
+	return lk
+}
+
+func (s *Service) isAccountAllowed(acctID, acctLabel string) bool {
+	cfg := s.cfgMgr.Current()
+	allowed := cfg.Trading.AllowedAccounts
+	if len(allowed) == 0 && s.Mode() != "mock" {
+		allowed = cfg.Schwab.AccountHashes
+	}
+	if len(allowed) == 0 {
+		return true
+	}
+	return schwab.AccountMatchesFilter("", acctID, acctLabel, allowed)
 }
 
 // Mode returns one of: mock | disabled | unavailable | dry_run | live.
@@ -234,7 +267,9 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 			a.Positions[p.Symbol] += domain.Float64(p.Quantity, 4)
 		}
 		for _, a := range byAcct {
-			accounts = append(accounts, *a)
+			if s.isAccountAllowed(a.AccountID, a.Account) {
+				accounts = append(accounts, *a)
+			}
 		}
 	} else {
 		cfg := s.cfgMgr.Current()
@@ -549,17 +584,7 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 	}
 	fp := spec.Fingerprint()
 
-	if prevOrder, prevHash, found, _ := s.store.FindOrderByIdempotencyKey(ctx, idem); found {
-		if prevHash != "" && prevHash != fp {
-			return SubmitResult{}, &TradeError{
-				Status:  409,
-				Code:    "idempotency_mismatch",
-				Message: "该幂等键已绑定不同参数的委托请求，禁止复用",
-			}
-		}
-		return SubmitResult{Order: prevOrder, Duplicate: true, Mode: s.Mode()}, nil
-	}
-
+	// TRD-H2: claim inflight idempotency placeholder BEFORE querying store so concurrent duplicates cannot race past DB check.
 	s.mu.Lock()
 	if s.inflightIdem[idem] {
 		s.mu.Unlock()
@@ -573,11 +598,51 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		s.mu.Unlock()
 	}()
 
+	if prevOrder, prevHash, found, _ := s.store.FindOrderByIdempotencyKey(ctx, idem); found {
+		if prevHash != "" && prevHash != fp {
+			return SubmitResult{}, &TradeError{
+				Status:  409,
+				Code:    "idempotency_mismatch",
+				Message: "该幂等键已绑定不同参数的委托请求，禁止复用",
+			}
+		}
+		if entered, pErr := time.Parse(time.RFC3339, prevOrder.EnteredTime); pErr == nil && time.Since(entered) > idempotencyTTL {
+			return SubmitResult{}, &TradeError{
+				Status:  409,
+				Code:    "idempotency_expired",
+				Message: "该幂等键已超过 10 分钟有效期，请重新发起委托",
+			}
+		}
+		return SubmitResult{Order: prevOrder, Duplicate: true, Mode: s.Mode()}, nil
+	}
+
+	// TRD-C1: atomically verify and consume single-use preview token BEFORE per-account submission.
 	tcfg := s.cfgMgr.Current().Trading
 	if tcfg.RequirePreview {
-		if err := s.checkPreviewToken(in.PreviewToken, fp); err != nil {
+		if err := s.claimPreviewToken(in.PreviewToken, fp); err != nil {
 			return SubmitResult{}, err
 		}
+	}
+
+	// TRD-C2: serialize submissions per account, force-refresh buying power & holdings, and fail-closed on risk checks.
+	lk := s.accountLock(acct.AccountHash)
+	lk.Lock()
+	defer lk.Unlock()
+
+	freshAccts, err := s.ListAccounts(ctx, true)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	foundFresh := false
+	for _, fa := range freshAccts {
+		if fa.AccountHash == acct.AccountHash || fa.AccountID == acct.AccountID {
+			acct = fa
+			foundFresh = true
+			break
+		}
+	}
+	if !foundFresh {
+		return SubmitResult{}, &TradeError{Status: 403, Code: "account_not_allowed", Message: "指定账户不在允许交易白名单内"}
 	}
 
 	refPrice, err := s.referencePrice(ctx, spec)
@@ -610,17 +675,11 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			brokerOID, status, err = ad.PlaceOrder(ctx, acct.AccountHash, spec)
 		}
 		if err != nil {
-			var apiErr *schwab.APIError
-			var ibErr *ibkr.APIError
-			if (errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500) ||
-				(errors.As(err, &ibErr) && ibErr.Status >= 400 && ibErr.Status < 500) {
-				s.consumePreviewToken(in.PreviewToken)
-			}
 			return SubmitResult{}, mapBrokerErr(acct.Broker, err)
 		}
-		s.consumePreviewToken(in.PreviewToken)
 		if brokerOID == "" {
-			brokerOID = "LIVE-" + idem[:8]
+			hx, _ := security.RandomTokenHex(6)
+			brokerOID = "LIVE-" + strings.ToUpper(hx)
 		}
 		if status == "" {
 			status = "ACCEPTED"
@@ -653,26 +712,37 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			Cancelable:        isAct,
 			EnteredTime:       nowISO,
 		}
-		_ = s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker})
+		if saveErr := s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker}); saveErr != nil {
+			slog.Error("save live trade order failed", "order_id", order.OrderID, "err", saveErr)
+		}
 		s.invalidateAccountCache()
 		go s.engine.RefreshPositions(context.Background(), "trade")
 	} else {
-		s.consumePreviewToken(in.PreviewToken)
 		prefix := "MOCK-"
 		if mode == "dry_run" {
 			prefix = "DRY-"
 		}
 		if replaceOrderID != "" {
-			if prev, ok, _ := s.store.GetTradeOrder(ctx, replaceOrderID); ok {
-				if prev.AccountID != acct.AccountHash {
-					return SubmitResult{}, &TradeError{Status: 403, Code: "account_mismatch", Message: "原委托不属于当前选中账户"}
-				}
-				prev.Status = "REPLACED"
-				prev.StatusLabel = domain.OrderStatusLabel("REPLACED")
-				prev.Editable = false
-				prev.Cancelable = false
-				prev.CloseTime = nowISO
-				_ = s.store.SaveTradeOrder(ctx, prev, "", "", "replaced", map[string]any{"by": idem})
+			prev, ok, gErr := s.store.GetTradeOrder(ctx, replaceOrderID)
+			if gErr != nil {
+				return SubmitResult{}, gErr
+			}
+			if !ok {
+				return SubmitResult{}, &TradeError{Status: 404, Code: "order_not_found", Message: "未找到待改单的原委托"}
+			}
+			if prev.AccountID != acct.AccountHash {
+				return SubmitResult{}, &TradeError{Status: 403, Code: "account_mismatch", Message: "原委托不属于当前选中账户"}
+			}
+			if !domain.IsOrderActive(prev.Status) {
+				return SubmitResult{}, &TradeError{Status: 400, Code: "not_replaceable", Message: "该委托已结束，无法改单"}
+			}
+			prev.Status = "REPLACED"
+			prev.StatusLabel = domain.OrderStatusLabel("REPLACED")
+			prev.Editable = false
+			prev.Cancelable = false
+			prev.CloseTime = nowISO
+			if saveErr := s.store.SaveTradeOrder(ctx, prev, "", "", "replaced", map[string]any{"by": idem}); saveErr != nil {
+				slog.Error("mark replaced order failed", "order_id", prev.OrderID, "err", saveErr)
 			}
 		}
 
@@ -769,6 +839,9 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 		if accountHash != "" && o.AccountID != accountHash && o.Account != accountHash {
 			return domain.TradeOrder{}, &TradeError{Status: 403, Code: "account_mismatch", Message: "委托归属账户不匹配"}
 		}
+		if !s.isAccountAllowed(o.AccountID, o.Account) {
+			return domain.TradeOrder{}, &TradeError{Status: 403, Code: "account_not_allowed", Message: "指定账户不在允许交易白名单内"}
+		}
 		if !domain.IsOrderActive(o.Status) {
 			return domain.TradeOrder{}, &TradeError{Status: 400, Code: "not_cancelable", Message: "该委托已结束，无法撤单"}
 		}
@@ -777,7 +850,9 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 		o.Editable = false
 		o.Cancelable = false
 		o.CloseTime = time.Now().UTC().Format(time.RFC3339)
-		_ = s.store.SaveTradeOrder(ctx, o, "", "", "canceled", nil)
+		if saveErr := s.store.SaveTradeOrder(ctx, o, "", "", "canceled", nil); saveErr != nil {
+			slog.Error("save canceled order failed", "order_id", o.OrderID, "err", saveErr)
+		}
 		s.invalidateAccountCache()
 		if s.hub != nil {
 			s.hub.Broadcast("order_update", o)
@@ -822,7 +897,9 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 		resOrder.StatusLabel = domain.OrderStatusLabel(nextStatus)
 		resOrder.Editable = false
 		resOrder.Cancelable = false
-		_ = s.store.SaveTradeOrder(ctx, resOrder, "", "", "canceled_live", map[string]any{"broker": acct.Broker})
+		if saveErr := s.store.SaveTradeOrder(ctx, resOrder, "", "", "canceled_live", map[string]any{"broker": acct.Broker}); saveErr != nil {
+			slog.Error("save live canceled order failed", "order_id", resOrder.OrderID, "err", saveErr)
+		}
 	}
 	if s.hub != nil {
 		s.hub.Broadcast("order_update", resOrder)
@@ -903,14 +980,22 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 		}
 	}
 
+	orders, listErr := s.ListOrders(ctx, 60, "ACTIVE", acct.AccountHash)
+	if listErr != nil {
+		// Fail-closed: never place live/simulated risk orders without verifying active open orders
+		return &TradeError{
+			Status:  503,
+			Code:    "open_orders_unavailable",
+			Message: "无法核验账户在途挂单状态，出于风控已拦截下单",
+		}
+	}
+
 	if spec.Side == "SELL" {
 		held := acct.Positions[spec.Symbol]
 		reserved := 0.0
-		if orders, err := s.ListOrders(ctx, 14, "ACTIVE", acct.AccountHash); err == nil {
-			for _, o := range orders {
-				if o.Symbol == spec.Symbol && o.Side == "SELL" && o.OrderID != spec.ReplaceOrderID {
-					reserved += o.RemainingQuantity
-				}
+		for _, o := range orders {
+			if o.Symbol == spec.Symbol && o.Side == "SELL" && o.OrderID != spec.ReplaceOrderID {
+				reserved += o.RemainingQuantity
 			}
 		}
 		available := held - reserved
@@ -923,20 +1008,69 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 		}
 	}
 
-	if spec.Side == "BUY" && !isReplace {
-		if acct.BuyingPower <= 0 {
-			return &TradeError{
-				Status:  400,
-				Code:    "insufficient_buying_power",
-				Message: fmt.Sprintf("账户 %s 当前可用购买力不足（$%.2f）", acct.Account, acct.BuyingPower),
+	if spec.Side == "BUY" {
+		reservedBuy := 0.0
+		prevNotional := 0.0
+		var quoteCache map[string]domain.Quote
+		quoteFor := func(sym string) float64 {
+			if quoteCache == nil && s.store != nil {
+				quoteCache, _ = s.store.GetQuotes(ctx)
+			}
+			if q, ok := quoteCache[sym]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+				return domain.Float64(*q.LastPrice, 4)
+			}
+			return 0
+		}
+		orderNotional := func(o domain.TradeOrder) float64 {
+			if o.CashAmount != nil && *o.CashAmount > 0 {
+				if o.Quantity > 0 && o.RemainingQuantity >= 0 && o.RemainingQuantity < o.Quantity {
+					return *o.CashAmount * (o.RemainingQuantity / o.Quantity)
+				}
+				return *o.CashAmount
+			}
+			rem := o.RemainingQuantity
+			if rem <= 0 {
+				rem = o.Quantity
+			}
+			px := 0.0
+			if o.Price != nil && *o.Price > 0 {
+				px = *o.Price
+			} else if o.StopPrice != nil && *o.StopPrice > 0 {
+				px = *o.StopPrice
+			} else {
+				px = quoteFor(o.Symbol)
+			}
+			return rem * px
+		}
+		for _, o := range orders {
+			if o.Side != "BUY" {
+				continue
+			}
+			n := orderNotional(o)
+			if isReplace && spec.ReplaceOrderID != "" && o.OrderID == spec.ReplaceOrderID {
+				prevNotional = n
+				continue
+			}
+			reservedBuy += n
+		}
+		if isReplace && prevNotional == 0 && spec.ReplaceOrderID != "" {
+			if prev, ok, _ := s.store.GetTradeOrder(ctx, spec.ReplaceOrderID); ok && prev.Side == "BUY" {
+				prevNotional = orderNotional(prev)
 			}
 		}
-		required := estNotional * 1.05
-		if required > acct.BuyingPower {
-			return &TradeError{
-				Status:  400,
-				Code:    "insufficient_buying_power",
-				Message: fmt.Sprintf("预估需购买力（含 5%% 缓冲）$%.2f 超出账户可用购买力 $%.2f", required, acct.BuyingPower),
+
+		neededNotional := estNotional
+		if isReplace {
+			neededNotional = math.Max(0, estNotional-prevNotional)
+		}
+		availBP := math.Max(0, acct.BuyingPower-reservedBuy)
+		if neededNotional > 0 {
+			if acct.BuyingPower <= 0 || neededNotional*1.05 > availBP {
+				return &TradeError{
+					Status:  400,
+					Code:    "insufficient_buying_power",
+					Message: fmt.Sprintf("预估需购买力（含 5%% 缓冲）$%.2f 超出账户剩余可用购买力 $%.2f（总额度 $%.2f，在途买单占用 $%.2f）", neededNotional*1.05, availBP, acct.BuyingPower, reservedBuy),
+				}
 			}
 		}
 	}
@@ -966,6 +1100,32 @@ func (s *Service) resolveAccount(ctx context.Context, requested string) (domain.
 	return domain.TradeAccount{}, &TradeError{Status: 403, Code: "account_not_allowed", Message: "指定账户不在允许交易白名单内"}
 }
 
+func (s *Service) isQuoteFreshForLiveTrade(q domain.Quote) bool {
+	if s.Mode() != "live" {
+		return true
+	}
+	if strings.TrimSpace(q.AsOf) == "" {
+		return false
+	}
+	var parsed time.Time
+	var err error
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		parsed, err = time.Parse(layout, strings.TrimSpace(q.AsOf))
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return false
+	}
+	sess := s.clock.EffectiveSession(time.Now())
+	maxAge := 24 * time.Hour
+	if sess == "regular" || sess == "pre" || sess == "post" {
+		maxAge = 15 * time.Minute
+	}
+	return time.Since(parsed) <= maxAge
+}
+
 func (s *Service) referencePrice(ctx context.Context, spec domain.OrderSpec) (float64, error) {
 	if spec.Price != nil && *spec.Price > 0 {
 		return *spec.Price, nil
@@ -973,11 +1133,14 @@ func (s *Service) referencePrice(ctx context.Context, spec domain.OrderSpec) (fl
 	if spec.StopPrice != nil && *spec.StopPrice > 0 {
 		return *spec.StopPrice, nil
 	}
-	if q, ok, _ := s.store.GetQuote(ctx, spec.Symbol); ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+	if q, ok, _ := s.store.GetQuote(ctx, spec.Symbol); ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) && s.isQuoteFreshForLiveTrade(q) {
 		return domain.Float64(*q.LastPrice, 4), nil
 	}
 	s.quoteSvc.Refresh(ctx, []string{spec.Symbol}, true)
 	if q, ok, _ := s.store.GetQuote(ctx, spec.Symbol); ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+		if !s.isQuoteFreshForLiveTrade(q) {
+			return 0, &TradeError{Status: 400, Code: "stale_quote", Message: fmt.Sprintf("%s 实时行情已过期，请刷新行情或改用限价单", spec.Symbol)}
+		}
 		return domain.Float64(*q.LastPrice, 4), nil
 	}
 	return 0, &TradeError{Status: 400, Code: "no_reference_price", Message: fmt.Sprintf("无法获取 %s 的参考报价，请改用限价单", spec.Symbol)}
@@ -1117,31 +1280,26 @@ func (s *Service) storePreview(rec previewRecord) {
 	s.previews[rec.token] = rec
 }
 
-func (s *Service) checkPreviewToken(tok, expectedFP string) error {
+func (s *Service) claimPreviewToken(tok, expectedFP string) error {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
 		return &TradeError{Status: 400, Code: "preview_required", Message: "提交委托前必须先完成预检"}
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	rec, ok := s.previews[tok]
-	s.mu.Unlock()
 	if !ok {
 		return &TradeError{Status: 400, Code: "invalid_preview_token", Message: "预检令牌无效或已使用，请重新预检"}
 	}
 	if time.Now().UTC().After(rec.expiresAt) {
-		s.consumePreviewToken(tok)
+		delete(s.previews, tok)
 		return &TradeError{Status: 400, Code: "preview_expired", Message: "预检令牌已过期（180秒），请重新预检"}
 	}
 	if rec.fingerprint != expectedFP {
 		return &TradeError{Status: 400, Code: "preview_mismatch", Message: "订单参数已变更，请重新执行预检"}
 	}
+	delete(s.previews, tok)
 	return nil
-}
-
-func (s *Service) consumePreviewToken(tok string) {
-	s.mu.Lock()
-	delete(s.previews, strings.TrimSpace(tok))
-	s.mu.Unlock()
 }
 
 func (s *Service) invalidateAccountCache() {

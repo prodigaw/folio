@@ -44,7 +44,12 @@ func (s *Store) SaveTradeOrder(ctx context.Context, o domain.TradeOrder, idempot
 			ON CONFLICT(order_id) DO UPDATE SET
 				broker_order_id = excluded.broker_order_id,
 				broker = excluded.broker,
+				side = excluded.side,
+				order_type = excluded.order_type,
 				order_mode = excluded.order_mode,
+				session = excluded.session,
+				duration = excluded.duration,
+				quantity = excluded.quantity,
 				cash_amount = excluded.cash_amount,
 				filled_quantity = excluded.filled_quantity,
 				remaining_quantity = excluded.remaining_quantity,

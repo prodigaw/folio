@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 const (
 	mcpDefaultProtocolVersion = "2025-03-26"
 	mcpMaxBodyBytes           = 256 * 1024
-	mcpMaxBatchSize           = 16
+	mcpMaxBatchSize           = 8
 )
 
 type mcpRPCRequest struct {
@@ -55,6 +56,13 @@ func (s *Server) authorizeMCP(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	ip := s.authSvc.ClientIP(r)
+	if s.mcpReqLimiter != nil {
+		if allowed, retryAfter := s.mcpReqLimiter.AllowAndRecord(ip); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeMCPHTTPError(w, http.StatusTooManyRequests, -32002, "Too many MCP requests")
+			return false
+		}
+	}
 	if s.mcpLimiter != nil {
 		if allowed, retryAfter := s.mcpLimiter.Allow(ip); !allowed {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
@@ -72,7 +80,9 @@ func (s *Server) authorizeMCP(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	got := strings.TrimSpace(authz[7:])
-	if len(got) > 512 || subtle.ConstantTimeCompare([]byte(got), []byte(cfg.ReadOnlyToken)) != 1 {
+	gotHash := sha256.Sum256([]byte(got))
+	wantHash := sha256.Sum256([]byte(cfg.ReadOnlyToken))
+	if len(got) > 512 || subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) != 1 {
 		if s.mcpLimiter != nil {
 			s.mcpLimiter.RecordFailure(ip)
 		}
@@ -150,6 +160,14 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		if len(batch) > mcpMaxBatchSize {
 			writeMCPHTTPError(w, http.StatusBadRequest, -32600, "JSON-RPC batch size exceeds limit")
 			return
+		}
+		if len(batch) > 1 && s.mcpReqLimiter != nil {
+			ip := s.authSvc.ClientIP(r)
+			if allowed, retryAfter := s.mcpReqLimiter.AllowAndRecordN(ip, len(batch)-1); !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				writeMCPHTTPError(w, http.StatusTooManyRequests, -32002, "Too many MCP requests")
+				return
+			}
 		}
 		responses := make([]mcpRPCResponse, 0, len(batch))
 		for _, req := range batch {
@@ -385,6 +403,9 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
 		}
+		if args.Limit <= 0 || args.Limit > 200 {
+			args.Limit = 200
+		}
 		return s.mcpHoldings(ctx, args.Symbol, args.SortBy, args.Limit)
 	case "get_daily_briefing":
 		return s.labSvc.Briefing(ctx, false, "", false)
@@ -463,6 +484,30 @@ func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, erro
 		}
 	}
 
+	type safeAccountSummary struct {
+		Broker           string                    `json:"broker"`
+		BrokerLabel      string                    `json:"broker_label"`
+		AccountLabel     string                    `json:"account_label"`
+		DisplayName      string                    `json:"display_name"`
+		Cash             float64                   `json:"cash"`
+		BuyingPower      float64                   `json:"buying_power"`
+		LiquidationValue float64                   `json:"liquidation_value"`
+		Capabilities     domain.BrokerCapabilities `json:"capabilities"`
+	}
+	safeAccounts := make([]safeAccountSummary, 0, len(pf.AccountDetails))
+	for _, a := range pf.AccountDetails {
+		safeAccounts = append(safeAccounts, safeAccountSummary{
+			Broker:           a.Broker,
+			BrokerLabel:      a.BrokerLabel,
+			AccountLabel:     a.AccountLabel,
+			DisplayName:      a.DisplayName,
+			Cash:             a.Cash,
+			BuyingPower:      a.BuyingPower,
+			LiquidationValue: a.LiquidationValue,
+			Capabilities:     a.Capabilities,
+		})
+	}
+
 	return map[string]any{
 		"as_of":                displayTime,
 		"as_of_utc":            now.UTC().Format(time.RFC3339),
@@ -487,7 +532,7 @@ func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, erro
 		"annual_dividend_est":  pf.AnnualDividend,
 		"monthly_dividend_est": pf.MonthlyDividend,
 		"portfolio_yield_pct":  pf.PortfolioYield,
-		"accounts":             pf.AccountDetails,
+		"accounts":             safeAccounts,
 		"top_gainers_today":    topGainers,
 		"top_losers_today":     topLosers,
 	}, nil
@@ -532,6 +577,14 @@ func (s *Server) mcpHoldings(ctx context.Context, symbolFilter string, sortBy st
 		if name == "" {
 			name = p.Description
 		}
+		var sanitizedLots []domain.PositionLot
+		if len(p.Lots) > 0 {
+			sanitizedLots = make([]domain.PositionLot, len(p.Lots))
+			for idx, lot := range p.Lots {
+				lot.AccountID = ""
+				sanitizedLots[idx] = lot
+			}
+		}
 		rows = append(rows, holdingRow{
 			Symbol:        p.Symbol,
 			Name:          name,
@@ -552,7 +605,7 @@ func (s *Server) mcpHoldings(ctx context.Context, symbolFilter string, sortBy st
 			HifoNextCost:  p.HifoNextCost,
 			QuoteSource:   p.QuoteSource,
 			QuoteAsOf:     p.QuoteAsOf,
-			Lots:          p.Lots,
+			Lots:          sanitizedLots,
 		})
 	}
 
@@ -575,7 +628,10 @@ func (s *Server) mcpHoldings(ctx context.Context, symbolFilter string, sortBy st
 		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].WeightPct) > ptrVal(rows[j].WeightPct) })
 	}
 
-	if limit > 0 && limit < len(rows) {
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	if limit < len(rows) {
 		rows = rows[:limit]
 	}
 

@@ -979,7 +979,10 @@ interface WorkspaceLayoutContextValue {
 const WorkspaceLayoutContext = createContext<WorkspaceLayoutContextValue | null>(null);
 
 export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadStoredLayout(false));
+  const isTestEnv = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
+  const [layout, setLayout] = useState<WorkspaceLayoutState>(() =>
+    isTestEnv ? loadStoredLayout(false) : buildDefaultState()
+  );
   const [editMode, setEditMode] = useState(false);
   const [catalogPage, setCatalogPage] = useState<PageKey | null>(null);
   const [featureManagerOpen, setFeatureManagerOpen] = useState(false);
@@ -989,8 +992,6 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
   const hydratedRef = useRef(false);
   const skipNextUploadRef = useRef(false);
 
-  const isTestEnv = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
-
   // Strictly isolate Demo Mode vs Owner workspace layouts & cloud persistence.
   const syncSessionMode = useCallback(
     (mode: SessionInfo['mode']) => {
@@ -998,38 +999,11 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       if (mode === 'demo') {
         cloudWritableRef.current = false;
         hydratedRef.current = true;
-        setSessionScope((prev) => {
-          if (prev !== 'demo') {
-            skipNextUploadRef.current = true;
-            // Demo mode strictly reads isolated sessionStorage (never leaks Owner localStorage memos/goals!)
-            setLayout(loadStoredLayout(true));
-          }
-          return 'demo';
-        });
+        setSessionScope('demo');
         return;
       }
       if (mode === 'owner' || mode === 'local') {
-        setSessionScope((prev) => {
-          if (prev !== 'owner') {
-            hydratedRef.current = false;
-            skipNextUploadRef.current = true;
-            setLayout(loadStoredLayout(false));
-            void api
-              .getWorkspaceLayout()
-              .then((res) => {
-                cloudWritableRef.current = !res.readonly;
-                if (res.synced && res.layout && typeof res.layout === 'object') {
-                  skipNextUploadRef.current = true;
-                  setLayout(sanitizeState(res.layout));
-                }
-                hydratedRef.current = true;
-              })
-              .catch(() => {
-                hydratedRef.current = true;
-              });
-          }
-          return 'owner';
-        });
+        setSessionScope('owner');
         return;
       }
       // Expired or anonymous: wipe Owner local layout cache so private notes never remain on shared devices
@@ -1041,6 +1015,43 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
     },
     [isTestEnv]
   );
+
+  useEffect(() => {
+    if (isTestEnv || sessionScope === 'unknown') return;
+    let active = true;
+    if (sessionScope === 'demo') {
+      cloudWritableRef.current = false;
+      hydratedRef.current = true;
+      skipNextUploadRef.current = true;
+      // Demo mode strictly reads isolated sessionStorage (never leaks Owner localStorage memos/goals)
+      setLayout(loadStoredLayout(true));
+      return () => {
+        active = false;
+      };
+    }
+
+    hydratedRef.current = false;
+    skipNextUploadRef.current = true;
+    setLayout(loadStoredLayout(false));
+    void api
+      .getWorkspaceLayout()
+      .then((res) => {
+        if (!active) return;
+        cloudWritableRef.current = !res.readonly;
+        if (res.synced && res.layout && typeof res.layout === 'object') {
+          skipNextUploadRef.current = true;
+          setLayout(sanitizeState(res.layout));
+        }
+        hydratedRef.current = true;
+      })
+      .catch(() => {
+        if (active) hydratedRef.current = true;
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [sessionScope, isTestEnv]);
 
   // Persist to isolated storage (Demo -> sessionStorage, Owner -> localStorage + SQLite), sync root DOM attributes
   useEffect(() => {
@@ -1242,15 +1253,16 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       activePreset: 'custom',
       pages: {
         ...prev.pages,
-        [page]: prev.pages[page].map((w) =>
-          w.id === widgetId
-            ? {
-                ...w,
-                ...patch,
-                config: patch.config !== undefined ? { ...(w.config ?? {}), ...patch.config } : w.config,
-              }
-            : w
-        ),
+        [page]: prev.pages[page].map((w) => {
+          if (w.id !== widgetId) return w;
+          const mergedConfig =
+            patch.config !== undefined ? sanitizeWidgetConfig(w.type as WidgetType, { ...(w.config ?? {}), ...patch.config }) : w.config;
+          return {
+            ...w,
+            ...patch,
+            config: mergedConfig,
+          };
+        }),
       },
     }));
   }, []);

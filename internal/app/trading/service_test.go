@@ -1,13 +1,19 @@
 package trading
 
 import (
+	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"folio/internal/adapters/ibkr"
 	"folio/internal/adapters/schwab"
+	"folio/internal/config"
 	"folio/internal/domain"
+	"folio/internal/storage/sqlite"
+	"github.com/shopspring/decimal"
 )
 
 func TestMapBrokerErrPreserves4xxStatus(t *testing.T) {
@@ -70,5 +76,220 @@ func TestBrokerRulesErrorUsesAccurateBrokerLabel(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "IBKR 远程 MCP") || strings.Contains(err.Error(), "嘉信") {
 		t.Fatalf("unexpected error label for IBKR MCP fractional rejection: %q", err.Error())
+	}
+}
+
+func newTestMockTradingService(t *testing.T, balances []domain.CashBalance, allowed []string) (*Service, *sqlite.Store, *config.Manager) {
+	t.Helper()
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "trading.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if len(balances) > 0 {
+		if err := st.SaveCashBalances(context.Background(), balances, "mock"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.Trading.Enabled = true
+	cfg.Trading.RequirePreview = true
+	cfg.Trading.MaxOrderNotional = 50000
+	cfg.Trading.AllowedAccounts = allowed
+	cfgMgr := config.NewManager(cfg, true)
+	svc := NewService(cfgMgr, st, nil, nil, nil, nil, nil, nil)
+	return svc, st, cfgMgr
+}
+
+func TestSubmitOrderPreviewTokenReplayConcurrency(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestMockTradingService(t, []domain.CashBalance{
+		{
+			AccountID:        "acct1",
+			Broker:           "schwab",
+			AccountLabel:     "…1234",
+			Currency:         "USD",
+			Amount:           decimal.NewFromInt(100000),
+			BuyingPower:      decimal.NewFromInt(100000),
+			LiquidationValue: decimal.NewFromInt(100000),
+		},
+	}, nil)
+
+	px := 100.0
+	input := domain.OrderInput{
+		AccountHash: "acct1",
+		Symbol:      "NVDA",
+		Side:        "BUY",
+		OrderMode:   "SHARES",
+		Quantity:    1,
+		OrderType:   "LIMIT",
+		Session:     "NORMAL",
+		Duration:    "DAY",
+		Price:       &px,
+	}
+	prev, err := svc.PreviewOrder(ctx, input)
+	if err != nil {
+		t.Fatalf("PreviewOrder failed: %v", err)
+	}
+
+	const n = 8
+	startCh := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			_, errs[idx] = svc.SubmitOrder(ctx, SubmitInput{
+				OrderInput:     input,
+				PreviewToken:   prev.PreviewToken,
+				IdempotencyKey: fmt.Sprintf("idem-replay-%02d", idx),
+			}, "")
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+
+	okCount, failCount := 0, 0
+	for _, e := range errs {
+		if e == nil {
+			okCount++
+		} else {
+			failCount++
+		}
+	}
+	if okCount != 1 || failCount != n-1 {
+		t.Fatalf("expected exactly 1 success and %d rejections on preview token replay, got ok=%d fail=%d errs=%v", n-1, okCount, failCount, errs)
+	}
+}
+
+func TestSubmitOrderConcurrentBuyingPowerSerialization(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestMockTradingService(t, []domain.CashBalance{
+		{
+			AccountID:        "acct1",
+			Broker:           "schwab",
+			AccountLabel:     "…1234",
+			Currency:         "USD",
+			Amount:           decimal.NewFromInt(1000),
+			BuyingPower:      decimal.NewFromInt(1000),
+			LiquidationValue: decimal.NewFromInt(1000),
+		},
+	}, nil)
+
+	px := 100.0
+	in1 := domain.OrderInput{
+		AccountHash: "acct1",
+		Symbol:      "NVDA",
+		Side:        "BUY",
+		OrderMode:   "SHARES",
+		Quantity:    8,
+		OrderType:   "LIMIT",
+		Session:     "NORMAL",
+		Duration:    "DAY",
+		Price:       &px,
+	}
+	in2 := in1
+	in2.Symbol = "AAPL"
+
+	prev1, err := svc.PreviewOrder(ctx, in1)
+	if err != nil {
+		t.Fatalf("PreviewOrder 1 failed: %v", err)
+	}
+	prev2, err := svc.PreviewOrder(ctx, in2)
+	if err != nil {
+		t.Fatalf("PreviewOrder 2 failed: %v", err)
+	}
+
+	startCh := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	inputs := []struct {
+		in  domain.OrderInput
+		tok string
+		key string
+	}{
+		{in1, prev1.PreviewToken, "idem-bp-concurrent-01"},
+		{in2, prev2.PreviewToken, "idem-bp-concurrent-02"},
+	}
+	for i := range inputs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			_, errs[idx] = svc.SubmitOrder(ctx, SubmitInput{
+				OrderInput:     inputs[idx].in,
+				PreviewToken:   inputs[idx].tok,
+				IdempotencyKey: inputs[idx].key,
+			}, "")
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+
+	okCount, bpRejectCount := 0, 0
+	for _, e := range errs {
+		if e == nil {
+			okCount++
+			continue
+		}
+		if te, ok := e.(*TradeError); ok && te.Code == "insufficient_buying_power" {
+			bpRejectCount++
+		}
+	}
+	if okCount != 1 || bpRejectCount != 1 {
+		t.Fatalf("expected 1 fill and 1 insufficient_buying_power rejection, got ok=%d bpReject=%d errs=%v", okCount, bpRejectCount, errs)
+	}
+}
+
+func TestAllowedAccountsEnforcedInMockAndCancel(t *testing.T) {
+	ctx := context.Background()
+	svc, st, _ := newTestMockTradingService(t, []domain.CashBalance{
+		{AccountID: "acct-allowed", Broker: "schwab", AccountLabel: "…1111", Currency: "USD", Amount: decimal.NewFromInt(5000), BuyingPower: decimal.NewFromInt(5000)},
+		{AccountID: "acct-blocked", Broker: "schwab", AccountLabel: "…9999", Currency: "USD", Amount: decimal.NewFromInt(5000), BuyingPower: decimal.NewFromInt(5000)},
+	}, []string{"acct-allowed"})
+
+	accts, err := svc.ListAccounts(ctx, true)
+	if err != nil {
+		t.Fatalf("ListAccounts failed: %v", err)
+	}
+	if len(accts) != 1 || accts[0].AccountID != "acct-allowed" {
+		t.Fatalf("expected only acct-allowed in ListAccounts, got %+v", accts)
+	}
+
+	px := 100.0
+	if err := st.SaveTradeOrder(ctx, domain.TradeOrder{
+		OrderID:           "MOCK-BLOCKED1",
+		Broker:            "schwab",
+		AccountID:         "acct-blocked",
+		Account:           "…9999",
+		Symbol:            "NVDA",
+		AssetType:         "EQUITY",
+		Side:              "BUY",
+		OrderType:         "LIMIT",
+		OrderMode:         "SHARES",
+		Session:           "NORMAL",
+		Duration:          "DAY",
+		Quantity:          1,
+		RemainingQuantity: 1,
+		Price:             &px,
+		Status:            "WORKING",
+		Mode:              "mock",
+		Editable:          true,
+		Cancelable:        true,
+	}, "idem-seeded-blocked", "hash-1", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = svc.CancelOrder(ctx, "MOCK-BLOCKED1", "")
+	if err == nil {
+		t.Fatal("expected CancelOrder on disallowed account to fail")
+	}
+	te, ok := err.(*TradeError)
+	if !ok || te.Status != 403 || te.Code != "account_not_allowed" {
+		t.Fatalf("expected 403 account_not_allowed, got %T (%v)", err, err)
 	}
 }

@@ -113,8 +113,6 @@ CREATE TABLE IF NOT EXISTS watchlist_items (
     PRIMARY KEY (provider, group_name, symbol)
 );
 
-CREATE INDEX IF NOT EXISTS idx_watchlist_group ON watchlist_items(provider, group_name);
-
 CREATE TABLE IF NOT EXISTS equity_snapshots (
     granularity TEXT NOT NULL,
     bucket_key TEXT NOT NULL,
@@ -135,6 +133,7 @@ CREATE TABLE IF NOT EXISTS equity_snapshots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_equity_snapshots_lookup ON equity_snapshots(granularity, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_equity_snapshots_gran_day ON equity_snapshots(granularity, day DESC);
 
 CREATE TABLE IF NOT EXISTS trade_orders (
     order_id TEXT PRIMARY KEY,
@@ -169,6 +168,7 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 );
 
 CREATE INDEX IF NOT EXISTS idx_trade_orders_mode_entered ON trade_orders(mode, entered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_acct_entered ON trade_orders(account_id, entered_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_idem ON trade_orders(idempotency_key);
 
 CREATE TABLE IF NOT EXISTS order_audit_events (
@@ -188,6 +188,8 @@ CREATE TABLE IF NOT EXISTS seen_fills (
     updated_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_seen_fills_updated ON seen_fills(updated_at);
+
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
@@ -199,7 +201,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     revoked_at TEXT NOT NULL DEFAULT ''
 );
 
-CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 
 CREATE TABLE IF NOT EXISTS broker_tokens (
     broker TEXT PRIMARY KEY,
@@ -222,6 +224,8 @@ CREATE TABLE IF NOT EXISTS insight_cache (
     expires_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE INDEX IF NOT EXISTS idx_insight_cache_expires ON insight_cache(expires_at);
+
 CREATE TABLE IF NOT EXISTS trading_calendar_days (
     market TEXT NOT NULL DEFAULT 'US',
     trade_date TEXT NOT NULL,
@@ -240,8 +244,6 @@ CREATE TABLE IF NOT EXISTS system_events (
     message TEXT NOT NULL,
     payload_json TEXT NOT NULL DEFAULT '{}'
 );
-
-CREATE INDEX IF NOT EXISTS idx_system_events_id ON system_events(id DESC);
 
 -- v2 Tables: Real Broker Transactions, Margin Snapshots, Benchmark Bars, On-Demand Research Cache
 
@@ -319,6 +321,8 @@ CREATE TABLE IF NOT EXISTS research_cache (
     PRIMARY KEY(symbol, section)
 );
 
+CREATE INDEX IF NOT EXISTS idx_research_cache_expires ON research_cache(expires_at);
+
 -- v3 Tables: Cloud-Synced Workspace Layouts, Multi-Channel Alert Rules & Trigger History
 
 CREATE TABLE IF NOT EXISTS user_workspace_layouts (
@@ -356,7 +360,7 @@ CREATE TABLE IF NOT EXISTS alert_events (
     created_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_alert_events_created ON alert_events(id DESC);
+CREATE INDEX IF NOT EXISTS idx_alert_events_rule_id ON alert_events(rule_id, id DESC);
 
 -- v4 Table: TOTP MFA & Recovery Codes
 

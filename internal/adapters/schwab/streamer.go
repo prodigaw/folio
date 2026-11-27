@@ -58,6 +58,11 @@ func (s *Streamer) Status() map[string]any {
 }
 
 func (s *Streamer) Run(ctx context.Context) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Error("schwab streamer panic recovered", "panic", rec)
+		}
+	}()
 	backoff := 5 * time.Second
 	for {
 		if ctx.Err() != nil {
@@ -144,6 +149,7 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 			},
 		}},
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := conn.WriteJSON(loginReq); err != nil {
 		return fmt.Errorf("wss login send: %w", err)
 	}
@@ -197,6 +203,7 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 			},
 		},
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := conn.WriteJSON(map[string]any{"requests": subReqs}); err != nil {
 		return fmt.Errorf("wss subs: %w", err)
 	}

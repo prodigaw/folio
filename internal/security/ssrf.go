@@ -26,16 +26,23 @@ func init() {
 		"192.168.0.0/16",  // RFC 1918 Private-Use
 		"198.18.0.0/15",   // RFC 2544 Benchmarking
 		"198.51.100.0/24", // TEST-NET-2
+		"192.88.99.0/24",  // 6to4 Relay Anycast
 		"203.0.113.0/24",  // TEST-NET-3
 		"224.0.0.0/4",     // Multicast
 		"240.0.0.0/4",     // Reserved / Broadcast
+		"::/96",           // IPv4-compatible IPv6
 		"::/128",          // Unspecified
 		"::1/128",         // Loopback
 		"::ffff:0:0/96",   // IPv4-mapped IPv6 (checked via To4 too)
 		"64:ff9b::/96",    // NAT64
+		"64:ff9b:1::/48",  // NAT64 local-use
 		"100::/64",        // Discard-Only
+		"2001::/32",       // Teredo
+		"2001:db8::/32",   // Documentation
+		"2002::/16",       // 6to4
 		"fc00::/7",        // Unique Local Address
 		"fe80::/10",       // Link-Local
+		"fec0::/10",       // Deprecated Site-Local
 		"ff00::/8",        // Multicast
 	}
 	for _, raw := range cidrs {
@@ -80,8 +87,8 @@ func ValidateSafeExternalURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("Webhook 地址不允许包含嵌入凭据")
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" {
-		return nil, fmt.Errorf("Webhook 主机名不能为空")
+	if host == "" || strings.Contains(host, "%") {
+		return nil, fmt.Errorf("Webhook 主机名不能为空或包含区域标识符")
 	}
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
@@ -124,19 +131,30 @@ func NewSSRFProtectedHTTPClient(timeout time.Duration) *http.Client {
 			if err != nil || len(ips) == 0 {
 				return nil, fmt.Errorf("resolve webhook host failed")
 			}
-			var safeIP net.IP
+			var v4IPs, v6IPs []net.IP
 			for _, ipAddr := range ips {
 				if IsBlockedSSRFIP(ipAddr.IP) {
 					return nil, fmt.Errorf("blocked private/internal destination IP")
 				}
-				if safeIP == nil {
-					safeIP = ipAddr.IP
+				if ip4 := ipAddr.IP.To4(); ip4 != nil {
+					v4IPs = append(v4IPs, ip4)
+				} else {
+					v6IPs = append(v6IPs, ipAddr.IP)
 				}
 			}
-			if safeIP == nil {
+			ordered := append(v4IPs, v6IPs...)
+			if len(ordered) == 0 {
 				return nil, fmt.Errorf("no routable public IP for webhook host")
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP.String(), port))
+			var lastErr error
+			for _, ip := range ordered {
+				conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dErr == nil {
+					return conn, nil
+				}
+				lastErr = dErr
+			}
+			return nil, lastErr
 		},
 	}
 	return &http.Client{

@@ -45,23 +45,24 @@ type TaxHarvestReport struct {
 }
 
 var proxyReplacements = map[string][]string{
-	"VOO":   {"IVV", "SPLG", "SCHX"},
-	"SPY":   {"IVV", "VOO", "SPLG"},
-	"IVV":   {"VOO", "SPLG", "SCHX"},
-	"VTI":   {"ITOT", "SCHB", "SPTM"},
-	"QQQ":   {"QQQM", "VGT", "SCHG"},
-	"QQQM":  {"QQQ", "VGT", "IWF"},
+	"VOO":   {"SCHX", "ITOT", "VTI"},
+	"SPY":   {"VTI", "SCHX", "ITOT"},
+	"IVV":   {"SCHX", "ITOT", "VTI"},
+	"SPLG":  {"SCHX", "ITOT", "VTI"},
+	"VTI":   {"ITOT", "SCHB", "SCHX"},
+	"QQQ":   {"VUG", "XLK", "VGT"},
+	"QQQM":  {"VUG", "XLK", "VGT"},
 	"SCHD":  {"VYM", "DGRO", "HDV"},
 	"VYM":   {"SCHD", "DGRO", "SPYD"},
 	"SMH":   {"SOXX", "PSI", "XLK"},
 	"SOXX":  {"SMH", "XLK", "VGT"},
 	"XLK":   {"VGT", "IYW", "FTEC"},
 	"NVDA":  {"SMH", "SOXX", "AVGO"},
-	"AAPL":  {"XLK", "VGT", "QQQM"},
+	"AAPL":  {"XLK", "VGT", "VUG"},
 	"MSFT":  {"IGV", "XLK", "VGT"},
-	"AMZN":  {"XLY", "VCR", "QQQM"},
-	"GOOGL": {"XLC", "VOX", "QQQM"},
-	"META":  {"XLC", "VOX", "QQQM"},
+	"AMZN":  {"XLY", "VCR", "VUG"},
+	"GOOGL": {"XLC", "VOX", "VUG"},
+	"META":  {"XLC", "VOX", "VUG"},
 	"TSLA":  {"XLY", "ARKK", "DRIV"},
 	"TLT":   {"VGLT", "SPTL", "IEF"},
 	"SGOV":  {"BIL", "SHV", "USFR"},
@@ -106,10 +107,10 @@ func positionWeightVal(p AggregatedPosition) float64 {
 }
 
 func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerTransaction, stRatePct, ltRatePct float64, now time.Time) TaxHarvestReport {
-	if stRatePct < 10 || stRatePct > 55 {
+	if math.IsNaN(stRatePct) || math.IsInf(stRatePct, 0) || stRatePct < 0 || stRatePct > 55 {
 		stRatePct = 35.0
 	}
-	if ltRatePct < 0 || ltRatePct > 35 {
+	if math.IsNaN(ltRatePct) || math.IsInf(ltRatePct, 0) || ltRatePct < 0 || ltRatePct > 35 {
 		ltRatePct = 15.0
 	}
 
@@ -123,8 +124,12 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 		sectorBySym[u] = positionSector(p)
 	}
 
-	// Detect recent BUY / REINVEST transactions within past 30 days per symbol (IRS §1091 wash sale window)
-	recentBuyDates := map[string]string{}
+	// Detect recent BUY / REINVEST transactions within past 30 days per symbol (IRS §1091 wash sale window across ALL accounts)
+	type recentBuy struct {
+		date string
+		txID string
+	}
+	recentBuys := map[string][]recentBuy{}
 	cutoff := now.UTC().AddDate(0, 0, -30)
 	for _, tx := range txs {
 		side := strings.ToUpper(strings.TrimSpace(tx.Side))
@@ -137,11 +142,20 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 		}
 		tt := parseTxTime(tx.TxTime, tx.TradeDate)
 		if !tt.IsZero() && tt.After(cutoff) {
-			d := tt.Format("2006-01-02")
-			if prev, ok := recentBuyDates[sym]; !ok || d > prev {
-				recentBuyDates[sym] = d
+			recentBuys[sym] = append(recentBuys[sym], recentBuy{
+				date: tt.Format("2006-01-02"),
+				txID: strings.TrimSpace(tx.TxID),
+			})
+		}
+	}
+	lotOpeningTxID := func(lotID string) string {
+		if strings.HasPrefix(lotID, "LOT-") {
+			rest := strings.TrimPrefix(lotID, "LOT-")
+			if idx := strings.Index(rest, "-"); idx >= 0 {
+				return strings.TrimSpace(rest[idx+1:])
 			}
 		}
+		return ""
 	}
 
 	// Fallback: if no transaction-derived openLots exist (e.g. CSV-only mode), synthesize position-level lots
@@ -201,9 +215,19 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 
 		wash := false
 		washReason := ""
-		if dt, ok := recentBuyDates[sym]; ok {
+		openTxID := lotOpeningTxID(l.LotID)
+		latestWashDate := ""
+		for _, rb := range recentBuys[sym] {
+			if openTxID != "" && rb.txID == openTxID {
+				continue
+			}
+			if rb.date > latestWashDate {
+				latestWashDate = rb.date
+			}
+		}
+		if latestWashDate != "" {
 			wash = true
-			washReason = "过去 30 天内存在买入/DRIP 记录（" + dt + "），此时卖出可能触发 IRS 洗售（Wash Sale）规则"
+			washReason = "过去 30 天内存在其他买入/DRIP 记录（" + latestWashDate + "），此时卖出可能触发 IRS 洗售（Wash Sale）规则"
 			washCount++
 		} else {
 			cleanSav += sav
@@ -489,10 +513,14 @@ func FilterMarginsByAccount(margins []MarginSnapshot, account string) []MarginSn
 }
 
 func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
-	return ComputeRebalanceWithLots(pf, nil, req)
+	return ComputeRebalanceWithPrices(pf, nil, nil, req)
 }
 
 func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req RebalanceRequest) RebalancePlan {
+	return ComputeRebalanceWithPrices(pf, openLots, nil, req)
+}
+
+func ComputeRebalanceWithPrices(pf PortfolioSummary, openLots []OpenTaxLot, extraPrices map[string]float64, req RebalanceRequest) RebalancePlan {
 	driftThr := req.DriftThreshold
 	if driftThr <= 0 {
 		driftThr = 1.0
@@ -544,6 +572,42 @@ func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req Re
 		}
 	}
 
+	// Deduplicate target symbols case-insensitively while preserving order
+	dedupedTargets := make([]RebalanceTarget, 0, len(targets))
+	seenIdx := map[string]int{}
+	for _, t := range targets {
+		sym := strings.ToUpper(strings.TrimSpace(t.Symbol))
+		if sym == "" {
+			continue
+		}
+		t.Symbol = sym
+		if idx, exists := seenIdx[sym]; exists {
+			dedupedTargets[idx].TargetWeight += t.TargetWeight
+			if dedupedTargets[idx].PreferredAcct == "" && t.PreferredAcct != "" {
+				dedupedTargets[idx].PreferredAcct = t.PreferredAcct
+			}
+			continue
+		}
+		seenIdx[sym] = len(dedupedTargets)
+		dedupedTargets = append(dedupedTargets, t)
+	}
+	targets = dedupedTargets
+
+	acctCaps := map[string]BrokerCapabilities{}
+	for _, a := range pf.AccountDetails {
+		caps := a.Capabilities
+		if caps.Note == "" && !caps.FractionalShares && !caps.DollarOrders && !caps.ExtendedHours && !caps.Transactions {
+			caps = BrokerCapabilitiesFor(a.Broker)
+		}
+		acctCaps[a.AccountID] = caps
+	}
+	capsFor := func(acctID, brokerName string) BrokerCapabilities {
+		if c, ok := acctCaps[acctID]; ok {
+			return c
+		}
+		return BrokerCapabilitiesFor(brokerName)
+	}
+
 	fallbackDefaultAcct := func() AccountSummary {
 		if ibkrAcct.AccountID != "" {
 			return ibkrAcct
@@ -574,6 +638,8 @@ func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req Re
 			px = *pos.LastPrice
 		} else if pos.AvgCost > 0 {
 			px = pos.AvgCost
+		} else if ep := extraPrices[sym]; ep > 0 {
+			px = ep
 		}
 		curMV := 0.0
 		if pos.MarketValue != nil {
@@ -595,7 +661,7 @@ func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req Re
 		var preferredAcct AccountSummary
 		if t.PreferredAcct != "" {
 			for _, a := range pf.AccountDetails {
-				if a.AccountID == t.PreferredAcct || a.AccountLabel == t.PreferredAcct {
+				if strings.EqualFold(a.AccountID, t.PreferredAcct) || strings.EqualFold(a.AccountLabel, t.PreferredAcct) {
 					preferredAcct = a
 					break
 				}
@@ -614,8 +680,28 @@ func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req Re
 				}
 				sellSubs = append(sellSubs, sub)
 			}
-			if len(sellSubs) == 0 {
+			if len(sellSubs) == 0 && preferredAcct.AccountID == "" {
 				sellSubs = append(sellSubs, pos.Lots...)
+			}
+			if len(sellSubs) == 0 && preferredAcct.AccountID != "" {
+				caps := capsFor(preferredAcct.AccountID, preferredAcct.Broker)
+				actions = append(actions, RebalanceAction{
+					Symbol:         sym,
+					Action:         "HOLD",
+					Broker:         preferredAcct.Broker,
+					AccountID:      preferredAcct.AccountID,
+					AccountLabel:   preferredAcct.AccountLabel,
+					OrderMode:      "SHARES",
+					CurrentPrice:   px,
+					CurrentWeight:  curW,
+					TargetWeight:   t.TargetWeight,
+					DriftPct:       drift,
+					DeltaValue:     deltaVal,
+					AfterWeight:    curW,
+					WholeShareOnly: !caps.FractionalShares,
+					Note:           "指定账户 " + preferredAcct.AccountLabel + " 当前无该标的持仓，未跨户卖出",
+				})
+				continue
 			}
 
 			subHifoCost := func(sub PositionLot) float64 {
@@ -639,7 +725,7 @@ func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req Re
 				if remVal < 25 {
 					break
 				}
-				caps := BrokerCapabilitiesFor(sub.Broker)
+				caps := capsFor(sub.AccountID, sub.Broker)
 				wholeOnly := !caps.FractionalShares
 				var sh, cashAmt float64
 				if wholeOnly {
@@ -791,7 +877,7 @@ func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req Re
 				AccountID:    primaryLot.AccountID,
 				Broker:       primaryLot.Broker,
 				AccountLabel: primaryLot.Account,
-				Capabilities: BrokerCapabilitiesFor(primaryLot.Broker),
+				Capabilities: capsFor(primaryLot.AccountID, primaryLot.Broker),
 			}
 			wholeOnly = !chosen.Capabilities.FractionalShares
 		}
@@ -888,6 +974,16 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		nav = pf.MarketValue + pf.Cash
 	}
 
+	posBeta := func(p AggregatedPosition) float64 {
+		if bVal, ok := ParseDecimal(p.Fund["beta"]); ok {
+			bf := Float64(bVal, 3)
+			if bf > 0 && bf < 5 {
+				return bf
+			}
+		}
+		return estimateSymbolBeta(p.Symbol, positionSector(p), p.AssetType)
+	}
+
 	// Estimate weighted beta, concentration HHI, top-3 weight
 	weightedBeta := 0.0
 	equityWeightSum := 0.0
@@ -900,12 +996,12 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		}
 		weights = append(weights, w*100)
 		hhi += (w * 100) * (w * 100)
-		beta := estimateSymbolBeta(p.Symbol, positionSector(p), p.AssetType)
+		beta := posBeta(p)
 		weightedBeta += w * beta
 		equityWeightSum += w
 	}
-	if equityWeightSum == 0 {
-		weightedBeta = 1.0
+	if equityWeightSum <= 0 {
+		weightedBeta = 0
 	}
 	sort.Slice(weights, func(i, j int) bool { return weights[i] > weights[j] })
 	top3 := 0.0
@@ -913,7 +1009,7 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		top3 += weights[i]
 	}
 
-	// Aggregate margin maintenance requirement if available
+	// Aggregate margin maintenance requirement if available (fallback when per-account slice unavailable)
 	totalMaint := 0.0
 	for _, m := range margins {
 		totalMaint += m.MaintenanceReq
@@ -933,6 +1029,18 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		{"rate_spike", "美债收益率骤升 +100bp", "长久期成长股承压 -12%，高股息/价值相对抗跌", -8.0, 1.55, 0.35},
 	}
 
+	posShockPct := func(p AggregatedPosition, sc rawScenario) float64 {
+		beta := posBeta(p)
+		sec := strings.ToLower(positionSector(p))
+		mult := 1.0
+		if strings.Contains(sec, "tech") || strings.Contains(sec, "semi") || strings.Contains(sec, "comm") {
+			mult = sc.techMult
+		} else if strings.Contains(sec, "util") || strings.Contains(sec, "staple") || strings.Contains(sec, "health") {
+			mult = sc.defMult
+		}
+		return math.Max(-85.0, sc.spyShock*beta*mult)
+	}
+
 	scenarios := make([]StressScenario, 0, len(rawScenarios))
 	for _, sc := range rawScenarios {
 		totalDollarLoss := 0.0
@@ -942,15 +1050,7 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 			if p.MarketValue == nil || *p.MarketValue <= 0 {
 				continue
 			}
-			beta := estimateSymbolBeta(p.Symbol, positionSector(p), p.AssetType)
-			sec := strings.ToLower(positionSector(p))
-			mult := 1.0
-			if strings.Contains(sec, "tech") || strings.Contains(sec, "semi") || strings.Contains(sec, "comm") {
-				mult = sc.techMult
-			} else if strings.Contains(sec, "util") || strings.Contains(sec, "staple") || strings.Contains(sec, "health") {
-				mult = sc.defMult
-			}
-			symPct := math.Max(-85.0, sc.spyShock*beta*mult)
+			symPct := posShockPct(p, sc)
 			if symPct < worstPct {
 				worstPct = symPct
 				worstSym = p.Symbol
@@ -962,6 +1062,38 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		if nav > 0 {
 			impPct = (totalDollarLoss / nav) * 100.0
 		}
+		marginRisk := totalMaint > 0 && projNAV < totalMaint*1.15
+		if len(margins) > 0 {
+			marginRisk = false
+			for _, m := range margins {
+				if m.MaintenanceReq <= 0 {
+					continue
+				}
+				acctPf := FilterPortfolioByAccount(pf, m.AccountID)
+				if acctPf.Count == 0 && m.AccountLabel != "" {
+					acctPf = FilterPortfolioByAccount(pf, m.AccountLabel)
+				}
+				acctLoss := 0.0
+				acctNAV := m.Equity
+				if acctPf.Count > 0 {
+					for _, ap := range acctPf.Positions {
+						if ap.MarketValue != nil && *ap.MarketValue > 0 {
+							acctLoss += (*ap.MarketValue) * (posShockPct(ap, sc) / 100.0)
+						}
+					}
+					if acctNAV <= 0 {
+						acctNAV = acctPf.MarketValue + acctPf.Cash
+					}
+				} else if nav > 0 && acctNAV > 0 {
+					acctLoss = totalDollarLoss * (acctNAV / nav)
+				}
+				acctProjNAV := math.Max(0, acctNAV+acctLoss)
+				if acctProjNAV < m.MaintenanceReq*1.15 {
+					marginRisk = true
+					break
+				}
+			}
+		}
 		scenarios = append(scenarios, StressScenario{
 			ID:              sc.id,
 			Name:            sc.name,
@@ -972,12 +1104,15 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 			ProjectedNAV:    math.Round(projNAV*100) / 100,
 			WorstSymbol:     worstSym,
 			WorstSymbolPct:  math.Round(worstPct*100) / 100,
-			MarginCallRisk:  totalMaint > 0 && projNAV < totalMaint*1.15,
+			MarginCallRisk:  marginRisk,
 		})
 	}
 
-	// Annualized portfolio volatility estimate based on beta + concentration penalty
-	annVol := math.Max(6.0, math.Min(55.0, 16.0*weightedBeta*(1.0+math.Max(0, (hhi-1200)/10000.0))))
+	// Annualized portfolio volatility estimate based on beta + concentration penalty (0 when no risky holdings)
+	annVol := 0.0
+	if equityWeightSum > 0 && nav > 0 {
+		annVol = math.Max(6.0, math.Min(55.0, 16.0*weightedBeta*(1.0+math.Max(0, (hhi-1200)/10000.0))))
+	}
 	dailyVol := (annVol / 100.0) / math.Sqrt(252.0)
 	monthlyVol := (annVol / 100.0) / math.Sqrt(12.0)
 	dailyVaR95 := math.Round(nav*1.645*dailyVol*100) / 100
@@ -1106,7 +1241,7 @@ func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
 		iv = 35
 	}
 	rf := req.RiskFree
-	if rf <= 0 {
+	if math.IsNaN(rf) || math.IsInf(rf, 0) || rf <= 0 {
 		rf = 4.3
 	}
 	contracts := req.Contracts
@@ -1132,25 +1267,28 @@ func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
 	var optPx, delta, longTheta, assignProb, collateral, breakeven float64
 	if strat == "COVERED_CALL" {
 		optPx = s*nd1 - k*math.Exp(-r*t)*nd2
+		if math.IsNaN(optPx) || math.IsInf(optPx, 0) || optPx < 0.01 {
+			optPx = 0.01
+		}
 		delta = nd1
 		longTheta = (-(s*pdfD1*sigma)/(2*sqrtT) - r*k*math.Exp(-r*t)*nd2) / 365.0
 		assignProb = nd2 * 100.0
 		collateral = s * 100.0 * float64(contracts)
-		breakeven = s - optPx
+		breakeven = math.Max(0, s-optPx)
 	} else {
 		optPx = k*math.Exp(-r*t)*normCDF(-d2) - s*normCDF(-d1)
+		if math.IsNaN(optPx) || math.IsInf(optPx, 0) || optPx < 0.01 {
+			optPx = 0.01
+		}
 		delta = nd1 - 1.0
 		longTheta = (-(s*pdfD1*sigma)/(2*sqrtT) + r*k*math.Exp(-r*t)*normCDF(-d2)) / 365.0
 		assignProb = normCDF(-d2) * 100.0
 		collateral = k * 100.0 * float64(contracts)
-		breakeven = k - optPx
+		breakeven = math.Max(0, k-optPx)
 	}
 	// Both Covered Call and Cash-Secured Put are SHORT option strategies:
 	// time decay works IN FAVOR of the seller (positive Theta per day).
 	sellerTheta := -longTheta
-	if optPx < 0.01 {
-		optPx = 0.01
-	}
 	gamma := pdfD1 / (s * sigma * sqrtT)
 	totalPrem := optPx * 100.0 * float64(contracts)
 	thetaTotal := sellerTheta * 100.0 * float64(contracts)

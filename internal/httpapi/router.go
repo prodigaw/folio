@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"context"
+	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -56,12 +59,16 @@ type Server struct {
 	labSvc    *lab.Service
 	alertSvc  *alerts.Service
 
-	mcpLimiter  *security.LoginRateLimiter
-	logos       *logoProxy
-	sseMu       sync.Mutex
-	sseByIP     map[string]int
-	demoSSEByIP map[string]int
-	demoSSEAll  int
+	mcpLimiter    *security.LoginRateLimiter
+	mcpReqLimiter *security.RequestRateLimiter
+	logos         *logoProxy
+	sseMu         sync.Mutex
+	sseByIP       map[string]int
+	demoSSEByIP   map[string]int
+	demoSSEAll    int
+	bgCtx         context.Context
+	bgCancel      context.CancelFunc
+	bgWG          sync.WaitGroup
 }
 
 func NewServer(
@@ -84,29 +91,64 @@ func NewServer(
 	if engine != nil {
 		engine.SetMetrics(col)
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Server{
-		cfgMgr:      cfgMgr,
-		store:       store,
-		clock:       clock,
-		registry:    registry,
-		authSvc:     authSvc,
-		demoSvc:     demoSvc,
-		quoteSvc:    quoteSvc,
-		insightSv:   insightSv,
-		ledgerSvc:   ledgerSvc,
-		hub:         hub,
-		engine:      engine,
-		tradeSvc:    tradeSvc,
-		sched:       sched,
-		schwabCli:   schwabCli,
-		metrics:     col,
-		labSvc:      lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
-		alertSvc:    alerts.NewService(store, hub, col),
-		mcpLimiter:  security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
-		logos:       newLogoProxy(),
-		sseByIP:     map[string]int{},
-		demoSSEByIP: map[string]int{},
+		cfgMgr:        cfgMgr,
+		store:         store,
+		clock:         clock,
+		registry:      registry,
+		authSvc:       authSvc,
+		demoSvc:       demoSvc,
+		quoteSvc:      quoteSvc,
+		insightSv:     insightSv,
+		ledgerSvc:     ledgerSvc,
+		hub:           hub,
+		engine:        engine,
+		tradeSvc:      tradeSvc,
+		sched:         sched,
+		schwabCli:     schwabCli,
+		metrics:       col,
+		labSvc:        lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
+		alertSvc:      alerts.NewService(store, hub, col),
+		mcpLimiter:    security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
+		mcpReqLimiter: security.NewRequestRateLimiter(120, time.Minute, 1024),
+		logos:         newLogoProxy(),
+		sseByIP:       map[string]int{},
+		demoSSEByIP:   map[string]int{},
+		bgCtx:         bgCtx,
+		bgCancel:      bgCancel,
 	}
+}
+
+func (s *Server) goBackground(name string, fn func(context.Context)) {
+	if s == nil || fn == nil {
+		return
+	}
+	ctx := s.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("background task panicked", "task", name, "panic", rec)
+			}
+		}()
+		fn(ctx)
+	}()
+}
+
+// ShutdownBackground cancels background server tasks and waits for them to exit.
+func (s *Server) ShutdownBackground() {
+	if s == nil {
+		return
+	}
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	s.bgWG.Wait()
 }
 
 func (s *Server) AttachIBKR(cli *ibkr.Client) {
@@ -116,6 +158,9 @@ func (s *Server) AttachIBKR(cli *ibkr.Client) {
 func (s *Server) AttachServices(col *metrics.Collector, labSvc *lab.Service, alertSvc *alerts.Service) {
 	if col != nil {
 		s.metrics = col
+		if s.engine != nil {
+			s.engine.SetMetrics(col)
+		}
 	}
 	if labSvc != nil {
 		s.labSvc = labSvc
@@ -126,6 +171,7 @@ func (s *Server) AttachServices(col *metrics.Collector, labSvc *lab.Service, ale
 }
 
 func (s *Server) acquireSSEIP(ip string, isDemo bool) bool {
+	ip = security.NormalizeRateLimitKey(ip)
 	s.sseMu.Lock()
 	defer s.sseMu.Unlock()
 	if isDemo {
@@ -152,6 +198,7 @@ func (s *Server) acquireSSEIP(ip string, isDemo bool) bool {
 }
 
 func (s *Server) releaseSSEIP(ip string, isDemo bool) {
+	ip = security.NormalizeRateLimitKey(ip)
 	s.sseMu.Lock()
 	defer s.sseMu.Unlock()
 	if isDemo {
@@ -242,7 +289,7 @@ func (s *Server) Handler() http.Handler {
 	// IBKR Remote MCP OAuth 2.1 & Auto-Keepalive
 	mux.HandleFunc("GET /api/v1/ibkr/status", requireOwner(s.handleIBKRStatus))
 	mux.HandleFunc("POST /api/v1/ibkr/oauth/start", requireOwner(s.handleIBKROAuthStart))
-	mux.HandleFunc("GET /api/v1/ibkr/oauth/callback", s.handleIBKROAuthCallback)
+	mux.HandleFunc("GET /api/v1/ibkr/oauth/callback", requireOwner(s.handleIBKROAuthCallback))
 	mux.HandleFunc("POST /api/v1/ibkr/oauth/disconnect", requireOwner(s.handleIBKROAuthDisconnect))
 	mux.HandleFunc("POST /api/v1/ibkr/keepalive", requireOwner(s.handleIBKRKeepalive))
 
@@ -350,13 +397,31 @@ func safeResolveUnderDir(baseDir, rawRel string) (string, bool) {
 }
 
 func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
-	dir := s.cfgMgr.Current().Web.DownloadsDir
+	cfg := s.cfgMgr.Current()
+	dir := strings.TrimSpace(cfg.Web.DownloadsDir)
 	if dir == "" {
 		dir = "data/downloads"
+	}
+	dataDir := strings.TrimSpace(cfg.App.DataDir)
+	if dataDir == "" {
+		dataDir = "data"
+	}
+	if cleanDir, err1 := filepath.Abs(dir); err1 == nil {
+		if cleanData, err2 := filepath.Abs(dataDir); err2 == nil && cleanDir == cleanData {
+			WriteError(w, http.StatusNotFound, "not_found", "下载文件不存在")
+			return
+		}
 	}
 	rel := strings.TrimPrefix(r.URL.Path, "/static/download/")
 	full, ok := safeResolveUnderDir(dir, rel)
 	if !ok {
+		WriteError(w, http.StatusNotFound, "not_found", "下载文件不存在")
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(full))
+	switch ext {
+	case ".apk", ".json", ".txt", ".sha256", ".zip":
+	default:
 		WriteError(w, http.StatusNotFound, "not_found", "下载文件不存在")
 		return
 	}
@@ -366,9 +431,12 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	if base == "latest.json" || base == "folio-latest.apk" {
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	}
-	ext := strings.ToLower(filepath.Ext(full))
 	if ext != ".json" {
-		w.Header().Set("Content-Disposition", `attachment; filename="`+base+`"`)
+		if disp := mime.FormatMediaType("attachment", map[string]string{"filename": base}); disp != "" {
+			w.Header().Set("Content-Disposition", disp)
+		} else {
+			w.Header().Set("Content-Disposition", "attachment")
+		}
 	}
 	http.ServeFile(w, r, full)
 }

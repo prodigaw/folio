@@ -70,6 +70,9 @@ type XRayReport struct {
 // - Penetrates both ETF and MUTUAL_FUND/COLLECTIVE_INVESTMENT when holdings >= 30%
 func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalData, accountFilter string) XRayReport {
 	accountFilter = strings.TrimSpace(accountFilter)
+	if strings.EqualFold(accountFilter, "ALL") {
+		accountFilter = ""
+	}
 
 	type node struct {
 		symbol    string

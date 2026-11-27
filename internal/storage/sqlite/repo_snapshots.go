@@ -363,6 +363,7 @@ func normalizeSnapshotCashSeries(rows []domain.EquitySnapshot) []domain.EquitySn
 	if len(rows) < 2 {
 		return rows
 	}
+	const legacyPreV3Cutoff = "2026-01-01"
 	firstCashIdx := -1
 	var firstCashVal float64
 	for i, r := range rows {
@@ -374,7 +375,7 @@ func normalizeSnapshotCashSeries(rows []domain.EquitySnapshot) []domain.EquitySn
 	}
 	if firstCashIdx > 0 && rows[firstCashIdx].NetCashFlow == 0 {
 		for i := 0; i < firstCashIdx; i++ {
-			if rows[i].Cash == 0 && rows[i].NetCashFlow == 0 && rows[i].MarketValue > 0 {
+			if rows[i].Day != "" && rows[i].Day < legacyPreV3Cutoff && rows[i].Cash == 0 && rows[i].NetCashFlow == 0 && rows[i].MarketValue > 0 {
 				diff := rows[i].Total - rows[i].MarketValue
 				if diff > -0.05 && diff < 0.05 {
 					rows[i].Cash = firstCashVal

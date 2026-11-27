@@ -140,7 +140,13 @@ func (c *Client) httpClient() *http.Client {
 		return c.httpCli
 	}
 	ic := c.cfgMgr.Current().IBKR
-	insecure := !ic.VerifySSL && !c.IsMCPMode()
+	insecure := false
+	if !ic.VerifySSL && !c.IsMCPMode() {
+		if pu, err := url.Parse(c.baseURL()); err == nil {
+			h := strings.ToLower(pu.Hostname())
+			insecure = h == "127.0.0.1" || h == "localhost" || h == "::1"
+		}
+	}
 	c.httpCli = &http.Client{
 		Timeout: 25 * time.Second,
 		Transport: &http.Transport{
@@ -273,89 +279,107 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 			IsActive:            true,
 		})
 
-		// Summary -> Cash + Margin snapshot
-		if sb, err := c.doJSON(ctx, http.MethodGet, "/portfolio/"+url.PathEscape(id)+"/summary", nil); err == nil {
-			var sum map[string]map[string]any
-			if json.Unmarshal(sb, &sum) == nil {
-				cashD := summaryAmt(sum, "totalcashvalue")
-				bpD := summaryAmt(sum, "buyingpower")
-				nlvD := summaryAmt(sum, "netliquidation")
-				maintD := summaryAmt(sum, "maintmarginreq")
-				smaD := summaryAmt(sum, "sma")
-
-				res.Cash = append(res.Cash, domain.CashBalance{
-					AccountID:        id,
-					Broker:           "ibkr",
-					AccountLabel:     masked,
-					Currency:         "USD",
-					Amount:           domain.Q2(cashD),
-					BuyingPower:      domain.Q2(bpD),
-					LiquidationValue: domain.Q2(nlvD),
-					Source:           "ibkr-api",
-				})
-				marginDebt := domain.Zero
-				if cashD.IsNegative() {
-					marginDebt = cashD.Abs()
-				}
-				res.Margins = append(res.Margins, domain.MarginSnapshot{
-					AccountID:      id,
-					AccountLabel:   masked,
-					Broker:         "ibkr",
-					AccountType:    acctType,
-					Equity:         domain.Float64(nlvD, 2),
-					CashBalance:    domain.Float64(cashD, 2),
-					BuyingPower:    domain.Float64(bpD, 2),
-					StockBP:        domain.Float64(bpD, 2),
-					MarginBalance:  domain.Float64(marginDebt, 2),
-					MaintenanceReq: domain.Float64(maintD, 2),
-					SMA:            domain.Float64(smaD, 2),
-					UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
-				})
-			}
+		// Summary -> Cash + Margin snapshot (propagate error so sync engine protects local state)
+		sb, err := c.doJSON(ctx, http.MethodGet, "/portfolio/"+url.PathEscape(id)+"/summary", nil)
+		if err != nil {
+			return res, fmt.Errorf("IBKR summary (%s): %w", masked, err)
 		}
+		var sum map[string]map[string]any
+		if err := json.Unmarshal(sb, &sum); err != nil {
+			return res, fmt.Errorf("decode IBKR summary (%s): %w", masked, err)
+		}
+		cashD := summaryAmt(sum, "totalcashvalue")
+		bpD := summaryAmt(sum, "buyingpower")
+		nlvD := summaryAmt(sum, "netliquidation")
+		maintD := summaryAmt(sum, "maintmarginreq")
+		smaD := summaryAmt(sum, "sma")
 
-		// Positions (supports fractional share quantities!)
-		if pb, err := c.doJSON(ctx, http.MethodGet, "/portfolio/"+url.PathEscape(id)+"/positions/0", nil); err == nil {
-			var posRows []map[string]any
-			if json.Unmarshal(pb, &posRows) == nil {
-				for _, p := range posRows {
-					at := strings.ToUpper(strOr(p, "assetClass"))
-					if at != "" && at != "STK" && at != "ETF" && at != "EQUITY" {
-						continue
-					}
-					sym := strings.ToUpper(strOr(p, "ticker"))
-					if sym == "" {
-						sym = strings.ToUpper(strOr(p, "contractDesc"))
-					}
-					if sym == "" {
-						continue
-					}
-					qty := domain.Q4(domain.D(p["position"]))
-					if qty.LessThanOrEqual(domain.Zero) {
-						continue
-					}
-					avg := domain.Q4(domain.D(p["avgCost"]))
-					if avg.IsZero() {
-						avg = domain.Q4(domain.D(p["avgPrice"]))
-					}
-					normType := "EQUITY"
-					desc := strOr(p, "name")
-					if strings.Contains(strings.ToUpper(desc), "ETF") {
-						normType = "ETF"
-					}
-					res.Positions = append(res.Positions, domain.AccountPosition{
-						AccountID:    id,
-						Broker:       "ibkr",
-						AccountLabel: masked,
-						Symbol:       sym,
-						AssetType:    normType,
-						Description:  desc,
-						Quantity:     qty,
-						AvgCost:      avg,
-						Currency:     defaultCur(strOr(p, "currency")),
-						Source:       "ibkr-api",
-					})
+		res.Cash = append(res.Cash, domain.CashBalance{
+			AccountID:        id,
+			Broker:           "ibkr",
+			AccountLabel:     masked,
+			Currency:         "USD",
+			Amount:           domain.Q2(cashD),
+			BuyingPower:      domain.Q2(bpD),
+			LiquidationValue: domain.Q2(nlvD),
+			Source:           "ibkr-api",
+		})
+		marginDebt := domain.Zero
+		if cashD.IsNegative() {
+			marginDebt = cashD.Abs()
+		}
+		res.Margins = append(res.Margins, domain.MarginSnapshot{
+			AccountID:      id,
+			AccountLabel:   masked,
+			Broker:         "ibkr",
+			AccountType:    acctType,
+			Equity:         domain.Float64(nlvD, 2),
+			CashBalance:    domain.Float64(cashD, 2),
+			BuyingPower:    domain.Float64(bpD, 2),
+			StockBP:        domain.Float64(bpD, 2),
+			MarginBalance:  domain.Float64(marginDebt, 2),
+			MaintenanceReq: domain.Float64(maintD, 2),
+			SMA:            domain.Float64(smaD, 2),
+			UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
+		})
+
+		// Positions (paginated across /positions/0, /1, ..., supports fractional share quantities)
+		const maxPositionPages = 20
+		for page := 0; page < maxPositionPages; page++ {
+			pb, pErr := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/portfolio/%s/positions/%d", url.PathEscape(id), page), nil)
+			if pErr != nil {
+				if page == 0 {
+					return res, fmt.Errorf("IBKR positions (%s): %w", masked, pErr)
 				}
+				break
+			}
+			var posRows []map[string]any
+			if err := json.Unmarshal(pb, &posRows); err != nil {
+				if page == 0 {
+					return res, fmt.Errorf("decode IBKR positions (%s): %w", masked, err)
+				}
+				break
+			}
+			if len(posRows) == 0 {
+				break
+			}
+			for _, p := range posRows {
+				at := strings.ToUpper(strOr(p, "assetClass"))
+				if at != "" && at != "STK" && at != "ETF" && at != "EQUITY" {
+					continue
+				}
+				sym := strings.ToUpper(strOr(p, "ticker"))
+				if sym == "" {
+					sym = strings.ToUpper(strOr(p, "contractDesc"))
+				}
+				if sym == "" {
+					continue
+				}
+				qty := domain.Q4(domain.D(p["position"]))
+				if qty.LessThanOrEqual(domain.Zero) {
+					continue
+				}
+				avg := domain.Q4(domain.D(p["avgCost"]))
+				if avg.IsZero() {
+					avg = domain.Q4(domain.D(p["avgPrice"]))
+				}
+				normType := "EQUITY"
+				desc := strOr(p, "name")
+				if at == "ETF" || strings.Contains(strings.ToUpper(desc), "ETF") {
+					normType = "ETF"
+				}
+				res.Positions = append(res.Positions, domain.AccountPosition{
+					AccountID:    id,
+					Broker:       "ibkr",
+					AccountLabel: masked,
+					Symbol:       sym,
+					AssetType:    normType,
+					Description:  desc,
+					Quantity:     qty,
+					AvgCost:      avg,
+					Currency:     defaultCur(strOr(p, "currency")),
+					Source:       "ibkr-api",
+				})
 			}
 		}
 	}
@@ -435,7 +459,7 @@ func (c *Client) FetchTransactions(ctx context.Context, accountID string, start,
 
 func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int, status string) ([]domain.TradeOrder, error) {
 	if c.IsMCPMode() {
-		return c.listOrdersMCP(ctx)
+		return c.listOrdersMCP(ctx, status)
 	}
 	b, err := c.doJSON(ctx, http.MethodGet, "/iserver/account/orders", nil)
 	if err != nil {
@@ -448,6 +472,7 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 		return nil, err
 	}
 	label := maskIBKR(accountID)
+	wantStatus := strings.ToUpper(strings.TrimSpace(status))
 	out := make([]domain.TradeOrder, 0, len(payload.Orders))
 	for _, r := range payload.Orders {
 		acct := strOr(r, "acct")
@@ -455,6 +480,9 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 			continue
 		}
 		st := mapIBKRStatus(strOr(r, "status"))
+		if wantStatus != "" && !strings.EqualFold(st, wantStatus) {
+			continue
+		}
 		qty := domain.Float64(domain.D(r["totalSize"]), 4)
 		filled := domain.Float64(domain.D(r["filledQuantity"]), 4)
 		rem := math.Max(0, qty-filled)
@@ -463,6 +491,10 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 			pPtr = domain.Float64Ptr(&p, 4)
 		}
 		isAct := domain.IsOrderActive(st)
+		tifRaw := strOr(r, "timeInForce")
+		if tifRaw == "" {
+			tifRaw = strOr(r, "tif")
+		}
 		out = append(out, domain.TradeOrder{
 			OrderID:           strOr(r, "orderId"),
 			BrokerOrderID:     strOr(r, "orderId"),
@@ -475,7 +507,7 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 			OrderType:         mapIBKROrderTypeReverse(strOr(r, "orderType")),
 			OrderMode:         "SHARES",
 			Session:           "NORMAL",
-			Duration:          mapIBKRTIFReverse(strOr(r, "timeInForce")),
+			Duration:          mapIBKRTIFReverse(tifRaw),
 			Quantity:          qty,
 			FilledQuantity:    filled,
 			RemainingQuantity: rem,
@@ -508,21 +540,59 @@ func (c *Client) resolveConid(ctx context.Context, symbol string) (int64, error)
 		return 0, err
 	}
 	var rows []struct {
-		Conid    any    `json:"conid"`
-		Symbol   string `json:"symbol"`
-		Exchange string `json:"companyHeader"`
+		Conid         any    `json:"conid"`
+		Symbol        string `json:"symbol"`
+		CompanyHeader string `json:"companyHeader"`
+		Sections      []struct {
+			SecType  string `json:"secType"`
+			Exchange string `json:"exchange"`
+		} `json:"sections"`
 	}
-	if err := json.Unmarshal(b, &rows); err != nil || len(rows) == 0 {
+	if err := decodeJSONUseNumber(b, &rows); err != nil || len(rows) == 0 {
 		return 0, fmt.Errorf("未在 IBKR 合约库找到美股标的 %s", sym)
 	}
-	id, _ := strconv.ParseInt(fmt.Sprint(rows[0].Conid), 10, 64)
-	if id <= 0 {
+	bestScore := -1
+	var bestID int64
+	for _, r := range rows {
+		rawID := strings.TrimSpace(fmt.Sprint(r.Conid))
+		id, err := strconv.ParseInt(rawID, 10, 64)
+		if err != nil || id <= 0 {
+			continue
+		}
+		score := 0
+		if strings.EqualFold(strings.TrimSpace(r.Symbol), sym) {
+			score += 100
+		}
+		hasSTK := false
+		hasUSExch := false
+		for _, sec := range r.Sections {
+			if strings.EqualFold(sec.SecType, "STK") || strings.EqualFold(sec.SecType, "ETF") {
+				hasSTK = true
+			}
+			for _, ex := range []string{"NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "IEX", "SMART"} {
+				if strings.Contains(strings.ToUpper(sec.Exchange), ex) {
+					hasUSExch = true
+				}
+			}
+		}
+		if hasSTK || len(r.Sections) == 0 {
+			score += 40
+		}
+		if hasUSExch {
+			score += 20
+		}
+		if score > bestScore {
+			bestScore = score
+			bestID = id
+		}
+	}
+	if bestID <= 0 {
 		return 0, fmt.Errorf("IBKR 返回无效 conid for %s", sym)
 	}
 	c.conidMu.Lock()
-	c.conids[sym] = id
+	c.conids[sym] = bestID
 	c.conidMu.Unlock()
-	return id, nil
+	return bestID, nil
 }
 
 func (c *Client) buildIBKROrderBody(ctx context.Context, acctID string, spec domain.OrderSpec) (map[string]any, error) {
@@ -540,7 +610,7 @@ func (c *Client) buildIBKROrderBody(ctx context.Context, acctID string, spec dom
 		ot = "STP LMT"
 	}
 	tif := "DAY"
-	if spec.Duration == "GOOD_TILL_CANCEL" {
+	if spec.Duration == "GOOD_TILL_CANCEL" || spec.Duration == "GTC" {
 		tif = "GTC"
 	}
 	ord := map[string]any{
@@ -556,11 +626,18 @@ func (c *Client) buildIBKROrderBody(ctx context.Context, acctID string, spec dom
 	} else {
 		ord["quantity"] = spec.Quantity
 	}
-	if spec.Price != nil {
-		ord["price"] = *spec.Price
-	}
-	if spec.StopPrice != nil {
-		ord["auxPrice"] = *spec.StopPrice
+	if ot == "STP" {
+		// IBKR Client Portal Gateway uses `price` as the stop trigger on plain STP orders.
+		if spec.StopPrice != nil {
+			ord["price"] = *spec.StopPrice
+		}
+	} else {
+		if spec.Price != nil {
+			ord["price"] = *spec.Price
+		}
+		if spec.StopPrice != nil {
+			ord["auxPrice"] = *spec.StopPrice
+		}
 	}
 	return ord, nil
 }
@@ -611,21 +688,43 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 		return "", "", err
 	}
 	var replies []map[string]any
-	if err := decodeJSONUseNumber(b, &replies); err == nil && len(replies) > 0 {
+	if err := decodeJSONUseNumber(b, &replies); err != nil {
+		return "", "", fmt.Errorf("解析 IBKR 下单响应失败: %w", err)
+	}
+	for round := 0; round < 5 && len(replies) > 0; round++ {
 		if oid := strOr(replies[0], "order_id"); oid != "" {
-			return oid, mapIBKRStatus(strOr(replies[0], "order_status")), nil
+			st := mapIBKRStatus(strOr(replies[0], "order_status"))
+			if st == "" {
+				st = "ACCEPTED"
+			}
+			return oid, st, nil
 		}
-		if replyID := strOr(replies[0], "id"); replyID != "" && c.cfgMgr.Current().IBKR.AutoConfirmWarnings {
-			rb, rErr := c.doJSON(ctx, http.MethodPost, "/iserver/reply/"+url.PathEscape(replyID), map[string]any{"confirmed": true})
-			if rErr == nil {
-				var confirmed []map[string]any
-				if decodeJSONUseNumber(rb, &confirmed) == nil && len(confirmed) > 0 {
-					return strOr(confirmed[0], "order_id"), "ACCEPTED", nil
-				}
+		replyID := strOr(replies[0], "id")
+		if replyID == "" {
+			break
+		}
+		warnMsg := strOr(replies[0], "message")
+		if warnMsg == "" {
+			if msgs, ok := replies[0]["message"].([]any); ok && len(msgs) > 0 {
+				warnMsg = strings.TrimSpace(fmt.Sprint(msgs[0]))
 			}
 		}
+		if !c.cfgMgr.Current().IBKR.AutoConfirmWarnings {
+			if warnMsg == "" {
+				warnMsg = "IBKR 需要二次风控确认后才能提交委托"
+			}
+			return "", "", &APIError{Status: http.StatusPreconditionRequired, Message: warnMsg}
+		}
+		rb, rErr := c.doJSON(ctx, http.MethodPost, "/iserver/reply/"+url.PathEscape(replyID), map[string]any{"confirmed": true})
+		if rErr != nil {
+			return "", "", rErr
+		}
+		replies = nil
+		if err := decodeJSONUseNumber(rb, &replies); err != nil {
+			return "", "", fmt.Errorf("解析 IBKR 确认响应失败: %w", err)
+		}
 	}
-	return "", "ACCEPTED", nil
+	return "", "", &APIError{Status: http.StatusBadGateway, Message: "IBKR 未返回有效的 order_id，请核对委托状态后重试"}
 }
 
 func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, spec domain.OrderSpec) (string, error) {
@@ -745,13 +844,13 @@ func mapIBKRStatus(s string) string {
 
 func mapIBKROrderTypeReverse(s string) string {
 	switch strings.ToUpper(strings.TrimSpace(s)) {
-	case "MKT":
+	case "MKT", "MARKET":
 		return "MARKET"
-	case "LMT":
+	case "LMT", "LIMIT":
 		return "LIMIT"
-	case "STP":
+	case "STP", "STOP":
 		return "STOP"
-	case "STP LMT":
+	case "STP LMT", "STP_LMT", "STOPLMT", "STOP_LIMIT", "STOP LIMIT":
 		return "STOP_LIMIT"
 	default:
 		return "LIMIT"
@@ -759,8 +858,10 @@ func mapIBKROrderTypeReverse(s string) string {
 }
 
 func mapIBKRTIFReverse(s string) string {
-	if strings.EqualFold(s, "GTC") {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "GTC", "GOOD_TILL_CANCEL":
 		return "GOOD_TILL_CANCEL"
+	default:
+		return "DAY"
 	}
-	return "DAY"
 }

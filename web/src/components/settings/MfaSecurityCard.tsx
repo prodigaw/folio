@@ -12,7 +12,6 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import QRCode from 'qrcode';
 import { api, ApiError } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import type { MFASetupResponse, SessionInfo } from '../../types/api';
@@ -36,7 +35,7 @@ export const MfaSecurityCard: React.FC<{
   });
 
   const [setupData, setSetupData] = useState<MFASetupResponse | null>(null);
-  const [qrSvg, setQrSvg] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
   const [enablePass, setEnablePass] = useState('');
   const [enableCode, setEnableCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
@@ -49,20 +48,22 @@ export const MfaSecurityCard: React.FC<{
   useEffect(() => {
     let cancelled = false;
     if (!setupData?.otpauth_uri) {
-      setQrSvg('');
+      setQrDataUrl('');
       return;
     }
-    QRCode.toString(setupData.otpauth_uri, {
-      type: 'svg',
-      margin: 1,
-      width: 184,
-      color: { dark: '#0f172a', light: '#ffffff' },
-    })
-      .then((svg) => {
-        if (!cancelled) setQrSvg(svg);
+    void import('qrcode')
+      .then((mod) =>
+        mod.default.toDataURL(setupData.otpauth_uri, {
+          margin: 1,
+          width: 184,
+          color: { dark: '#0f172a', light: '#ffffff' },
+        })
+      )
+      .then((dataUrl) => {
+        if (!cancelled) setQrDataUrl(dataUrl);
       })
       .catch(() => {
-        if (!cancelled) setQrSvg('');
+        if (!cancelled) setQrDataUrl('');
       });
     return () => {
       cancelled = true;
@@ -289,11 +290,15 @@ export const MfaSecurityCard: React.FC<{
             >
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
                 <div className="md:col-span-4 flex flex-col items-center gap-2.5">
-                  <div
-                    className="rounded-2xl p-3 bg-white shadow-sm"
-                    aria-label="TOTP 绑定二维码"
-                    dangerouslySetInnerHTML={{ __html: qrSvg }}
-                  />
+                  <div className="rounded-2xl p-3 bg-white shadow-sm">
+                    {qrDataUrl ? (
+                      <img src={qrDataUrl} alt="TOTP 绑定二维码" width={184} height={184} className="block" />
+                    ) : (
+                      <div className="h-[184px] w-[184px] flex items-center justify-center text-xs text-slate-500">
+                        生成二维码中…
+                      </div>
+                    )}
+                  </div>
                   <span className="text-[11px] text-center" style={{ color: 'var(--text-muted)' }}>
                     使用手机身份验证器扫描二维码
                   </span>

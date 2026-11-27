@@ -18,8 +18,9 @@ export function fmtCompactMoney(val: number | null | undefined, privacy = false,
   return `${sign}$${abs.toFixed(2)}`;
 }
 
-export function fmtPrice(val: number | null | undefined): string {
+export function fmtPrice(val: number | null | undefined, privacy = false): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (privacy) return '••••';
   const dp = Math.abs(val) < 1 && val !== 0 ? 4 : 2;
   const sign = val < 0 ? '-' : '';
   return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
@@ -39,8 +40,8 @@ export function fmtSignedDollar(val: number | null | undefined, decimals = 2, pr
 export function maskMoneyInText(text: string): string {
   if (!text) return text;
   return text
-    .replace(/[+-]?\$\s*[+-]?\d[\d,]*(?:\.\d+)?/g, '••••')
-    .replace(/[+-]?\d[\d,]*(?:\.\d+)?\s*USD\b/gi, '•••• USD');
+    .replace(/(?:[+-]\s*)?(?:US|HK|CN)?[$¥￥]\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:[KMBT]|万|亿))?/gi, '••••')
+    .replace(/[+-]?\d[\d,]*(?:\.\d+)?\s*(?:USD|HKD|CNY|RMB)\b/gi, '••••');
 }
 
 export function fmtPct(val: number | null | undefined, signed = true): string {
@@ -49,8 +50,9 @@ export function fmtPct(val: number | null | undefined, signed = true): string {
   return `${sign}${val.toFixed(2)}%`;
 }
 
-export function fmtQty(val: number | null | undefined): string {
+export function fmtQty(val: number | null | undefined, privacy = false): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (privacy) return '••••';
   const rounded = Math.round(val * 10000) / 10000;
   if (Math.abs(rounded - Math.round(rounded)) < 1e-6) {
     return Math.round(rounded).toLocaleString('en-US');

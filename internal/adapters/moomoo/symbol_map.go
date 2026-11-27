@@ -27,8 +27,8 @@ func ToMoomoo(symbol, marketPrefix string, overrides map[string]string) string {
 	if prefix == "" {
 		prefix = "US"
 	}
-	// Schwab sometimes formats share classes with "-" (BRK-B) whereas moomoo uses "." (US.BRK.B)
-	norm := strings.ReplaceAll(sym, "-", ".")
+	// Schwab sometimes formats share classes with "-" (BRK-B) or "/" (BRK/B) whereas moomoo uses "." (US.BRK.B)
+	norm := strings.ReplaceAll(strings.ReplaceAll(sym, "-", "."), "/", ".")
 	return prefix + "." + norm
 }
 

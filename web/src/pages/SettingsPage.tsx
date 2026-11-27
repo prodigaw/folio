@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -51,7 +51,8 @@ import {
 } from '../context/WorkspaceLayoutContext';
 import { useInvalidatePortfolio, useMetricsQuery, useSettingsQuery } from '../hooks/useAppQueries';
 import type { CostBasisMethod, HotSettings, SessionInfo, StateResponse } from '../types/api';
-import { fmtMoney, fmtRelativeTime } from '../utils/format';
+import { fmtMoney, fmtRelativeTime, maskMoneyInText } from '../utils/format';
+import { safeExternalUrl } from '../utils/url';
 import {
   Badge,
   Button,
@@ -127,6 +128,7 @@ export const SettingsPage: React.FC<{
   const { data: settingsData } = useSettingsQuery(true);
   const { data: metricsData } = useMetricsQuery(tab === 'system' && !isDemo);
   const [form, setForm] = useState<HotSettings | null>(null);
+  const lastSyncedSettingsRef = useRef<string>('');
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState('');
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
@@ -149,9 +151,15 @@ export const SettingsPage: React.FC<{
   }, [tab]);
 
   useEffect(() => {
-    if (settingsData?.values) {
-      setForm(settingsData.values);
-    }
+    if (!settingsData?.values) return;
+    const nextJson = JSON.stringify(settingsData.values);
+    setForm((prev) => {
+      if (prev && lastSyncedSettingsRef.current && JSON.stringify(prev) !== lastSyncedSettingsRef.current) {
+        return prev;
+      }
+      lastSyncedSettingsRef.current = nextJson;
+      return settingsData.values;
+    });
   }, [settingsData]);
 
   useEffect(() => {
@@ -179,6 +187,7 @@ export const SettingsPage: React.FC<{
     setSaving(true);
     try {
       await api.updateSettings(form);
+      lastSyncedSettingsRef.current = JSON.stringify(form);
       await qc.invalidateQueries({ queryKey: ['settings'] });
       invalidate();
       toast('热配置已保存并唤醒后台调度协程', 'success');
@@ -696,7 +705,12 @@ export const SettingsPage: React.FC<{
                               onClick={() =>
                                 runDataOp('ibkr-oauth', async () => {
                                   const res = await api.ibkrOAuthStart();
-                                  window.location.href = res.auth_url;
+                                  const safeUrl = safeExternalUrl(res.auth_url);
+                                  if (!safeUrl) {
+                                    toast('IBKR OAuth 授权链接协议无效，已拒绝跳转', 'danger');
+                                    return;
+                                  }
+                                  window.location.href = safeUrl;
                                 })
                               }
                             >
@@ -1210,7 +1224,7 @@ export const SettingsPage: React.FC<{
                         <Badge tone={ev.level === 'error' ? 'danger' : ev.level === 'warn' ? 'warning' : 'neutral'}>
                           {ev.category}
                         </Badge>
-                        <span className="truncate">{ev.message}</span>
+                        <span className="truncate">{privacy ? maskMoneyInText(ev.message) : ev.message}</span>
                       </div>
                       <span className="num shrink-0 text-xs" style={{ color: 'var(--text-muted)' }}>
                         {fmtRelativeTime(ev.ts)}
@@ -1263,6 +1277,13 @@ export const SettingsPage: React.FC<{
                 </div>
               </div>
 
+              {(() => {
+                const safeApkVer =
+                  apkMeta?.version_name && /^[0-9A-Za-z._-]+$/.test(apkMeta.version_name)
+                    ? apkMeta.version_name
+                    : '';
+                const apkFileName = safeApkVer ? `folio-${safeApkVer}.apk` : 'folio-latest.apk';
+                return (
               <div
                 className="rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3.5"
                 style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
@@ -1274,15 +1295,13 @@ export const SettingsPage: React.FC<{
                       方案二：超轻量在线 WebView 壳 APK
                     </span>
                     <Badge tone="neutral">
-                      {apkMeta?.version_name ? `v${apkMeta.version_name}` : '最新版'}
+                      {safeApkVer ? `v${safeApkVer}` : '最新版'}
                       {apkMeta?.size ? ` · ${(apkMeta.size / 1024).toFixed(1)} KB` : ''}
                     </Badge>
                   </div>
                   <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     服务器已内置托管超轻量签名安装包{' '}
-                    <code className="mono">
-                      {apkMeta?.version_name ? `folio-${apkMeta.version_name}.apk` : 'folio-latest.apk'}
-                    </code>
+                    <code className="mono">{apkFileName}</code>
                     （内部不打包静态网页，启动直接加载线上最新工作台并支持 CSV 导入导出），安装一次后<strong>常规前端迭代无需重新编译 APK</strong>。
                   </p>
                   {apkMeta?.sha256 && (
@@ -1293,12 +1312,8 @@ export const SettingsPage: React.FC<{
                 </div>
                 <div>
                   <a
-                    href={
-                      apkMeta?.version_name
-                        ? `/static/download/folio-${apkMeta.version_name}.apk`
-                        : '/static/download/folio-latest.apk'
-                    }
-                    download={apkMeta?.version_name ? `folio-${apkMeta.version_name}.apk` : 'folio-latest.apk'}
+                    href={`/static/download/${apkFileName}`}
+                    download={apkFileName}
                     className="press inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl text-sm font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
                     style={{
                       backgroundColor: 'var(--surface)',
@@ -1306,11 +1321,12 @@ export const SettingsPage: React.FC<{
                       boxShadow: 'inset 0 0 0 1px var(--border-strong)',
                     }}
                   >
-                    <Download className="h-4 w-4" /> 直接下载{' '}
-                    {apkMeta?.version_name ? `folio-${apkMeta.version_name}.apk` : 'folio-latest.apk'}
+                    <Download className="h-4 w-4" /> 直接下载 {apkFileName}
                   </a>
                 </div>
               </div>
+                );
+              })()}
             </div>
           </Card>
         </div>

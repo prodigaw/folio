@@ -152,6 +152,13 @@ func BaseFundamentals(nowET time.Time) map[string]domain.FundamentalData {
 
 	build := func(sym, sec, ind string, plates []string, qPs float64, nextDays int) domain.FundamentalData {
 		hist, ttm, cnt, lastEx, nextEx, nextPs, estNext := makeDivs(qPs, nextDays)
+		var splits []domain.SplitRecord
+		switch sym {
+		case "NVDA":
+			splits = []domain.SplitRecord{{ExDate: "2024-06-10", Rate: "10:1", Type: "拆股"}}
+		case "AVGO":
+			splits = []domain.SplitRecord{{ExDate: "2024-07-15", Rate: "10:1", Type: "拆股"}}
+		}
 		return domain.FundamentalData{
 			Symbol:          sym,
 			Sector:          sec,
@@ -164,9 +171,7 @@ func BaseFundamentals(nowET time.Time) map[string]domain.FundamentalData {
 			NextEx:          nextEx,
 			NextPs:          nextPs,
 			EstimatedNextPs: estNext,
-			Splits: []domain.SplitRecord{
-				{ExDate: "2024-06-10", Rate: "1:10", Type: "拆股"},
-			},
+			Splits:          splits,
 			Buybacks: []domain.BuybackRecord{
 				{Date: nowET.AddDate(0, -1, 0).Format("2006-01-02"), Amount: 8500000000, Shares: 62000000, Currency: "USD"},
 				{Date: nowET.AddDate(0, -4, 0).Format("2006-01-02"), Amount: 7200000000, Shares: 54000000, Currency: "USD"},

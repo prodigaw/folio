@@ -285,7 +285,10 @@ func (c *Client) Refresh(ctx context.Context, expectedOldAccess string) (TokenSe
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 
-	cur, _ := c.LoadTokens(ctx)
+	cur, err := c.LoadTokens(ctx)
+	if err != nil {
+		return TokenSet{}, err
+	}
 	if expectedOldAccess != "" && cur.AccessToken != "" && cur.AccessToken != expectedOldAccess && cur.AccessValid(30) {
 		return cur, nil
 	}
@@ -299,13 +302,19 @@ func (c *Client) Refresh(ctx context.Context, expectedOldAccess string) (TokenSe
 }
 
 func (c *Client) EnsureAccess(ctx context.Context) (string, error) {
-	cur, _ := c.LoadTokens(ctx)
+	cur, err := c.LoadTokens(ctx)
+	if err != nil {
+		return "", err
+	}
 	if cur.AccessValid(90) {
 		return cur.AccessToken, nil
 	}
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
-	cur, _ = c.LoadTokens(ctx)
+	cur, err = c.LoadTokens(ctx)
+	if err != nil {
+		return "", err
+	}
 	if cur.AccessValid(90) {
 		return cur.AccessToken, nil
 	}
@@ -369,8 +378,12 @@ func (c *Client) tokenRequest(ctx context.Context, form url.Values) (TokenSet, e
 	now := time.Now().Unix()
 	old, _ := c.LoadTokens(ctx)
 	ref := payload.RefreshToken
+	refExpAt := now + 7*86400
 	if ref == "" {
 		ref = old.RefreshToken
+		if old.RefreshExpiresAt > 0 {
+			refExpAt = old.RefreshExpiresAt
+		}
 	}
 	if ref == "" {
 		return TokenSet{}, fmt.Errorf("%w: 授权响应缺少 refresh_token", ErrAuthRequired)
@@ -383,13 +396,24 @@ func (c *Client) tokenRequest(ctx context.Context, form url.Values) (TokenSet, e
 		AccessToken:      payload.AccessToken,
 		RefreshToken:     ref,
 		AccessExpiresAt:  now + expIn,
-		RefreshExpiresAt: now + 7*86400,
+		RefreshExpiresAt: refExpAt,
 		Scope:            payload.Scope,
 		TokenType:        payload.TokenType,
 		ObtainedAt:       now,
 	}
-	if err := c.SaveTokens(ctx, next); err != nil {
-		return TokenSet{}, err
+	// Persist single-use rotated refresh token with detached timeout context so caller cancel cannot destroy it.
+	var saveErr error
+	for i := 0; i < 3; i++ {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		saveErr = c.SaveTokens(saveCtx, next)
+		cancel()
+		if saveErr == nil {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if saveErr != nil {
+		return TokenSet{}, saveErr
 	}
 	return next, nil
 }
@@ -414,6 +438,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	}
 
 	var lastErr error
+	refreshed401 := false
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if err := c.limiter.Wait(ctx); err != nil {
 			return nil, nil, err
@@ -449,7 +474,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 		resp.Body.Close()
 
 		if resp.StatusCode == 401 {
-			if attempt == 0 {
+			if !refreshed401 {
+				refreshed401 = true
 				if _, rErr := c.Refresh(ctx, tok); rErr != nil {
 					return nil, nil, rErr
 				}
@@ -523,7 +549,10 @@ func (c *Client) GetAccountNumbers(ctx context.Context) (map[string]string, erro
 // FetchPortfolio implements broker.Adapter and extracts accounts, fractional positions,
 // cash balances, and full margin snapshots across initial/current/projected balances.
 func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, error) {
-	hashByNo, _ := c.GetAccountNumbers(ctx)
+	hashByNo, err := c.GetAccountNumbers(ctx)
+	if err != nil {
+		return broker.PortfolioResult{}, fmt.Errorf("获取 Schwab 账户哈希映射失败: %w", err)
+	}
 	b, _, err := c.doJSON(ctx, http.MethodGet, "/trader/v1/accounts", url.Values{"fields": {"positions"}}, nil, true)
 	if err != nil {
 		return broker.PortfolioResult{}, err
@@ -552,10 +581,11 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 		}
 		acctNo := strField(sec, "accountNumber")
 		hashVal := hashByNo[acctNo]
-		if hashVal == "" {
-			hashVal = acctNo
-		}
 		masked := MaskAccount(acctNo)
+		if hashVal == "" {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Schwab 账户 %s 缺少加密 hashValue 映射，已跳过", masked))
+			continue
+		}
 		if len(scfg.AccountHashes) > 0 && !AccountMatchesFilter(acctNo, hashVal, masked, scfg.AccountHashes) {
 			continue
 		}
@@ -784,7 +814,17 @@ func (c *Client) PreviewRawOrder(ctx context.Context, accountHash string, payloa
 	return out, nil
 }
 
+func validateSchwabWholeOrder(spec domain.OrderSpec) error {
+	if spec.OrderMode == "DOLLARS" || spec.Quantity < 1 || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
+		return &APIError{Status: http.StatusBadRequest, Message: "Schwab 实盘仅支持 >=1 的整股委托，不支持碎股或按金额下单"}
+	}
+	return nil
+}
+
 func (c *Client) PreviewOrder(ctx context.Context, accountID string, spec domain.OrderSpec) (broker.BrokerPreview, error) {
+	if err := validateSchwabWholeOrder(spec); err != nil {
+		return broker.BrokerPreview{Rejects: []string{err.Error()}}, nil
+	}
 	payload := BuildOrderPayload(spec)
 	rawPrev, err := c.PreviewRawOrder(ctx, accountID, payload)
 	if err != nil {
@@ -818,6 +858,9 @@ func (c *Client) PlaceRawOrder(ctx context.Context, accountHash string, payload 
 }
 
 func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.OrderSpec) (string, string, error) {
+	if err := validateSchwabWholeOrder(spec); err != nil {
+		return "", "", err
+	}
 	oid, err := c.PlaceRawOrder(ctx, accountID, BuildOrderPayload(spec))
 	if err != nil {
 		return "", "", err
@@ -840,6 +883,9 @@ func (c *Client) ReplaceRawOrder(ctx context.Context, accountHash, orderID strin
 }
 
 func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, spec domain.OrderSpec) (string, error) {
+	if err := validateSchwabWholeOrder(spec); err != nil {
+		return "", err
+	}
 	return c.ReplaceRawOrder(ctx, accountID, orderID, BuildOrderPayload(spec))
 }
 

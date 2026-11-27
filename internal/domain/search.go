@@ -79,12 +79,11 @@ var usCatalog = []CatalogEntry{
 	{Symbol: "DQ", CNName: "大全新能源", Name: "Daqo New Energy", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"daquan", "dq"}},
 	{Symbol: "JKS", CNName: "晶科能源", Name: "JinkoSolar Holding", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"jingke", "jk"}},
 	{Symbol: "ZTO", CNName: "中通快递", Name: "ZTO Express", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"zhongtong", "zt", "中通"}},
-	{Symbol: "LKNCY", CNName: "瑞幸咖啡", Name: "Luckin Coffee", AssetType: "EQUITY", Exchange: "OTC", Aliases: []string{"ruixing", "rx", "瑞幸", "luckin"}},
 	{Symbol: "TUYA", CNName: "涂鸦智能", Name: "Tuya Inc.", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"tuya", "ty"}},
 	{Symbol: "API", CNName: "声网", Name: "Agora, Inc.", AssetType: "EQUITY", Exchange: "NASDAQ", Aliases: []string{"shengwang", "sw", "agora"}},
 	{Symbol: "DDL", CNName: "叮咚买菜", Name: "Dingdong (Cayman)", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"dingdong", "ddmc", "叮咚"}},
 	{Symbol: "EH", CNName: "亿航智能", Name: "EHang Holdings", AssetType: "EQUITY", Exchange: "NASDAQ", Aliases: []string{"yihang", "yh", "亿航"}},
-	{Symbol: "BGNE", CNName: "百济神州", Name: "BeiGene, Ltd.", AssetType: "EQUITY", Exchange: "NASDAQ", Aliases: []string{"baijishenzhou", "bjsz", "百济"}},
+	{Symbol: "ONC", CNName: "百济神州", Name: "BeOne Medicines Ltd.", AssetType: "EQUITY", Exchange: "NASDAQ", Aliases: []string{"baijishenzhou", "bjsz", "百济", "bgne", "beigene", "beone"}},
 	{Symbol: "ZLAB", CNName: "再鼎医药", Name: "Zai Lab Limited", AssetType: "EQUITY", Exchange: "NASDAQ", Aliases: []string{"zaiding", "zd"}},
 	{Symbol: "TSM", CNName: "台积电", Name: "Taiwan Semiconductor (TSMC)", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"taijidian", "tjd", "tsmc"}},
 	{Symbol: "SE", CNName: "冬海集团", Name: "Sea Limited", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"donghai", "dh", "sea", "shopee", "虾皮"}},
@@ -270,6 +269,12 @@ func USCatalog() []CatalogEntry {
 func LookupCatalogEntry(symbol string) (CatalogEntry, bool) {
 	e, ok := catalogBySymbol[strings.ToUpper(strings.TrimSpace(symbol))]
 	return e, ok
+}
+
+// IsKnownCatalogSymbol reports whether symbol exists in the curated US stock/ETF catalog.
+func IsKnownCatalogSymbol(symbol string) bool {
+	_, ok := LookupCatalogEntry(symbol)
+	return ok
 }
 
 // ContainsCJK reports whether s contains any Han/CJK ideograph rune.

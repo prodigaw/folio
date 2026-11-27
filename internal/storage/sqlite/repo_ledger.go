@@ -274,9 +274,6 @@ func (s *Store) ListMarginSnapshots(ctx context.Context) ([]domain.MarginSnapsho
 		}
 		if m.Equity > 0 {
 			cushion := ((m.Equity - m.MaintenanceReq) / m.Equity) * 100
-			if cushion < 0 {
-				cushion = 0
-			}
 			m.CushionPct = float64(int(cushion*100)) / 100
 		}
 		out = append(out, m)

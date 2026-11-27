@@ -21,7 +21,7 @@ import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import { useInvalidatePortfolio, useTradeOrdersQuery, useXRayQuery } from '../hooks/useAppQueries';
-import type { StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
+import type { AggregatedPosition, StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
 import { directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { matchesPositionFuzzy } from '../utils/fuzzySearch';
 import { AllocationDonut } from '../components/charts/AllocationDonut';
@@ -191,19 +191,80 @@ export const PortfolioPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
 
-  const filteredPositions = useMemo(() => {
-    return positions.filter((p) => {
-      if (acctQuery) {
-        const hitLot = p.lots.some((l) => l.account === acctQuery || l.account_id === acctQuery);
-        if (!hitLot) return false;
+  const { filteredPositions, slicedTotalMV, slicedCash } = useMemo(() => {
+    const isScoped = Boolean(acctQuery || brokerFilter !== 'ALL');
+    const rawMatched: AggregatedPosition[] = [];
+    let mvSum = 0;
+
+    for (const p of positions) {
+      if (!matchesPositionFuzzy(p, search)) continue;
+      if (!isScoped) {
+        rawMatched.push(p);
+        mvSum += p.market_value ?? 0;
+        continue;
       }
-      if (brokerFilter !== 'ALL') {
-        const hitBroker = (p.brokers ?? []).includes(brokerFilter) || p.lots.some((l) => l.broker === brokerFilter);
-        if (!hitBroker) return false;
+      const matchedLots = (p.lots ?? []).filter((l) => {
+        if (acctQuery && l.account !== acctQuery && l.account_id !== acctQuery) return false;
+        if (brokerFilter !== 'ALL' && (l.broker || 'schwab') !== brokerFilter) return false;
+        return true;
+      });
+      if (matchedLots.length === 0) continue;
+      const lotQty = matchedLots.reduce((s, l) => s + l.quantity, 0);
+      const lotCost = matchedLots.reduce((s, l) => s + l.cost_basis, 0);
+      const lotMV = matchedLots.reduce(
+        (s, l) => s + (l.market_value ?? (p.last_price ? l.quantity * p.last_price : 0)),
+        0
+      );
+      const ratio = p.quantity > 0 ? lotQty / p.quantity : 0;
+      const dayChg = p.day_change !== null ? p.day_change * ratio : null;
+      const unPl = p.last_price !== null ? lotMV - lotCost : null;
+      const unPct = unPl !== null && lotCost > 0 ? (unPl / lotCost) * 100 : null;
+      const annualDiv = (p.annual_dividend ?? 0) * ratio;
+      mvSum += lotMV;
+      rawMatched.push({
+        ...p,
+        brokers: Array.from(new Set(matchedLots.map((l) => l.broker || 'schwab'))),
+        quantity: lotQty,
+        cost_basis: lotCost,
+        avg_cost: lotQty > 0 ? lotCost / lotQty : p.avg_cost,
+        market_value: p.last_price !== null ? lotMV : p.market_value,
+        unrealized_pl: unPl,
+        unrealized_pct: unPct,
+        day_change: dayChg,
+        annual_dividend: annualDiv,
+        lots: matchedLots.map((l) => ({
+          ...l,
+          share_pct: lotQty > 0 ? (l.quantity / lotQty) * 100 : l.share_pct,
+        })),
+      });
+    }
+
+    const withWeights = !isScoped
+      ? rawMatched
+      : rawMatched.map((p) => ({
+          ...p,
+          weight: mvSum > 0 && p.market_value !== null ? Math.round((p.market_value / mvSum) * 10000) / 100 : p.weight,
+        }));
+
+    let cash = portfolio?.cash ?? 0;
+    if (isScoped) {
+      const details = portfolio?.account_details ?? [];
+      if (details.length > 0) {
+        cash = details
+          .filter(
+            (d) =>
+              (!acctQuery || d.account_label === acctQuery || d.account_id === acctQuery) &&
+              (brokerFilter === 'ALL' || d.broker === brokerFilter)
+          )
+          .reduce((s, d) => s + d.cash, 0);
+      } else if (acctQuery && portfolio?.cash_detail?.by_account) {
+        cash = portfolio.cash_detail.by_account[acctQuery] ?? 0;
+      } else {
+        cash = 0;
       }
-      return matchesPositionFuzzy(p, search);
-    });
-  }, [positions, acctQuery, brokerFilter, search]);
+    }
+    return { filteredPositions: withWeights, slicedTotalMV: mvSum, slicedCash: cash };
+  }, [positions, acctQuery, brokerFilter, search, portfolio]);
 
   const toggleSort = (key: PositionSortKey) => {
     if (sortKey === key) {
@@ -334,7 +395,7 @@ export const PortfolioPage: React.FC<{
       case 'avg_cost':
         return (
           <div className="text-right text-[12px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-            {fmtPrice(p.avg_cost)}
+            {fmtPrice(p.avg_cost, privacy)}
           </div>
         );
       case 'hifo_next_cost':
@@ -343,7 +404,7 @@ export const PortfolioPage: React.FC<{
             className="text-right text-[12px] font-semibold truncate"
             style={{ color: p.hifo_next_cost ? 'var(--status-warning)' : 'var(--text-muted)' }}
           >
-            {p.hifo_next_cost ? fmtPrice(p.hifo_next_cost) : '—'}
+            {p.hifo_next_cost ? fmtPrice(p.hifo_next_cost, privacy) : '—'}
           </div>
         );
       case 'mom_5d':
@@ -442,10 +503,10 @@ export const PortfolioPage: React.FC<{
       dayPct,
       unrealizedPl,
       unrealizedPct,
-      cash: portfolio?.cash ?? 0,
+      cash: slicedCash,
       top5: sortedWeights,
     };
-  }, [acctQuery, brokerFilter, search, portfolio, filteredPositions]);
+  }, [acctQuery, brokerFilter, search, portfolio, filteredPositions, slicedCash]);
 
   useEffect(() => {
     const q = search.trim();
@@ -1216,12 +1277,12 @@ export const PortfolioPage: React.FC<{
                                   )}
                                 </div>
                               </td>
-                              <td className="num text-right font-semibold">{fmtQty(p.quantity)}</td>
+                              <td className="num text-right font-semibold">{fmtQty(p.quantity, privacy)}</td>
                               <td className="num text-right">
-                                <div className="font-medium">{fmtPrice(p.avg_cost)}</div>
+                                <div className="font-medium">{fmtPrice(p.avg_cost, privacy)}</div>
                                 {p.hifo_next_cost && (
                                   <div className="text-[11px] font-medium mt-0.5" style={{ color: 'var(--status-warning)' }}>
-                                    HIFO {fmtPrice(p.hifo_next_cost)}
+                                    HIFO {fmtPrice(p.hifo_next_cost, privacy)}
                                   </div>
                                 )}
                               </td>
@@ -1326,8 +1387,8 @@ export const PortfolioPage: React.FC<{
                                       </Badge>
                                     </div>
                                   </td>
-                                  <td className="num text-right text-xs font-medium">{fmtQty(lot.quantity)}</td>
-                                  <td className="num text-right text-xs">{fmtPrice(lot.avg_cost)}</td>
+                                  <td className="num text-right text-xs font-medium">{fmtQty(lot.quantity, privacy)}</td>
+                                  <td className="num text-right text-xs">{fmtPrice(lot.avg_cost, privacy)}</td>
                                   <td />
                                   <td className="num text-right text-xs font-medium">{fmtMoney(lot.market_value, privacy)}</td>
                                   <td colSpan={3} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -1363,16 +1424,32 @@ export const PortfolioPage: React.FC<{
         );
 
       case 'portfolio_allocation':
-      case 'allocation_donut':
+      case 'allocation_donut': {
+        const donutPortfolio =
+          portfolio && (acctQuery || brokerFilter !== 'ALL')
+            ? {
+                ...portfolio,
+                market_value: slicedTotalMV,
+                cash: slicedCash,
+                total_assets: slicedTotalMV + slicedCash,
+                cash_detail: {
+                  ...portfolio.cash_detail,
+                  total: slicedCash,
+                  by_account: acctQuery ? { [acctQuery]: slicedCash } : portfolio.cash_detail.by_account,
+                },
+                positions: filteredPositions,
+              }
+            : portfolio;
         return (
           <Card
             icon={<PieChart className="h-4 w-4" />}
             title={widget.title || '资产与账户分布占比'}
             subtitle={widget.subtitle || '按标的、资产类型与多券商账户透视仓位'}
           >
-            {portfolio ? <AllocationDonut portfolio={portfolio} privacy={privacy} /> : <Skeleton className="h-44" />}
+            {donutPortfolio ? <AllocationDonut portfolio={donutPortfolio} privacy={privacy} /> : <Skeleton className="h-44" />}
           </Card>
         );
+      }
 
       case 'portfolio_sectors': {
         const limit = Number(widget.config?.itemLimit ?? 10);

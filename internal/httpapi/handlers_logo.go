@@ -15,9 +15,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"folio/internal/domain"
+	"folio/internal/security"
 )
 
 const (
@@ -25,6 +29,11 @@ const (
 	logoMissTTL      = 6 * time.Hour
 	logoMaxBodyBytes = 512 * 1024
 	logoFetchTimeout = 6 * time.Second
+	logoDiskMaxFiles = 1000
+	logoDiskMaxBytes = 50 << 20
+	logoMaxDimension = 1024
+	logoMaxPixels    = 512 * 512
+	logoMaxMissCache = 1024
 )
 
 var validLogoSymbolRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.-]{0,9}$`)
@@ -43,19 +52,34 @@ type logoInflightCall struct {
 }
 
 type logoProxy struct {
-	client   *http.Client
-	sources  []string
-	mu       sync.Mutex
-	misses   map[string]time.Time
-	inflight map[string]*logoInflightCall
+	client      *http.Client
+	sources     []string
+	fetchSem    chan struct{}
+	missLimiter *security.RequestRateLimiter
+	mu          sync.Mutex
+	misses      map[string]time.Time
+	inflight    map[string]*logoInflightCall
 }
 
 func newLogoProxy() *logoProxy {
+	client := security.NewSSRFProtectedHTTPClient(logoFetchTimeout)
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects")
+		}
+		if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("non-https redirect rejected")
+		}
+		_, err := security.ValidateSafeExternalURL(req.URL.String())
+		return err
+	}
 	return &logoProxy{
-		client:   &http.Client{Timeout: logoFetchTimeout},
-		sources:  append([]string(nil), defaultLogoSources...),
-		misses:   map[string]time.Time{},
-		inflight: map[string]*logoInflightCall{},
+		client:      client,
+		sources:     append([]string(nil), defaultLogoSources...),
+		fetchSem:    make(chan struct{}, 4),
+		missLimiter: security.NewRequestRateLimiter(30, time.Minute, 1024),
+		misses:      map[string]time.Time{},
+		inflight:    map[string]*logoInflightCall{},
 	}
 }
 
@@ -139,6 +163,76 @@ func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
+		return
+	}
+	pruneLogoCache(cacheDir, logoDiskMaxFiles, logoDiskMaxBytes)
+}
+
+// PurgeExpiredLogos removes expired cached logo files older than logoCacheTTL.
+func PurgeExpiredLogos(cacheDir string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		info, err := ent.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) > logoCacheTTL {
+			_ = os.Remove(filepath.Join(cacheDir, ent.Name()))
+		}
+	}
+}
+
+func pruneLogoCache(cacheDir string, maxFiles int, maxBytes int64) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	type fileMeta struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	now := time.Now()
+	var items []fileMeta
+	var totalBytes int64
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		info, err := ent.Info()
+		if err != nil {
+			continue
+		}
+		full := filepath.Join(cacheDir, ent.Name())
+		if now.Sub(info.ModTime()) > logoCacheTTL {
+			_ = os.Remove(full)
+			continue
+		}
+		items = append(items, fileMeta{path: full, size: info.Size(), modTime: info.ModTime()})
+		totalBytes += info.Size()
+	}
+	remaining := len(items)
+	if remaining <= maxFiles && totalBytes <= maxBytes {
+		return
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].modTime.Before(items[j].modTime)
+	})
+	for _, it := range items {
+		if remaining <= maxFiles && totalBytes <= maxBytes {
+			break
+		}
+		if err := os.Remove(it.path); err == nil {
+			totalBytes -= it.size
+			remaining--
+		}
 	}
 }
 
@@ -147,6 +241,10 @@ func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
 // and recolors the monochrome ink to crisp deep slate (#0F172A) while preserving exact alpha anti-aliasing.
 func normalizeLogoVisibility(data []byte, ct string) []byte {
 	if ct != "image/png" {
+		return data
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > logoMaxDimension || cfg.Height > logoMaxDimension || int64(cfg.Width)*int64(cfg.Height) > logoMaxPixels {
 		return data
 	}
 	img, err := png.Decode(bytes.NewReader(data))
@@ -248,10 +346,13 @@ func (lp *logoProxy) fetchUpstream(ctx context.Context, sym string) ([]byte, str
 	return nil, "", "", false
 }
 
-func (s *Server) resolveLogo(ctx context.Context, sym string) ([]byte, string, bool) {
+func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool, clientIP string) ([]byte, string, bool) {
 	cacheDir := s.logoCacheDir()
 	if data, ct, ok := readCachedLogo(cacheDir, sym); ok {
 		return data, ct, true
+	}
+	if !allowUpstream {
+		return nil, "", false
 	}
 
 	lp := s.logos
@@ -273,15 +374,40 @@ func (s *Server) resolveLogo(ctx context.Context, sym string) ([]byte, string, b
 			return nil, "", false
 		}
 	}
+	if lp.missLimiter != nil {
+		if allowed, _ := lp.missLimiter.AllowAndRecord(clientIP); !allowed {
+			lp.mu.Unlock()
+			return nil, "", false
+		}
+	}
 	call := &logoInflightCall{done: make(chan struct{})}
 	lp.inflight[sym] = call
 	lp.mu.Unlock()
 
-	fetchCtx, cancel := context.WithTimeout(context.Background(), logoFetchTimeout*time.Duration(len(lp.sources)+1))
-	defer cancel()
-	data, ct, ext, ok := lp.fetchUpstream(fetchCtx, sym)
-	if ok {
-		writeCachedLogo(cacheDir, sym, ext, data)
+	acquired := false
+	if lp.fetchSem != nil {
+		select {
+		case lp.fetchSem <- struct{}{}:
+			acquired = true
+		case <-ctx.Done():
+		}
+	} else {
+		acquired = true
+	}
+
+	var data []byte
+	var ct, ext string
+	var ok bool
+	if acquired {
+		if lp.fetchSem != nil {
+			defer func() { <-lp.fetchSem }()
+		}
+		fetchCtx, cancel := context.WithTimeout(context.Background(), logoFetchTimeout*time.Duration(len(lp.sources)+1))
+		data, ct, ext, ok = lp.fetchUpstream(fetchCtx, sym)
+		cancel()
+		if ok {
+			writeCachedLogo(cacheDir, sym, ext, data)
+		}
 	}
 
 	lp.mu.Lock()
@@ -290,8 +416,28 @@ func (s *Server) resolveLogo(ctx context.Context, sym string) ([]byte, string, b
 	call.ok = ok
 	if ok {
 		delete(lp.misses, sym)
-	} else {
-		lp.misses[sym] = time.Now()
+	} else if acquired {
+		now := time.Now()
+		for k, ts := range lp.misses {
+			if now.Sub(ts) >= logoMissTTL {
+				delete(lp.misses, k)
+			}
+		}
+		for len(lp.misses) >= logoMaxMissCache {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, ts := range lp.misses {
+				if oldestKey == "" || ts.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = ts
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(lp.misses, oldestKey)
+		}
+		lp.misses[sym] = now
 	}
 	delete(lp.inflight, sym)
 	close(call.done)
@@ -306,7 +452,16 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", "无效的股票代码")
 		return
 	}
-	data, ct, found := s.resolveLogo(r.Context(), sym)
+	id := GetIdentity(r)
+	allowUpstream := true
+	if id.IsDemo {
+		allowUpstream = (s.demoSvc != nil && s.demoSvc.SymbolAllowedInDemo(sym)) || domain.IsKnownCatalogSymbol(sym)
+	}
+	ip := ""
+	if s.authSvc != nil {
+		ip = s.authSvc.ClientIP(r)
+	}
+	data, ct, found := s.resolveLogo(r.Context(), sym, allowUpstream, ip)
 	if !found || len(data) == 0 {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.WriteHeader(http.StatusNotFound)

@@ -16,6 +16,7 @@ import (
 	"folio/internal/app/ledger"
 	syncengine "folio/internal/app/sync"
 	"folio/internal/domain"
+	"folio/internal/security"
 	"folio/internal/storage/sqlite"
 )
 
@@ -41,7 +42,7 @@ func NewService(
 		demoSvc:   demoSvc,
 		engine:    engine,
 		ledgerSvc: ledgerSvc,
-		httpCli:   &http.Client{Timeout: 20 * time.Second},
+		httpCli:   security.NewSSRFProtectedHTTPClient(20 * time.Second),
 	}
 }
 
@@ -107,8 +108,8 @@ func (s *Service) TaxHarvest(ctx context.Context, stRate, ltRate float64, accoun
 		if strings.EqualFold(acctParam, "ALL") {
 			acctParam = ""
 		}
-		openLots, _ = s.ledgerSvc.OpenLots(ctx, acctParam, "", "hifo", isDemo)
-		txs, _ = s.ledgerSvc.Transactions(ctx, "", "", acctParam, 60, isDemo)
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "hifo", isDemo)
+		txs, _ = s.ledgerSvc.Transactions(ctx, "", "", "", 60, isDemo)
 	}
 	return domain.ComputeTaxHarvest(pf, openLots, txs, stRate, ltRate, time.Now().UTC()), nil
 }
@@ -124,9 +125,21 @@ func (s *Service) Rebalance(ctx context.Context, req domain.RebalanceRequest, is
 		if strings.EqualFold(acctParam, "ALL") {
 			acctParam = ""
 		}
-		openLots, _ = s.ledgerSvc.OpenLots(ctx, acctParam, "", "hifo", isDemo)
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "hifo", isDemo)
 	}
-	return domain.ComputeRebalanceWithLots(pf, openLots, req), nil
+	extraPrices := map[string]float64{}
+	var qMap map[string]domain.Quote
+	if isDemo && s.demoSvc != nil {
+		qMap = s.demoSvc.GetQuotes(ctx)
+	} else if s.store != nil {
+		qMap, _ = s.store.GetQuotes(ctx)
+	}
+	for sym, q := range qMap {
+		if q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+			extraPrices[strings.ToUpper(sym)] = domain.Float64(*q.LastPrice, 4)
+		}
+	}
+	return domain.ComputeRebalanceWithPrices(pf, openLots, extraPrices, req), nil
 }
 
 func (s *Service) StressTest(ctx context.Context, account string, isDemo bool) (domain.StressTestReport, error) {
@@ -322,6 +335,7 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, account string, isD
 }
 
 // tryOptionalLLM optionally calls an OpenAI-compatible endpoint if AI_API_KEY is configured in environment.
+// Strict M-6 privacy: redacts all dollar figures and monetary fields before sending context externally.
 func (s *Service) tryOptionalLLM(ctx context.Context, headline string, mcpCtx map[string]any) (string, string) {
 	apiKey := strings.TrimSpace(os.Getenv("AI_API_KEY"))
 	if apiKey == "" {
@@ -331,22 +345,52 @@ func (s *Service) tryOptionalLLM(ctx context.Context, headline string, mcpCtx ma
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
 	}
+	endpoint := baseURL + "/chat/completions"
+	if _, err := security.ValidateSafeExternalURL(endpoint); err != nil {
+		return "", ""
+	}
 	model := strings.TrimSpace(os.Getenv("AI_MODEL"))
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
-	ctxJSON, _ := json.Marshal(mcpCtx)
+	redactedCtx := map[string]any{}
+	for k, v := range mcpCtx {
+		switch k {
+		case "est_tax_savings", "nav", "market_value", "cash", "day_change", "unrealized_pl", "var_95_monthly", "cvar_95_monthly":
+			continue
+		case "stress_scenarios":
+			if scList, ok := v.([]domain.StressScenario); ok {
+				slim := make([]map[string]any, 0, len(scList))
+				for _, sc := range scList {
+					slim = append(slim, map[string]any{
+						"id":               sc.ID,
+						"name":             sc.Name,
+						"market_shock_pct": sc.MarketShockPct,
+						"portfolio_impact": sc.PortfolioImpact,
+						"worst_symbol":     sc.WorstSymbol,
+						"worst_symbol_pct": sc.WorstSymbolPct,
+						"margin_call_risk": sc.MarginCallRisk,
+					})
+				}
+				redactedCtx[k] = slim
+				continue
+			}
+		}
+		redactedCtx[k] = v
+	}
+	ctxJSON, _ := json.Marshal(redactedCtx)
+	safeHeadline := headline
 	reqBody := map[string]any{
 		"model": model,
 		"messages": []map[string]string{
 			{"role": "system", "content": "你是资深美股组合风控与税务顾问，请用简明中文分 3 点给出可执行的组合诊断与下一步动作建议，控制在 220 字以内。"},
-			{"role": "user", "content": headline + "\n组合结构 JSON:\n" + string(ctxJSON)},
+			{"role": "user", "content": safeHeadline + "\n组合结构 JSON:\n" + string(ctxJSON)},
 		},
 		"temperature": 0.3,
 		"max_tokens":  400,
 	}
 	b, _ := json.Marshal(reqBody)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
 		return "", ""
 	}

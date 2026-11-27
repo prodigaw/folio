@@ -521,7 +521,8 @@ func normalizeStatements(raw map[string]any) []map[string]any {
 				period = cleanStr(m["report_date"])
 			}
 			items, _ := m["item_list"].([]any)
-			var rev, revYoY, grossProfit, opProfit, netInc, netYoY float64
+			var rev, revYoY, grossProfit, opProfit, netInc, netYoY, fcfVal float64
+			var hasFCF bool
 			for _, it := range items {
 				im, ok := it.(map[string]any)
 				if !ok {
@@ -542,6 +543,9 @@ func normalizeStatements(raw map[string]any) []map[string]any {
 				case fid == 37 || (netInc == 0 && (fid == 43 || strings.Contains(dName, "net profit") || strings.Contains(dName, "net income"))):
 					netInc = val
 					netYoY = yoy
+				case strings.Contains(dName, "free cash flow"):
+					fcfVal = val
+					hasFCF = true
 				}
 			}
 			if rev == 0 && netInc == 0 {
@@ -551,6 +555,10 @@ func normalizeStatements(raw map[string]any) []map[string]any {
 			if rev > 0 && grossProfit != 0 {
 				gm = math.Round((grossProfit/rev)*10000) / 100
 			}
+			var fcfAny any
+			if hasFCF {
+				fcfAny = fcfVal
+			}
 			out = append(out, map[string]any{
 				"period":           period,
 				"revenue":          rev,
@@ -559,7 +567,7 @@ func normalizeStatements(raw map[string]any) []map[string]any {
 				"operating_profit": opProfit,
 				"net_income":       netInc,
 				"net_income_yoy":   netYoY,
-				"fcf":              opProfit,
+				"fcf":              fcfAny,
 			})
 		}
 		return out

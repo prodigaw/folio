@@ -56,7 +56,7 @@ export const OrderTicketDrawer: React.FC<{
   state?: StateResponse;
   onClose: () => void;
 }> = ({ open, draft, state, onClose }) => {
-  const { toast } = usePreferences();
+  const { privacy, toast } = usePreferences();
   const invalidate = useInvalidatePortfolio();
   const { data: acctsData, isLoading: acctsLoading } = useTradeAccountsQuery(open);
   const accounts = useMemo(() => acctsData?.accounts ?? [], [acctsData]);
@@ -76,15 +76,18 @@ export const OrderTicketDrawer: React.FC<{
   const [replaceId, setReplaceId] = useState('');
 
   const [preview, setPreview] = useState<TradePreviewResponse | null>(null);
+  const [previewSecsLeft, setPreviewSecsLeft] = useState(0);
   const [busy, setBusy] = useState<'preview' | 'submit' | null>(null);
   const [errMsg, setErrMsg] = useState('');
   const [idemKey, setIdemKey] = useState('');
+  const autofilledPriceRef = useRef(false);
 
   const defaultSymbolRef = useRef('NVDA');
   defaultSymbolRef.current = (state?.portfolio?.positions?.[0]?.symbol || 'NVDA').toUpperCase();
 
   useEffect(() => {
     if (!open) return;
+    autofilledPriceRef.current = Boolean(draft?.price);
     setPreview(null);
     setErrMsg('');
     setSymbol((draft?.symbol || defaultSymbolRef.current).toUpperCase());
@@ -101,6 +104,18 @@ export const OrderTicketDrawer: React.FC<{
     setAccountHash(draft?.account_hash || '');
     setIdemKey(crypto.randomUUID ? crypto.randomUUID() : `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   }, [open, draft]);
+
+  useEffect(() => {
+    if (!preview) {
+      setPreviewSecsLeft(0);
+      return;
+    }
+    setPreviewSecsLeft(180);
+    const id = window.setInterval(() => {
+      setPreviewSecsLeft((s) => (s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [preview]);
 
   useEffect(() => {
     if (!accountHash && accounts.length > 0) {
@@ -126,17 +141,25 @@ export const OrderTicketDrawer: React.FC<{
   const validTicker = isValidTickerSyntax(cleanSym);
   const { data: bookData } = useResearchOrderBookQuery(cleanSym, open && validTicker);
 
-  const selectedAcct = accounts.find((a) => a.account_hash === accountHash) ?? accounts[0];
+  const matchedAcct = accounts.find((a) => a.account_hash === accountHash);
+  const explicitAcctMissing = Boolean(accountHash) && accounts.length > 0 && !matchedAcct;
+  const selectedAcct = matchedAcct ?? (!accountHash ? accounts[0] : undefined);
   const allowFractional = Boolean(selectedAcct?.capabilities?.fractional_shares);
   const allowDollars = Boolean(selectedAcct?.capabilities?.dollar_orders);
   const heldInAcct = selectedAcct ? (selectedAcct.positions[cleanSym] ?? 0) : 0;
 
-  // Automatically revert from DOLLARS to SHARES if user switches to Schwab account
+  // Automatically revert from DOLLARS to SHARES & clamp fractional qty when switching to whole-share broker
   useEffect(() => {
     if (!allowDollars && orderMode === 'DOLLARS') {
       setOrderMode('SHARES');
     }
-  }, [allowDollars, orderMode]);
+    if (!allowFractional && orderMode === 'SHARES') {
+      const qNum = Number(quantity);
+      if (Number.isFinite(qNum) && qNum > 0 && Math.abs(qNum - Math.round(qNum)) > 1e-6) {
+        setQuantity(String(Math.max(1, Math.floor(qNum))));
+      }
+    }
+  }, [allowDollars, allowFractional, orderMode, quantity]);
 
   const matchedPos = useMemo(
     () => state?.portfolio?.positions?.find((p) => p.symbol === cleanSym),
@@ -166,9 +189,10 @@ export const OrderTicketDrawer: React.FC<{
 
   const symbolDisplayName = matchedPos?.cn_name || matchedPos?.description || overviewData?.profile?.name || '';
 
-  // Autofill limit price from quote if empty on open (preserving 4dp precision for sub-$1 stocks)
+  // Autofill limit price once per ticket/order-type change without overriding manual clears
   useEffect(() => {
-    if (open && !price && quotePrice > 0 && (orderType === 'LIMIT' || orderType === 'STOP_LIMIT')) {
+    if (open && !autofilledPriceRef.current && !price && quotePrice > 0 && (orderType === 'LIMIT' || orderType === 'STOP_LIMIT')) {
+      autofilledPriceRef.current = true;
       setPrice(formatTickInput(quotePrice));
     }
   }, [open, quotePrice, orderType, price]);
@@ -210,12 +234,20 @@ export const OrderTicketDrawer: React.FC<{
 
   const handlePreview = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (explicitAcctMissing) {
+      setErrMsg('目标交易账户未找到或已离线，请手动确认交易账户');
+      return;
+    }
     setErrMsg('');
     setBusy('preview');
     try {
       const res = await api.tradePreview(buildOrderInput());
       setPreview(res);
-      toast('订单预检通过，请核对费用、购买力与税批影响后提交', 'info');
+      if (res.rejects && res.rejects.length > 0) {
+        toast('预检未通过：风控或券商规则拦截，请查看拒绝原因', 'warning');
+      } else {
+        toast('订单预检通过，请核对费用、购买力与税批影响后提交', 'info');
+      }
     } catch (err) {
       setPreview(null);
       setErrMsg(err instanceof ApiError ? err.message : '预检失败');
@@ -225,7 +257,7 @@ export const OrderTicketDrawer: React.FC<{
   };
 
   const handleSubmit = async () => {
-    if (!preview) return;
+    if (!preview || (preview.rejects?.length ?? 0) > 0 || previewSecsLeft <= 0 || explicitAcctMissing) return;
     setErrMsg('');
     setBusy('submit');
     try {
@@ -394,7 +426,7 @@ export const OrderTicketDrawer: React.FC<{
                     )}
                   </div>
                   <span className="num" style={{ color: 'var(--text-muted)' }}>
-                    当前账户持仓 <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct)} 股</strong>
+                    当前账户持仓 <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct, privacy)} 股</strong>
                   </span>
                 </div>
               )}
@@ -412,27 +444,40 @@ export const OrderTicketDrawer: React.FC<{
                 </label>
                 {selectedAcct && (
                   <span className="num text-xs" style={{ color: 'var(--text-muted)' }}>
-                    购买力 <strong style={{ color: 'var(--text)' }}>{fmtMoney(selectedAcct.buying_power)}</strong> · 可卖{' '}
-                    <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct)}</strong> 股
+                    购买力 <strong style={{ color: 'var(--text)' }}>{fmtMoney(selectedAcct.buying_power, privacy)}</strong> · 可卖{' '}
+                    <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct, privacy)}</strong> 股
                   </span>
                 )}
               </div>
 
               <select
                 disabled={acctsLoading || Boolean(replaceId)}
-                value={selectedAcct?.account_hash || accountHash}
+                value={selectedAcct?.account_hash || ''}
                 onChange={(e) => {
                   setAccountHash(e.target.value);
                   invalidatePrev();
                 }}
                 className="field text-[13px] font-medium cursor-pointer disabled:opacity-50"
               >
+                {explicitAcctMissing && (
+                  <option value="">请选择有效交易账户（原账户不可用）</option>
+                )}
                 {accounts.map((a) => (
                   <option key={a.account_hash} value={a.account_hash}>
                     {a.account} · {a.broker_label} ({a.capabilities?.fractional_shares ? '支持碎股 / 按金额' : '仅整股'})
                   </option>
                 ))}
               </select>
+
+              {explicitAcctMissing && (
+                <div
+                  role="alert"
+                  className="rounded-xl px-3 py-2 text-xs font-medium"
+                  style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+                >
+                  指定账户当前不在线，请重新选择交易账户以避免跨券商误下单。
+                </div>
+              )}
 
               {selectedAcct?.capabilities && (
                 <div
@@ -531,7 +576,7 @@ export const OrderTicketDrawer: React.FC<{
                       </div>
                       {estNotionalFromShares > 0 && (
                         <div className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                          ≈ {fmtMoney(estNotionalFromShares)}
+                          ≈ {fmtMoney(estNotionalFromShares, privacy)}
                         </div>
                       )}
                     </div>
@@ -627,7 +672,7 @@ export const OrderTicketDrawer: React.FC<{
                       className="num flex-1 bg-transparent text-[26px] font-semibold tracking-tight outline-none"
                     />
                     <span className="num text-xs font-medium shrink-0" style={{ color: 'var(--text-muted)' }}>
-                      ≈ {fmtQty(estSharesFromCash)} 股
+                      ≈ {fmtQty(estSharesFromCash, privacy)} 股
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -816,8 +861,17 @@ export const OrderTicketDrawer: React.FC<{
                 style={{ boxShadow: 'inset 0 0 0 1px var(--accent), var(--shadow-card)' }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13.5px] font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
-                    <CheckCircle2 className="h-4 w-4" /> 预检确认单（180s 有效）
+                  <span
+                    className="text-[13.5px] font-bold flex items-center gap-1.5"
+                    style={{
+                      color:
+                        (preview.rejects?.length ?? 0) > 0 || previewSecsLeft <= 0
+                          ? 'var(--status-danger)'
+                          : 'var(--accent)',
+                    }}
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {previewSecsLeft > 0 ? `预检确认单（${previewSecsLeft}s 有效）` : '预检令牌已过期，请重新预检'}
                   </span>
                   <Badge tone="accent">{preview.broker_label}</Badge>
                 </div>
@@ -830,7 +884,7 @@ export const OrderTicketDrawer: React.FC<{
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       预估成交股数
                     </div>
-                    <div className="num text-[15px] font-semibold mt-0.5">{fmtQty(preview.estimated_shares)} 股</div>
+                    <div className="num text-[15px] font-semibold mt-0.5">{fmtQty(preview.estimated_shares, privacy)} 股</div>
                   </div>
                   <div
                     className="rounded-xl p-2.5"
@@ -839,7 +893,7 @@ export const OrderTicketDrawer: React.FC<{
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       预估委托金额
                     </div>
-                    <div className="num text-[15px] font-semibold mt-0.5">{fmtMoney(preview.estimated_notional)}</div>
+                    <div className="num text-[15px] font-semibold mt-0.5">{fmtMoney(preview.estimated_notional, privacy)}</div>
                   </div>
                   <div
                     className="rounded-xl p-2.5"
@@ -849,7 +903,7 @@ export const OrderTicketDrawer: React.FC<{
                       购买力变化
                     </div>
                     <div className="num text-[12.5px] font-semibold mt-0.5 truncate">
-                      {fmtMoney(preview.buying_power_before)} → {fmtMoney(preview.buying_power_after)}
+                      {fmtMoney(preview.buying_power_before, privacy)} → {fmtMoney(preview.buying_power_after, privacy)}
                     </div>
                   </div>
                   <div
@@ -860,7 +914,7 @@ export const OrderTicketDrawer: React.FC<{
                       预估佣金/费率
                     </div>
                     <div className="num text-[14px] font-semibold mt-0.5">
-                      {fmtMoney(preview.estimated_commission + preview.estimated_fees)}
+                      {fmtMoney(preview.estimated_commission + preview.estimated_fees, privacy)}
                     </div>
                   </div>
                 </div>
@@ -877,7 +931,7 @@ export const OrderTicketDrawer: React.FC<{
                         className="num font-bold"
                         style={{ color: directionColor(preview.hifo_preview.est_realized_pl) }}
                       >
-                        预计已实现 {fmtMoney(preview.hifo_preview.est_realized_pl, false, true)} (
+                        预计已实现 {fmtMoney(preview.hifo_preview.est_realized_pl, privacy, true)} (
                         {fmtPct(preview.hifo_preview.est_realized_pct)})
                       </span>
                     </div>
@@ -895,14 +949,25 @@ export const OrderTicketDrawer: React.FC<{
                             </Badge>
                           </span>
                           <span>
-                            {fmtQty(l.quantity)}股 @ {fmtPrice(l.unit_cost)}
+                            {fmtQty(l.quantity, privacy)}股 @ {fmtPrice(l.unit_cost, privacy)}
                           </span>
                           <span className="font-semibold" style={{ color: directionColor(l.realized_pl) }}>
-                            {fmtMoney(l.realized_pl, false, true)}
+                            {fmtMoney(l.realized_pl, privacy, true)}
                           </span>
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {preview.rejects && preview.rejects.length > 0 && (
+                  <div
+                    role="alert"
+                    className="rounded-xl px-3 py-2 text-xs flex items-start gap-2 font-medium"
+                    style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{preview.rejects.join('；')}</span>
                   </div>
                 )}
 
@@ -930,7 +995,7 @@ export const OrderTicketDrawer: React.FC<{
               variant={preview ? 'secondary' : 'primary'}
               className="flex-1"
               loading={busy === 'preview'}
-              disabled={accounts.length === 0}
+              disabled={accounts.length === 0 || Boolean(explicitAcctMissing)}
             >
               {preview ? '重新预检' : '1. 执行预检 Preview'}
             </Button>
@@ -941,6 +1006,7 @@ export const OrderTicketDrawer: React.FC<{
                 variant={side === 'BUY' ? 'market-buy' : 'market-sell'}
                 className="flex-1"
                 loading={busy === 'submit'}
+                disabled={(preview.rejects?.length ?? 0) > 0 || previewSecsLeft <= 0 || Boolean(explicitAcctMissing)}
                 onClick={handleSubmit}
               >
                 2. 确认提交 {side === 'BUY' ? '买入' : '卖出'}

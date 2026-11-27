@@ -29,7 +29,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'charts': ['klinecharts'],
-          'vendor': ['react', 'react-dom', 'react-router-dom', '@tanstack/react-query'],
+          'vendor': ['react', 'react-dom', 'react-dom/client', 'react-router-dom', '@tanstack/react-query'],
         },
       },
     },

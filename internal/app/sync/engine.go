@@ -40,11 +40,14 @@ type Engine struct {
 	metrics   *metrics.Collector
 
 	mu               sync.RWMutex
+	posSyncMu        sync.Mutex
+	watchSyncMu      sync.Mutex
 	lastPosSync      map[string]any
 	lastWatchSync    map[string]any
 	watchDirtyAt     time.Time
 	watchRetryAfter  time.Time
 	lastWatchReconAt time.Time
+	lastLowCovWarnAt time.Time
 	lastError        string
 	moomooGroups     []string
 
@@ -56,6 +59,9 @@ type Engine struct {
 	liteCacheVer int64
 	liteCacheAt  time.Time
 	liteCache    domain.PortfolioSummary
+	hifoHintsVer int64
+	hifoHintsAt  time.Time
+	hifoHints    map[string]float64
 }
 
 func NewEngine(
@@ -104,6 +110,8 @@ func (e *Engine) InvalidateCache() {
 	e.cacheVersion++
 	e.fullCacheAt = time.Time{}
 	e.liteCacheAt = time.Time{}
+	e.hifoHintsAt = time.Time{}
+	e.hifoHints = nil
 	e.cacheMu.Unlock()
 }
 
@@ -175,7 +183,13 @@ func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.Portfo
 	}
 	summary := domain.BuildPortfolioSummary(pos, qMap, fMap, cash)
 
-	// Attach AccountDetails (with broker Capabilities)
+	// Attach AccountDetails (with live adapter Capabilities)
+	capByBroker := map[string]domain.BrokerCapabilities{}
+	if e.registry != nil {
+		for _, ad := range e.registry.All() {
+			capByBroker[strings.ToLower(ad.ID())] = ad.Capabilities()
+		}
+	}
 	accts, _ := e.store.ListAccounts(ctx)
 	cashRows, _ := e.store.ListCashBalances(ctx)
 	cashByAcct := map[string]domain.CashBalance{}
@@ -195,6 +209,10 @@ func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.Portfo
 		if e.cfgMgr.IsMock() && !hasCash {
 			continue
 		}
+		caps, hasCap := capByBroker[brk]
+		if !hasCap {
+			caps = domain.BrokerCapabilitiesFor(brk)
+		}
 		details = append(details, domain.AccountSummary{
 			AccountID:        a.ID,
 			Broker:           brk,
@@ -204,7 +222,7 @@ func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.Portfo
 			Cash:             domain.Float64(cb.Amount, 2),
 			BuyingPower:      domain.Float64(cb.BuyingPower, 2),
 			LiquidationValue: domain.Float64(cb.LiquidationValue, 2),
-			Capabilities:     domain.BrokerCapabilitiesFor(brk),
+			Capabilities:     caps,
 		})
 	}
 	if len(details) == 0 && e.cfgMgr.IsMock() {
@@ -212,15 +230,32 @@ func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.Portfo
 	}
 	summary.AccountDetails = details
 
-	// Attach HIFO next sell cost basis hint per held symbol
+	// Attach HIFO next sell cost basis hint per held symbol (cached 30s per cacheVersion to keep slim builds fast)
 	if e.ledgerSvc != nil && len(summary.Positions) > 0 {
-		if lots, err := e.ledgerSvc.OpenLots(ctx, "", "", "hifo", false); err == nil && len(lots) > 0 {
-			nextHifo := map[string]float64{}
-			for _, l := range lots {
-				if _, exists := nextHifo[l.Symbol]; !exists || l.UnitCost > nextHifo[l.Symbol] {
-					nextHifo[l.Symbol] = l.UnitCost
+		var nextHifo map[string]float64
+		e.cacheMu.RLock()
+		if e.hifoHints != nil && e.hifoHintsVer == ver && time.Since(e.hifoHintsAt) < 30*time.Second {
+			nextHifo = e.hifoHints
+		}
+		e.cacheMu.RUnlock()
+		if nextHifo == nil {
+			if lots, err := e.ledgerSvc.OpenLots(ctx, "", "", "hifo", false); err == nil && len(lots) > 0 {
+				nextHifo = map[string]float64{}
+				for _, l := range lots {
+					if _, exists := nextHifo[l.Symbol]; !exists || l.UnitCost > nextHifo[l.Symbol] {
+						nextHifo[l.Symbol] = l.UnitCost
+					}
 				}
+				e.cacheMu.Lock()
+				if e.cacheVersion == ver {
+					e.hifoHints = nextHifo
+					e.hifoHintsVer = ver
+					e.hifoHintsAt = time.Now()
+				}
+				e.cacheMu.Unlock()
 			}
+		}
+		if len(nextHifo) > 0 {
 			for i := range summary.Positions {
 				if v, ok := nextHifo[summary.Positions[i].Symbol]; ok {
 					val := v
@@ -313,6 +348,9 @@ func (e *Engine) SeedMockHistoryIfEmpty(ctx context.Context) {
 // RefreshPositions pulls positions across all enabled broker adapters (with per-broker isolation)
 // or initializes multi-broker Mock accounts in --mock mode.
 func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[string]any {
+	e.posSyncMu.Lock()
+	defer e.posSyncMu.Unlock()
+
 	started := time.Now()
 	nowISO := started.UTC().Format(time.RFC3339)
 
@@ -430,6 +468,7 @@ func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[strin
 			if err != nil {
 				msg := fmt.Sprintf("%s 同步失败: %v", ad.Label(), err)
 				errs = append(errs, msg)
+				_ = e.store.MarkBrokerCashStale(ctx, brk)
 				e.store.AddSystemEvent(ctx, "error", "sync", msg, map[string]any{"broker": brk, "trigger": trigger})
 				continue
 			}
@@ -543,7 +582,7 @@ func (e *Engine) ImportCSV(ctx context.Context, text, filename string) (map[stri
 			return nil, err
 		}
 	} else {
-		_ = e.store.MarkCashStale(ctx)
+		_ = e.store.MarkBrokerCashStale(ctx, "schwab")
 	}
 
 	if diff.Changed {
@@ -597,10 +636,18 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 	}
 	minCov := e.cfgMgr.Current().Sync.MinSnapshotCoverage
 	if pf.Count > 0 && pf.CoverageRatio < minCov {
-		e.store.AddSystemEvent(ctx, "warn", "quote",
-			fmt.Sprintf("报价覆盖率仅 %.0f%%（低于 %.0f%% 门槛），已跳过本次净值快照写入以防假回撤污染",
-				pf.CoverageRatio*100, minCov*100),
-			map[string]any{"priced": pf.PricedCount, "total": pf.Count})
+		e.mu.Lock()
+		shouldWarn := e.lastLowCovWarnAt.IsZero() || time.Since(e.lastLowCovWarnAt) >= 15*time.Minute
+		if shouldWarn {
+			e.lastLowCovWarnAt = time.Now()
+		}
+		e.mu.Unlock()
+		if shouldWarn {
+			e.store.AddSystemEvent(ctx, "warn", "quote",
+				fmt.Sprintf("报价覆盖率仅 %.0f%%（低于 %.0f%% 门槛），已跳过本次净值快照写入以防假回撤污染",
+					pf.CoverageRatio*100, minCov*100),
+				map[string]any{"priced": pf.PricedCount, "total": pf.Count})
+		}
 		return
 	}
 
@@ -630,6 +677,9 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 }
 
 func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {
+	e.watchSyncMu.Lock()
+	defer e.watchSyncMu.Unlock()
+
 	now := time.Now()
 	nowISO := now.UTC().Format(time.RFC3339)
 	cfg := e.cfgMgr.Current()

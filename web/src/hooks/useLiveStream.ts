@@ -42,6 +42,10 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
     const prev = cur.prev_close;
     const dayChg = prev && prev > 0 ? Math.round((px - prev) * cur.quantity * 100) / 100 : cur.day_change;
     const dayPct = prev && prev > 0 ? Math.round(((px - prev) / prev) * 10000) / 100 : cur.day_change_pct;
+    const updatedLots = (cur.lots ?? []).map((lot) => ({
+      ...lot,
+      market_value: Math.round(lot.quantity * px * 100) / 100,
+    }));
     return {
       ...cur,
       last_price: px,
@@ -50,6 +54,7 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
       unrealized_pct: plPct,
       day_change: dayChg,
       day_change_pct: dayPct,
+      lots: updatedLots,
       quote_source: upd.source || cur.quote_source || 'schwab-wss',
     };
   });
@@ -59,10 +64,14 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
   let totalMV = 0;
   let totalDayChg = 0;
   let prevDayMV = 0;
+  let pricedCostBasis = 0;
   for (const p of nextPositions) {
     const mv = p.market_value ?? 0;
     totalMV += mv;
     totalDayChg += p.day_change ?? 0;
+    if (p.last_price !== null && p.last_price !== undefined && p.last_price > 0) {
+      pricedCostBasis += p.cost_basis ?? 0;
+    }
     if (p.prev_close && p.prev_close > 0) {
       prevDayMV += p.prev_close * p.quantity;
     } else {
@@ -71,12 +80,13 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
   }
   totalMV = Math.round(totalMV * 100) / 100;
   totalDayChg = Math.round(totalDayChg * 100) / 100;
+  pricedCostBasis = Math.round(pricedCostBasis * 100) / 100;
 
   const cash = old.portfolio.cash ?? 0;
   const totalAssets = Math.round((totalMV + cash) * 100) / 100;
-  const costBasis = old.portfolio.cost_basis ?? 0;
-  const totalUnPL = Math.round((totalMV - costBasis) * 100) / 100;
-  const totalUnPct = costBasis > 0 ? Math.round((totalUnPL / costBasis) * 10000) / 100 : old.portfolio.unrealized_pct;
+  const effCost = pricedCostBasis > 0 ? pricedCostBasis : (old.portfolio.cost_basis ?? 0);
+  const totalUnPL = Math.round((totalMV - effCost) * 100) / 100;
+  const totalUnPct = effCost > 0 ? Math.round((totalUnPL / effCost) * 10000) / 100 : old.portfolio.unrealized_pct;
   const totalDayPct = prevDayMV > 0 ? Math.round((totalDayChg / prevDayMV) * 10000) / 100 : old.portfolio.day_change_pct;
 
   // Recompute weights against updated totalMV
@@ -90,6 +100,7 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
     portfolio: {
       ...old.portfolio,
       market_value: totalMV,
+      priced_cost_basis: pricedCostBasis,
       total_assets: totalAssets,
       unrealized_pl: totalUnPL,
       unrealized_pct: totalUnPct,
@@ -107,17 +118,18 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
   const [livePulse, setLivePulse] = useState<PulseItem[] | null>(null);
 
   useEffect(() => {
+    setLivePulse(null);
+  }, [enabled, isDemo]);
+
+  useEffect(() => {
     if (!enabled || typeof EventSource === 'undefined') {
       setConnected(false);
       return;
     }
 
-    const es = new EventSource('/api/v1/stream');
-
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-
     const stateKey = ['state', isDemo ? 'demo' : 'live'];
+    let es: EventSource | null = null;
+    let lastSessionCheckAt = 0;
 
     const onPulse = (e: MessageEvent) => {
       try {
@@ -181,14 +193,8 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
       }
     };
 
-    es.addEventListener('pulse', onPulse);
-    es.addEventListener('quote_tick', onQuoteTick);
-    es.addEventListener('quote_batch', onQuoteBatch);
-    es.addEventListener('order_update', onOrderUpdate);
-    es.addEventListener('sync_complete', onSyncComplete);
-    es.addEventListener('alert_triggered', onAlertTriggered);
-
-    return () => {
+    const closeStream = () => {
+      if (!es) return;
       es.removeEventListener('pulse', onPulse);
       es.removeEventListener('quote_tick', onQuoteTick);
       es.removeEventListener('quote_batch', onQuoteBatch);
@@ -196,7 +202,51 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
       es.removeEventListener('sync_complete', onSyncComplete);
       es.removeEventListener('alert_triggered', onAlertTriggered);
       es.close();
+      es = null;
       setConnected(false);
+    };
+
+    const openStream = () => {
+      if (es || (typeof document !== 'undefined' && document.hidden)) return;
+      const cur = new EventSource('/api/v1/stream');
+      cur.onopen = () => setConnected(true);
+      cur.onerror = () => {
+        setConnected(false);
+        if (cur.readyState === EventSource.CLOSED) {
+          const now = Date.now();
+          if (now - lastSessionCheckAt > 10_000) {
+            lastSessionCheckAt = now;
+            void qc.invalidateQueries({ queryKey: ['session'] });
+          }
+        }
+      };
+      cur.addEventListener('pulse', onPulse);
+      cur.addEventListener('quote_tick', onQuoteTick);
+      cur.addEventListener('quote_batch', onQuoteBatch);
+      cur.addEventListener('order_update', onOrderUpdate);
+      cur.addEventListener('sync_complete', onSyncComplete);
+      cur.addEventListener('alert_triggered', onAlertTriggered);
+      es = cur;
+    };
+
+    openStream();
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        closeStream();
+      } else {
+        openStream();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      closeStream();
     };
   }, [enabled, isDemo, qc, toast]);
 

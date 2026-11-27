@@ -417,11 +417,19 @@ func (s *Service) putLiveQuoteCache(sym string, q domain.Quote) {
 	if s.liveQuoteCache == nil {
 		s.liveQuoteCache = map[string]liveQuoteEntry{}
 	}
-	if len(s.liveQuoteCache) >= liveQuoteCacheMax {
-		for k := range s.liveQuoteCache {
-			delete(s.liveQuoteCache, k)
+	for len(s.liveQuoteCache) >= liveQuoteCacheMax {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, ent := range s.liveQuoteCache {
+			if oldestKey == "" || ent.at.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = ent.at
+			}
+		}
+		if oldestKey == "" {
 			break
 		}
+		delete(s.liveQuoteCache, oldestKey)
 	}
 	s.liveQuoteCache[sym] = liveQuoteEntry{at: time.Now(), quote: q}
 }
@@ -681,6 +689,11 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 
 	if s.cfgMgr.IsMock() || isDemo {
 		q := demoQuotes[sym]
+		if !isDemo && s.cfgMgr.IsMock() && (q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero)) && s.store != nil {
+			if stored, ok, _ := s.store.GetQuote(ctx, sym); ok && stored.LastPrice != nil && stored.LastPrice.GreaterThan(domain.Zero) {
+				q = stored
+			}
+		}
 		if q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
 			if gen := quotes.GenerateMockQuotes([]string{sym}, s.clock.EffectiveSession(time.Now())); len(gen) > 0 {
 				q = gen[0]
@@ -1018,7 +1031,18 @@ func (s *Service) Calendar(ctx context.Context, symbols []string, days int, forc
 		return s.mockCalendar(symbols, days)
 	}
 
-	cacheKey := fmt.Sprintf("calendar:%d", days)
+	todayET := s.clock.NowET().Format("2006-01-02")
+	normSyms := make([]string, 0, len(symbols))
+	seenSymKey := map[string]bool{}
+	for _, sym := range symbols {
+		u := strings.ToUpper(strings.TrimSpace(sym))
+		if u != "" && !seenSymKey[u] {
+			seenSymKey[u] = true
+			normSyms = append(normSyms, u)
+		}
+	}
+	sort.Strings(normSyms)
+	cacheKey := fmt.Sprintf("calendar:%s:%d:%s", todayET, days, strings.Join(normSyms, ","))
 	if !force {
 		if raw, _, expired, ok := s.store.LoadInsightCache(ctx, cacheKey); ok && !expired {
 			var cached map[string]any
@@ -1141,8 +1165,9 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 		return s.mockMovers(summary, rawSession, session, bySession)
 	}
 
+	moversCacheKey := fmt.Sprintf("movers:%s:%s", s.clock.NowET().Format("2006-01-02"), session)
 	if !force {
-		if raw, _, expired, ok := s.store.LoadInsightCache(ctx, "movers"); ok && !expired {
+		if raw, _, expired, ok := s.store.LoadInsightCache(ctx, moversCacheKey); ok && !expired {
 			var cached map[string]any
 			if json.Unmarshal(raw, &cached) == nil {
 				cached["by_session"] = bySession
@@ -1234,7 +1259,7 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 		"errors":     errs,
 	}
-	_ = s.store.SaveInsightCache(ctx, "movers", payload, moversTTL)
+	_ = s.store.SaveInsightCache(ctx, moversCacheKey, payload, moversTTL)
 	return payload
 }
 

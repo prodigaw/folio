@@ -86,6 +86,7 @@ func RunLocalOAuthCallback(ctx context.Context, redirectURI, expectedState strin
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
 	}
 	go func() { _ = srv.Serve(tlsLn) }()
 	defer func() {

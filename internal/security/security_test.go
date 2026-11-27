@@ -5,6 +5,10 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,5 +194,90 @@ func TestCloudflareHeaderAntiSpoofAndSecurityHeaders(t *testing.T) {
 	}
 	if rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
 		t.Fatal("missing CORP header")
+	}
+}
+
+func TestCSRFAndCFVisitorAndKeyRingHardening(t *testing.T) {
+	// 1. Fail-closed CSRF when cookie session is sent without Origin/Referer/Sec-Fetch-Site.
+	reqNoMeta := httptest.NewRequest(http.MethodPost, "http://folio.example.com/api/v1/sync", nil)
+	reqNoMeta.AddCookie(&http.Cookie{Name: "folio_session", Value: "tok-123"})
+	if security.ValidateCSRFOriginForRequest(reqNoMeta, nil, []string{"127.0.0.1"}) {
+		t.Fatal("cookie-authenticated POST without origin/referer metadata must be rejected")
+	}
+
+	// Matching Origin against trusted CF-Visitor https scheme must succeed.
+	reqCFOrigin := httptest.NewRequest(http.MethodPost, "http://folio.example.com/api/v1/sync", nil)
+	reqCFOrigin.Host = "folio.example.com"
+	reqCFOrigin.RemoteAddr = "127.0.0.1:12345"
+	reqCFOrigin.Header.Set("X-Forwarded-For", "198.51.100.88, 173.245.48.10")
+	reqCFOrigin.Header.Set("CF-Visitor", `{"scheme":"https"}`)
+	reqCFOrigin.Header.Set("Origin", "https://folio.example.com")
+	reqCFOrigin.AddCookie(&http.Cookie{Name: "folio_session", Value: "tok-123"})
+	if !security.ValidateCSRFOriginForRequest(reqCFOrigin, nil, []string{"127.0.0.1"}) {
+		t.Fatal("same-origin HTTPS request via trusted Cloudflare proxy should pass CSRF check")
+	}
+
+	// 2. IsSecureRequest rejects spoofed CF-Visitor from untrusted peers, honors via trusted proxy + CF IP.
+	reqSpoofVisitor := httptest.NewRequest(http.MethodGet, "http://folio.example.com/cockpit", nil)
+	reqSpoofVisitor.RemoteAddr = "203.0.113.5:1234"
+	reqSpoofVisitor.Header.Set("CF-Visitor", `{"scheme":"https"}`)
+	if security.IsSecureRequest(reqSpoofVisitor, []string{"127.0.0.1"}) {
+		t.Fatal("spoofed CF-Visitor from untrusted peer must not count as secure")
+	}
+	reqRealVisitor := httptest.NewRequest(http.MethodGet, "http://folio.example.com/cockpit", nil)
+	reqRealVisitor.RemoteAddr = "127.0.0.1:1234"
+	reqRealVisitor.Header.Set("X-Forwarded-For", "198.51.100.88, 173.245.48.10")
+	reqRealVisitor.Header.Set("CF-Visitor", `{"scheme":"https"}`)
+	if !security.IsSecureRequest(reqRealVisitor, []string{"127.0.0.1"}) {
+		t.Fatal("authentic CF-Visitor from trusted proxy with CF hop should count as secure")
+	}
+
+	// 3. SEC-H5: LoadOrCreateKeyRing must refuse to overwrite corrupt master.key.
+	t.Setenv("FOLIO_MASTER_KEY", "")
+	keyDir := t.TempDir()
+	keyPath := filepath.Join(keyDir, "master.key")
+	if err := os.WriteFile(keyPath, []byte("corrupt-not-hex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := security.LoadOrCreateKeyRing(keyDir); err == nil {
+		t.Fatal("expected error for corrupt master.key")
+	}
+	rawAfter, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawAfter) != "corrupt-not-hex\n" {
+		t.Fatalf("corrupt master.key was overwritten! got %q", string(rawAfter))
+	}
+
+	// 4. 12-char v2 recovery codes + 8-char legacy compatibility.
+	plain, hashes, err := security.GenerateRecoveryCodes(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain) != 4 || len(hashes) != 4 {
+		t.Fatalf("expected 4 recovery codes, got %d/%d", len(plain), len(hashes))
+	}
+	re12 := regexp.MustCompile(`^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$`)
+	for i := range plain {
+		if !re12.MatchString(plain[i]) {
+			t.Fatalf("unexpected v2 recovery code format: %q", plain[i])
+		}
+		if !strings.HasPrefix(hashes[i], "v2$") {
+			t.Fatalf("expected v2$ salted hash, got %q", hashes[i])
+		}
+	}
+	rem, ok := security.VerifyAndConsumeRecoveryCode(hashes, strings.ToLower(plain[1]))
+	if !ok || len(rem) != 3 {
+		t.Fatalf("expected v2 recovery code match and consumption, ok=%v len=%d", ok, len(rem))
+	}
+	if _, okReplay := security.VerifyAndConsumeRecoveryCode(rem, plain[1]); okReplay {
+		t.Fatal("reused v2 recovery code should be rejected")
+	}
+
+	legacyHashes := []string{security.HashToken("ABCD1234")}
+	remLegacy, okLegacy := security.VerifyAndConsumeRecoveryCode(legacyHashes, "abcd-1234")
+	if !okLegacy || len(remLegacy) != 0 {
+		t.Fatalf("expected legacy 8-char recovery code compatibility, ok=%v len=%d", okLegacy, len(remLegacy))
 	}
 }

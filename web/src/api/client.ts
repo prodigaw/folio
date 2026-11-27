@@ -75,7 +75,8 @@ interface RequestOptions {
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const timeoutMs = opts.timeoutMs ?? 30_000;
-  const maxAttempts = method === 'GET' ? 2 : 1;
+  // Let React Query manage retries so GET calls do not amplify 2x2=4 attempts.
+  const maxAttempts = 1;
 
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

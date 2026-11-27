@@ -60,8 +60,8 @@ func parseDecimalString(s string) (decimal.Decimal, bool) {
 		s = s[1 : len(s)-1]
 	}
 
-	// Remove currency prefixes and percent / commas
-	for _, sym := range []string{"$", "¥", "€", "£", "HK$", "US$", ","} {
+	// Remove currency prefixes (multi-character first) and percent / commas
+	for _, sym := range []string{"US$", "HK$", "CN¥", "RMB", "$", "¥", "€", "£", ","} {
 		s = strings.ReplaceAll(s, sym, "")
 	}
 	s = strings.TrimSuffix(s, "%")

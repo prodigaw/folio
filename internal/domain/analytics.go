@@ -367,7 +367,15 @@ func BuildPortfolioSummary(
 	}
 	coverage := 1.0
 	if len(positions) > 0 {
-		coverage = math.Round((float64(pricedCount)/float64(len(positions)))*10000) / 10000
+		countCov := float64(pricedCount) / float64(len(positions))
+		coverage = countCov
+		if totalCost.GreaterThan(Zero) {
+			costCov, _ := pricedCost.Div(totalCost).Float64()
+			if costCov < coverage {
+				coverage = costCov
+			}
+		}
+		coverage = math.Round(coverage*10000) / 10000
 	}
 
 	accounts := make([]string, 0, len(accountSet))
@@ -565,7 +573,7 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 			diff := r - mean
 			variance += diff * diff
 		}
-		variance /= float64(len(periodRets))
+		variance /= float64(len(periodRets) - 1)
 		scale := math.Sqrt(252)
 		if rangeKey == "1d" && len(daily) < 2 {
 			scale = math.Sqrt(252 * 39)
@@ -692,8 +700,7 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 		var bc float64
 		if singleDay && singleDayEndBench > 0 && len(series) > 1 {
 			ratio := float64(i) / float64(len(series)-1)
-			wave := math.Sin(float64(i)*0.24) * 0.0008 * (1 - math.Abs(2*ratio-1))
-			bc = baseBench + (singleDayEndBench-baseBench)*ratio + baseBench*wave
+			bc = baseBench + (singleDayEndBench-baseBench)*ratio
 		} else {
 			var found bool
 			bc, found = findClose(s.Day, s.Timestamp)
@@ -727,7 +734,9 @@ func collapseDaily(rows []EquitySnapshot) []EquitySnapshot {
 		if d == "" {
 			continue
 		}
-		if _, exists := byDay[d]; !exists {
+		if prev, exists := byDay[d]; exists {
+			r.NetCashFlow += prev.NetCashFlow
+		} else {
 			order = append(order, d)
 		}
 		r.Day = d
@@ -746,9 +755,9 @@ func computeMonthlyReturns(daily []EquitySnapshot) []MonthlyReturn {
 		return []MonthlyReturn{}
 	}
 	type bucket struct {
-		month string
-		first float64
-		last  float64
+		month  string
+		factor float64
+		count  int
 	}
 	buckets := make([]*bucket, 0)
 	idx := map[string]*bucket{}
@@ -760,22 +769,23 @@ func computeMonthlyReturns(daily []EquitySnapshot) []MonthlyReturn {
 		m := pt.Day[:7]
 		b, ok := idx[m]
 		if !ok {
-			base := pt.Total
-			if prevEnd > 0 {
-				base = prevEnd
-			}
-			b = &bucket{month: m, first: base, last: pt.Total}
+			b = &bucket{month: m, factor: 1.0}
 			idx[m] = b
 			buckets = append(buckets, b)
-		} else {
-			b.last = pt.Total
+		}
+		if prevEnd > 0 {
+			adjEnd := pt.Total - pt.NetCashFlow
+			if adjEnd > 0 {
+				b.factor *= (adjEnd / prevEnd)
+				b.count++
+			}
 		}
 		prevEnd = pt.Total
 	}
 	out := make([]MonthlyReturn, 0, len(buckets))
 	for _, b := range buckets {
-		if b.first > 0 {
-			pct := math.Round(((b.last/b.first)-1.0)*10000) / 100
+		if b.count > 0 {
+			pct := math.Round((b.factor-1.0)*10000) / 100
 			out = append(out, MonthlyReturn{Month: b.month, Pct: pct})
 		}
 	}

@@ -95,6 +95,7 @@ type pendingMCPOAuth struct {
 	RedirectURI  string
 	CodeVerifier string
 	Scope        string
+	SessionID    string
 	CreatedAt    time.Time
 }
 
@@ -190,6 +191,11 @@ func (c *Client) MCPTokenStatus(ctx context.Context) map[string]any {
 
 // StartMCPOAuth performs OAuth 2.1 Dynamic Client Registration (DCR) and returns a PKCE S256 authorization URL.
 func (c *Client) StartMCPOAuth(ctx context.Context, redirectURI string) (StartOAuthResult, error) {
+	return c.StartMCPOAuthWithSession(ctx, redirectURI, "")
+}
+
+// StartMCPOAuthWithSession binds the pending PKCE OAuth state to the initiating owner session ID when provided.
+func (c *Client) StartMCPOAuthWithSession(ctx context.Context, redirectURI, sessionID string) (StartOAuthResult, error) {
 	redir := strings.TrimSpace(redirectURI)
 	if redir == "" {
 		redir = strings.TrimSpace(c.cfgMgr.Current().IBKR.OAuthRedirectURI)
@@ -222,6 +228,7 @@ func (c *Client) StartMCPOAuth(ctx context.Context, redirectURI string) (StartOA
 		RedirectURI:  redir,
 		CodeVerifier: verifier,
 		Scope:        scope,
+		SessionID:    strings.TrimSpace(sessionID),
 		CreatedAt:    time.Now(),
 	}
 	c.oauthMu.Unlock()
@@ -263,12 +270,15 @@ func (c *Client) prunePendingLocked() {
 	}
 }
 
-func (c *Client) consumePendingOAuth(state string) (pendingMCPOAuth, bool) {
+func (c *Client) consumePendingOAuth(state, sessionID string) (pendingMCPOAuth, bool) {
 	c.oauthMu.Lock()
 	defer c.oauthMu.Unlock()
 	c.prunePendingLocked()
 	for k, v := range c.pendingOAuth {
 		if subtle.ConstantTimeCompare([]byte(k), []byte(state)) == 1 {
+			if v.SessionID != "" && subtle.ConstantTimeCompare([]byte(v.SessionID), []byte(strings.TrimSpace(sessionID))) != 1 {
+				return pendingMCPOAuth{}, false
+			}
 			delete(c.pendingOAuth, k)
 			return v, true
 		}
@@ -313,12 +323,17 @@ func (c *Client) registerOAuthClient(ctx context.Context, redirectURI, scope str
 
 // CompleteMCPOAuth validates CSRF state, exchanges the authorization code via PKCE, persists encrypted tokens, and verifies connectivity.
 func (c *Client) CompleteMCPOAuth(ctx context.Context, code, state string) (MCPTokenSet, error) {
+	return c.CompleteMCPOAuthWithSession(ctx, code, state, "")
+}
+
+// CompleteMCPOAuthWithSession validates CSRF state plus initiating owner session binding when present.
+func (c *Client) CompleteMCPOAuthWithSession(ctx context.Context, code, state, sessionID string) (MCPTokenSet, error) {
 	code = strings.TrimSpace(code)
 	state = strings.TrimSpace(state)
 	if code == "" || state == "" {
 		return MCPTokenSet{}, fmt.Errorf("缺少授权码或状态参数")
 	}
-	pending, ok := c.consumePendingOAuth(state)
+	pending, ok := c.consumePendingOAuth(state, sessionID)
 	if !ok {
 		return MCPTokenSet{}, fmt.Errorf("OAuth 状态无效或已过期，请重新发起连接")
 	}
@@ -445,7 +460,9 @@ func (c *Client) exchangeTokenLocked(ctx context.Context, form url.Values, base 
 				if base.RefreshToken != "" {
 					base.NeedsReauth = true
 					base.LastError = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)
-					_ = c.SaveMCPTokens(ctx, base)
+					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+					_ = c.SaveMCPTokens(saveCtx, base)
+					cancel()
 				}
 				return MCPTokenSet{}, fmt.Errorf("%w: IBKR 授权已失效 (%s)", ErrMCPAuthRequired, msg)
 			}
@@ -491,8 +508,18 @@ func (c *Client) exchangeTokenLocked(ctx context.Context, form url.Values, base 
 	next.NeedsReauth = false
 	next.LastError = ""
 
-	if err := c.SaveMCPTokens(ctx, next); err != nil {
-		return MCPTokenSet{}, fmt.Errorf("保存加密 IBKR Token 失败: %w", err)
+	var saveErr error
+	for i := 0; i < 3; i++ {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		saveErr = c.SaveMCPTokens(saveCtx, next)
+		cancel()
+		if saveErr == nil {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if saveErr != nil {
+		return MCPTokenSet{}, fmt.Errorf("保存加密 IBKR Token 失败: %w", saveErr)
 	}
 	return next, nil
 }
@@ -549,7 +576,7 @@ func (c *Client) KeepaliveMCP(ctx context.Context, forcePing bool) (map[string]a
 	now := time.Now().Unix()
 	// Proactively refresh if < 150s remaining (access_token TTL is 299s; worker runs every ~180s)
 	if forcePing || !cur.AccessValid(150) {
-		next, rErr := c.RefreshMCP(ctx, "")
+		next, rErr := c.RefreshMCP(ctx, cur.AccessToken)
 		if rErr != nil {
 			c.recordKeepaliveFailure(ctx, rErr)
 			return nil, rErr
@@ -767,7 +794,9 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 		MaintenanceMargin  float64 `json:"maintenance_margin"`
 		ExcessLiquidity    float64 `json:"excess_liquidity"`
 	}
-	_ = json.Unmarshal(sumRaw, &sum)
+	if err := json.Unmarshal(sumRaw, &sum); err != nil {
+		return res, fmt.Errorf("解析 IBKR MCP 账户摘要失败: %w", err)
+	}
 
 	cashAmt := decimal.NewFromFloat(sum.TotalCashValue)
 	nlvAmt := decimal.NewFromFloat(sum.NetLiquidation)
@@ -812,7 +841,7 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 		AccountID:        MCPPrimaryAccountID,
 		Broker:           "ibkr",
 		AccountLabel:     MCPPrimaryAccountLbl,
-		Currency:         "USD",
+		Currency:         baseCur,
 		Amount:           domain.Q2(cashAmt),
 		BuyingPower:      domain.Q2(bpAmt),
 		LiquidationValue: domain.Q2(nlvAmt),
@@ -823,11 +852,15 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 	if cashAmt.IsNegative() {
 		marginDebt = cashAmt.Abs()
 	}
+	acctType := "CASH"
+	if sum.MaintenanceMargin > 0 || cashAmt.IsNegative() {
+		acctType = "MARGIN"
+	}
 	res.Margins = []domain.MarginSnapshot{{
 		AccountID:      MCPPrimaryAccountID,
 		AccountLabel:   MCPPrimaryAccountLbl,
 		Broker:         "ibkr",
-		AccountType:    "CASH",
+		AccountType:    acctType,
 		Equity:         domain.Float64(nlvAmt, 2),
 		CashBalance:    domain.Float64(cashAmt, 2),
 		BuyingPower:    domain.Float64(bpAmt, 2),
@@ -889,12 +922,16 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 			c.conids[sym] = p.ContractID
 			c.conidMu.Unlock()
 		}
+		assetType := "EQUITY"
+		if ac == "ETF" || strings.Contains(strings.ToUpper(p.ContractDescription), "ETF") {
+			assetType = "ETF"
+		}
 		res.Positions = append(res.Positions, domain.AccountPosition{
 			AccountID:    MCPPrimaryAccountID,
 			Broker:       "ibkr",
 			AccountLabel: MCPPrimaryAccountLbl,
 			Symbol:       sym,
-			AssetType:    "EQUITY",
+			AssetType:    assetType,
 			Description:  p.ContractDescription,
 			Quantity:     qty,
 			AvgCost:      avg,
@@ -911,7 +948,9 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 	if latest, lErr := c.LoadMCPTokens(ctx); lErr == nil && latest.RefreshToken != "" {
 		latest.LastPingAt = time.Now().Unix()
 		latest.LastError = ""
-		_ = c.SaveMCPTokens(ctx, latest)
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = c.SaveMCPTokens(saveCtx, latest)
+		cancel()
 	}
 	c.tokenMu.Unlock()
 
@@ -993,7 +1032,7 @@ func (c *Client) fetchTransactionsMCP(ctx context.Context, accountID string) ([]
 	return out, nil
 }
 
-func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error) {
+func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]domain.TradeOrder, error) {
 	isAutonomous := false
 	if ts, err := c.LoadMCPTokens(ctx); err == nil && strings.EqualFold(ts.FlowType, "AUTONOMOUS") {
 		isAutonomous = true
@@ -1009,6 +1048,7 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 	if err := decodeJSONUseNumber(raw, &resp); err != nil {
 		return nil, err
 	}
+	wantStatus := strings.ToUpper(strings.TrimSpace(statusFilter))
 	seen := map[string]bool{}
 	out := make([]domain.TradeOrder, 0, len(resp.Orders))
 	for _, r := range resp.Orders {
@@ -1022,6 +1062,9 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 		st := mapIBKRStatus(strOr(r, "status"))
 		if st == "" {
 			st = mapIBKRStatus(strOr(r, "order_status"))
+		}
+		if wantStatus != "" && !strings.EqualFold(st, wantStatus) {
+			continue
 		}
 		qty := domain.Float64(domain.D(r["size"]), 4)
 		if qty == 0 {
@@ -1058,7 +1101,7 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 			OrderType:         mapIBKROrderTypeReverse(strOr(r, "order_type")),
 			OrderMode:         "SHARES",
 			Session:           "NORMAL",
-			Duration:          mapIBKRTIFReverse(strOr(r, "tif")),
+			Duration:          mapIBKRTIFReverse(firstNonEmptyStr(strOr(r, "tif"), strOr(r, "time_in_force"))),
 			Quantity:          qty,
 			FilledQuantity:    filled,
 			RemainingQuantity: rem,
@@ -1076,6 +1119,9 @@ func (c *Client) listOrdersMCP(ctx context.Context) ([]domain.TradeOrder, error)
 	// Also merge staged AI Order Instructions (used in REVIEW_AND_APPROVE mode)
 	if instRaw, iErr := c.callMCPTool(ctx, "get_order_instructions", nil); iErr == nil {
 		for _, inst := range parseOrderInstructionsMCP(instRaw) {
+			if wantStatus != "" && !strings.EqualFold(inst.Status, wantStatus) {
+				continue
+			}
 			if inst.OrderID != "" && seen[inst.OrderID] {
 				continue
 			}
@@ -1445,12 +1491,18 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 }
 
 func (c *Client) replaceOrderMCP(ctx context.Context, orderID string, spec domain.OrderSpec) (string, error) {
+	if spec.OrderMode == "DOLLARS" || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
+		return "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 模式不支持碎股或按金额改单（仅允许整股）"}
+	}
 	ft, err := c.fetchFlowTypeMCP(ctx)
 	if err != nil {
 		return "", err
 	}
 	if !strings.EqualFold(ft, "AUTONOMOUS") {
 		return "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 审核模式暂不支持原地改单，请撤销原委托草稿后重新提交"}
+	}
+	if spec.Duration == "GOOD_TILL_CANCEL" || spec.Duration == "GTC" {
+		return "", &APIError{Status: http.StatusBadRequest, Message: "IBKR MCP 自动下单模式仅支持当日有效（DAY），暂不支持撤前有效（GTC）"}
 	}
 	conID, err := c.resolveContractIDMCP(ctx, spec.Symbol)
 	if err != nil {

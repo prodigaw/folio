@@ -126,6 +126,8 @@ export const CockpitPage: React.FC<{
         market_value: lotMV,
         cost_basis: lotCost,
         avg_cost: lotQty > 0 ? lotCost / lotQty : p.avg_cost,
+        annual_dividend: (p.annual_dividend ?? 0) * ratio,
+        lots,
       });
     }
     const cash = portfolio.cash_detail?.by_account?.[accountScope] ?? 0;
@@ -301,16 +303,34 @@ export const CockpitPage: React.FC<{
           }
 
           if (kpi.key === 'beta_yield') {
+            let scopedBeta = portfolio?.portfolio_beta ?? null;
+            let scopedDiv = portfolio?.annual_dividend ?? 0;
+            let scopedYield = portfolio?.portfolio_yield ?? 0;
+            if (accountScope && accountScope !== 'ALL') {
+              scopedDiv = scoped.positions.reduce((s, p) => s + (p.annual_dividend ?? 0), 0);
+              scopedYield = scoped.mv > 0 ? (scopedDiv / scoped.mv) * 100 : 0;
+              let bSum = 0;
+              let bW = 0;
+              for (const p of scoped.positions) {
+                const mv = p.market_value ?? 0;
+                const bVal = p.fund?.beta;
+                if (mv > 0 && typeof bVal === 'number' && Number.isFinite(bVal) && bVal > 0) {
+                  bSum += mv * bVal;
+                  bW += mv;
+                }
+              }
+              scopedBeta = bW > 0 ? bSum / bW : null;
+            }
             return (
               <div key={kpi.key} className={tileCls}>
                 <StatTile
                   size="lg"
                   label={kpi.label}
-                  value={portfolio?.portfolio_beta ? portfolio.portfolio_beta.toFixed(2) : '1.08'}
+                  value={scopedBeta ? scopedBeta.toFixed(2) : '1.08'}
                   hint={
                     <span className="num">
-                      股息 {portfolio?.portfolio_yield ? `${portfolio.portfolio_yield.toFixed(2)}%` : '0.00%'} · 年{' '}
-                      {fmtMoney(portfolio?.annual_dividend ?? 0, privacy)}
+                      股息 {scopedYield ? `${scopedYield.toFixed(2)}%` : '0.00%'} · 年{' '}
+                      {fmtMoney(scopedDiv, privacy)}
                     </span>
                   }
                 />
@@ -844,7 +864,7 @@ export const CockpitPage: React.FC<{
                       <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
                       <span className="num text-[13px] font-bold">{o.symbol}</span>
                       <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                        {fmtQty(o.quantity)}股 · {o.price ? fmtPrice(o.price) : '市价'}
+                        {fmtQty(o.quantity, privacy)}股 · {o.price ? fmtPrice(o.price) : '市价'}
                       </span>
                     </div>
                     <Badge tone={o.status === 'FILLED' ? 'success' : o.status === 'CANCELED' ? 'neutral' : 'info'}>
@@ -858,15 +878,31 @@ export const CockpitPage: React.FC<{
         );
       }
 
-      case 'allocation_donut':
+      case 'allocation_donut': {
+        const donutPortfolio =
+          portfolio && accountScope && accountScope !== 'ALL'
+            ? {
+                ...portfolio,
+                market_value: scoped.mv,
+                cost_basis: scoped.cost,
+                cash: scoped.cash,
+                total_assets: scoped.total,
+                cash_detail: {
+                  ...portfolio.cash_detail,
+                  total: scoped.cash,
+                  by_account: { [accountScope]: scoped.cash },
+                },
+                positions: scoped.positions,
+              }
+            : portfolio;
         return (
           <Card
             title={widget.title || '资产与账户分布占比'}
             subtitle={widget.subtitle || '点击切片可下钻标的或分账户'}
             icon={<PieChart className="h-4 w-4" />}
           >
-            {portfolio ? (
-              <AllocationDonut portfolio={portfolio} privacy={privacy} />
+            {donutPortfolio ? (
+              <AllocationDonut portfolio={donutPortfolio} privacy={privacy} />
             ) : (
               <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 暂无持仓分布数据
@@ -874,6 +910,7 @@ export const CockpitPage: React.FC<{
             )}
           </Card>
         );
+      }
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 190, lg: 250, xl: 310, auto: 184 });
@@ -936,7 +973,7 @@ export const CockpitPage: React.FC<{
                             )}
                           </div>
                           <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                            成本 {fmtPrice(p.avg_cost)} · 现价 {fmtPrice(p.last_price)} · 浮盈{' '}
+                            成本 {fmtPrice(p.avg_cost, privacy)} · 现价 {fmtPrice(p.last_price)} · 浮盈{' '}
                             <span style={{ color: directionColor(p.unrealized_pl) }}>
                               {fmtMoney(p.unrealized_pl, privacy, true)}
                             </span>
@@ -990,7 +1027,7 @@ export const CockpitPage: React.FC<{
                             </div>
                           </td>
                           <td className="num text-right font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            {fmtPrice(p.avg_cost)}
+                            {fmtPrice(p.avg_cost, privacy)}
                           </td>
                           <td className="num text-right font-medium">{fmtPrice(p.last_price)}</td>
                           <td className="num text-right">
@@ -1348,9 +1385,9 @@ export const CockpitPage: React.FC<{
                                 ) : null}
                               </div>
                               <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                {p.cn_name || p.description || `${fmtQty(p.quantity)} 股`}
+                                {p.cn_name || p.description || `${fmtQty(p.quantity, privacy)} 股`}
                                 {' · '}
-                                <span className="num">{fmtQty(p.quantity)}股</span>
+                                <span className="num">{fmtQty(p.quantity, privacy)}股</span>
                               </div>
                             </div>
                           </div>

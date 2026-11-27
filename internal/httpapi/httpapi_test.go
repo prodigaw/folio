@@ -145,8 +145,18 @@ func TestAuthDemoExpiredHintAndSessionRevocation(t *testing.T) {
 		t.Fatalf("authenticated /auth/me expected 200, got %d", meRec.Code)
 	}
 
+	// Cookie-authenticated POST without Origin/Referer/Sec-Fetch-Site/X-Requested-With MUST be blocked (403)
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	csrfReq.AddCookie(sessCookie)
+	csrfRec := httptest.NewRecorder()
+	h.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("cookie-authenticated POST without CSRF headers expected 403, got %d", csrfRec.Code)
+	}
+
 	// Logout revokes token in DB
 	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq.Header.Set("X-Requested-With", "Folio")
 	logoutReq.AddCookie(sessCookie)
 	logoutRec := httptest.NewRecorder()
 	h.ServeHTTP(logoutRec, logoutReq)

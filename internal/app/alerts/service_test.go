@@ -1,0 +1,163 @@
+package alerts
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+
+	"folio/internal/app/metrics"
+	"folio/internal/domain"
+	"folio/internal/storage/sqlite"
+)
+
+func TestMarginBufferBelowTriggersOnZeroNegativeAndCall(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := NewService(st, nil, metrics.New())
+
+	cases := []struct {
+		name   string
+		ruleID string
+		margin domain.MarginSnapshot
+	}{
+		{
+			name:   "zero cushion triggers when maintenance req positive",
+			ruleID: "alt_zero",
+			margin: domain.MarginSnapshot{
+				AccountID:      "schwab-1",
+				AccountLabel:   "…4402",
+				Broker:         "schwab",
+				MaintenanceReq: 1000,
+				CushionPct:     0,
+			},
+		},
+		{
+			name:   "negative cushion triggers when maintenance req positive",
+			ruleID: "alt_neg",
+			margin: domain.MarginSnapshot{
+				AccountID:      "schwab-1",
+				AccountLabel:   "…4402",
+				Broker:         "schwab",
+				MaintenanceReq: 1000,
+				CushionPct:     -5.0,
+			},
+		},
+		{
+			name:   "is_in_call triggers even when cushion exceeds threshold",
+			ruleID: "alt_call",
+			margin: domain.MarginSnapshot{
+				AccountID:      "schwab-1",
+				AccountLabel:   "…4402",
+				Broker:         "schwab",
+				MaintenanceReq: 1000,
+				CushionPct:     50.0,
+				IsInCall:       true,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := st.UpsertAlertRule(ctx, sqlite.AlertRuleRecord{
+				ID:          tc.ruleID,
+				Kind:        "MARGIN_BUFFER_BELOW",
+				Threshold:   20,
+				Channel:     "in_app",
+				Enabled:     true,
+				CooldownSec: 1800,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = svc.DeleteRule(ctx, tc.ruleID) }()
+
+			events, err := svc.Evaluate(ctx, domain.PortfolioSummary{}, nil, []domain.MarginSnapshot{tc.margin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(events) != 1 {
+				t.Fatalf("expected 1 alert event, got %d (%+v)", len(events), events)
+			}
+			if !strings.Contains(events[0].Message, "…4402") {
+				t.Fatalf("expected masked account label in alert message, got %q", events[0].Message)
+			}
+		})
+	}
+}
+
+func TestWebhookMaskingAndSanitizeErr(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := NewService(st, nil, metrics.New())
+	rawURL := "https://api.telegram.org/bot123456:SUPERSECRET/sendMessage"
+
+	saved, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
+		Symbol:      "NVDA",
+		Kind:        "PRICE_ABOVE",
+		Threshold:   200,
+		Channel:     "telegram",
+		WebhookURL:  rawURL,
+		Enabled:     true,
+		CooldownSec: 1800,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(saved.WebhookURL, "SUPERSECRET") || saved.WebhookURL != "https://api.telegram.org/••••" {
+		t.Fatalf("expected masked webhook URL on SaveRule, got %q", saved.WebhookURL)
+	}
+
+	rules, err := svc.ListRules(ctx, false)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("ListRules failed: rules=%+v err=%v", rules, err)
+	}
+	if strings.Contains(rules[0].WebhookURL, "SUPERSECRET") || rules[0].WebhookURL != "https://api.telegram.org/••••" {
+		t.Fatalf("expected masked webhook URL on ListRules, got %q", rules[0].WebhookURL)
+	}
+
+	// Updating threshold with the masked URL returned to UI must preserve the raw URL in SQLite.
+	updated, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
+		ID:          saved.ID,
+		Symbol:      "NVDA",
+		Kind:        "PRICE_ABOVE",
+		Threshold:   220,
+		Channel:     "telegram",
+		WebhookURL:  rules[0].WebhookURL,
+		Enabled:     true,
+		CooldownSec: 1800,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.WebhookURL != "https://api.telegram.org/••••" {
+		t.Fatalf("expected masked URL after round-trip update, got %q", updated.WebhookURL)
+	}
+
+	stored, err := st.ListAlertRules(ctx)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("store.ListAlertRules failed: %v", err)
+	}
+	if stored[0].WebhookURL != rawURL {
+		t.Fatalf("expected raw webhook URL preserved in SQLite, got %q", stored[0].WebhookURL)
+	}
+
+	sanitized := sanitizeWebhookErr(&url.Error{
+		Op:  "Post",
+		URL: rawURL,
+		Err: errors.New("dial tcp timeout"),
+	})
+	if strings.Contains(sanitized, "SUPERSECRET") || !strings.Contains(sanitized, "dial tcp timeout") {
+		t.Fatalf("sanitizeWebhookErr leaked secret or dropped cause: %q", sanitized)
+	}
+}

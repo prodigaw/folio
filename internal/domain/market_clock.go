@@ -233,11 +233,8 @@ func IsNYSEHoliday(year int, month time.Month, day int) bool {
 		}
 	}
 
-	// New Year's Day (also check Dec 31 if Jan 1 next year falls on Saturday)
+	// New Year's Day (if Jan 1 falls on Saturday, NYSE Rule 7.2 observes NO holiday on Dec 31 and market remains open)
 	if sameDay(d, observed(time.January, 1)) {
-		return true
-	}
-	if month == time.December && day == 31 && time.Date(year+1, time.January, 1, 0, 0, 0, 0, time.UTC).Weekday() == time.Saturday {
 		return true
 	}
 	// MLK Day: 3rd Monday of January

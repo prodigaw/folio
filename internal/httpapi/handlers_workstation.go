@@ -35,17 +35,24 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	// Clear write deadline on SSE stream if supported by Go 1.20+ ResponseController
+	// Clear read/write deadlines on SSE stream if supported by Go 1.20+ ResponseController
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Time{})
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 
-	_, _ = fmt.Fprintf(w, ": connected\n\n")
+	if _, err := fmt.Fprintf(w, ": connected\n\n"); err != nil {
+		return
+	}
 	if id.IsDemo {
 		// Demo mode strictly uses synthetic pulse and NEVER triggers owner upstream quotes.GetPulse
-		_, _ = w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: quotes.GenerateMockPulse()}))
+		if _, err := w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: quotes.GenerateMockPulse()})); err != nil {
+			return
+		}
 	} else if s.quoteSvc != nil {
 		pulse := s.quoteSvc.GetPulse(r.Context())
-		_, _ = w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: pulse}))
+		if _, err := w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: pulse})); err != nil {
+			return
+		}
 	}
 	flusher.Flush()
 
@@ -65,6 +72,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-pingTicker.C:
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if _, err := fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix()); err != nil {
 				return
 			}
@@ -77,6 +85,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if id.IsDemo && evt.Type != "pulse" {
 				continue
 			}
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if _, err := w.Write(stream.EncodeSSE(evt)); err != nil {
 				return
 			}
@@ -156,7 +165,8 @@ func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 		var err error
 		pf, err = s.engine.PortfolioSummary(ctx)
 		if err != nil {
-			WriteError(w, http.StatusInternalServerError, "ledger_error", err.Error())
+			slog.Error("ledger dividends portfolio error", "path", r.URL.Path, "err", err)
+			WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 			return
 		}
 		funds, _ = s.store.GetFundamentals(ctx)

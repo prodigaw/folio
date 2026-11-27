@@ -109,30 +109,21 @@ function defaultAlertThreshold(kind: AlertRuleKind, price?: number | null): stri
 }
 
 function redactMcpDollarFields(val: unknown): unknown {
-  const secretKeys = new Set([
-    'est_tax_savings',
-    'impact_dollar',
-    'projected_nav',
-    'total_assets',
-    'market_value',
-    'cash',
-    'cost_basis',
-    'unrealized_pl',
-    'daily_var_95',
-    'monthly_var_95',
-    'monthly_cvar_95',
-  ]);
+  const secretKeyRe = /(nav|cash|value|cost|loss|gain|pl|buying_power|notional|savings|dollar|amount|dividend|equity|margin|var_|cvar_|quantity|shares|basis|liquidity|interest|debt)/i;
   if (Array.isArray(val)) return val.map(redactMcpDollarFields);
   if (val && typeof val === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      if (secretKeys.has(k)) {
+      if (secretKeyRe.test(k)) {
         out[k] = '[REDACTED_PRIVACY_MODE]';
       } else {
         out[k] = redactMcpDollarFields(v);
       }
     }
     return out;
+  }
+  if (typeof val === 'string') {
+    return maskMoneyInText(val);
   }
   return val;
 }
@@ -260,7 +251,7 @@ export const LabPage: React.FC<{
   const stRateNum = parseStrictNumber(stRateText);
   const ltRateNum = parseStrictNumber(ltRateText);
   const stRateErr =
-    stRateNum === null || stRateNum < 10 || stRateNum > 55 ? '短期税率须在 10%–55% 之间' : '';
+    stRateNum === null || stRateNum < 0 || stRateNum > 55 ? '短期税率须在 0%–55% 之间' : '';
   const ltRateErr =
     ltRateNum === null || ltRateNum < 0 || ltRateNum > 35 ? '长期税率须在 0%–35% 之间' : '';
 
@@ -830,7 +821,7 @@ export const LabPage: React.FC<{
                       >
                         <div>
                           <div style={{ color: 'var(--text-muted)' }}>股数 / 成本 → 现价</div>
-                          <div className="num font-semibold mt-0.5">{fmtQty(c.quantity)} 股</div>
+                          <div className="num font-semibold mt-0.5">{fmtQty(c.quantity, privacy)} 股</div>
                           <div className="num text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
                             {privacy ? '••••' : fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
                           </div>
@@ -931,7 +922,7 @@ export const LabPage: React.FC<{
                             </Badge>
                           </td>
                           <td className="text-right num whitespace-nowrap">
-                            <div className="font-semibold">{fmtQty(c.quantity)} 股</div>
+                            <div className="font-semibold">{fmtQty(c.quantity, privacy)} 股</div>
                             <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                               {privacy ? '••••' : fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
                             </div>
@@ -1337,6 +1328,8 @@ export const LabPage: React.FC<{
                                 onOpenTrade({
                                   symbol: a.symbol,
                                   side: a.action === 'BUY' ? 'BUY' : 'SELL',
+                                  order_mode: !a.whole_share_only && a.suggested_cash > 0 ? 'DOLLARS' : 'SHARES',
+                                  cash_amount: !a.whole_share_only && a.suggested_cash > 0 ? a.suggested_cash : undefined,
                                   quantity: a.suggested_shares,
                                   account_hash: a.account_id,
                                 })
@@ -1405,7 +1398,7 @@ export const LabPage: React.FC<{
                                 <span style={{ color: 'var(--text-muted)' }}>—</span>
                               ) : (
                                 <>
-                                  <div className="font-semibold">{fmtQty(a.suggested_shares)} 股</div>
+                                  <div className="font-semibold">{fmtQty(a.suggested_shares, privacy)} 股</div>
                                   <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                                     {fmtMoney(a.suggested_cash, privacy)}
                                   </div>
@@ -1423,6 +1416,8 @@ export const LabPage: React.FC<{
                                     onOpenTrade({
                                       symbol: a.symbol,
                                       side: a.action === 'BUY' ? 'BUY' : 'SELL',
+                                      order_mode: !a.whole_share_only && a.suggested_cash > 0 ? 'DOLLARS' : 'SHARES',
+                                      cash_amount: !a.whole_share_only && a.suggested_cash > 0 ? a.suggested_cash : undefined,
                                       quantity: a.suggested_shares,
                                       account_hash: a.account_id,
                                     })
@@ -1899,7 +1894,13 @@ export const LabPage: React.FC<{
             <div className="lg:col-span-7 space-y-4">
               <Card
                 icon={<Bot className="h-4 w-4" />}
-                title={briefing?.headline || '智能组合诊断与风控简报'}
+                title={
+                  briefing?.headline
+                    ? privacy
+                      ? maskMoneyInText(briefing.headline)
+                      : briefing.headline
+                    : '智能组合诊断与风控简报'
+                }
                 subtitle={
                   briefing?.ai_narrative
                     ? `AI 增强引擎：${briefing.ai_provider} · 支持一键复制 MCP 上下文 JSON`
@@ -2111,9 +2112,9 @@ export const LabPage: React.FC<{
                         color: 'var(--status-warning)',
                       }}
                     >
-                      当前持仓仅 {fmtQty(optHeldPosition?.quantity ?? 0)} 股（需 {optContractsNum * 100} 股覆盖{' '}
+                      当前持仓仅 {fmtQty(optHeldPosition?.quantity ?? 0, privacy)} 股（需 {optContractsNum * 100} 股覆盖{' '}
                       {optContractsNum} 张 Covered Call），存在{' '}
-                      {fmtQty(Math.max(0, optContractsNum * 100 - (optHeldPosition?.quantity ?? 0)))} 股未覆盖缺口。
+                      {fmtQty(Math.max(0, optContractsNum * 100 - (optHeldPosition?.quantity ?? 0)), privacy)} 股未覆盖缺口。
                     </div>
                   )}
                   {optFormError && (

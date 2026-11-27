@@ -598,7 +598,7 @@ export const ResearchPage: React.FC<{
                       持有数量
                     </div>
                     <div className="num font-semibold tracking-tight mt-1 text-[18px]">
-                      {fmtQty(heldPos.quantity)} 股
+                      {fmtQty(heldPos.quantity, privacy)} 股
                     </div>
                   </div>
                   <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
@@ -622,7 +622,7 @@ export const ResearchPage: React.FC<{
                       综合持仓成本
                     </div>
                     <div className="num font-semibold tracking-tight mt-1 text-[18px]">
-                      {fmtPrice(heldPos.avg_cost)}
+                      {fmtPrice(heldPos.avg_cost, privacy)}
                     </div>
                   </div>
                   <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
@@ -633,7 +633,7 @@ export const ResearchPage: React.FC<{
                       className="num font-semibold tracking-tight mt-1 text-[18px]"
                       style={{ color: 'var(--status-warning)' }}
                     >
-                      {fmtPrice(execData?.hifo_next_cost ?? heldPos.hifo_next_cost ?? heldPos.avg_cost)}
+                      {fmtPrice(execData?.hifo_next_cost ?? heldPos.hifo_next_cost ?? heldPos.avg_cost, privacy)}
                     </div>
                   </div>
                   <div
@@ -681,11 +681,13 @@ export const ResearchPage: React.FC<{
                             <div className="min-w-0">
                               <div className="text-[13px] font-semibold truncate">{lot.account}</div>
                               <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                占比 {lot.share_pct.toFixed(1)}% · 成本 {fmtPrice(lot.avg_cost)}
+                                占比 {lot.share_pct.toFixed(1)}% · 成本 {fmtPrice(lot.avg_cost, privacy)}
                               </div>
                             </div>
                             <div className="text-right shrink-0">
-                              <div className="text-[13.5px] font-semibold">{lot.quantity_text} 股</div>
+                              <div className="text-[13.5px] font-semibold">
+                                {privacy ? '••••' : lot.quantity_text} 股
+                              </div>
                               <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                                 {fmtMoney(lot.market_value, privacy)}
                               </div>

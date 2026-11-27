@@ -43,16 +43,17 @@ func (e *Error) Error() string {
 // RestClient speaks moomoo OpenAPI REST with native Go Ed25519 signing
 // plus a bounded concurrency semaphore to prevent 439 rate limiting on 1GB VPS.
 type RestClient struct {
-	cfgMgr     *config.Manager
-	httpCli    *http.Client
-	keyMu      sync.Mutex
-	privKey    ed25519.PrivateKey
-	loadedPath string
-	modMu      sync.Mutex
-	lastModify time.Time
-	resSem     chan struct{}
-	resSpaceMu sync.Mutex
-	lastResAt  time.Time
+	cfgMgr        *config.Manager
+	httpCli       *http.Client
+	keyMu         sync.Mutex
+	privKey       ed25519.PrivateKey
+	loadedPath    string
+	loadedModTime time.Time
+	modMu         sync.Mutex
+	lastModify    time.Time
+	resSem        chan struct{}
+	resSpaceMu    sync.Mutex
+	lastResAt     time.Time
 }
 
 func NewRestClient(cfgMgr *config.Manager) *RestClient {
@@ -96,13 +97,14 @@ func (c *RestClient) baseURL() (string, error) {
 
 func (c *RestClient) privateKey() (ed25519.PrivateKey, error) {
 	pemPath := strings.TrimSpace(c.cfgMgr.Current().Moomoo.AppKeyPEM)
-	c.keyMu.Lock()
-	defer c.keyMu.Unlock()
-	if c.privKey != nil && c.loadedPath == pemPath {
-		return c.privKey, nil
-	}
 	if pemPath == "" {
 		return nil, &Error{Message: "未配置 moomoo.appkey_pem", Fatal: true}
+	}
+	st, statErr := os.Stat(pemPath)
+	c.keyMu.Lock()
+	defer c.keyMu.Unlock()
+	if c.privKey != nil && c.loadedPath == pemPath && statErr == nil && st.ModTime().Equal(c.loadedModTime) {
+		return c.privKey, nil
 	}
 	raw, err := os.ReadFile(pemPath)
 	if err != nil {
@@ -122,6 +124,9 @@ func (c *RestClient) privateKey() (ed25519.PrivateKey, error) {
 	}
 	c.privKey = ed
 	c.loadedPath = pemPath
+	if statErr == nil {
+		c.loadedModTime = st.ModTime()
+	}
 	return ed, nil
 }
 
@@ -326,7 +331,13 @@ func (c *RestClient) GetUSGroupMembers(ctx context.Context, groupName string) ([
 
 func (c *RestClient) throttleModify(ctx context.Context) error {
 	c.modMu.Lock()
-	wait := time.Second - time.Since(c.lastModify)
+	now := time.Now()
+	slotAt := now
+	if next := c.lastModify.Add(time.Second); next.After(now) {
+		slotAt = next
+	}
+	c.lastModify = slotAt
+	wait := slotAt.Sub(now)
 	c.modMu.Unlock()
 	if wait > 0 {
 		select {
@@ -335,9 +346,6 @@ func (c *RestClient) throttleModify(ctx context.Context) error {
 		case <-time.After(wait):
 		}
 	}
-	c.modMu.Lock()
-	c.lastModify = time.Now()
-	c.modMu.Unlock()
 	return nil
 }
 
@@ -364,9 +372,10 @@ func (c *RestClient) ModifyWatchlist(ctx context.Context, op, groupName string, 
 		if mErr, ok := err.(*Error); ok && mErr.Fatal {
 			return append(failed, codes[i:]...), mErr
 		}
-		for _, single := range chunk {
+		for j, single := range chunk {
 			if tErr := c.throttleModify(ctx); tErr != nil {
-				return append(failed, single), tErr
+				failed = append(failed, chunk[j:]...)
+				return append(failed, codes[end:]...), tErr
 			}
 			sb := map[string]any{"op": op, "code_list": []string{single}}
 			if op != "DEL" {
@@ -375,7 +384,8 @@ func (c *RestClient) ModifyWatchlist(ctx context.Context, op, groupName string, 
 			_, sErr := c.RequestJSON(ctx, http.MethodPost, "/api/v1.0/quote/modify-user-security", nil, sb)
 			if sErr != nil {
 				if mErr, ok := sErr.(*Error); ok && mErr.Fatal {
-					return append(failed, single), mErr
+					failed = append(failed, chunk[j:]...)
+					return append(failed, codes[end:]...), mErr
 				}
 				failed = append(failed, single)
 			}
@@ -612,19 +622,22 @@ func (c *RestClient) acquireResearchSlot(ctx context.Context) error {
 		return ctx.Err()
 	}
 	c.resSpaceMu.Lock()
-	wait := 280*time.Millisecond - time.Since(c.lastResAt)
+	now := time.Now()
+	slotAt := now
+	if next := c.lastResAt.Add(280 * time.Millisecond); next.After(now) {
+		slotAt = next
+	}
+	c.lastResAt = slotAt
+	wait := slotAt.Sub(now)
+	c.resSpaceMu.Unlock()
 	if wait > 0 {
-		c.resSpaceMu.Unlock()
 		select {
 		case <-ctx.Done():
 			<-c.resSem
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		c.resSpaceMu.Lock()
 	}
-	c.lastResAt = time.Now()
-	c.resSpaceMu.Unlock()
 	return nil
 }
 
@@ -672,6 +685,20 @@ func safeStr(raw any) string {
 	return strings.TrimSpace(fmt.Sprint(raw))
 }
 
+var (
+	nyLocOnce sync.Once
+	nyLoc     = time.UTC
+)
+
+func getNYLocation() *time.Location {
+	nyLocOnce.Do(func() {
+		if loc, err := time.LoadLocation("America/New_York"); err == nil {
+			nyLoc = loc
+		}
+	})
+	return nyLoc
+}
+
 func parseKlineTime(timeKey, tsRaw any) int64 {
 	if n := int64(toFloat(tsRaw)); n > 0 {
 		if n > 1e12 {
@@ -680,10 +707,11 @@ func parseKlineTime(timeKey, tsRaw any) int64 {
 		return n
 	}
 	s := safeStr(timeKey)
-	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
-		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
-			return t.Unix()
-		}
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, getNYLocation()); err == nil {
+		return t.Unix()
+	}
+	if t, err := time.ParseInLocation("2006-01-02", s, time.UTC); err == nil {
+		return t.Unix()
 	}
 	return 0
 }

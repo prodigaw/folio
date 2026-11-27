@@ -95,9 +95,9 @@ func parseOptionalFloatRange(raw string, def, minVal, maxVal float64) (float64, 
 
 func (s *Server) handleLabTaxHarvest(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	stRate, ok := parseOptionalFloatRange(r.URL.Query().Get("st_rate"), 35.0, 10.0, 55.0)
+	stRate, ok := parseOptionalFloatRange(r.URL.Query().Get("st_rate"), 35.0, 0.0, 55.0)
 	if !ok {
-		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "短期税率 st_rate 须为 10%–55% 之间的有效数字")
+		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "短期税率 st_rate 须为 0%–55% 之间的有效数字")
 		return
 	}
 	ltRate, ok := parseOptionalFloatRange(r.URL.Query().Get("lt_rate"), 15.0, 0.0, 35.0)
@@ -199,6 +199,10 @@ func (s *Server) handleLabOptionOverlay(w http.ResponseWriter, r *http.Request) 
 	}
 	if math.IsNaN(req.CostBasis) || math.IsInf(req.CostBasis, 0) || req.CostBasis < 0 {
 		WriteError(w, http.StatusBadRequest, "invalid_option_param", "持仓成本价不能为负数")
+		return
+	}
+	if math.IsNaN(req.RiskFree) || math.IsInf(req.RiskFree, 0) || req.RiskFree < 0 || req.RiskFree > 25 {
+		WriteError(w, http.StatusBadRequest, "invalid_option_param", "无风险利率须在 0%–25% 之间")
 		return
 	}
 	WriteOK(w, http.StatusOK, domain.EstimateOptionOverlay(req))

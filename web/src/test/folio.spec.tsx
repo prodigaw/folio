@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { computeKLineATR, computeKLineVWAP, ensureKLineExtensionsRegistered } from '../components/charts/klineExtensions';
 import { KlineChart, resolveDefaultVisibleBars } from '../components/charts/KlineChart';
 import { layoutTreemap } from '../utils/treemap';
-import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute } from '../utils/url';
 import { fuzzyMatchScore } from '../utils/fuzzySearch';
 import { EmptyState, Button } from '../components/ui/Primitives';
@@ -1814,7 +1814,7 @@ describe('ResearchPage tabbed stock view', () => {
     const stInput = screen.getByLabelText('短期税率') as HTMLInputElement;
     fireEvent.change(stInput, { target: { value: '' } });
     expect(stInput.value).toBe('');
-    expect(screen.getByText('短期税率须在 10%–55% 之间')).toBeInTheDocument();
+    expect(screen.getByText('短期税率须在 0%–55% 之间')).toBeInTheDocument();
 
     // 3. Keyboard ArrowRight switches from harvest tab to rebalance tab
     const harvestTab = screen.getByRole('tab', { name: /税损收割/ });
@@ -1864,55 +1864,58 @@ describe('ResearchPage tabbed stock view', () => {
 
   it('redacts dollar amounts in LabPage briefing and option cost basis when privacy mode is enabled', async () => {
     window.localStorage.setItem('folio.privacy', '1');
-    vi.spyOn(api, 'alertsList').mockResolvedValue({ readonly: true, rules: [], events: [] });
-    vi.spyOn(api, 'labBriefing').mockResolvedValue({
-      generated_at: '2026-11-26T00:00:00Z',
-      market_session: 'closed',
-      headline: 'Folio 组合简报',
-      ai_provider: 'deterministic-engine',
-      sections: [
-        {
-          title: '组合核心画像',
-          severity: 'info',
-          bullets: ['总资产 $418,450.25（现金 $38,200.00），组合 Beta 1.32，集中度 58.1%。'],
-        },
-      ],
-      fx_exposure: [],
-      mcp_context: { total_assets: 418450.25 },
-    });
-    vi.spyOn(api, 'shareCard').mockResolvedValue({
-      generated_at: '2026-11-26T00:00:00Z',
-      range: '1m',
-      twr_pct: 3.2,
-      benchmark_symbol: 'SPY',
-      max_drawdown_pct: -2.1,
-      win_rate_pct: 60,
-      annualized_vol_pct: 14,
-      holding_count: 1,
-      cash_ratio_pct: 10,
-      top_holdings: [],
-      top_sectors: [],
-      privacy_note: '',
-    });
+    try {
+      vi.spyOn(api, 'alertsList').mockResolvedValue({ readonly: true, rules: [], events: [] });
+      vi.spyOn(api, 'labBriefing').mockResolvedValue({
+        generated_at: '2026-11-26T00:00:00Z',
+        market_session: 'closed',
+        headline: 'Folio 组合简报',
+        ai_provider: 'deterministic-engine',
+        sections: [
+          {
+            title: '组合核心画像',
+            severity: 'info',
+            bullets: ['总资产 $418,450.25（现金 $38,200.00），组合 Beta 1.32，集中度 58.1%。'],
+          },
+        ],
+        fx_exposure: [],
+        mcp_context: { total_assets: 418450.25 },
+      });
+      vi.spyOn(api, 'shareCard').mockResolvedValue({
+        generated_at: '2026-11-26T00:00:00Z',
+        range: '1m',
+        twr_pct: 3.2,
+        benchmark_symbol: 'SPY',
+        max_drawdown_pct: -2.1,
+        win_rate_pct: 60,
+        annualized_vol_pct: 14,
+        holding_count: 1,
+        cash_ratio_pct: 10,
+        top_holdings: [],
+        top_sectors: [],
+        privacy_note: '',
+      });
 
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { unmount } = render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={['/lab?tab=copilot']}>
-          <PreferencesProvider>
-            <LabPage state={undefined} isDemo={true} canTrade={false} onOpenTrade={() => {}} />
-          </PreferencesProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/lab?tab=copilot']}>
+            <PreferencesProvider>
+              <LabPage state={undefined} isDemo={true} canTrade={false} onOpenTrade={() => {}} />
+            </PreferencesProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
 
-    expect(await screen.findByText('隐私遮罩')).toBeInTheDocument();
-    expect(await screen.findByText(/总资产 ••••（现金 ••••），组合 Beta 1\.32，集中度 58\.1%。/)).toBeInTheDocument();
-    expect(screen.queryByText(/418,450/)).not.toBeInTheDocument();
+      expect(await screen.findByText('隐私遮罩')).toBeInTheDocument();
+      expect(await screen.findByText(/总资产 ••••（现金 ••••），组合 Beta 1\.32，集中度 58\.1%。/)).toBeInTheDocument();
+      expect(screen.queryByText(/418,450/)).not.toBeInTheDocument();
 
-    unmount();
-    window.localStorage.removeItem('folio.privacy');
-    vi.restoreAllMocks();
+      unmount();
+    } finally {
+      window.localStorage.removeItem('folio.privacy');
+      vi.restoreAllMocks();
+    }
   });
 });
 
@@ -2157,5 +2160,329 @@ describe('TOTP Multi-Factor Authentication (Login & Settings Enrollment)', () =>
 
     unmount();
     vi.restoreAllMocks();
+  });
+
+  it('redacts currency magnitudes, HKD/CNY, quantities, and avg costs in privacy mode', () => {
+    expect(maskMoneyInText('组合净值 $1.25M，可用 HK$ 50,000 与 ¥12,300（1,500 USD / 800 CNY），Beta 1.15，涨 +3.2%')).toBe(
+      '组合净值 ••••，可用 •••• 与 ••••（•••• / ••••），Beta 1.15，涨 +3.2%'
+    );
+    expect(fmtQty(125.5, false)).toBe('125.5');
+    expect(fmtQty(125.5, true)).toBe('••••');
+    expect(fmtPrice(120.5, false)).toBe('$120.50');
+    expect(fmtPrice(120.5, true)).toBe('••••');
+  });
+
+  it('updates lots[].market_value and uses priced_cost_basis in applyLiveQuotesToState', () => {
+    const baseState = {
+      is_demo: false,
+      portfolio: {
+        count: 2,
+        priced_count: 1,
+        coverage_ratio: 0.5,
+        market_value: 1000,
+        cost_basis: 2000,
+        priced_cost_basis: 800,
+        unrealized_pl: 200,
+        unrealized_pct: 25,
+        day_change: 0,
+        day_change_pct: 0,
+        cash: 500,
+        cash_detail: { total: 500, by_account: { A1: 500 }, source: 'test', as_of: '', stale: false },
+        total_assets: 1500,
+        annual_dividend: 0,
+        portfolio_yield: 0,
+        monthly_dividend: 0,
+        top5_concentration: 100,
+        accounts: ['A1', 'A2'],
+        positions: [
+          {
+            symbol: 'NVDA',
+            asset_type: 'EQUITY',
+            description: 'NVIDIA',
+            currency: 'USD',
+            account: 'A1',
+            quantity: 10,
+            quantity_text: '10',
+            avg_cost: 80,
+            cost_basis: 800,
+            last_price: 100,
+            prev_close: 95,
+            market_value: 1000,
+            unrealized_pl: 200,
+            unrealized_pct: 25,
+            day_change: 50,
+            day_change_pct: 5.26,
+            weight: 100,
+            annual_dividend: 0,
+            dividend_yield: 0,
+            quote_source: 'moomoo',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [
+              { account_id: 'a1', broker: 'schwab', account: 'A1', quantity: 4, quantity_text: '4', avg_cost: 80, cost_basis: 320, market_value: 400, share_pct: 40 },
+              { account_id: 'a2', broker: 'ibkr', account: 'A2', quantity: 6, quantity_text: '6', avg_cost: 80, cost_basis: 480, market_value: 600, share_pct: 60 },
+            ],
+            fund: {},
+          },
+          {
+            symbol: 'UNPRICED',
+            asset_type: 'EQUITY',
+            description: 'Unpriced',
+            currency: 'USD',
+            account: 'A1',
+            quantity: 10,
+            quantity_text: '10',
+            avg_cost: 120,
+            cost_basis: 1200,
+            last_price: null,
+            prev_close: null,
+            market_value: null,
+            unrealized_pl: null,
+            unrealized_pct: null,
+            day_change: null,
+            day_change_pct: null,
+            weight: null,
+            annual_dividend: 0,
+            dividend_yield: null,
+            quote_source: '',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [{ account_id: 'a1', broker: 'schwab', account: 'A1', quantity: 10, quantity_text: '10', avg_cost: 120, cost_basis: 1200, market_value: null, share_pct: 100 }],
+            fund: {},
+          },
+        ],
+      },
+      status: {
+        mode: 'live',
+        mock: false,
+        health: 'healthy',
+        health_reason: 'ok',
+        market_session: 'regular',
+        market_label: '盘中',
+        display_tz: 'Asia/Shanghai',
+        schwab: { enabled: true, mode: 'api' },
+        moomoo: { enabled: true, group: 'US', manage_mode: 'append', prune_scope: 'system', dry_run: false, present: 1 },
+        quotes: { source: 'moomoo', priced: 1, total: 2 },
+        insights: { provider: 'moomoo' },
+        updated_at: '',
+      },
+      events: [],
+    } as unknown as StateResponse;
+
+    const updated = applyLiveQuotesToState(baseState, [{ symbol: 'NVDA', last_price: 120, source: 'schwab-wss' }])!;
+    expect(updated.portfolio.positions[0].lots[0].market_value).toBe(480);
+    expect(updated.portfolio.positions[0].lots[1].market_value).toBe(720);
+    // Only priced_cost_basis (800) should be deducted, NOT unpriced 1200: 1200 - 800 = 400
+    expect(updated.portfolio.priced_cost_basis).toBe(800);
+    expect(updated.portfolio.unrealized_pl).toBe(400);
+  });
+
+  it('blocks order submission when OrderTicketDrawer preview contains rejects', async () => {
+    const accounts: TradeAccount[] = [
+      {
+        account_id: 'h-schwab',
+        account_hash: 'h-schwab',
+        account: '…1234',
+        broker: 'schwab',
+        broker_label: 'Schwab',
+        type: 'MARGIN',
+        cash_available: 1000,
+        buying_power: 1000,
+        liquidation_value: 5000,
+        positions: { NVDA: 5 },
+        capabilities: {
+          fractional_shares: false,
+          dollar_orders: false,
+          extended_hours: true,
+          transactions: true,
+          margin_metrics: true,
+          live_stream: true,
+        },
+      },
+    ];
+    vi.spyOn(api, 'tradeAccounts').mockResolvedValue({ accounts, mode: 'live' });
+    vi.spyOn(api, 'researchOrderBook').mockResolvedValue({ symbol: 'NVDA', bids: [], asks: [], source: 'mock', updated_at: '' });
+    vi.spyOn(api, 'researchOverview').mockResolvedValue({
+      symbol: 'NVDA',
+      quote: { last: 100, prev_close: 98, pre: null, post: null, night: null, session: 'regular', source: 'mock', as_of: '', error: '', name: 'NVIDIA' },
+      profile: { name: 'NVIDIA' },
+      dividends: {},
+    } as never);
+    vi.spyOn(api, 'tradePreview').mockResolvedValue({
+      preview_token: 'tok-123',
+      expires_at: new Date(Date.now() + 180_000).toISOString(),
+      expires_in_seconds: 180,
+      account_hash: 'h-schwab',
+      account: '…1234',
+      broker: 'schwab',
+      broker_label: 'Schwab',
+      capabilities: accounts[0].capabilities,
+      spec: {
+        account_hash: 'h-schwab',
+        symbol: 'NVDA',
+        side: 'BUY',
+        order_mode: 'SHARES',
+        quantity: 100,
+        cash_amount: null,
+        order_type: 'MARKET',
+        session: 'NORMAL',
+        duration: 'DAY',
+      },
+      reference_price: 100,
+      estimated_shares: 100,
+      estimated_notional: 10000,
+      estimated_commission: 0,
+      estimated_fees: 0,
+      buying_power_before: 1000,
+      buying_power_after: -9000,
+      warnings: [],
+      rejects: ['可用购买力不足'],
+      mode: 'live',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <OrderTicketDrawer
+            open={true}
+            draft={{ symbol: 'NVDA', side: 'BUY', quantity: 100, account_hash: 'h-schwab' }}
+            onClose={() => {}}
+          />
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    await screen.findByText(/…1234/);
+    const previewBtn = screen.getByRole('button', { name: /执行预检 Preview/ });
+    fireEvent.click(previewBtn);
+
+    expect(await screen.findByText('可用购买力不足')).toBeInTheDocument();
+    const submitBtn = screen.getByRole('button', { name: /确认提交 买入/ });
+    expect(submitBtn).toBeDisabled();
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+
+  it('slices lots and cash per broker/account on PortfolioPage', async () => {
+    window.localStorage.removeItem('folio.privacy');
+    const mockState = {
+      is_demo: true,
+      portfolio: {
+        count: 1,
+        priced_count: 1,
+        coverage_ratio: 1,
+        market_value: 2000,
+        cost_basis: 1500,
+        priced_cost_basis: 1500,
+        unrealized_pl: 500,
+        unrealized_pct: 33.33,
+        day_change: 40,
+        day_change_pct: 2.04,
+        cash: 3000,
+        cash_detail: { total: 3000, by_account: { '…1111': 1000, 'U***8801': 2000 }, source: 'mock', as_of: '', stale: false },
+        total_assets: 5000,
+        annual_dividend: 20,
+        portfolio_yield: 1,
+        monthly_dividend: 1.67,
+        top5_concentration: 100,
+        accounts: ['…1111', 'U***8801'],
+        account_details: [
+          {
+            account_id: 'schwab:1111',
+            broker: 'schwab',
+            broker_label: 'Schwab',
+            account_label: '…1111',
+            display_name: 'MARGIN',
+            cash: 1000,
+            buying_power: 2000,
+            liquidation_value: 1500,
+            capabilities: { fractional_shares: false, dollar_orders: false, extended_hours: true, transactions: true, margin_metrics: true, live_stream: true },
+          },
+          {
+            account_id: 'ibkr:8801',
+            broker: 'ibkr',
+            broker_label: 'IBKR',
+            account_label: 'U***8801',
+            display_name: 'IBKR',
+            cash: 2000,
+            buying_power: 2000,
+            liquidation_value: 3500,
+            capabilities: { fractional_shares: true, dollar_orders: true, extended_hours: true, transactions: true, margin_metrics: true, live_stream: true },
+          },
+        ],
+        positions: [
+          {
+            symbol: 'AAPL',
+            asset_type: 'EQUITY',
+            description: 'Apple Inc.',
+            currency: 'USD',
+            account: '…1111, U***8801',
+            brokers: ['schwab', 'ibkr'],
+            quantity: 10,
+            quantity_text: '10',
+            avg_cost: 150,
+            cost_basis: 1500,
+            last_price: 200,
+            prev_close: 196,
+            market_value: 2000,
+            unrealized_pl: 500,
+            unrealized_pct: 33.33,
+            day_change: 40,
+            day_change_pct: 2.04,
+            weight: 100,
+            annual_dividend: 20,
+            dividend_yield: 1,
+            quote_source: 'mock',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [
+              { account_id: 'schwab:1111', broker: 'schwab', account: '…1111', quantity: 2.5, quantity_text: '2.5', avg_cost: 150, cost_basis: 375, market_value: 500, share_pct: 25 },
+              { account_id: 'ibkr:8801', broker: 'ibkr', account: 'U***8801', quantity: 7.5, quantity_text: '7.5', avg_cost: 150, cost_basis: 1125, market_value: 1500, share_pct: 75 },
+            ],
+            fund: {},
+          },
+        ],
+      },
+      status: {
+        mode: 'mock',
+        mock: true,
+        health: 'healthy',
+        health_reason: 'ok',
+        market_session: 'regular',
+        market_label: '盘中',
+        display_tz: 'Asia/Shanghai',
+        schwab: { enabled: false, mode: 'mock' },
+        moomoo: { enabled: false, group: 'US', manage_mode: 'append', prune_scope: 'system', dry_run: true, present: 0 },
+        quotes: { source: 'mock', priced: 1, total: 1 },
+        insights: { provider: 'mock' },
+        updated_at: '',
+      },
+      events: [],
+    } as unknown as StateResponse;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <MemoryRouter initialEntries={['/portfolio?acct=%E2%80%A61111']}>
+              <PortfolioPage state={mockState} canTrade={true} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    // Sliced to Schwab account …1111 ONLY: 2.5 shares ($500 MV) + $1,000 cash (not full $2,000 / $3,000)
+    expect(screen.getAllByText('$500.00').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('$1,000.00').length).toBeGreaterThan(0);
+    expect(screen.queryByText('$3,000.00')).not.toBeInTheDocument();
+
+    unmount();
   });
 });

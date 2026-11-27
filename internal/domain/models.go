@@ -610,11 +610,17 @@ type MonthlyDividendStat struct {
 }
 
 type DividendLedgerReport struct {
-	ReceivedTotal   float64                `json:"received_total"`
-	ProjectedAnnual float64                `json:"projected_annual"`
-	Projected45D    float64                `json:"projected_45d"`
-	PortfolioYield  float64                `json:"portfolio_yield"`
-	Received        []ReceivedDividendItem `json:"received"`
-	Upcoming45D     []UpcomingDividendItem `json:"upcoming_45d"`
-	Monthly         []MonthlyDividendStat  `json:"monthly"`
+	ReceivedTotal        float64                `json:"received_total"`
+	ProjectedAnnual      float64                `json:"projected_annual"`
+	Projected45D         float64                `json:"projected_45d"`
+	PortfolioYield       float64                `json:"portfolio_yield"`
+	TaxProfile           string                 `json:"tax_profile,omitempty"`
+	EstUSWithholding     float64                `json:"est_us_withholding,omitempty"`
+	EstCNTopUpTax        float64                `json:"est_cn_top_up_tax,omitempty"`
+	EstNetAnnualAfterTax float64                `json:"est_net_annual_after_tax,omitempty"`
+	EstNetYieldPct       float64                `json:"est_net_yield_pct,omitempty"`
+	TaxWarnings          []string               `json:"tax_warnings,omitempty"`
+	Received             []ReceivedDividendItem `json:"received"`
+	Upcoming45D          []UpcomingDividendItem `json:"upcoming_45d"`
+	Monthly              []MonthlyDividendStat  `json:"monthly"`
 }
