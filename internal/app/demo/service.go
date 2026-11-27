@@ -438,7 +438,11 @@ func (s *Service) EquityCurve(ctx context.Context, rangeKey, benchmarkSym string
 	rows := BuildSyntheticCurve(rangeKey, pf.MarketValue, pf.CostBasis, pf.Cash, s.clock.NowET())
 	var benchBars []domain.BenchmarkBar
 	if benchmarkSym == "SPY" || benchmarkSym == "QQQ" {
-		benchBars = quotes.GenerateMockBenchmarkBars(benchmarkSym, 260)
+		if rangeKey == "1d" || rangeKey == "1w" {
+			benchBars = quotes.GenerateMockIntradayBenchmarkBars(benchmarkSym, rangeKey, rows)
+		} else {
+			benchBars = quotes.GenerateMockBenchmarkBars(benchmarkSym, 260)
+		}
 	}
 	metrics := domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, benchmarkSym, benchBars)
 	return rows, metrics

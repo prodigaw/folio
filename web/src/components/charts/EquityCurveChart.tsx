@@ -371,11 +371,11 @@ export const EquityCurveChart: React.FC<{
       const byDay = benchByDay.get(r.day);
       let portPct = computedPortPct;
       let benchPct = 0;
-      if (!isSubAccountScoped && benchSeries.length === series.length && benchSeries[i]) {
-        portPct = benchSeries[i].portfolio_pct;
+      if (benchSeries.length === series.length && benchSeries[i]) {
+        if (!isSubAccountScoped) portPct = benchSeries[i].portfolio_pct;
         benchPct = benchSeries[i].benchmark_pct;
       } else if (byDay) {
-        if (!isSubAccountScoped) portPct = byDay.portPct;
+        if (!isSubAccountScoped && r.granularity !== 'intraday') portPct = byDay.portPct;
         benchPct = byDay.benchPct;
       } else if (benchSeries.length >= 2) {
         const mappedIdx = Math.min(

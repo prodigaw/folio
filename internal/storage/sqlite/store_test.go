@@ -143,6 +143,19 @@ func TestLedgerTablesMarginBenchmarksAndOrdersV2(t *testing.T) {
 		t.Fatalf("QueryBenchmarkBars got %+v err=%v", bars, err)
 	}
 
+	nowTS := time.Now().UTC().Truncate(5 * time.Minute).Unix()
+	err = st.UpsertBenchmarkBars(ctx, []domain.BenchmarkBar{
+		{Symbol: "QQQ", Granularity: "intraday", BarDate: time.Unix(nowTS-300, 0).UTC().Format("2006-01-02T15:04:05Z"), Timestamp: nowTS - 300, Open: 500, High: 501, Low: 499, Close: 500.5},
+		{Symbol: "QQQ", Granularity: "intraday", BarDate: time.Unix(nowTS, 0).UTC().Format("2006-01-02T15:04:05Z"), Timestamp: nowTS, Open: 500.5, High: 502, Low: 500, Close: 501.8},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intraBars, err := st.QueryBenchmarkBarsSinceTS(ctx, "QQQ", "intraday", nowTS-600)
+	if err != nil || len(intraBars) != 2 || intraBars[1].Close != 501.8 {
+		t.Fatalf("QueryBenchmarkBarsSinceTS got %+v err=%v", intraBars, err)
+	}
+
 	if err := st.SaveResearchCache(ctx, "NVDA", "financials", map[string]any{"eps": 1.25}, time.Hour); err != nil {
 		t.Fatal(err)
 	}

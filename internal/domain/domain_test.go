@@ -162,3 +162,32 @@ func TestOrderCrossFieldValidation(t *testing.T) {
 		t.Fatalf("expected valid order, got spec=%+v err=%v", spec, err)
 	}
 }
+
+func TestComputeEquityMetricsIntradayBenchmarkAcrossMidnight(t *testing.T) {
+	baseTS := time.Date(2026, 11, 27, 14, 30, 0, 0, time.UTC).Unix() // 22:30 BJT
+	rows := []domain.EquitySnapshot{
+		{Granularity: "intraday", Day: "2026-11-27", Timestamp: baseTS, Total: 100.0},
+		{Granularity: "intraday", Day: "2026-11-27", Timestamp: baseTS + 1800, Total: 101.0},
+		{Granularity: "intraday", Day: "2026-11-28", Timestamp: baseTS + 6000, Total: 102.0}, // crosses BJT midnight
+		{Granularity: "intraday", Day: "2026-11-28", Timestamp: baseTS + 7800, Total: 102.5},
+	}
+	benchBars := []domain.BenchmarkBar{
+		{Symbol: "QQQ", Granularity: "intraday", BarDate: "2026-11-27T14:30:00Z", Timestamp: baseTS, Close: 500.0},
+		{Symbol: "QQQ", Granularity: "intraday", BarDate: "2026-11-27T15:00:00Z", Timestamp: baseTS + 1800, Close: 505.0},
+		{Symbol: "QQQ", Granularity: "intraday", BarDate: "2026-11-27T16:10:00Z", Timestamp: baseTS + 6000, Close: 502.5},
+		{Symbol: "QQQ", Granularity: "intraday", BarDate: "2026-11-27T16:40:00Z", Timestamp: baseTS + 7800, Close: 510.0},
+	}
+	metrics := domain.ComputeEquityMetricsWithBenchmark("1d", rows, "QQQ", benchBars)
+	if metrics == nil {
+		t.Fatal("expected non-nil EquityMetrics")
+	}
+	if len(metrics.BenchmarkSeries) != len(rows) {
+		t.Fatalf("expected %d intraday benchmark points (not collapsed to daily), got %d", len(rows), len(metrics.BenchmarkSeries))
+	}
+	if metrics.BenchmarkSeries[0].BenchmarkPct != 0 || metrics.BenchmarkSeries[1].BenchmarkPct != 1.0 || metrics.BenchmarkSeries[2].BenchmarkPct != 0.5 || metrics.BenchmarkSeries[3].BenchmarkPct != 2.0 {
+		t.Fatalf("expected intraday QQQ curve [0, 1.0, 0.5, 2.0], got %+v", metrics.BenchmarkSeries)
+	}
+	if metrics.BenchmarkReturnPct == nil || *metrics.BenchmarkReturnPct != 2.0 {
+		t.Fatalf("expected BenchmarkReturnPct=2.0, got %+v", metrics.BenchmarkReturnPct)
+	}
+}

@@ -250,3 +250,61 @@ func TestMergeKlineBarsAppendsNewerIntradayCandles(t *testing.T) {
 		t.Fatalf("unexpected merged bars: %+v", merged)
 	}
 }
+
+func TestBenchmarkBarsForRangeIntradayMergesExtendedAndOvernightTicks(t *testing.T) {
+	nowTS := time.Now().UTC().Truncate(5 * time.Minute).Unix()
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/marketdata/v1/pricehistory" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"empty": false,
+				"candles": []map[string]any{
+					{"datetime": (nowTS - 1200) * 1000, "open": 500, "high": 501, "low": 499, "close": 500.5, "volume": 10000},
+					{"datetime": (nowTS - 600) * 1000, "open": 500.5, "high": 502, "low": 500, "close": 501.5, "volume": 12000},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	}))
+	defer schwabSrv.Close()
+
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("sqlite open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
+		AccessToken: "tok", RefreshToken: "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+	}); err != nil {
+		t.Fatalf("save tokens: %v", err)
+	}
+	// Seed a recorded overnight/live SQLite intraday tick
+	if err := store.UpsertBenchmarkBars(context.Background(), []domain.BenchmarkBar{
+		{Symbol: "QQQ", Granularity: "intraday", BarDate: time.Unix(nowTS-300, 0).UTC().Format("2006-01-02T15:04:05Z"), Timestamp: nowTS - 300, Open: 503, High: 503, Low: 503, Close: 503.0},
+	}); err != nil {
+		t.Fatalf("upsert intraday bar: %v", err)
+	}
+
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), moomoo.NewRestClient(cfgMgr), sc, nil)
+	rows := []domain.EquitySnapshot{
+		{Granularity: "intraday", Day: time.Unix(nowTS-1200, 0).UTC().Format("2006-01-02"), Timestamp: nowTS - 1200, Total: 100},
+		{Granularity: "intraday", Day: time.Unix(nowTS-300, 0).UTC().Format("2006-01-02"), Timestamp: nowTS - 300, Total: 101},
+	}
+	bars := svc.BenchmarkBarsForRange(context.Background(), "QQQ", "1d", rows)
+	if len(bars) < 3 {
+		t.Fatalf("expected >= 3 merged intraday benchmark bars (extended 5m + overnight SQLite), got %d: %+v", len(bars), bars)
+	}
+	if bars[0].Close != 500.5 || bars[1].Close != 501.5 || bars[2].Close != 503.0 {
+		t.Fatalf("unexpected merged intraday benchmark bar closes: %+v", bars)
+	}
+}

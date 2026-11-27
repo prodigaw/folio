@@ -444,11 +444,7 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 
 	var benchBars []domain.BenchmarkBar
 	if metricsBench != "" && len(rows) > 0 {
-		sinceDay := rows[0].Day
-		benchBars, _ = s.store.QueryBenchmarkBars(r.Context(), metricsBench, "daily", sinceDay)
-		if len(benchBars) < 2 {
-			benchBars, _ = s.store.QueryBenchmarkBars(r.Context(), metricsBench, "daily", "")
-		}
+		benchBars = s.quoteSvc.BenchmarkBarsForRange(r.Context(), metricsBench, rangeKey, rows)
 	}
 	metrics := domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, metricsBench, benchBars)
 	WriteOK(w, http.StatusOK, map[string]any{

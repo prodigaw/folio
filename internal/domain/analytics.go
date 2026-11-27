@@ -485,8 +485,9 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 	}
 
 	daily := collapseDaily(valid)
+	isIntradayRange := rangeKey == "1d" || rangeKey == "1w"
 	series := daily
-	if len(series) < 2 {
+	if isIntradayRange || len(series) < 2 {
 		series = valid
 	}
 
@@ -575,9 +576,9 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		}
 		variance /= float64(len(periodRets) - 1)
 		scale := math.Sqrt(252)
-		if rangeKey == "1d" && len(daily) < 2 {
+		if rangeKey == "1d" {
 			scale = math.Sqrt(252 * 39)
-		} else if rangeKey == "1w" && len(daily) < 2 {
+		} else if rangeKey == "1w" {
 			scale = math.Sqrt(252 * 13)
 		}
 		v := math.Round(math.Sqrt(variance)*scale*10000) / 100
@@ -634,8 +635,88 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 	if len(series) < 2 || len(bars) < 2 || basePort <= 0 {
 		return nil, nil
 	}
-	sortedBars := make([]BenchmarkBar, len(bars))
-	copy(sortedBars, bars)
+	sortedBars := make([]BenchmarkBar, 0, len(bars))
+	for _, b := range bars {
+		if b.Close > 0 {
+			sortedBars = append(sortedBars, b)
+		}
+	}
+	if len(sortedBars) < 2 {
+		return nil, nil
+	}
+
+	// Detect intraday benchmark bars (extended/regular/overnight 5m/30m bars with timestamps)
+	// and intraday equity snapshots so we align 1:1 by exact Unix timestamp instead of collapsing to dates.
+	hasIntradayBars := false
+	hasIntradaySeries := false
+	seenDay := map[string]bool{}
+	for _, b := range sortedBars {
+		if b.Granularity == "intraday" && b.Timestamp > 0 {
+			hasIntradayBars = true
+			break
+		}
+		if b.Timestamp > 0 && len(b.BarDate) >= 10 {
+			d := b.BarDate[:10]
+			if seenDay[d] {
+				hasIntradayBars = true
+				break
+			}
+			seenDay[d] = true
+		}
+	}
+	for _, s := range series {
+		if s.Granularity == "intraday" && s.Timestamp > 0 {
+			hasIntradaySeries = true
+			break
+		}
+	}
+
+	if hasIntradayBars && series[0].Timestamp > 0 && series[len(series)-1].Timestamp > 0 && (hasIntradaySeries || len(series) > len(seenDay)) {
+		sort.Slice(sortedBars, func(i, j int) bool {
+			if sortedBars[i].Timestamp != sortedBars[j].Timestamp {
+				return sortedBars[i].Timestamp < sortedBars[j].Timestamp
+			}
+			return sortedBars[i].BarDate < sortedBars[j].BarDate
+		})
+		findByTS := func(ts int64) float64 {
+			if ts <= 0 {
+				return sortedBars[0].Close
+			}
+			// Latest bar with Timestamp <= ts
+			idx := sort.Search(len(sortedBars), func(i int) bool {
+				return sortedBars[i].Timestamp > ts
+			}) - 1
+			if idx < 0 {
+				return sortedBars[0].Close
+			}
+			return sortedBars[idx].Close
+		}
+		baseBench := findByTS(series[0].Timestamp)
+		if baseBench <= 0 {
+			return nil, nil
+		}
+		pts := make([]BenchmarkSeriesPt, 0, len(series))
+		twr := 1.0
+		for i, s := range series {
+			if i > 0 && series[i-1].Total > 0 {
+				twr *= ((s.Total - s.NetCashFlow) / series[i-1].Total)
+			}
+			bc := findByTS(s.Timestamp)
+			if bc <= 0 {
+				bc = baseBench
+			}
+			bPct := math.Round(((bc/baseBench)-1.0)*10000) / 100
+			pPct := math.Round((twr-1.0)*10000) / 100
+			pts = append(pts, BenchmarkSeriesPt{
+				Day:          pointLabel(s),
+				PortfolioPct: pPct,
+				BenchmarkPct: bPct,
+			})
+		}
+		lastBench := pts[len(pts)-1].BenchmarkPct
+		return pts, &lastBench
+	}
+
 	sort.Slice(sortedBars, func(i, j int) bool {
 		if sortedBars[i].BarDate != sortedBars[j].BarDate {
 			return sortedBars[i].BarDate < sortedBars[j].BarDate
@@ -645,8 +726,8 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 
 	barByDay := map[string]float64{}
 	for _, b := range sortedBars {
-		if b.Close > 0 && b.BarDate != "" {
-			barByDay[b.BarDate] = b.Close
+		if b.Close > 0 && len(b.BarDate) >= 10 {
+			barByDay[b.BarDate[:10]] = b.Close
 		}
 	}
 
@@ -678,8 +759,7 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 		return nil, nil
 	}
 
-	// When series is a single day's intraday curve and we have at least 2 daily benchmark bars,
-	// anchor baseBench to the previous trading day's close (or today's open) and interpolate across the day.
+	// Fallback only when intraday benchmark bars are unavailable and series spans a single day.
 	singleDay := series[0].Day != "" && series[0].Day == series[len(series)-1].Day
 	var singleDayEndBench float64
 	if singleDay && len(sortedBars) >= 2 {
@@ -793,6 +873,9 @@ func computeMonthlyReturns(daily []EquitySnapshot) []MonthlyReturn {
 }
 
 func pointLabel(pt EquitySnapshot) string {
+	if pt.Granularity == "intraday" && pt.Timestamp > 0 {
+		return time.Unix(pt.Timestamp, 0).UTC().Format("2006-01-02 15:04")
+	}
 	if pt.Day != "" {
 		return pt.Day
 	}

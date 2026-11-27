@@ -65,14 +65,16 @@ type Service struct {
 	schwabCli *schwab.Client
 	hub       *stream.Hub
 
-	mu             sync.RWMutex
-	lastRefresh    RefreshResult
-	pulseCache     []PulseItem
-	pulseAt        time.Time
-	authKlineCache map[string]klineEntry
-	demoKlineCache map[string]klineEntry
-	klineSF        singleflight.Group
-	benchSF        singleflight.Group
+	mu              sync.RWMutex
+	lastRefresh     RefreshResult
+	pulseCache      []PulseItem
+	pulseAt         time.Time
+	benchLiveQuotes map[string]domain.Quote
+	benchLiveAt     time.Time
+	authKlineCache  map[string]klineEntry
+	demoKlineCache  map[string]klineEntry
+	klineSF         singleflight.Group
+	benchSF         singleflight.Group
 }
 
 func NewService(
@@ -84,14 +86,15 @@ func NewService(
 	hub *stream.Hub,
 ) *Service {
 	return &Service{
-		cfgMgr:         cfgMgr,
-		store:          store,
-		clock:          clock,
-		moomooCli:      mm,
-		schwabCli:      sc,
-		hub:            hub,
-		authKlineCache: map[string]klineEntry{},
-		demoKlineCache: map[string]klineEntry{},
+		cfgMgr:          cfgMgr,
+		store:           store,
+		clock:           clock,
+		moomooCli:       mm,
+		schwabCli:       sc,
+		hub:             hub,
+		benchLiveQuotes: map[string]domain.Quote{},
+		authKlineCache:  map[string]klineEntry{},
+		demoKlineCache:  map[string]klineEntry{},
 	}
 }
 
@@ -434,6 +437,15 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 			}
 		}
 
+		// Record live 5-minute intraday benchmark ticks for SPY & QQQ across ALL sessions
+		// (pre-market, regular, post-market, and overnight!) so 1D/1W benchmark curves reflect real movement.
+		if s.clock != nil {
+			sess := s.clock.EffectiveSession(time.Now())
+			if sess == "pre" || sess == "regular" || sess == "post" || sess == "overnight" {
+				s.recordLiveBenchmarkETFIntraday(bgCtx, sess)
+			}
+		}
+
 		if len(pulse) > 0 {
 			summary := make([]string, 0, len(pulse))
 			for _, it := range pulse {
@@ -471,6 +483,292 @@ func (s *Service) GetPulse(ctx context.Context) []PulseItem {
 		return cached
 	}
 	return s.RefreshBenchmarks(ctx)
+}
+
+// recordLiveBenchmarkETFIntraday samples live SPY & QQQ session prices (including overnight NightPrice,
+// pre-market PrePrice, regular LastPrice, and after-hours PostPrice) at most once every 2 minutes
+// and stores 5-minute intraday buckets in SQLite benchmark_bars.
+func (s *Service) recordLiveBenchmarkETFIntraday(ctx context.Context, session string) {
+	s.mu.RLock()
+	tooFresh := !s.benchLiveAt.IsZero() && time.Since(s.benchLiveAt) < 2*time.Minute
+	s.mu.RUnlock()
+	if tooFresh {
+		return
+	}
+	fetched := s.fetchLiveBenchmarkETFQuotes(ctx, session)
+	if len(fetched) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	bucketTS := (now.Unix() / 300) * 300
+	barDate := time.Unix(bucketTS, 0).UTC().Format("2006-01-02T15:04:05Z")
+	var bars []domain.BenchmarkBar
+	for _, sym := range []string{"SPY", "QQQ"} {
+		q, ok := fetched[sym]
+		if !ok || q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
+			continue
+		}
+		p := domain.Float64(*q.LastPrice, 4)
+		bars = append(bars, domain.BenchmarkBar{
+			Symbol:      sym,
+			Granularity: "intraday",
+			BarDate:     barDate,
+			Timestamp:   bucketTS,
+			Open:        p,
+			High:        p,
+			Low:         p,
+			Close:       p,
+			Volume:      0,
+		})
+	}
+	if len(bars) > 0 && s.store != nil {
+		_ = s.store.UpsertBenchmarkBars(ctx, bars)
+	}
+}
+
+func (s *Service) fetchLiveBenchmarkETFQuotes(ctx context.Context, session string) map[string]domain.Quote {
+	out := map[string]domain.Quote{}
+	// 1) Moomoo snapshot first (supports overnight NightPrice + PrePrice + PostPrice + LastPrice)
+	if s.moomooCli != nil && s.moomooCli.Enabled() {
+		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US.SPY", "US.QQQ"}); err == nil {
+			for _, sym := range []string{"SPY", "QQQ"} {
+				if q, ok := snap["US."+sym]; ok && q.LastPrice != nil {
+					picked, srcLabel := PickSessionPrice(q, session)
+					if picked != nil && picked.GreaterThan(domain.Zero) {
+						q.Symbol = sym
+						q.LastPrice = picked
+						q.Session = session
+						q.Source = srcLabel
+						out[sym] = q
+					}
+				}
+			}
+		}
+	}
+	// 2) Schwab fallback for any missing ETF
+	var missing []string
+	for _, sym := range []string{"SPY", "QQQ"} {
+		if _, ok := out[sym]; !ok {
+			missing = append(missing, sym)
+		}
+	}
+	if len(missing) > 0 && s.schwabCli != nil && s.schwabCli.Enabled() {
+		if sq, err := s.schwabCli.GetMarketQuotes(ctx, missing); err == nil {
+			for _, sym := range missing {
+				if q, ok := sq[sym]; ok && q.LastPrice != nil {
+					picked, srcLabel := PickSessionPrice(q, session)
+					if picked != nil && picked.GreaterThan(domain.Zero) {
+						q.Symbol = sym
+						q.LastPrice = picked
+						q.Session = session
+						q.Source = srcLabel
+						out[sym] = q
+					}
+				}
+			}
+		}
+	}
+	if len(out) > 0 {
+		s.mu.Lock()
+		for k, v := range out {
+			s.benchLiveQuotes[k] = v
+		}
+		s.benchLiveAt = time.Now()
+		s.mu.Unlock()
+	}
+	return out
+}
+
+func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, int64, bool) {
+	u := strings.ToUpper(strings.TrimSpace(sym))
+	if u == "" {
+		return 0, 0, false
+	}
+	s.mu.RLock()
+	cachedQ, hasCached := s.benchLiveQuotes[u]
+	fresh := !s.benchLiveAt.IsZero() && time.Since(s.benchLiveAt) < 45*time.Second
+	s.mu.RUnlock()
+	if hasCached && fresh && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
+		return domain.Float64(*cachedQ.LastPrice, 4), time.Now().UTC().Unix(), true
+	}
+	// Check stored quotes first if user holds SPY/QQQ and it was updated within 3 minutes
+	if s.store != nil {
+		if q, ok, err := s.store.GetQuote(ctx, u); err == nil && ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+			if t, tErr := time.Parse(time.RFC3339, q.AsOf); tErr == nil && time.Since(t) < 3*time.Minute {
+				return domain.Float64(*q.LastPrice, 4), t.UTC().Unix(), true
+			}
+		}
+	}
+	if s.cfgMgr.IsMock() {
+		return 0, 0, false
+	}
+	sess := "regular"
+	if s.clock != nil {
+		sess = s.clock.EffectiveSession(time.Now())
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	fetched := s.fetchLiveBenchmarkETFQuotes(fetchCtx, sess)
+	if q, ok := fetched[u]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+		return domain.Float64(*q.LastPrice, 4), time.Now().UTC().Unix(), true
+	}
+	if hasCached && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
+		return domain.Float64(*cachedQ.LastPrice, 4), time.Now().UTC().Unix(), true
+	}
+	return 0, 0, false
+}
+
+// BenchmarkBarsForRange returns properly-granulated benchmark bars (SPY / QQQ) for any equity curve range:
+//   - 1d / 1w: extended-hours 5-minute K-lines + recorded overnight/live intraday SQLite bars + live session tail
+//   - 1m / 3m / 6m / ytd / 1y: SQLite daily bars + live today bar during active regular/post sessions
+func (s *Service) BenchmarkBarsForRange(ctx context.Context, symbol, rangeKey string, rows []domain.EquitySnapshot) []domain.BenchmarkBar {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" || len(rows) == 0 {
+		return nil
+	}
+	isIntraday := rangeKey == "1d" || rangeKey == "1w"
+
+	if s.cfgMgr.IsMock() {
+		if isIntraday {
+			return GenerateMockIntradayBenchmarkBars(sym, rangeKey, rows)
+		}
+		bars, _ := s.store.QueryBenchmarkBars(ctx, sym, "daily", rows[0].Day)
+		if len(bars) < 2 {
+			bars = GenerateMockBenchmarkBars(sym, 260)
+		}
+		return bars
+	}
+
+	if isIntraday {
+		sinceTS := rows[0].Timestamp - 24*3600
+		if sinceTS < 0 {
+			sinceTS = 0
+		}
+		byTS := map[int64]domain.BenchmarkBar{}
+
+		// 1) Load persisted intraday benchmark ticks (includes overnight 夜盘 + pre/regular/post samples)
+		if s.store != nil {
+			if storedIntra, err := s.store.QueryBenchmarkBarsSinceTS(ctx, sym, "intraday", sinceTS); err == nil {
+				for _, b := range storedIntra {
+					if b.Timestamp > 0 && b.Close > 0 {
+						b.Granularity = "intraday"
+						byTS[b.Timestamp] = b
+					}
+				}
+			}
+		}
+
+		// 2) Fetch extended-hours 5-minute K-lines (covers pre-market + regular + after-hours across ~10 days)
+		if kbars, _, err := s.Klines(ctx, sym, 6, 0, true, false); err == nil && len(kbars) > 0 {
+			for _, kb := range kbars {
+				if kb.Time <= 0 || kb.Close <= 0 {
+					continue
+				}
+				byTS[kb.Time] = domain.BenchmarkBar{
+					Symbol:      sym,
+					Granularity: "intraday",
+					BarDate:     time.Unix(kb.Time, 0).UTC().Format("2006-01-02T15:04:05Z"),
+					Timestamp:   kb.Time,
+					Open:        kb.Open,
+					High:        kb.High,
+					Low:         kb.Low,
+					Close:       kb.Close,
+					Volume:      kb.Volume,
+				}
+			}
+		}
+
+		// 3) Append live session price (covers overnight / live forming bar right up to current second)
+		if livePrice, liveTS, ok := s.liveBenchmarkPrice(ctx, sym); ok && livePrice > 0 {
+			var maxTS int64
+			for ts := range byTS {
+				if ts > maxTS {
+					maxTS = ts
+				}
+			}
+			if liveTS > maxTS {
+				byTS[liveTS] = domain.BenchmarkBar{
+					Symbol:      sym,
+					Granularity: "intraday",
+					BarDate:     time.Unix(liveTS, 0).UTC().Format("2006-01-02T15:04:05Z"),
+					Timestamp:   liveTS,
+					Open:        livePrice,
+					High:        livePrice,
+					Low:         livePrice,
+					Close:       livePrice,
+				}
+			}
+		}
+
+		if len(byTS) >= 2 {
+			merged := make([]domain.BenchmarkBar, 0, len(byTS))
+			var earliestIntraTS int64
+			for ts, b := range byTS {
+				merged = append(merged, b)
+				if earliestIntraTS == 0 || ts < earliestIntraTS {
+					earliestIntraTS = ts
+				}
+			}
+			// If 1w rows start earlier than the earliest 5m bar, prepend earlier daily bars as left anchors
+			if s.store != nil && rows[0].Timestamp > 0 && rows[0].Timestamp < earliestIntraTS {
+				sinceDay := time.Unix(rows[0].Timestamp, 0).UTC().AddDate(0, 0, -5).Format("2006-01-02")
+				if dailyBars, err := s.store.QueryBenchmarkBars(ctx, sym, "daily", sinceDay); err == nil {
+					for _, db := range dailyBars {
+						if db.Timestamp > 0 && db.Timestamp < earliestIntraTS && db.Close > 0 {
+							merged = append(merged, db)
+						}
+					}
+				}
+			}
+			sort.Slice(merged, func(i, j int) bool {
+				return merged[i].Timestamp < merged[j].Timestamp
+			})
+			return merged
+		}
+	}
+
+	// Daily ranges (1m / 3m / 6m / ytd / 1y) or fallback if intraday unavailable
+	var dailyBars []domain.BenchmarkBar
+	if s.store != nil {
+		dailyBars, _ = s.store.QueryBenchmarkBars(ctx, sym, "daily", rows[0].Day)
+		if len(dailyBars) < 2 {
+			dailyBars, _ = s.store.QueryBenchmarkBars(ctx, sym, "daily", "")
+		}
+	}
+	// During regular/post session, append or update today's live daily benchmark bar if missing
+	if s.clock != nil && len(dailyBars) > 0 {
+		now := time.Now()
+		sess := s.clock.EffectiveSession(now)
+		if sess == "regular" || sess == "post" {
+			nowET := s.clock.InET(now)
+			todayET := nowET.Format("2006-01-02")
+			lastIdx := len(dailyBars) - 1
+			if livePrice, _, ok := s.liveBenchmarkPrice(ctx, sym); ok && livePrice > 0 {
+				if dailyBars[lastIdx].BarDate == todayET {
+					dailyBars[lastIdx].Close = livePrice
+					if livePrice > dailyBars[lastIdx].High {
+						dailyBars[lastIdx].High = livePrice
+					}
+					if dailyBars[lastIdx].Low <= 0 || livePrice < dailyBars[lastIdx].Low {
+						dailyBars[lastIdx].Low = livePrice
+					}
+				} else if dailyBars[lastIdx].BarDate < todayET {
+					openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, nowET.Location())
+					dailyBars = append(dailyBars, domain.BenchmarkBar{
+						Symbol:      sym,
+						Granularity: "daily",
+						BarDate:     todayET,
+						Timestamp:   openET.Unix(),
+						Open:        livePrice,
+						High:        livePrice,
+						Low:         livePrice,
+						Close:       livePrice,
+					})
+				}
+			}
+		}
+	}
+	return dailyBars
 }
 
 func (s *Service) LastRefreshStatus(ctx context.Context) map[string]any {
@@ -964,6 +1262,49 @@ func GenerateMockBenchmarkBars(symbol string, num int) []domain.BenchmarkBar {
 			Symbol:      strings.ToUpper(symbol),
 			Granularity: "daily",
 			BarDate:     time.Unix(kb.Time, 0).UTC().Format("2006-01-02"),
+			Timestamp:   kb.Time,
+			Open:        kb.Open,
+			High:        kb.High,
+			Low:         kb.Low,
+			Close:       kb.Close,
+			Volume:      kb.Volume,
+			UpdatedAt:   nowISO,
+		})
+	}
+	return out
+}
+
+// GenerateMockIntradayBenchmarkBars builds realistic intraday benchmark bars aligned to the timestamp span of rows.
+func GenerateMockIntradayBenchmarkBars(symbol, rangeKey string, rows []domain.EquitySnapshot) []domain.BenchmarkBar {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	ktype := 6 // 5m
+	num := 180
+	if rangeKey == "1w" {
+		ktype = 8 // 60m (~7 days)
+		num = 192
+	}
+	if len(rows) >= 2 && rows[0].Timestamp > 0 && rows[len(rows)-1].Timestamp > rows[0].Timestamp {
+		spanSec := rows[len(rows)-1].Timestamp - rows[0].Timestamp
+		stepSec := int64(300)
+		if ktype == 8 {
+			stepSec = 3600
+		}
+		needed := int(spanSec/stepSec) + 12
+		if needed > num {
+			num = needed
+		}
+		if num > 600 {
+			num = 600
+		}
+	}
+	kbars := GenerateMockKlines(sym, ktype, num)
+	out := make([]domain.BenchmarkBar, 0, len(kbars))
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	for _, kb := range kbars {
+		out = append(out, domain.BenchmarkBar{
+			Symbol:      sym,
+			Granularity: "intraday",
+			BarDate:     time.Unix(kb.Time, 0).UTC().Format("2006-01-02T15:04:05Z"),
 			Timestamp:   kb.Time,
 			Open:        kb.Open,
 			High:        kb.High,

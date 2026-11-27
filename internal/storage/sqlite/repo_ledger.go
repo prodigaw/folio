@@ -304,10 +304,14 @@ func (s *Store) UpsertBenchmarkBars(ctx context.Context, bars []domain.Benchmark
 			return err
 		}
 		defer stmt.Close()
+		var hasIntraday bool
 		for _, b := range bars {
 			gran := b.Granularity
 			if gran == "" {
 				gran = "daily"
+			}
+			if gran == "intraday" {
+				hasIntraday = true
 			}
 			if _, err := stmt.ExecContext(ctx,
 				strings.ToUpper(b.Symbol), gran, b.BarDate, b.Timestamp,
@@ -315,6 +319,10 @@ func (s *Store) UpsertBenchmarkBars(ctx context.Context, bars []domain.Benchmark
 			); err != nil {
 				return err
 			}
+		}
+		if hasIntraday {
+			cutoffTS := time.Now().UTC().AddDate(0, 0, -14).Unix()
+			_, _ = tx.ExecContext(ctx, `DELETE FROM benchmark_bars WHERE granularity = 'intraday' AND ts < ?`, cutoffTS)
 		}
 		return nil
 	})
@@ -330,6 +338,31 @@ func (s *Store) QueryBenchmarkBars(ctx context.Context, symbol, granularity, sin
 		WHERE symbol = ? AND granularity = ? AND bar_date >= ?
 		ORDER BY ts ASC
 	`, strings.ToUpper(symbol), granularity, sinceDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.BenchmarkBar, 0)
+	for rows.Next() {
+		var b domain.BenchmarkBar
+		if err := rows.Scan(&b.Symbol, &b.Granularity, &b.BarDate, &b.Timestamp, &b.Open, &b.High, &b.Low, &b.Close, &b.Volume, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) QueryBenchmarkBarsSinceTS(ctx context.Context, symbol, granularity string, sinceTS int64) ([]domain.BenchmarkBar, error) {
+	if granularity == "" {
+		granularity = "intraday"
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT symbol, granularity, bar_date, ts, open, high, low, close, volume, updated_at
+		FROM benchmark_bars
+		WHERE symbol = ? AND granularity = ? AND ts >= ?
+		ORDER BY ts ASC
+	`, strings.ToUpper(symbol), granularity, sinceTS)
 	if err != nil {
 		return nil, err
 	}
