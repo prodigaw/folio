@@ -237,3 +237,110 @@ func TestMigrateScientificBrokerIDs(t *testing.T) {
 		t.Fatalf("unexpected LRCX migrated tx: %+v", gotBySym["LRCX"])
 	}
 }
+
+func TestQueryEquityCurveTimeScales(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Align base to a 30-minute boundary 2 hours ago so all points fall inside both 1d and 1w windows.
+	now := time.Now().UTC()
+	baseTS := ((now.Add(-2 * time.Hour).Unix()) / 1800) * 1800
+	baseDay := time.Unix(baseTS, 0).UTC().Format("2006-01-02")
+
+	// Seed 6 consecutive 10-minute snapshots spanning two 30-minute buckets:
+	// Bucket 0 [baseTS, baseTS+1800): totals 1000, 1010, 1025; net cash flows 0, 50, 25 -> close=1025, sumCF=75
+	// Bucket 1 [baseTS+1800, baseTS+3600): totals 1030, 1040, 1055; net cash flows 10, 0, -5 -> close=1055, sumCF=5
+	samples := []struct {
+		offsetSec int64
+		mv        float64
+		cash      float64
+		cf        float64
+	}{
+		{0, 900, 100, 0},
+		{600, 910, 100, 50},
+		{1200, 925, 100, 25},
+		{1800, 930, 100, 10},
+		{2400, 940, 100, 0},
+		{3000, 955, 100, -5},
+	}
+	for _, s := range samples {
+		ts := baseTS + s.offsetSec
+		if err := st.RecordEquitySnapshots(ctx, domain.EquitySnapshot{
+			Day:           time.Unix(ts, 0).UTC().Format("2006-01-02"),
+			Timestamp:     ts,
+			MarketValue:   s.mv,
+			CostBasis:     800,
+			UnrealizedPL:  s.mv - 800,
+			Cash:          s.cash,
+			Total:         s.mv + s.cash,
+			NetCashFlow:   s.cf,
+			PricedCount:   5,
+			TotalCount:    5,
+			CoverageRatio: 1.0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1d MUST preserve native 10-minute (600s) resolution
+	rows1d, err := st.QueryEquityCurve(ctx, "1d", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows1d) != 6 {
+		t.Fatalf("1d expected 6 10-minute points, got %d: %+v", len(rows1d), rows1d)
+	}
+	for i := 1; i < len(rows1d); i++ {
+		if diff := rows1d[i].Timestamp - rows1d[i-1].Timestamp; diff != 600 {
+			t.Fatalf("1d expected 600s step at idx %d, got %ds", i, diff)
+		}
+	}
+
+	// 1w MUST downsample intraday snapshots to 30-minute (1800s) buckets
+	rows1w, err := st.QueryEquityCurve(ctx, "1w", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows1w) != 2 {
+		t.Fatalf("1w expected 2 30-minute buckets, got %d: %+v", len(rows1w), rows1w)
+	}
+	if rows1w[0].Timestamp != baseTS || rows1w[0].Total != 1025 || rows1w[0].NetCashFlow != 75 {
+		t.Fatalf("1w bucket[0] unexpected: %+v", rows1w[0])
+	}
+	if rows1w[1].Timestamp != baseTS+1800 || rows1w[1].Total != 1055 || rows1w[1].NetCashFlow != 5 {
+		t.Fatalf("1w bucket[1] unexpected: %+v", rows1w[1])
+	}
+	if rows1w[0].Day != baseDay {
+		t.Fatalf("1w bucket[0] day mismatch: got %s want %s", rows1w[0].Day, baseDay)
+	}
+
+	// Verify earlier daily fallback rows stay intact alongside 30-minute intraday buckets when <4 intraday days exist
+	earlierDay := now.AddDate(0, 0, -4).Format("2006-01-02")
+	if err := st.BulkInsertSnapshots(ctx, []domain.EquitySnapshot{{
+		Granularity:   "daily",
+		BucketKey:     earlierDay,
+		Day:           earlierDay,
+		Timestamp:     now.AddDate(0, 0, -4).Unix(),
+		MarketValue:   880,
+		CostBasis:     800,
+		UnrealizedPL:  80,
+		Cash:          100,
+		Total:         980,
+		PricedCount:   5,
+		TotalCount:    5,
+		CoverageRatio: 1.0,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	rows1wMerged, err := st.QueryEquityCurve(ctx, "1w", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows1wMerged) != 3 || rows1wMerged[0].Granularity != "daily" || rows1wMerged[1].Timestamp != baseTS || rows1wMerged[2].Timestamp != baseTS+1800 {
+		t.Fatalf("1w merged daily+30m unexpected: %+v", rows1wMerged)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -458,8 +459,8 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 		step = 10 * time.Minute
 	case "1w":
 		gran = "intraday"
-		count = 48
-		step = 3 * time.Hour
+		count = 337
+		step = 30 * time.Minute
 	case "1m":
 		count = 30
 		step = 24 * time.Hour
@@ -493,7 +494,7 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 		if rangeKey == "1d" {
 			wave = math.Sin(t*0.25)*0.0018 + 0.0002
 		} else if rangeKey == "1w" {
-			wave = math.Sin(t*0.22)*0.0032 + 0.0004
+			wave = math.Sin(t*0.045)*0.00075 + math.Cos(t*0.13)*0.00045 + 0.00006
 		}
 		v *= (1.0 + wave)
 		factors[i] = v
@@ -501,7 +502,11 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 	norm := curMV / factors[count-1]
 
 	rows := make([]domain.EquitySnapshot, 0, count)
-	start := now.Add(-time.Duration(count-1) * step)
+	anchor := now
+	if gran == "intraday" {
+		anchor = now.Truncate(step)
+	}
+	start := anchor.Add(-time.Duration(count-1) * step)
 	prevMV := factors[0] * norm
 
 	for i := 0; i < count; i++ {
@@ -515,7 +520,7 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 		day := ptTime.Format("2006-01-02")
 		key := day
 		if gran == "intraday" {
-			key = ptTime.Format(time.RFC3339)
+			key = strconv.FormatInt(ptTime.Unix(), 10)
 		}
 		rows = append(rows, domain.EquitySnapshot{
 			Granularity:   gran,

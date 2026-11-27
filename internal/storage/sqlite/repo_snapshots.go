@@ -185,15 +185,22 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 		}
 	}
 
-	// For 1w: if intraday snapshots only cover recent 1-3 days (e.g. fresh service start or mock seed),
-	// prepend daily snapshots from earlier in the 7-day window so the curve spans the full week.
+	// For 1w: downsample 10-minute intraday snapshots into 30-minute (1800s) buckets
+	// while keeping 1d at native 10-minute resolution. If intraday snapshots only cover
+	// recent 1-3 days (e.g. fresh service start or mock seed), prepend daily snapshots
+	// from earlier in the 7-day window so the curve spans the full week.
 	if rangeKey == "1w" {
+		rawIntraday := out
+		out = downsampleIntradaySnapshots(rawIntraday, 1800)
 		distinctDays := countDistinctDays(out)
 		if distinctDays < 4 {
 			dailyRows, dErr := s.querySnapshotsWindow(ctx, "daily", 0, sinceDay)
 			if dErr == nil && len(dailyRows) > 0 {
 				out = mergeDailyAndIntraday(dailyRows, out)
 			}
+		}
+		if len(out) < 2 && len(rawIntraday) >= 2 {
+			out = rawIntraday
 		}
 	}
 
@@ -288,6 +295,38 @@ func scanEquitySnapshotRows(rows *sql.Rows) ([]domain.EquitySnapshot, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// downsampleIntradaySnapshots aggregates sorted intraday snapshots into coarser fixed-second buckets
+// (e.g. 1800s = 30 minutes for the 1w equity curve), taking the closing snapshot values of each bucket
+// and summing additive NetCashFlow within the bucket.
+func downsampleIntradaySnapshots(rows []domain.EquitySnapshot, bucketSeconds int64) []domain.EquitySnapshot {
+	if bucketSeconds <= 0 || len(rows) == 0 {
+		return rows
+	}
+	out := make([]domain.EquitySnapshot, 0, len(rows))
+	for _, r := range rows {
+		if r.Granularity != "intraday" || r.Timestamp <= 0 {
+			out = append(out, r)
+			continue
+		}
+		bucketTS := (r.Timestamp / bucketSeconds) * bucketSeconds
+		bucketKey := strconv.FormatInt(bucketTS, 10)
+		if n := len(out); n > 0 && out[n-1].Granularity == "intraday" && out[n-1].Timestamp == bucketTS {
+			sumCF := domain.Float64(domain.D(out[n-1].NetCashFlow+r.NetCashFlow), 2)
+			cur := r
+			cur.Timestamp = bucketTS
+			cur.BucketKey = bucketKey
+			cur.NetCashFlow = sumCF
+			out[n-1] = cur
+		} else {
+			cur := r
+			cur.Timestamp = bucketTS
+			cur.BucketKey = bucketKey
+			out = append(out, cur)
+		}
+	}
+	return out
 }
 
 func countDistinctDays(rows []domain.EquitySnapshot) int {

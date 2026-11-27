@@ -42,7 +42,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	cfg := s.cfgMgr.Current()
-	WriteOK(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"authenticated":   id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner,
 		"mode":            id.Mode,
 		"user":            id.Username,
@@ -55,7 +55,11 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 		"refresh_seconds": cfg.Web.RefreshSeconds,
 		"ledger_method":   cfg.Ledger.CostBasisMethod,
 		"version":         "4.0.0",
-	})
+	}
+	if id.Mode == auth.ModeOwner {
+		payload["mfa_enabled"] = s.authSvc.IsMFAEnabled(r.Context(), id.Username)
+	}
+	WriteOK(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
@@ -64,15 +68,30 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		"user":         id.Username,
 		"auth_enabled": id.AuthEnabled,
 		"mode":         id.Mode,
+		"mfa_enabled":  s.authSvc.IsMFAEnabled(r.Context(), id.Username),
 	})
+}
+
+func writeAuthError(w http.ResponseWriter, err error, fallbackMsg string) {
+	if ae, ok := err.(*auth.AuthError); ok {
+		if ae.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(ae.RetryAfter))
+		}
+		WriteError(w, ae.Status, ae.Code, ae.Message)
+		return
+	}
+	WriteError(w, http.StatusInternalServerError, "auth_error", fallbackMsg)
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Username string `json:"username"`
-		User     string `json:"user"`
-		Password string `json:"password"`
-		P        string `json:"p"`
+		Username     string `json:"username"`
+		User         string `json:"user"`
+		Password     string `json:"password"`
+		P            string `json:"p"`
+		TOTPCode     string `json:"totp_code"`
+		Code         string `json:"code"`
+		RecoveryCode string `json:"recovery_code"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -86,28 +105,142 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if pass == "" {
 		pass = body.P
 	}
+	mfaCode := body.TOTPCode
+	if mfaCode == "" {
+		mfaCode = body.Code
+	}
+	if mfaCode == "" {
+		mfaCode = body.RecoveryCode
+	}
 
-	res, err := s.authSvc.Login(r.Context(), r, user, pass)
+	res, err := s.authSvc.LoginWithCode(r.Context(), r, user, pass, mfaCode)
 	if err != nil {
-		if ae, ok := err.(*auth.AuthError); ok {
-			if ae.RetryAfter > 0 {
-				w.Header().Set("Retry-After", strconv.Itoa(ae.RetryAfter))
-			}
-			WriteError(w, ae.Status, ae.Code, ae.Message)
-			return
-		}
-		WriteError(w, http.StatusInternalServerError, "auth_error", "登录失败")
+		writeAuthError(w, err, "登录失败")
+		return
+	}
+	if res.MFARequired {
+		WriteOK(w, http.StatusOK, map[string]any{
+			"mfa_required":  true,
+			"mfa_challenge": res.MFAChallenge,
+			"mfa_methods":   res.MFAMethods,
+			"expires_in":    res.MFAExpiresIn,
+		})
 		return
 	}
 	if res.Token != "" {
 		auth.SetSessionCookie(w, r, res.Token, res.TTLDays, s.cfgMgr.Current().App.TrustedProxies)
 	}
 	WriteOK(w, http.StatusOK, map[string]any{
-		"user":       res.Username,
-		"auth_on":    res.AuthOn,
-		"expires_at": res.ExpiresAt.Format(time.RFC3339),
-		"ttl_days":   res.TTLDays,
+		"user":                     res.Username,
+		"auth_on":                  res.AuthOn,
+		"expires_at":               res.ExpiresAt.Format(time.RFC3339),
+		"ttl_days":                 res.TTLDays,
+		"mfa_used_recovery":        res.MFAUsedRecovery,
+		"recovery_codes_remaining": res.RecoveryRemaining,
 	})
+}
+
+func (s *Server) handleAuthMFAVerify(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MFAChallenge string `json:"mfa_challenge"`
+		Code         string `json:"code"`
+	}
+	if err := DecodeJSON(r, 16*1024, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	res, err := s.authSvc.VerifyMFAChallenge(r.Context(), r, body.MFAChallenge, body.Code)
+	if err != nil {
+		writeAuthError(w, err, "二步验证失败")
+		return
+	}
+	if res.Token != "" {
+		auth.SetSessionCookie(w, r, res.Token, res.TTLDays, s.cfgMgr.Current().App.TrustedProxies)
+	}
+	WriteOK(w, http.StatusOK, map[string]any{
+		"user":                     res.Username,
+		"auth_on":                  res.AuthOn,
+		"expires_at":               res.ExpiresAt.Format(time.RFC3339),
+		"ttl_days":                 res.TTLDays,
+		"mfa_used_recovery":        res.MFAUsedRecovery,
+		"recovery_codes_remaining": res.RecoveryRemaining,
+	})
+}
+
+func (s *Server) handleAuthMFAStatus(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	st, err := s.authSvc.MFAStatus(r.Context(), id.Username)
+	if err != nil {
+		writeAuthError(w, err, "读取 MFA 状态失败")
+		return
+	}
+	WriteOK(w, http.StatusOK, st)
+}
+
+func (s *Server) handleAuthMFASetup(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	res, err := s.authSvc.BeginMFASetup(r.Context(), id.Username)
+	if err != nil {
+		writeAuthError(w, err, "初始化 MFA 密钥失败")
+		return
+	}
+	WriteOK(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAuthMFAEnable(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	var body struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if err := DecodeJSON(r, 16*1024, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	res, err := s.authSvc.ConfirmMFAEnable(r.Context(), id.Username, id.TokenHash, body.Password, body.Code)
+	if err != nil {
+		writeAuthError(w, err, "启用 MFA 失败")
+		return
+	}
+	WriteOK(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAuthMFARegenerateRecovery(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	var body struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if err := DecodeJSON(r, 16*1024, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	codes, err := s.authSvc.RegenerateRecoveryCodes(r.Context(), id.Username, body.Password, body.Code)
+	if err != nil {
+		writeAuthError(w, err, "重置恢复码失败")
+		return
+	}
+	WriteOK(w, http.StatusOK, map[string]any{
+		"recovery_codes":           codes,
+		"recovery_codes_remaining": len(codes),
+	})
+}
+
+func (s *Server) handleAuthMFADisable(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	var body struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if err := DecodeJSON(r, 16*1024, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if err := s.authSvc.DisableMFA(r.Context(), id.Username, body.Password, body.Code); err != nil {
+		writeAuthError(w, err, "关闭 MFA 失败")
+		return
+	}
+	WriteOK(w, http.StatusOK, map[string]any{"enabled": false})
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -271,11 +404,21 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 				last.Cash = pf.Cash
 				last.Total = pf.TotalAssets
 			} else if last.Day < today {
+				tailTS := now.UTC().Unix()
+				tailKey := today
+				if last.Granularity == "intraday" {
+					bucketSec := int64(600)
+					if rangeKey == "1w" {
+						bucketSec = 1800
+					}
+					tailTS = (tailTS / bucketSec) * bucketSec
+					tailKey = strconv.FormatInt(tailTS, 10)
+				}
 				rows = append(rows, domain.EquitySnapshot{
 					Granularity:   last.Granularity,
-					BucketKey:     today,
+					BucketKey:     tailKey,
 					Day:           today,
-					Timestamp:     now.UTC().Unix(),
+					Timestamp:     tailTS,
 					MarketValue:   pf.MarketValue,
 					CostBasis:     pf.CostBasis,
 					UnrealizedPL:  pl,

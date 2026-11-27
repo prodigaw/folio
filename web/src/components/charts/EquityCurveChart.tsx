@@ -15,7 +15,7 @@ import { fmtCompactMoney, fmtMoney, fmtPct } from '../../utils/format';
 
 const RANGES: Array<{ key: CurveRange; label: string; desc: string }> = [
   { key: '1d', label: '1日', desc: '盘中 10 分钟级涨跌幅（期初基准）' },
-  { key: '1w', label: '1周', desc: '近 7 日含现金总资产轨迹' },
+  { key: '1w', label: '1周', desc: '近 7 日 30 分钟级含现金总资产轨迹' },
   { key: '1m', label: '1月', desc: '近 30 日含现金总资产轨迹' },
   { key: '6m', label: '6月', desc: '近半年含现金总资产轨迹' },
   { key: 'ytd', label: '今年', desc: '今年以来 (YTD) 净值轨迹' },
@@ -815,6 +815,7 @@ export const EquityCurveChart: React.FC<{
                   key={r.key}
                   type="button"
                   onClick={() => onRangeChange(r.key)}
+                  title={r.desc}
                   style={
                     active
                       ? {
@@ -1554,6 +1555,7 @@ export const EquityCurveChart: React.FC<{
                         key={r.key}
                         type="button"
                         onClick={() => onRangeChange(r.key)}
+                        title={r.desc}
                         className="press rounded-full px-1.5 h-8 text-[12.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors text-center"
                         style={
                           active

@@ -277,6 +277,28 @@ func TestMockTradingPreviewIdempotencyAndOversellProtection(t *testing.T) {
 		if envC.Data.Metrics.BenchmarkSymbol != "SPY" || envC.Data.Metrics.AlphaPct == nil {
 			t.Fatalf("%s equity-curve expected default SPY benchmark alpha metrics, got %+v", rg, envC.Data.Metrics)
 		}
+		if rg == "1w" {
+			for i := 1; i < len(envC.Data.Rows); i++ {
+				prev, cur := envC.Data.Rows[i-1], envC.Data.Rows[i]
+				if prev.Granularity == "intraday" && cur.Granularity == "intraday" {
+					if cur.Timestamp%1800 != 0 || cur.Timestamp-prev.Timestamp < 1800 {
+						t.Fatalf("1w intraday points must be 30-minute aligned (>=1800s apart), got prev=%d cur=%d", prev.Timestamp, cur.Timestamp)
+					}
+				}
+			}
+		}
+		if rg == "1d" {
+			has10m := false
+			for i := 1; i < len(envC.Data.Rows); i++ {
+				prev, cur := envC.Data.Rows[i-1], envC.Data.Rows[i]
+				if prev.Granularity == "intraday" && cur.Granularity == "intraday" && cur.Timestamp-prev.Timestamp == 600 {
+					has10m = true
+				}
+			}
+			if !has10m {
+				t.Fatalf("1d equity-curve expected 10-minute (600s) intraday intervals")
+			}
+		}
 	}
 }
 

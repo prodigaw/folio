@@ -452,8 +452,8 @@ describe('UI Primitives regression fixes', () => {
     expect(screen.getAllByText('$15,420.50').length).toBeGreaterThan(0);
     expect(screen.getByText('区间高 / 低净值')).toBeInTheDocument();
     expect(screen.getByText('最大回撤')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '1日' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '1周' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1日' })).toHaveAttribute('title', expect.stringContaining('10 分钟'));
+    expect(screen.getByRole('button', { name: '1周' })).toHaveAttribute('title', expect.stringContaining('30 分钟'));
     expect(screen.getByRole('button', { name: '1月' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '6月' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '今年' })).toBeInTheDocument();
