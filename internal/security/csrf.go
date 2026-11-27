@@ -104,12 +104,3 @@ func isExplicitlyAllowedOrigin(origin string, allowed []string) bool {
 	}
 	return false
 }
-
-// SafeNext sanitizes post-login redirect paths against open redirects.
-func SafeNext(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.ContainsAny(s, "\r\n\\") {
-		return "/overview"
-	}
-	return s
-}

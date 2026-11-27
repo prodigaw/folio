@@ -1,6 +1,6 @@
 # Folio Workstation v4 · 版本演进与发布验收记录
 
-> 最后更新时间：2026-11-26  
+> 最后更新时间：2026-11-27  
 > 工程目录：项目根目录（v3 旧版 Python + Vue 逆向分析基线已归档至 [`docs/archive/rebuild-analysis/`](archive/rebuild-analysis/README.md)）
 
 ## 1. Workstation v4 演进里程碑总览
@@ -13,6 +13,8 @@
 | **股票 Logo 同源代理与工程规范化整理**<br>`2026-11-26` | 新增 `/api/v1/logo/{symbol}` 同源磁盘缓存代理及纯白透明单色 PNG 自动着色修正；接入跨项目 `SHARED_INFRA.md` 硬链接与本地 `PERSONAL_TAX_RULES.md` 税务规则；开启前端 `noUnusedLocals`/`noUnusedParameters` 严格门禁、清零测试 `act` 警告、补充 `deploy.py` 本地发版包自动轮转并统一全仓文档 | 已上线 | 前后端门禁零警告全绿、`verify-live.ps1` 37 项接口与风控流全通过、生产环境同步部署 |
 | **IBKR 远程 MCP、品牌升级与 KLineChart v10 迁移**<br>`2026-11-26` | 集成 IBKR 远程 MCP（OAuth 2.1 + 自动保活）与设置页联调界面；全站接入 Swiss Grid (Scheme E) 品牌图标与版本化 APK 下载防 CDN 缓存；全量迁移 K 线工作台至 **KLineChart v10**（还原 Nova 配色、自定义 ATR/VWAP/成本线/成交锚点、消除移动端双指缩放抖动）；修复 64 位大整数券商订单/流水 ID 精度保真 | 已上线 | 前后端单测与线上健康检查全绿 |
 | **非持仓实时投研、实验室精修与全面工程整理**<br>`2026-11-26` | 非持仓个股/ETF 按需实时行情与基本面补全（过期快照自动刷新、Schwab 百万市值归一化、`.NDX` 指数脉冲、搜索即时报价）；策略实验室强化参数校验、总资产口径再平衡、洗售术语统一与期权覆盖完整指标；移动端仅驾驶舱保留顶栏、`/theme-init.js` 反闪屏联动 Android 状态栏、退出登录二次确认、`X-Robots-Tag`/`robots.txt`/缺失资源 `404 no-store` 加固；清理遗留 `lightweight-charts` 依赖与废弃 `indicators.ts`，全仓 `gofmt`、补齐 `.gitattributes`、同步 `deploy.py`/`verify-live.ps1` 与工程文档 | 已上线 | `go vet` / `go test` / `typecheck` / `vitest` 27/27 / `verify-live.ps1` 全绿并原子上线 |
+| **交易票据对齐、演示审计修复与 1W 曲线优化**<br>`2026-11-27` | K 线指标弹窗移除周期项并持久化盘前盘后开关；对齐 IBKR MCP 委托协议、状态码与亚美元下单体验；全量修复演示模式在 Lab / 多券商 HIFO / 隐私脱敏 / 布局 / SW v4.9 / `/.well-known/security.txt` 的审计项；净值曲线 `1W` 升级为 30 分钟粒度（`1D` 保持 10 分钟） | 已上线 | 前后端单测与线上健康检查全绿 |
+| **TOTP 双因素认证与全面工程整理**<br>`2026-11-27` | 上线 RFC 6238 TOTP MFA + 8 枚一次性恢复码（`auth_mfa` 表，SQLite 升至 **Schema v4 / 26 表**）及 Cloudflare/Caddy 安全头加固；清理 `totp.go` 格式、废弃 `SafeNext` 与 3 处遗留 CSS 规则，同步 `deploy.py`/`verify-live.ps1`/CLI 帮助与全仓工程文档并重编本地可执行文件 | 已上线 | 全量门禁、`verify-live.ps1` 与原子部署验收全绿 |
 
 ---
 

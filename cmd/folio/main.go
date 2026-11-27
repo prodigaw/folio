@@ -242,7 +242,7 @@ func printUsage() {
 用法:
   folio serve [--config config.yaml] [--mock] [--host 127.0.0.1] [--port 8787]
   folio sync [--config config.yaml] [--mock] [--what full|positions|quotes|watchlist|transactions|benchmarks]
-  folio auth [--config config.yaml] [--manual]
+  folio auth [--config config.yaml] [--broker schwab|ibkr] [--manual] [--import-token <file|->]
   folio doctor [--config config.yaml]
   folio import-csv <positions.csv> [--config config.yaml]
   folio export-watchlist [--config config.yaml] [--output watchlist.txt]

@@ -19,8 +19,8 @@ const (
 )
 
 var (
-	base32NoPad    = base32.StdEncoding.WithPadding(base32.NoPadding)
-	recoveryChars  = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // excludes ambiguous 0/O/1/I
+	base32NoPad   = base32.StdEncoding.WithPadding(base32.NoPadding)
+	recoveryChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // excludes ambiguous 0/O/1/I
 )
 
 // GenerateTOTPSecret creates a 160-bit cryptographically random secret encoded in Base32 (RFC 4648, no padding).

@@ -19,7 +19,7 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const CurrentSchemaVersion = 3
+const CurrentSchemaVersion = 4
 
 // Store manages a normalized WAL SQLite database with concurrent read connections
 // and a serialized writer handle (preventing SQLITE_BUSY under WAL without blocking reads!).

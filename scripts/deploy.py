@@ -469,19 +469,24 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
         return r.returncode
 
     # Verify external public HTTPS URL via Cloudflare + Caddy!
-    print("[INFO] Verifying public HTTPS endpoint https://folio.example.com ...")
-    pub = ssh(
-        "echo PUB_COCKPIT=$(curl -s -o /dev/null -w '%{http_code}' https://folio.example.com/cockpit); "
-        "echo PUB_HEALTH=$(curl -s https://folio.example.com/api/v1/health); "
-        "echo PUB_SESSION=$(curl -s https://folio.example.com/api/v1/auth/session); "
-        "echo PUB_UNUSUAL=$(curl -s -o /dev/null -w '%{http_code}' https://folio.example.com/api/v1/unusual); "
-        "echo PUB_BENCH=$(curl -s https://folio.example.com/api/v1/benchmarks/pulse | head -c 160); "
-        "echo PUB_TAXLOTS=$(curl -s 'https://folio.example.com/api/v1/ledger/tax-lots?method=hifo' | head -c 160); "
-        "echo PUB_RESEARCH=$(curl -s https://folio.example.com/api/v1/research/NVDA/overview | head -c 160); "
-        "echo PUB_RADAR=$(curl -s https://folio.example.com/api/v1/radar/feed | head -c 160); "
-        "echo PUB_DOWNLOAD=$(curl -s -o /dev/null -w '%{http_code}' https://folio.example.com/static/download/latest.json); "
+    base_url = PUBLIC_URL.rstrip("/")
+    print(f"[INFO] Verifying public HTTPS endpoint {base_url} ...")
+    pub_cmd = (
+        "echo PUB_COCKPIT=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/cockpit); "
+        "echo PUB_SEC_TXT=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/.well-known/security.txt); "
+        "echo PUB_HEALTH=$(curl -s __PUB__/api/v1/health); "
+        "echo PUB_SESSION=$(curl -s __PUB__/api/v1/auth/session); "
+        "echo PUB_UNUSUAL=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/api/v1/unusual); "
+        "echo PUB_BENCH=$(curl -s __PUB__/api/v1/benchmarks/pulse | head -c 160); "
+        "echo PUB_TAXLOTS=$(curl -s '__PUB__/api/v1/ledger/tax-lots?method=hifo' | head -c 160); "
+        "echo PUB_RESEARCH=$(curl -s __PUB__/api/v1/research/NVDA/overview | head -c 160); "
+        "echo PUB_RADAR=$(curl -s __PUB__/api/v1/radar/feed | head -c 160); "
+        "echo PUB_DOWNLOAD=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/static/download/latest.json); "
         "echo '--- PUB_SSE_RAW ---'; "
-        "curl -sNi --max-time 4 https://folio.example.com/api/v1/stream 2>/dev/null | head -n 25 || true",
+        "curl -sNi --max-time 4 __PUB__/api/v1/stream 2>/dev/null | head -n 25 || true"
+    ).replace("__PUB__", base_url)
+    pub = ssh(
+        pub_cmd,
         proxy=proxy,
         check=False,
     )

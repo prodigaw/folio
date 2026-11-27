@@ -1,5 +1,5 @@
--- Folio Workstation Normalized Relational Schema (v3)
--- 25 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, and multi-channel alerts.
+-- Folio Workstation Normalized Relational Schema (v4)
+-- 26 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, multi-channel alerts, and TOTP MFA.
 
 PRAGMA foreign_keys = ON;
 
@@ -201,17 +201,6 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
 
-CREATE TABLE IF NOT EXISTS auth_mfa (
-    username TEXT PRIMARY KEY,
-    method TEXT NOT NULL DEFAULT 'totp',
-    enabled INTEGER NOT NULL DEFAULT 0,
-    secret_enc BLOB NOT NULL,
-    recovery_hashes_json TEXT NOT NULL DEFAULT '[]',
-    last_used_step INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS broker_tokens (
     broker TEXT PRIMARY KEY,
     encrypted_blob BLOB NOT NULL,
@@ -368,3 +357,16 @@ CREATE TABLE IF NOT EXISTS alert_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_alert_events_created ON alert_events(id DESC);
+
+-- v4 Table: TOTP MFA & Recovery Codes
+
+CREATE TABLE IF NOT EXISTS auth_mfa (
+    username TEXT PRIMARY KEY,
+    method TEXT NOT NULL DEFAULT 'totp',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    secret_enc BLOB NOT NULL,
+    recovery_hashes_json TEXT NOT NULL DEFAULT '[]',
+    last_used_step INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);

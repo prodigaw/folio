@@ -43,6 +43,10 @@ try {
         if ($robotsResp.StatusCode -ne 200 -or $robotsResp.Content -notmatch 'Disallow:\s*/') {
             throw "robots.txt check failed"
         }
+        $secTxtResp = Invoke-WebRequest -Uri "$base/.well-known/security.txt" -UseBasicParsing
+        if ($secTxtResp.StatusCode -ne 200 -or $secTxtResp.Content -notmatch 'Contact:') {
+            throw "security.txt check failed"
+        }
         try {
             $null = Invoke-WebRequest -Uri "$base/assets/nonexistent-chunk.js" -UseBasicParsing
             throw "Missing static asset should have returned 404"
@@ -51,7 +55,7 @@ try {
                 throw "Expected 404 for missing /assets/*.js, got $($_.Exception.Response.StatusCode)"
             }
         }
-        Write-Host "    SPA History Route (/cockpit) + CSP/X-Robots-Tag/robots.txt + missing asset 404 OK"
+        Write-Host "    SPA History Route (/cockpit) + CSP/X-Robots-Tag/robots.txt/security.txt + missing asset 404 OK"
 
         # Verify legacy /api/v1/unusual is completely removed (HTTP 404)
         try {
@@ -67,6 +71,7 @@ try {
         # Verify all read API v4 endpoints
         $endpoints = @(
             "/api/v1/auth/session",
+            "/api/v1/auth/mfa/status",
             "/api/v1/state",
             "/api/v1/benchmarks/pulse",
             "/api/v1/equity-curve?range=1d",
@@ -141,6 +146,13 @@ try {
             throw "1m equity curve missing benchmark metrics"
         }
         Write-Host "    1m SPY benchmark equity-curve OK: return=$($c1m.data.metrics.total_return_pct)%, alpha=$($c1m.data.metrics.alpha_pct)%"
+
+        # Verify 1w curve uses 30m points and returns populated rows
+        $c1w = Invoke-RestMethod -Uri "$base/api/v1/equity-curve?range=1w"
+        if (-not $c1w.ok -or $c1w.data.rows.Count -lt 2) {
+            throw "1w equity curve missing expected rows"
+        }
+        Write-Host "    1w equity-curve OK: points=$($c1w.data.rows.Count)"
 
         # Verify Movers has all 4 sessions
         $mov = Invoke-RestMethod -Uri "$base/api/v1/movers"

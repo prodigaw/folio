@@ -269,19 +269,6 @@ html[data-theme="dark"][data-updown="cn"] {
     transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
   }
 
-  .workstation-panel {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    box-shadow: var(--shadow-card);
-    transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
-  }
-
-  .workstation-panel:hover {
-    border-color: var(--border-strong);
-    box-shadow: var(--shadow-card-hover);
-  }
-
   /* Hero surface: accent-tinted gradient card for headline numbers */
   .hero-surface {
     position: relative;
@@ -292,12 +279,6 @@ html[data-theme="dark"][data-updown="cn"] {
     border-radius: var(--radius-card);
     box-shadow: var(--shadow-card);
     overflow: hidden;
-  }
-
-  .subtle-surface {
-    background-color: var(--surface-subtle);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
   }
 
   .glass-dock {
@@ -445,13 +426,6 @@ textarea:focus-visible {
 
 .safe-top {
   padding-top: env(safe-area-inset-top);
-}
-
-.text-gradient {
-  background: linear-gradient(180deg, var(--text) 30%, color-mix(in srgb, var(--text) 62%, transparent));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }
 
 @keyframes pulseLive {
