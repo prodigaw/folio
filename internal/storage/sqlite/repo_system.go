@@ -76,6 +76,114 @@ func (s *Store) RevokeAllSessions(ctx context.Context) error {
 	})
 }
 
+func (s *Store) RevokeOtherSessions(ctx context.Context, keepTokenHash string) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE revoked_at = '' AND token_hash != ?`, nowISO, keepTokenHash)
+		return err
+	})
+}
+
+// AuthMFARecord stores encrypted TOTP secret and hashed recovery codes per owner account.
+type AuthMFARecord struct {
+	Username       string
+	Method         string
+	Enabled        bool
+	SecretEnc      []byte
+	RecoveryHashes []string
+	LastUsedStep   int64
+	CreatedAt      string
+	UpdatedAt      string
+}
+
+func (s *Store) GetAuthMFA(ctx context.Context, username string) (AuthMFARecord, bool, error) {
+	var rec AuthMFARecord
+	var enabledInt int
+	var recoveryJSON string
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT username, method, enabled, secret_enc, recovery_hashes_json, last_used_step, created_at, updated_at
+		FROM auth_mfa WHERE username = ?
+	`, username).Scan(&rec.Username, &rec.Method, &enabledInt, &rec.SecretEnc, &recoveryJSON, &rec.LastUsedStep, &rec.CreatedAt, &rec.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return AuthMFARecord{}, false, nil
+	}
+	if err != nil {
+		return AuthMFARecord{}, false, err
+	}
+	rec.Enabled = enabledInt != 0
+	if recoveryJSON != "" {
+		_ = json.Unmarshal([]byte(recoveryJSON), &rec.RecoveryHashes)
+	}
+	return rec, true, nil
+}
+
+func (s *Store) UpsertAuthMFA(ctx context.Context, rec AuthMFARecord) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if rec.Method == "" {
+		rec.Method = "totp"
+	}
+	if rec.CreatedAt == "" {
+		rec.CreatedAt = nowISO
+	}
+	rec.UpdatedAt = nowISO
+	hashes := rec.RecoveryHashes
+	if hashes == nil {
+		hashes = []string{}
+	}
+	hb, err := json.Marshal(hashes)
+	if err != nil {
+		return err
+	}
+	enabledInt := 0
+	if rec.Enabled {
+		enabledInt = 1
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO auth_mfa (username, method, enabled, secret_enc, recovery_hashes_json, last_used_step, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(username) DO UPDATE SET
+				method = excluded.method,
+				enabled = excluded.enabled,
+				secret_enc = excluded.secret_enc,
+				recovery_hashes_json = excluded.recovery_hashes_json,
+				last_used_step = excluded.last_used_step,
+				updated_at = excluded.updated_at
+		`, rec.Username, rec.Method, enabledInt, rec.SecretEnc, string(hb), rec.LastUsedStep, rec.CreatedAt, rec.UpdatedAt)
+		return err
+	})
+}
+
+func (s *Store) UpdateAuthMFALastStep(ctx context.Context, username string, step int64) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE auth_mfa SET last_used_step = ?, updated_at = ? WHERE username = ?`, step, nowISO, username)
+		return err
+	})
+}
+
+func (s *Store) UpdateAuthMFARecoveryHashes(ctx context.Context, username string, hashes []string) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if hashes == nil {
+		hashes = []string{}
+	}
+	hb, err := json.Marshal(hashes)
+	if err != nil {
+		return err
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE auth_mfa SET recovery_hashes_json = ?, updated_at = ? WHERE username = ?`, string(hb), nowISO, username)
+		return err
+	})
+}
+
+func (s *Store) DeleteAuthMFA(ctx context.Context, username string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM auth_mfa WHERE username = ?`, username)
+		return err
+	})
+}
+
 // Runtime settings overrides (clean dedicated table, no KV junk drawer).
 func (s *Store) GetRuntimeSettings(ctx context.Context) (map[string]any, error) {
 	rows, err := s.reader.QueryContext(ctx, `SELECT key, value_json FROM runtime_settings`)

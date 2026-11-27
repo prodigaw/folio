@@ -185,8 +185,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/auth/session", s.handleAuthSession)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/v1/auth/mfa/verify", s.handleAuthMFAVerify)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("GET /api/v1/auth/me", requireOwner(s.handleAuthMe))
+	mux.HandleFunc("GET /api/v1/auth/mfa/status", requireOwner(s.handleAuthMFAStatus))
+	mux.HandleFunc("POST /api/v1/auth/mfa/setup", requireOwner(s.handleAuthMFASetup))
+	mux.HandleFunc("POST /api/v1/auth/mfa/enable", requireOwner(s.handleAuthMFAEnable))
+	mux.HandleFunc("POST /api/v1/auth/mfa/recovery/regenerate", requireOwner(s.handleAuthMFARegenerateRecovery))
+	mux.HandleFunc("POST /api/v1/auth/mfa/disable", requireOwner(s.handleAuthMFADisable))
 
 	// Real-time SSE & Benchmarks
 	mux.HandleFunc("GET /api/v1/stream", requireOwnerOrDemo(s.handleStream))

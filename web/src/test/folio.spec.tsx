@@ -23,6 +23,8 @@ import { WorkstationShell } from '../components/layout/WorkstationShell';
 import { PortfolioPage } from '../pages/PortfolioPage';
 import { RadarPage } from '../pages/RadarPage';
 import { LabPage } from '../pages/LabPage';
+import { LoginPage } from '../pages/LoginPage';
+import { MfaSecurityCard } from '../components/settings/MfaSecurityCard';
 import { OrderTicketDrawer } from '../components/drawers/OrderTicketDrawer';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { applyLiveQuotesToState } from '../hooks/useLiveStream';
@@ -2040,6 +2042,118 @@ describe('OrderTicketDrawer sub-dollar precision & non-held quote fallback', () 
         price: 0.1008,
       })
     );
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('TOTP Multi-Factor Authentication (Login & Settings Enrollment)', () => {
+  it('completes two-step MFA login challenge with TOTP or recovery code', async () => {
+    const loginSpy = vi.spyOn(api, 'login').mockResolvedValue({
+      mfa_required: true,
+      mfa_challenge: 'chal-token-123',
+      mfa_methods: ['totp', 'recovery_code'],
+      expires_in: 300,
+    });
+    const verifySpy = vi.spyOn(api, 'verifyMfa').mockResolvedValue({
+      user: 'owner',
+      auth_on: true,
+      expires_at: '2027-01-01T00:00:00Z',
+      ttl_days: 30,
+      mfa_used_recovery: false,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/login']}>
+          <PreferencesProvider>
+            <Routes>
+              <Route path="/login" element={<LoginPage publicDemo={true} />} />
+              <Route path="/cockpit" element={<div>COCKPIT_OK</div>} />
+            </Routes>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'owner' } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'secret-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: /登录进入驾驶舱/ }));
+
+    expect(await screen.findByText('输入二次验证码')).toBeInTheDocument();
+    expect(loginSpy).toHaveBeenCalledWith('owner', 'secret-pass');
+
+    // Toggle recovery code mode and back
+    fireEvent.click(screen.getByText(/丢失验证器？使用一次性恢复码/));
+    expect(screen.getByLabelText('一次性恢复码')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/改用 6 位验证器动态码/));
+
+    const otpInput = screen.getByLabelText('6 位动态验证码') as HTMLInputElement;
+    fireEvent.change(otpInput, { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: /完成验证并登录/ }));
+
+    expect(await screen.findByText('COCKPIT_OK')).toBeInTheDocument();
+    expect(verifySpy).toHaveBeenCalledWith('chal-token-123', '654321');
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+
+  it('enrolls TOTP MFA in Settings and displays one-time recovery codes', async () => {
+    vi.spyOn(api, 'mfaStatus').mockResolvedValue({
+      auth_enabled: true,
+      enabled: false,
+      method: 'totp',
+      recovery_codes_remaining: 0,
+    });
+    vi.spyOn(api, 'mfaSetup').mockResolvedValue({
+      secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+      otpauth_uri: 'otpauth://totp/Folio:owner?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Folio',
+      issuer: 'Folio Workstation',
+      account: 'owner',
+    });
+    const enableSpy = vi.spyOn(api, 'mfaEnable').mockResolvedValue({
+      enabled: true,
+      recovery_codes: ['ABCD-2345', 'EFGH-6789', 'JKLM-2345', 'NPQR-6789', 'STUV-2345', 'WXYZ-6789', 'A2B3-C4D5', 'E6F7-G8H9'],
+      recovery_codes_remaining: 8,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <MfaSecurityCard
+            isDemo={false}
+            session={{
+              authenticated: true,
+              mode: 'owner',
+              user: 'owner',
+              auth_enabled: true,
+              is_demo: false,
+              has_auth_hint: true,
+              public_demo: true,
+              mock: false,
+              display_tz: 'Asia/Shanghai',
+              refresh_seconds: 5,
+              version: '4.0.0',
+            }}
+          />
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /开启双因素认证/ }));
+    expect(await screen.findByText('JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('输入当前登录密码'), { target: { value: 'my-pass' } });
+    fireEvent.change(screen.getByPlaceholderText('例如 123456'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /验证并启用 MFA/ }));
+
+    expect(await screen.findByText('ABCD-2345')).toBeInTheDocument();
+    expect(screen.getByText('E6F7-G8H9')).toBeInTheDocument();
+    expect(enableSpy).toHaveBeenCalledWith('my-pass', '123456');
 
     unmount();
     vi.restoreAllMocks();

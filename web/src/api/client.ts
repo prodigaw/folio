@@ -162,10 +162,32 @@ declare global {
 
 export const api = {
   session: () => request<SessionInfo>('/api/v1/auth/session'),
-  login: (username: string, password: string) =>
-    request<{ user: string; auth_on: boolean; expires_at: string; ttl_days: number }>('/api/v1/auth/login', {
+  login: (username: string, password: string, totp_code?: string) =>
+    request<import('../types/api').LoginResponse>('/api/v1/auth/login', {
       method: 'POST',
-      body: { username, password },
+      body: totp_code ? { username, password, totp_code } : { username, password },
+    }),
+  verifyMfa: (mfa_challenge: string, code: string) =>
+    request<import('../types/api').LoginResponse>('/api/v1/auth/mfa/verify', {
+      method: 'POST',
+      body: { mfa_challenge, code },
+    }),
+  mfaStatus: () => request<import('../types/api').MFAStatus>('/api/v1/auth/mfa/status'),
+  mfaSetup: () => request<import('../types/api').MFASetupResponse>('/api/v1/auth/mfa/setup', { method: 'POST' }),
+  mfaEnable: (password: string, code: string) =>
+    request<import('../types/api').MFAEnableResponse>('/api/v1/auth/mfa/enable', {
+      method: 'POST',
+      body: { password, code },
+    }),
+  mfaRegenerateRecovery: (password: string, code: string) =>
+    request<{ recovery_codes: string[]; recovery_codes_remaining: number }>('/api/v1/auth/mfa/recovery/regenerate', {
+      method: 'POST',
+      body: { password, code },
+    }),
+  mfaDisable: (password: string, code: string) =>
+    request<{ enabled: boolean }>('/api/v1/auth/mfa/disable', {
+      method: 'POST',
+      body: { password, code },
     }),
   logout: () => request<{ logged_out: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
 

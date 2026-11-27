@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Eye,
   EyeOff,
+  KeyRound,
   Layers,
   Lock,
   ShieldCheck,
@@ -27,23 +29,61 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [mfaChallenge, setMfaChallenge] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [useRecovery, setUseRecovery] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const completeLogin = (usedRecovery?: boolean, remaining?: number) => {
+    setPassword('');
+    setMfaChallenge('');
+    setMfaCode('');
+    clearCachedState();
+    qc.clear();
+    if (usedRecovery) {
+      toast(`已通过一次性恢复码登录（剩余 ${remaining ?? 0} 枚恢复码）`, 'warning');
+    } else {
+      toast('登录成功，欢迎回到 Folio', 'success');
+    }
+    navigate('/cockpit', { replace: true });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      await api.login(username, password);
-      setPassword('');
-      clearCachedState();
-      qc.clear();
-      toast('登录成功，欢迎回到 Folio', 'success');
-      navigate('/cockpit', { replace: true });
+      const res = await api.login(username, password);
+      if (res.mfa_required && res.mfa_challenge) {
+        setPassword('');
+        setMfaChallenge(res.mfa_challenge);
+        setMfaCode('');
+        setUseRecovery(false);
+        return;
+      }
+      completeLogin(res.mfa_used_recovery, res.recovery_codes_remaining);
     } catch (err) {
       setPassword('');
       setError(err instanceof ApiError ? err.message : '登录失败，请重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const res = await api.verifyMfa(mfaChallenge, mfaCode);
+      completeLogin(res.mfa_used_recovery, res.recovery_codes_remaining);
+    } catch (err) {
+      setMfaCode('');
+      if (err instanceof ApiError && err.code === 'mfa_challenge_expired') {
+        setMfaChallenge('');
+      }
+      setError(err instanceof ApiError ? err.message : '二步验证失败，请重试');
     } finally {
       setLoading(false);
     }
@@ -99,7 +139,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
               {[
                 { label: '多券商协同', value: 'Schwab + IBKR', sub: '整股与碎股兼容' },
                 { label: '税务批次引擎', value: 'HIFO 默认', sub: 'TWR 净值归因' },
-                { label: '会话安全护盾', value: 'Argon2id', sub: 'HttpOnly 可吊销' },
+                { label: '会话安全护盾', value: 'Argon2id + MFA', sub: 'TOTP 二步认证' },
               ].map((m) => (
                 <div
                   key={m.label}
@@ -159,11 +199,17 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
         <section className="card-surface lg:col-span-5 p-6 sm:p-8 flex flex-col justify-center">
           <div className="mb-6 space-y-1.5">
             <Badge tone="accent" dot>
-              管理员身份认证
+              {mfaChallenge ? 'TOTP 双因素认证 (MFA)' : '管理员身份认证'}
             </Badge>
-            <h2 className="text-[22px] sm:text-[24px] font-bold tracking-tight pt-1">登录个人账本</h2>
+            <h2 className="text-[22px] sm:text-[24px] font-bold tracking-tight pt-1">
+              {mfaChallenge ? '输入二次验证码' : '登录个人账本'}
+            </h2>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              输入管理员凭据以解锁真实持仓账本、实时同步与委托通道
+              {mfaChallenge
+                ? useRecovery
+                  ? '输入任意一枚未使用的 8 位一次性恢复码（XXXX-XXXX）以完成身份核验'
+                  : '打开身份验证器 App，输入当前 6 位动态验证码以解锁真实账本'
+                : '输入管理员凭据以解锁真实持仓账本、实时同步与委托通道'}
             </p>
           </div>
 
@@ -182,7 +228,72 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
             </div>
           )}
 
-          <form method="post" onSubmit={handleSubmit} className="space-y-4">
+          {mfaChallenge ? (
+            <form method="post" onSubmit={handleMfaSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="login-mfa-code"
+                  className="block text-xs font-semibold"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {useRecovery ? '一次性恢复码' : '6 位动态验证码'}
+                </label>
+                <div className="relative">
+                  <KeyRound
+                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4"
+                    style={{ color: 'var(--text-muted)' }}
+                  />
+                  <input
+                    id="login-mfa-code"
+                    type="text"
+                    inputMode={useRecovery ? 'text' : 'numeric'}
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={16}
+                    required
+                    placeholder={useRecovery ? 'XXXX-XXXX' : '000000'}
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value)}
+                    className="field h-11 pl-10 pr-3.5 text-sm mono tracking-widest font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-1 space-y-2.5">
+                <Button type="submit" variant="primary" size="lg" block loading={loading}>
+                  <span>完成验证并登录</span>
+                  {!loading && <ArrowRight className="h-4 w-4" />}
+                </Button>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseRecovery((v) => !v);
+                      setMfaCode('');
+                      setError('');
+                    }}
+                    className="font-medium cursor-pointer hover:underline"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {useRecovery ? '改用 6 位验证器动态码' : '丢失验证器？使用一次性恢复码'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMfaChallenge('');
+                      setMfaCode('');
+                      setError('');
+                    }}
+                    className="inline-flex items-center gap-1 cursor-pointer hover:underline"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" /> 返回重输密码
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            <form method="post" onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label
                 htmlFor="login-user"
@@ -255,6 +366,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
               </Button>
             </div>
           </form>
+          )}
 
           {publicDemo && (
             <div className="mt-6 pt-5 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>

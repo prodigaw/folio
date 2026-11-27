@@ -101,6 +101,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	col := metrics.New()
 
 	authSvc := auth.NewService(cfgMgr, store)
+	authSvc.AttachKeyRing(keys)
 	demoSvc := demo.NewService(cfgMgr, clock, moomooCli)
 	quoteSvc := quotes.NewService(cfgMgr, store, clock, moomooCli, schwabCli, hub)
 	insightSv := insights.NewService(cfgMgr, store, clock, moomooCli, schwabCli)

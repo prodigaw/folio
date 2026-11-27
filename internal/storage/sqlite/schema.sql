@@ -201,6 +201,17 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
 
+CREATE TABLE IF NOT EXISTS auth_mfa (
+    username TEXT PRIMARY KEY,
+    method TEXT NOT NULL DEFAULT 'totp',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    secret_enc BLOB NOT NULL,
+    recovery_hashes_json TEXT NOT NULL DEFAULT '[]',
+    last_used_step INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS broker_tokens (
     broker TEXT PRIMARY KEY,
     encrypted_blob BLOB NOT NULL,

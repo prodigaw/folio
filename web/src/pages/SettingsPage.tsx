@@ -63,6 +63,7 @@ import {
   Switch,
 } from '../components/ui/Primitives';
 import { ChartIndicatorModal, countActiveKlineIndicators } from '../components/charts/ChartIndicatorModal';
+import { MfaSecurityCard } from '../components/settings/MfaSecurityCard';
 
 type SettingsTab = 'prefs' | 'brokers' | 'system';
 const SETTINGS_TABS: SettingsTab[] = ['prefs', 'brokers', 'system'];
@@ -997,6 +998,9 @@ export const SettingsPage: React.FC<{
               ) : null}
             </div>
           </div>
+
+          {/* Two-Factor Authentication (TOTP MFA) */}
+          <MfaSecurityCard session={session} isDemo={isDemo} />
 
           {/* Data Sync & CSV Operations */}
           <Card

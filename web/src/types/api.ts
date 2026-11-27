@@ -15,6 +15,7 @@ export interface SessionInfo {
   mode: 'local' | 'owner' | 'demo' | 'expired' | 'anonymous';
   user: string;
   auth_enabled: boolean;
+  mfa_enabled?: boolean;
   is_demo: boolean;
   has_auth_hint: boolean;
   public_demo: boolean;
@@ -23,6 +24,40 @@ export interface SessionInfo {
   refresh_seconds: number;
   ledger_method?: CostBasisMethod;
   version: string;
+}
+
+export interface LoginResponse {
+  user?: string;
+  auth_on?: boolean;
+  expires_at?: string;
+  ttl_days?: number;
+  mfa_required?: boolean;
+  mfa_challenge?: string;
+  mfa_methods?: string[];
+  expires_in?: number;
+  mfa_used_recovery?: boolean;
+  recovery_codes_remaining?: number;
+}
+
+export interface MFAStatus {
+  auth_enabled: boolean;
+  enabled: boolean;
+  method: string;
+  recovery_codes_remaining: number;
+  updated_at?: string;
+}
+
+export interface MFASetupResponse {
+  secret: string;
+  otpauth_uri: string;
+  issuer: string;
+  account: string;
+}
+
+export interface MFAEnableResponse {
+  enabled: boolean;
+  recovery_codes: string[];
+  recovery_codes_remaining: number;
 }
 
 export interface BrokerCapabilities {
