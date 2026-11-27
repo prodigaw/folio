@@ -185,7 +185,7 @@ export const KlineChart: React.FC<{
   analystTargetAvg,
   executions,
   loading,
-  extendedHours = false,
+  extendedHours,
   onToggleExtendedHours,
   mainHeight: customMainHeight,
 }) => {

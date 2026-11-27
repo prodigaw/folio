@@ -48,7 +48,7 @@ export const ResearchPage: React.FC<{
   const navigate = useNavigate();
   const params = useParams<{ symbol?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { klineRange, privacy } = usePreferences();
+  const { klineRange, klineExtendedHours, setKlineExtendedHours, privacy } = usePreferences();
   const { editMode } = useWorkspaceLayout();
 
   const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
@@ -61,7 +61,6 @@ export const ResearchPage: React.FC<{
     rawTabParam && RESEARCH_SECTIONS.includes(rawTabParam) ? rawTabParam : 'market';
 
   const [jumpInput, setJumpInput] = useState('');
-  const [extendedHours, setExtendedHours] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
   const [mobileFullDepth, setMobileFullDepth] = useState(false);
@@ -109,7 +108,7 @@ export const ResearchPage: React.FC<{
     symbol,
     ktype,
     Boolean(symbol) && (activeSection === 'market' || editMode),
-    isIntraday && extendedHours,
+    isIntraday && klineExtendedHours,
     0,
     ''
   );
@@ -292,8 +291,8 @@ export const ResearchPage: React.FC<{
               analystTargetAvg={overview?.analyst?.avg ?? null}
               executions={execData?.markers}
               loading={klineLoading}
-              extendedHours={extendedHours}
-              onToggleExtendedHours={() => setExtendedHours((prev) => !prev)}
+              extendedHours={klineExtendedHours}
+              onToggleExtendedHours={() => setKlineExtendedHours(!klineExtendedHours)}
               mainHeight={klineH}
             />
 

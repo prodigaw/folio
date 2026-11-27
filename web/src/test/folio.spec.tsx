@@ -106,8 +106,7 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(screen.getByRole('button', { name: '趋势线' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '斐波那契' })).toBeInTheDocument();
 
-    // Switch to 5分 intraday first, then open dedicated indicator manager modal
-    fireEvent.click(screen.getByRole('button', { name: '5分' }));
+    // Open dedicated indicator manager modal on default 日 period — 盘前盘后 stays visible, K 线周期 stays absent
     fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
     expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
     expect(screen.queryByText('K 线周期')).not.toBeInTheDocument();

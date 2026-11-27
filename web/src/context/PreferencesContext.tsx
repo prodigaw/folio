@@ -173,6 +173,9 @@ interface PreferencesContextValue {
   klineRange: KlineRange;
   setKlineRange: (r: KlineRange) => void;
 
+  klineExtendedHours: boolean;
+  setKlineExtendedHours: (v: boolean) => void;
+
   subInd: SubIndicator;
   setSubInd: (s: SubIndicator) => void;
 
@@ -275,6 +278,9 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const saved = readLS<KlineRange>('folio.klineRange', 'day');
     return (['day', 'week', 'month', 'quarter', 'year', '5m'] as KlineRange[]).includes(saved) ? saved : 'day';
   });
+  const [klineExtendedHours, setKlineExtendedHoursState] = useState<boolean>(
+    () => readLS<string>('folio.klineExtendedHours', '0') === '1'
+  );
   const [subInd, setSubIndState] = useState<SubIndicator>(() => {
     const saved = readLS<SubIndicator>('folio.subInd', 'macd');
     return (['none', 'macd', 'rsi', 'kdj', 'atr'] as SubIndicator[]).includes(saved) ? saved : 'macd';
@@ -334,6 +340,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setCurveRange = useCallback((r: CurveRange) => { setCurveRangeState(r); writeLS('folio.curveRange', r); }, []);
   const setBenchmark = useCallback((b: BenchmarkSymbol) => { setBenchmarkState(b); writeLS('folio.curveBenchmark', b); }, []);
   const setKlineRange = useCallback((r: KlineRange) => { setKlineRangeState(r); writeLS('folio.klineRange', r); }, []);
+  const setKlineExtendedHours = useCallback((v: boolean) => { setKlineExtendedHoursState(v); writeLS('folio.klineExtendedHours', v ? '1' : '0'); }, []);
   const setSubInd = useCallback((s: SubIndicator) => { setSubIndState(s); writeLS('folio.subInd', s); }, []);
   const updateKlineSettings = useCallback((patch: Partial<KlineChartSettings>) => {
     setKlineSettingsState((prev) => {
@@ -402,6 +409,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       curveRange, setCurveRange,
       benchmark, setBenchmark,
       klineRange, setKlineRange,
+      klineExtendedHours, setKlineExtendedHours,
       subInd, setSubInd,
       showBoll, setShowBoll,
       klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
@@ -417,6 +425,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       refreshSec, setRefreshSec, tableView, setTableView,
       posLayout, setPosLayout, curveRange, setCurveRange,
       benchmark, setBenchmark, klineRange, setKlineRange,
+      klineExtendedHours, setKlineExtendedHours,
       subInd, setSubInd, showBoll, setShowBoll,
       klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope, sidebarCollapsed, setSidebarCollapsed,
