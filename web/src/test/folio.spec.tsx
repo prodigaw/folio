@@ -161,14 +161,15 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(screen.queryByTestId('kline-bottom-strip')).not.toBeInTheDocument();
     expect(screen.queryByTestId('kline-timezone-label')).not.toBeInTheDocument();
 
-    // 分时/日/周/月/季/年/5分 timeframe buttons + responsive minute selector strip
-    for (const label of ['分时', '日', '周', '月', '季', '年', '5分']) {
+    // 分时/日/周/月/季/年 timeframe buttons + responsive minute selector strip (5分 lives inside 分钟 strip)
+    for (const label of ['分时', '日', '周', '月', '季', '年']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
+    expect(screen.queryByRole('button', { name: '5分' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('kline-more-minutes-btn'));
     const minuteStrip = screen.getByTestId('kline-minute-dropdown');
     expect(minuteStrip).toBeInTheDocument();
-    for (const label of ['1分', '15分', '30分', '60分']) {
+    for (const label of ['1分', '5分', '15分', '30分', '60分']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
     fireEvent.click(screen.getByRole('button', { name: '60分' }));
@@ -224,15 +225,22 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(avgCostSwitch).toHaveAttribute('aria-checked', 'false');
     expect(hifoCostSwitch).toHaveAttribute('aria-checked', 'false');
 
-    // Enable EMA12 & switch sub-indicator to KDJ
+    // Enable EMA12 & switch sub-indicator to KDJ (using compact sub-pane pill)
     const ema12Switch = screen.getByRole('switch', { name: 'EMA12 指数均线' });
     fireEvent.click(ema12Switch);
     expect(ema12Switch).toHaveAttribute('aria-checked', 'true');
-    fireEvent.click(screen.getByRole('button', { name: /KDJ \(9, 3, 3\)/ }));
+    const kdjButtons = screen.getAllByRole('button', { name: 'KDJ' });
+    fireEvent.click(kdjButtons[0]);
+
+    // Switch to 样式与参数 tab and verify scale/style/compare/parameter controls exist cleanly separated
+    fireEvent.click(screen.getByRole('radio', { name: '样式与参数' }));
+    expect(screen.getByText('Y 轴坐标')).toBeInTheDocument();
+    expect(screen.getByText('指标周期参数')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '指标与标注' }));
 
     // Apply 极简裸K preset turns off every indicator and sets enabled count to 0
-    fireEvent.click(screen.getByRole('button', { name: /极简裸K/ }));
-    expect(ema12Switch).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(screen.getByRole('button', { name: '极简裸K' }));
+    expect(screen.getByRole('switch', { name: 'EMA12 指数均线' })).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByText('已启用 0 项')).toBeInTheDocument();
   });
 

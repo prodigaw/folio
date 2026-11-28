@@ -82,14 +82,6 @@ const KLINE_PERIOD_BUTTONS: Array<{ value: KlineRange; label: string }> = [
   { value: 'month', label: '月' },
   { value: 'quarter', label: '季' },
   { value: 'year', label: '年' },
-  { value: '5m', label: '5分' },
-];
-
-const EXTRA_MINUTE_OPTIONS: Array<{ value: KlineRange; label: string }> = [
-  { value: '1m', label: '1分' },
-  { value: '15m', label: '15分' },
-  { value: '30m', label: '30分' },
-  { value: '60m', label: '60分' },
 ];
 
 const ALL_MINUTE_OPTIONS: Array<{ value: KlineRange; label: string }> = [
@@ -434,7 +426,7 @@ export const KlineChart: React.FC<{
     activeCompareSymbol && klineScale === 'normal' ? 'percentage' : klineScale;
 
   const activeIndicatorCount = countActiveKlineIndicators(klineSettings, subInd, subInd2);
-  const activeExtraMinute = EXTRA_MINUTE_OPTIONS.find((m) => m.value === klineRange);
+  const activeExtraMinute = ALL_MINUTE_OPTIONS.find((m) => m.value === klineRange);
 
   const klineData = useMemo<KLineData[]>(
     () =>
