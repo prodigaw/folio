@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"math"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"folio/internal/app/auth"
 	"folio/internal/domain"
 	"folio/internal/storage/sqlite"
 )
@@ -34,28 +36,33 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 // --- P2: Cloud-Synced Workspace Layout ---
 
+func (s *Server) buildWorkspaceLayoutPayload(ctx context.Context, id auth.Identity) (map[string]any, error) {
+	if id.IsDemo {
+		return map[string]any{"synced": false, "readonly": true, "layout": nil}, nil
+	}
+	raw, upd, ok, err := s.store.GetWorkspaceLayout(ctx, "default")
+	if err != nil {
+		return nil, err
+	}
+	if !ok || raw == "" {
+		return map[string]any{"synced": false, "readonly": false, "layout": nil}, nil
+	}
+	var parsed any
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return map[string]any{"synced": false, "readonly": false, "layout": nil}, nil
+	}
+	return map[string]any{"synced": true, "readonly": false, "layout": parsed, "updated_at": upd}, nil
+}
+
 func (s *Server) handleGetWorkspaceLayout(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	if id.IsDemo {
-		WriteOK(w, http.StatusOK, map[string]any{"synced": false, "readonly": true, "layout": nil})
-		return
-	}
-	raw, upd, ok, err := s.store.GetWorkspaceLayout(r.Context(), "default")
+	payload, err := s.buildWorkspaceLayoutPayload(r.Context(), id)
 	if err != nil {
 		slog.Error("workspace layout error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "layout_error", "读取工作台布局失败")
 		return
 	}
-	if !ok || raw == "" {
-		WriteOK(w, http.StatusOK, map[string]any{"synced": false, "readonly": false, "layout": nil})
-		return
-	}
-	var parsed any
-	if json.Unmarshal([]byte(raw), &parsed) != nil {
-		WriteOK(w, http.StatusOK, map[string]any{"synced": false, "readonly": false, "layout": nil})
-		return
-	}
-	WriteOK(w, http.StatusOK, map[string]any{"synced": true, "readonly": false, "layout": parsed, "updated_at": upd})
+	WriteOKCacheable(w, r, "layout:"+string(id.Mode), payload)
 }
 
 func (s *Server) handleSaveWorkspaceLayout(w http.ResponseWriter, r *http.Request) {

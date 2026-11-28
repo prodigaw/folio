@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"mime"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +74,13 @@ type Server struct {
 	bgCtx         context.Context
 	bgCancel      context.CancelFunc
 	bgWG          sync.WaitGroup
+
+	spaMetaMu   sync.RWMutex
+	spaMetaPath string
+	spaMetaMod  time.Time
+	spaMetaSize int64
+	spaETag     string
+	spaLinks    []string
 }
 
 func NewServer(
@@ -232,6 +242,7 @@ func (s *Server) Handler() http.Handler {
 	// Health & Session
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("GET /api/v1/auth/session", s.handleAuthSession)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/v1/auth/mfa/verify", s.handleAuthMFAVerify)
@@ -465,6 +476,62 @@ func isMissingStaticAssetPath(reqPath string) bool {
 	}
 }
 
+var (
+	spaModulePreloadRe = regexp.MustCompile(`<link[^>]+rel="modulepreload"[^>]+href="(/assets/[^"]+)"`)
+	spaScriptModuleRe  = regexp.MustCompile(`<script[^>]+type="module"[^>]+src="(/assets/[^"]+)"`)
+	spaStylesheetRe    = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="(/assets/[^"]+)"`)
+)
+
+func (s *Server) getSPAIndexMeta(indexFile string) (etag string, links []string, ok bool) {
+	info, err := os.Stat(indexFile)
+	if err != nil || info.IsDir() {
+		return "", nil, false
+	}
+	s.spaMetaMu.RLock()
+	if s.spaMetaPath == indexFile && s.spaMetaMod.Equal(info.ModTime()) && s.spaMetaSize == info.Size() {
+		e := s.spaETag
+		l := append([]string(nil), s.spaLinks...)
+		s.spaMetaMu.RUnlock()
+		return e, l, true
+	}
+	s.spaMetaMu.RUnlock()
+
+	raw, err := os.ReadFile(indexFile)
+	if err != nil {
+		return "", nil, false
+	}
+	sum := sha256.Sum256(raw)
+	e := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+	html := string(raw)
+	seen := map[string]bool{}
+	var outLinks []string
+	addLink := func(href, headerVal string) {
+		if href == "" || seen[href] {
+			return
+		}
+		seen[href] = true
+		outLinks = append(outLinks, headerVal)
+	}
+	for _, m := range spaStylesheetRe.FindAllStringSubmatch(html, -1) {
+		addLink(m[1], `<`+m[1]+`>; rel=preload; as=style; crossorigin`)
+	}
+	for _, m := range spaModulePreloadRe.FindAllStringSubmatch(html, -1) {
+		addLink(m[1], `<`+m[1]+`>; rel=modulepreload; crossorigin`)
+	}
+	for _, m := range spaScriptModuleRe.FindAllStringSubmatch(html, -1) {
+		addLink(m[1], `<`+m[1]+`>; rel=modulepreload; crossorigin`)
+	}
+
+	s.spaMetaMu.Lock()
+	s.spaMetaPath = indexFile
+	s.spaMetaMod = info.ModTime()
+	s.spaMetaSize = info.Size()
+	s.spaETag = e
+	s.spaLinks = append([]string(nil), outLinks...)
+	s.spaMetaMu.Unlock()
+	return e, outLinks, true
+}
+
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		WriteError(w, http.StatusNotFound, "not_found", "API 端点不存在")
@@ -480,8 +547,12 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		reqPath = strings.TrimPrefix(reqPath, "/me")
 	}
 	if cand, ok := safeResolveUnderDir(distDir, reqPath); ok {
-		if strings.HasSuffix(strings.ToLower(cand), ".webmanifest") {
+		lowerCand := strings.ToLower(cand)
+		if strings.HasSuffix(lowerCand, ".webmanifest") {
 			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+		}
+		if w.Header().Get("Cache-Control") == "" && !strings.HasSuffix(lowerCand, ".html") {
+			w.Header().Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
 		}
 		http.ServeFile(w, r, cand)
 		return
@@ -494,12 +565,23 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	}
 
 	indexFile := filepath.Join(distDir, "index.html")
-	if _, err := os.Stat(indexFile); err != nil {
+	etag, links, ok := s.getSPAIndexMeta(indexFile)
+	if !ok {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:system-ui;padding:48px"><h2>Folio 前端尚未构建</h2><p>请在 <code>web/</code> 目录执行 <code>npm run build</code>，或启动 Vite 开发服务器。</p></body></html>`))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	for _, l := range links {
+		w.Header().Add("Link", l)
+	}
+	if etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	http.ServeFile(w, r, indexFile)
 }

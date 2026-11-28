@@ -86,9 +86,33 @@ function mergeSlimState(
   };
 }
 
-export function useSessionQuery() {
+export function useBootstrapQuery(enabled = true) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['bootstrap'],
+    enabled,
+    staleTime: 30_000,
+    retry: 1,
+    queryFn: async () => {
+      const res = await api.bootstrap(true);
+      qc.setQueryData(['session'], res.session);
+      if (res.state) {
+        const isDemo = Boolean(res.session.is_demo || res.state.is_demo);
+        const stateKey = ['state', isDemo ? 'demo' : 'live'] as const;
+        const prev = qc.getQueryData<StateResponse>(stateKey);
+        const merged = mergeSlimState(prev, res.state, true);
+        writeCachedState(isDemo, merged);
+        qc.setQueryData(stateKey, merged);
+      }
+      return res;
+    },
+  });
+}
+
+export function useSessionQuery(enabled = true) {
   return useQuery({
     queryKey: ['session'],
+    enabled,
     queryFn: () => api.session(),
     staleTime: 30_000,
     retry: 1,
@@ -105,8 +129,8 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
     placeholderData: () => readCachedState(isDemo),
     queryFn: async () => {
       const prev = qc.getQueryData<StateResponse>(stateKey);
-      const data = await api.state(sseConnected);
-      const merged = mergeSlimState(prev, data, sseConnected);
+      const data = await api.state(true);
+      const merged = mergeSlimState(prev, data, true);
       writeCachedState(isDemo, merged);
       return merged;
     },
@@ -126,7 +150,7 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
       return effectiveSec * 1000;
     },
     refetchIntervalInBackground: false,
-    staleTime: 2500,
+    staleTime: 8_000,
   });
 }
 

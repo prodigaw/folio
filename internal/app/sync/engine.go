@@ -24,7 +24,10 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-const portfolioCacheTTL = 3 * time.Second
+const (
+	portfolioCacheTTLActive    = 3 * time.Second
+	portfolioCacheTTLOffMarket = 15 * time.Second
+)
 
 type Engine struct {
 	cfgMgr    *config.Manager
@@ -141,17 +144,28 @@ func (e *Engine) PortfolioSummaryLite(ctx context.Context) (domain.PortfolioSumm
 	return e.portfolioSummary(ctx, true)
 }
 
+func (e *Engine) effectivePortfolioCacheTTL(now time.Time) time.Duration {
+	if e.clock != nil {
+		sess := e.clock.EffectiveSession(now)
+		if sess == "closed" || sess == "holiday" {
+			return portfolioCacheTTLOffMarket
+		}
+	}
+	return portfolioCacheTTLActive
+}
+
 func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.PortfolioSummary, error) {
 	now := time.Now()
+	ttl := e.effectivePortfolioCacheTTL(now)
 	e.cacheMu.RLock()
 	ver := e.cacheVersion
-	if lite && e.liteCacheVer == ver && !e.liteCacheAt.IsZero() && now.Sub(e.liteCacheAt) < portfolioCacheTTL {
+	if lite && e.liteCacheVer == ver && !e.liteCacheAt.IsZero() && now.Sub(e.liteCacheAt) < ttl {
 		cached := clonePortfolioSummary(e.liteCache)
 		e.cacheMu.RUnlock()
 		e.metrics.RecordPortfolioCache(true)
 		return cached, nil
 	}
-	if !lite && e.fullCacheVer == ver && !e.fullCacheAt.IsZero() && now.Sub(e.fullCacheAt) < portfolioCacheTTL {
+	if !lite && e.fullCacheVer == ver && !e.fullCacheAt.IsZero() && now.Sub(e.fullCacheAt) < ttl {
 		cached := clonePortfolioSummary(e.fullCache)
 		e.cacheMu.RUnlock()
 		e.metrics.RecordPortfolioCache(true)

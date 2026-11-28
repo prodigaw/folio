@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 )
 
 type APIErrorBody struct {
@@ -26,6 +29,54 @@ func WriteOK(w http.ResponseWriter, status int, data any) {
 		OK:   true,
 		Data: data,
 	})
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	if strings.TrimSpace(ifNoneMatch) == "" || etag == "" {
+		return false
+	}
+	normTarget := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" {
+			return true
+		}
+		if strings.TrimPrefix(p, "W/") == normTarget {
+			return true
+		}
+	}
+	return false
+}
+
+// WriteOKCacheable emits a JSON envelope with a private, identity-scoped weak ETag so browsers
+// revalidate via If-None-Match and receive 0-byte 304 Not Modified when data is unchanged,
+// while strictly preventing shared CDN/proxy caching (`Cache-Control: private, no-cache`).
+func WriteOKCacheable(w http.ResponseWriter, r *http.Request, scope string, data any) {
+	raw, err := json.Marshal(Envelope{
+		OK:   true,
+		Data: data,
+	})
+	if err != nil {
+		WriteOK(w, http.StatusOK, data)
+		return
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(scope))
+	_, _ = h.Write([]byte{':'})
+	_, _ = h.Write(raw)
+	etag := `W/"` + hex.EncodeToString(h.Sum(nil)[:12]) + `"`
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Add("Vary", "Cookie")
+	w.Header().Set("ETag", etag)
+
+	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func WriteError(w http.ResponseWriter, status int, code, message string, details ...any) {

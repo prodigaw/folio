@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"folio/internal/app/auth"
@@ -39,8 +41,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
-	id := GetIdentity(r)
+func (s *Server) buildSessionPayload(ctx context.Context, id auth.Identity) map[string]any {
 	cfg := s.cfgMgr.Current()
 	isOwner := id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner
 	displayTZ := "Asia/Shanghai"
@@ -66,9 +67,68 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 		"version":         "4.0.0",
 	}
 	if id.Mode == auth.ModeOwner {
-		payload["mfa_enabled"] = s.authSvc.IsMFAEnabled(r.Context(), id.Username)
+		payload["mfa_enabled"] = s.authSvc.IsMFAEnabled(ctx, id.Username)
 	}
-	WriteOK(w, http.StatusOK, payload)
+	return payload
+}
+
+func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	WriteOK(w, http.StatusOK, s.buildSessionPayload(r.Context(), id))
+}
+
+// handleBootstrap coalesces initial session, slim portfolio state, and workspace layout into a single RTT
+// to eliminate the multi-hop client startup waterfall while preserving strict identity isolation.
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := GetIdentity(r)
+	sessionPayload := s.buildSessionPayload(ctx, id)
+
+	canLoad := id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner || id.Mode == auth.ModeDemo
+	if !canLoad {
+		WriteOK(w, http.StatusOK, map[string]any{
+			"session":          sessionPayload,
+			"state":            nil,
+			"workspace_layout": nil,
+		})
+		return
+	}
+
+	slim := r.URL.Query().Get("slim") != "0"
+	var (
+		wg            sync.WaitGroup
+		statePayload  map[string]any
+		stateErr      error
+		layoutPayload map[string]any
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		statePayload, stateErr = s.buildStatePayload(ctx, id, slim)
+	}()
+	go func() {
+		defer wg.Done()
+		lp, err := s.buildWorkspaceLayoutPayload(ctx, id)
+		if err == nil {
+			layoutPayload = lp
+		}
+	}()
+	wg.Wait()
+
+	if stateErr != nil {
+		slog.Error("bootstrap portfolio summary error", "err", stateErr)
+		WriteOK(w, http.StatusOK, map[string]any{
+			"session":          sessionPayload,
+			"state":            nil,
+			"workspace_layout": layoutPayload,
+		})
+		return
+	}
+	WriteOK(w, http.StatusOK, map[string]any{
+		"session":          sessionPayload,
+		"state":            statePayload,
+		"workspace_layout": layoutPayload,
+	})
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
@@ -260,10 +320,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 
 // --- Portfolio & Market Handlers ---
 
-func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	id := GetIdentity(r)
-	slim := r.URL.Query().Get("slim") == "1"
-	ctx := r.Context()
+func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim bool) (map[string]any, error) {
 	cfg := s.cfgMgr.Current()
 
 	if id.IsDemo {
@@ -277,7 +334,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		if s.hub != nil {
 			_, demoSSE = s.hub.RoleCounts()
 		}
-		WriteOK(w, http.StatusOK, map[string]any{
+		return map[string]any{
 			"is_demo":          true,
 			"portfolio":        pf,
 			"margin_snapshots": demoMargins,
@@ -312,8 +369,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 				"refresh_seconds": cfg.Web.RefreshSeconds,
 				"time":            time.Now().UTC().Format(time.RFC3339),
 			},
-		})
-		return
+		}, nil
 	}
 
 	var pf domain.PortfolioSummary
@@ -324,9 +380,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		pf, err = s.engine.PortfolioSummary(ctx)
 	}
 	if err != nil {
-		slog.Error("portfolio summary error", "err", err)
-		WriteError(w, http.StatusInternalServerError, "portfolio_error", "加载资产组合失败，请稍后重试")
-		return
+		return nil, err
 	}
 	if slim {
 		slimPortfolio(&pf)
@@ -338,7 +392,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	events, _ := s.store.ListSystemEvents(ctx, evLimit)
 	margins, _ := s.store.ListMarginSnapshots(ctx)
 
-	WriteOK(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"is_demo":          false,
 		"portfolio":        pf,
 		"margin_snapshots": margins,
@@ -352,7 +406,19 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			"refresh_seconds": cfg.Web.RefreshSeconds,
 			"time":            time.Now().UTC().Format(time.RFC3339),
 		},
-	})
+	}, nil
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	slim := r.URL.Query().Get("slim") == "1"
+	payload, err := s.buildStatePayload(r.Context(), id, slim)
+	if err != nil {
+		slog.Error("portfolio summary error", "err", err)
+		WriteError(w, http.StatusInternalServerError, "portfolio_error", "加载资产组合失败，请稍后重试")
+		return
+	}
+	WriteOK(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
@@ -373,7 +439,7 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 
 	if id.IsDemo {
 		rows, metrics := s.demoSvc.EquityCurve(r.Context(), rangeKey, metricsBench)
-		WriteOK(w, http.StatusOK, map[string]any{
+		WriteOKCacheable(w, r, "curve:"+string(id.Mode), map[string]any{
 			"range":     rangeKey,
 			"benchmark": bench,
 			"rows":      rows,
@@ -467,7 +533,7 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 		benchBars = s.quoteSvc.BenchmarkBarsForRange(r.Context(), metricsBench, rangeKey, rows)
 	}
 	metrics := domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, metricsBench, benchBars)
-	WriteOK(w, http.StatusOK, map[string]any{
+	WriteOKCacheable(w, r, "curve:"+string(id.Mode), map[string]any{
 		"range":     rangeKey,
 		"benchmark": bench,
 		"rows":      rows,
@@ -534,7 +600,7 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 		}
 		bars = filtered
 	}
-	WriteOK(w, http.StatusOK, map[string]any{
+	WriteOKCacheable(w, r, "klines:"+string(id.Mode), map[string]any{
 		"symbol": strings.ToUpper(sym),
 		"ktype":  ktype,
 		"source": src,
@@ -546,7 +612,7 @@ func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	acctFilter := strings.TrimSpace(r.URL.Query().Get("account"))
 	if id.IsDemo {
-		WriteOK(w, http.StatusOK, s.demoSvc.XRay(r.Context(), acctFilter))
+		WriteOKCacheable(w, r, "xray:"+string(id.Mode), s.demoSvc.XRay(r.Context(), acctFilter))
 		return
 	}
 	pf, err := s.engine.PortfolioSummary(r.Context())
@@ -556,7 +622,7 @@ func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	funds, _ := s.store.GetFundamentals(r.Context())
-	WriteOK(w, http.StatusOK, domain.ComputeXRay(pf, funds, acctFilter))
+	WriteOKCacheable(w, r, "xray:"+string(id.Mode), domain.ComputeXRay(pf, funds, acctFilter))
 }
 
 func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
@@ -604,7 +670,7 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 			syms = append(syms, p.Symbol)
 		}
 	}
-	WriteOK(w, http.StatusOK, s.insightSv.Calendar(r.Context(), syms, days, force, id.IsDemo))
+	WriteOKCacheable(w, r, "calendar:"+string(id.Mode), s.insightSv.Calendar(r.Context(), syms, days, force, id.IsDemo))
 }
 
 func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
@@ -616,7 +682,7 @@ func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
 	} else {
 		pf, _ = s.engine.PortfolioSummary(r.Context())
 	}
-	WriteOK(w, http.StatusOK, s.insightSv.Movers(r.Context(), pf, force, id.IsDemo))
+	WriteOKCacheable(w, r, "movers:"+string(id.Mode), s.insightSv.Movers(r.Context(), pf, force, id.IsDemo))
 }
 
 func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
@@ -632,7 +698,7 @@ func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 		return
 	}
-	WriteOK(w, http.StatusOK, data)
+	WriteOKCacheable(w, r, "symbol:"+string(id.Mode), data)
 }
 
 func (s *Server) handleFundamentalsRefresh(w http.ResponseWriter, r *http.Request) {

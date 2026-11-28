@@ -25,7 +25,7 @@ func ApplySecurityHeadersForRequest(w http.ResponseWriter, r *http.Request, trus
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	h.Set("Content-Security-Policy",
 		"default-src 'self'; "+
-			"script-src 'self' https://static.cloudflareinsights.com; "+
+			"script-src 'self' 'sha256-/XqC9b5zLE06tAcufEYTX1+G2eTcQfko23bmB6i/CjU=' https://static.cloudflareinsights.com; "+
 			"style-src 'self' 'unsafe-inline'; "+
 			"img-src 'self' data: blob:; "+
 			"font-src 'self' data:; "+

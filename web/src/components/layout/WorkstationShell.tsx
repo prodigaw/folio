@@ -32,6 +32,7 @@ import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
 import { fmtPct } from '../../utils/format';
+import { prefetchRoute } from '../../utils/routePrefetch';
 import { BrandMark } from '../ui/BrandMark';
 
 const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
@@ -209,7 +210,14 @@ export const WorkstationShell: React.FC<{
     icon: Icon,
     label,
   }) => (
-    <NavLink to={to} title={sidebarCollapsed ? label : undefined} style={sideItemStyle(active)} className={sideItemCls(active)}>
+    <NavLink
+      to={to}
+      title={sidebarCollapsed ? label : undefined}
+      style={sideItemStyle(active)}
+      className={sideItemCls(active)}
+      onMouseEnter={() => prefetchRoute(to)}
+      onFocus={() => prefetchRoute(to)}
+    >
       <Icon className="h-[18px] w-[18px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
       {!sidebarCollapsed && <span className="truncate">{label}</span>}
     </NavLink>
@@ -671,10 +679,13 @@ export const WorkstationShell: React.FC<{
         {dockItems.map((item) => {
           const Icon = NAV_ICON_MAP[item.id] ?? Activity;
           const isActive = navActive(item.id, item.to);
+          const target = navTarget(item.id, item.to);
           return (
             <NavLink
               key={item.id}
-              to={navTarget(item.id, item.to)}
+              to={target}
+              onTouchStart={() => prefetchRoute(target)}
+              onMouseEnter={() => prefetchRoute(target)}
               className="press relative flex-1 flex flex-col items-center justify-center gap-1 h-full text-[10.5px] font-semibold"
               style={{ color: isActive ? 'var(--text)' : 'var(--text-muted)' }}
             >

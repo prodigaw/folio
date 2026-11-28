@@ -319,6 +319,7 @@ func cmdServe(args []string) error {
 	defer stop()
 
 	bundle.sched.Start(ctx)
+	bundle.demoSvc.Warmup(ctx)
 
 	apiSrv := httpapi.NewServer(
 		bundle.cfgMgr, bundle.store, bundle.clock,

@@ -4,24 +4,41 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler } from './api/client';
 import { usePreferences } from './context/PreferencesContext';
 import { clearOwnerWorkspaceCache, useWorkspaceLayout } from './context/WorkspaceLayoutContext';
-import { clearCachedState, useInvalidatePortfolio, useSessionQuery, useStateQuery } from './hooks/useAppQueries';
+import {
+  clearCachedState,
+  useBootstrapQuery,
+  useInvalidatePortfolio,
+  useSessionQuery,
+  useStateQuery,
+} from './hooks/useAppQueries';
 import { useLiveStream } from './hooks/useLiveStream';
 import { useGlobalHotkeys } from './hooks/useHotkeys';
 import { WorkstationShell } from './components/layout/WorkstationShell';
 import type { TradeDraft } from './components/drawers/OrderTicketDrawer';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import {
+  loadCockpitPage,
+  loadLabPage,
+  loadLedgerPage,
+  loadLoginPage,
+  loadPortfolioPage,
+  loadRadarPage,
+  loadResearchPage,
+  loadSettingsPage,
+  prefetchRoute,
+} from './utils/routePrefetch';
 import { safeDecodeURIComponent } from './utils/url';
 
-// Route-level & heavy modal/drawer code splitting (P2: dramatic initial bundle reduction)
-const CockpitPage = lazy(() => import('./pages/CockpitPage').then((m) => ({ default: m.CockpitPage })));
-const PortfolioPage = lazy(() => import('./pages/PortfolioPage').then((m) => ({ default: m.PortfolioPage })));
-const ResearchPage = lazy(() => import('./pages/ResearchPage').then((m) => ({ default: m.ResearchPage })));
-const LedgerPage = lazy(() => import('./pages/LedgerPage').then((m) => ({ default: m.LedgerPage })));
-const RadarPage = lazy(() => import('./pages/RadarPage').then((m) => ({ default: m.RadarPage })));
-const LabPage = lazy(() => import('./pages/LabPage').then((m) => ({ default: m.LabPage })));
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
-const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+// Route-level & heavy modal/drawer code splitting (shared with routePrefetch for eager/hover loading)
+const CockpitPage = lazy(() => loadCockpitPage().then((m) => ({ default: m.CockpitPage })));
+const PortfolioPage = lazy(() => loadPortfolioPage().then((m) => ({ default: m.PortfolioPage })));
+const ResearchPage = lazy(() => loadResearchPage().then((m) => ({ default: m.ResearchPage })));
+const LedgerPage = lazy(() => loadLedgerPage().then((m) => ({ default: m.LedgerPage })));
+const RadarPage = lazy(() => loadRadarPage().then((m) => ({ default: m.RadarPage })));
+const LabPage = lazy(() => loadLabPage().then((m) => ({ default: m.LabPage })));
+const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
+const LoginPage = lazy(() => loadLoginPage().then((m) => ({ default: m.LoginPage })));
 
 const OrderTicketDrawer = lazy(() =>
   import('./components/drawers/OrderTicketDrawer').then((m) => ({ default: m.OrderTicketDrawer }))
@@ -59,9 +76,15 @@ export const App: React.FC = () => {
   const invalidate = useInvalidatePortfolio();
   const prevModeRef = useRef<string | null>(null);
 
-  const { data: session, isLoading: sessionLoading } = useSessionQuery();
+  const isLoginRoute = location.pathname === '/login';
+  // Single-RTT startup: fetch session + slim state + cloud workspace layout in one coalesced request
+  const { data: bootData, isLoading: bootLoading, isError: bootFailed } = useBootstrapQuery(!isLoginRoute);
+  const { data: fallbackSession, isLoading: fallbackSessionLoading } = useSessionQuery(isLoginRoute || bootFailed);
+  const session = bootData?.session ?? fallbackSession;
+  const sessionLoading = (!session && (bootLoading || fallbackSessionLoading));
+
   const canLoadPortfolio = Boolean(
-    session && (session.authenticated || session.is_demo) && location.pathname !== '/login'
+    session && (session.authenticated || session.is_demo) && !isLoginRoute
   );
   const { connected: sseConnected, livePulse } = useLiveStream(canLoadPortfolio, Boolean(session?.is_demo));
   const { data: state, isLoading: stateLoading } = useStateQuery(
@@ -69,6 +92,31 @@ export const App: React.FC = () => {
     Boolean(session?.is_demo),
     sseConnected
   );
+
+  // Warm the active route chunk immediately during bootstrap so JS and data arrive in parallel.
+  useEffect(() => {
+    prefetchRoute(location.pathname);
+  }, [location.pathname]);
+
+  // Idle-time background prefetch of high-frequency sibling tabs for instant navigation.
+  useEffect(() => {
+    if (!canLoadPortfolio || !state) return;
+    const warmSiblings = () => {
+      prefetchRoute('/portfolio');
+      prefetchRoute('/research');
+      prefetchRoute('/ledger');
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(warmSiblings, { timeout: 3000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warmSiblings, 2000);
+    return () => window.clearTimeout(timer);
+  }, [canLoadPortfolio, state]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -79,9 +127,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!session) return;
     // Isolate Demo vs Owner workspace layouts & wipe cross-mode React Query cache on any identity transition
-    syncSessionMode(session.mode);
+    syncSessionMode(session.mode, bootData?.workspace_layout);
     if (prevModeRef.current && prevModeRef.current !== session.mode) {
-      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== 'bootstrap' });
     }
     prevModeRef.current = session.mode;
 
@@ -92,7 +140,7 @@ export const App: React.FC = () => {
       }
       navigate('/login', { replace: true });
     }
-  }, [session, location.pathname, navigate, qc, syncSessionMode]);
+  }, [session, bootData?.workspace_layout, location.pathname, navigate, qc, syncSessionMode]);
 
   useEffect(() => {
     registerSessionExpiredHandler((_code, msg) => {

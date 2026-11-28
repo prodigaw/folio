@@ -5,7 +5,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PreferencesProvider } from './context/PreferencesContext';
 import { WorkspaceLayoutProvider } from './context/WorkspaceLayoutContext';
 import { App } from './App';
+import { prefetchRoute } from './utils/routePrefetch';
 import './styles/index.css';
+
+// Start downloading the active route chunk immediately in parallel with bootstrap API calls.
+if (typeof window !== 'undefined') {
+  prefetchRoute(window.location.pathname);
+}
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -30,6 +36,21 @@ if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('folio:pwa-installed'));
   });
 
+  // Auto-recover once if a stale cached HTML shell tries to load a superseded hashed chunk after deploy.
+  window.addEventListener('vite:preloadError', (event) => {
+    try {
+      const key = 'folio.chunk_reload_at';
+      const last = Number(sessionStorage.getItem(key) || '0');
+      if (Date.now() - last > 15_000) {
+        event.preventDefault();
+        sessionStorage.setItem(key, String(Date.now()));
+        window.location.reload();
+      }
+    } catch {
+      // ignore storage errors
+    }
+  });
+
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -41,7 +62,8 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: 1,
-      refetchOnWindowFocus: true,
+      gcTime: 15 * 60 * 1000,
+      refetchOnWindowFocus: false,
     },
   },
 });

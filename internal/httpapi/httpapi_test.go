@@ -713,3 +713,75 @@ func TestSchwabWebOAuthStartCompleteAndKeepalive(t *testing.T) {
 		t.Fatalf("schwab keepalive expected 200 with access_valid=true, got %d: %s", recKA.Code, recKA.Body.String())
 	}
 }
+
+func TestBootstrapAndETagConditionalCaching(t *testing.T) {
+	h, _, _ := buildTestServer(t, true, true)
+
+	// 1. Demo visitor bootstrap coalesces session + state + workspace_layout in 1 RTT
+	recBoot := httptest.NewRecorder()
+	h.ServeHTTP(recBoot, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap?slim=1", nil))
+	if recBoot.Code != 200 {
+		t.Fatalf("bootstrap expected 200, got %d: %s", recBoot.Code, recBoot.Body.String())
+	}
+	if cc := recBoot.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("bootstrap must remain no-store, got %q", cc)
+	}
+	var bootEnv struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Session         map[string]any `json:"session"`
+			State           map[string]any `json:"state"`
+			WorkspaceLayout map[string]any `json:"workspace_layout"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recBoot.Body.Bytes(), &bootEnv); err != nil || !bootEnv.OK {
+		t.Fatalf("unmarshal bootstrap failed: %v", err)
+	}
+	if bootEnv.Data.Session["mode"] != "demo" || bootEnv.Data.State == nil || bootEnv.Data.WorkspaceLayout == nil {
+		t.Fatalf("unexpected demo bootstrap payload: %+v", bootEnv.Data)
+	}
+
+	// 2. Expired cookie on bootstrap MUST NOT leak demo state
+	reqExp := httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil)
+	reqExp.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "expired-token"})
+	recExp := httptest.NewRecorder()
+	h.ServeHTTP(recExp, reqExp)
+	if recExp.Code != 200 {
+		t.Fatalf("expired bootstrap expected 200 session status, got %d", recExp.Code)
+	}
+	var expEnv struct {
+		Data struct {
+			Session map[string]any `json:"session"`
+			State   map[string]any `json:"state"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recExp.Body.Bytes(), &expEnv)
+	if expEnv.Data.Session["mode"] != "expired" || expEnv.Data.State != nil {
+		t.Fatalf("expired bootstrap must return mode=expired and state=nil, got %+v", expEnv.Data)
+	}
+
+	// 3. Cacheable read endpoint emits private ETag and returns 304 Not Modified on matching If-None-Match
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/api/v1/equity-curve?range=1m", nil))
+	if rec1.Code != 200 {
+		t.Fatalf("equity-curve expected 200, got %d", rec1.Code)
+	}
+	etag := rec1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag on /api/v1/equity-curve")
+	}
+	if cc := rec1.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("expected Cache-Control: private, no-cache, got %q", cc)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/equity-curve?range=1m", nil)
+	req2.Header.Set("If-None-Match", etag)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified on matching ETag, got %d", rec2.Code)
+	}
+	if rec2.Body.Len() != 0 {
+		t.Fatalf("expected 0-byte body on 304, got %d bytes", rec2.Body.Len())
+	}
+}

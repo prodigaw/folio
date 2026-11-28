@@ -34,6 +34,7 @@ type Service struct {
 	quoteCache   map[string]domain.Quote
 	quoteCacheAt time.Time
 	failUntil    time.Time
+	refreshing   bool
 }
 
 func NewService(cfgMgr *config.Manager, clock *domain.MarketClock, mm *moomoo.RestClient) *Service {
@@ -276,31 +277,57 @@ func BaseFundamentals(nowET time.Time) map[string]domain.FundamentalData {
 	return out
 }
 
-// GetQuotes returns live Moomoo quotes for DemoUniverse or deterministic mock quotes.
-func (s *Service) GetQuotes(ctx context.Context) map[string]domain.Quote {
-	s.mu.Lock()
-	if len(s.quoteCache) > 0 && time.Since(s.quoteCacheAt) < 20*time.Second {
-		cp := copyQuoteMap(s.quoteCache)
-		s.mu.Unlock()
-		return cp
-	}
-	inCooldown := time.Now().Before(s.failUntil)
-	s.mu.Unlock()
+const demoQuoteCacheTTL = 30 * time.Second
 
+// Warmup asynchronously primes live demo quotes on startup so the very first visitor hits hot memory cache.
+func (s *Service) Warmup(ctx context.Context) {
+	if s == nil || s.cfgMgr.IsMock() || s.moomooCli == nil || !s.moomooCli.Enabled() {
+		return
+	}
+	s.triggerBackgroundRefresh(ctx)
+}
+
+func (s *Service) buildMockQuotes() ([]string, string, map[string]domain.Quote) {
 	syms := make([]string, 0, len(DemoUniverse))
 	for k := range DemoUniverse {
 		syms = append(syms, k)
 	}
 	sort.Strings(syms)
 	session := s.clock.EffectiveSession(time.Now())
-
 	out := map[string]domain.Quote{}
 	for _, q := range quotes.GenerateMockQuotes(syms, session) {
 		q.Source = "demo"
 		out[q.Symbol] = q
 	}
+	return syms, session, out
+}
 
-	if !inCooldown && !s.cfgMgr.IsMock() && s.moomooCli != nil && s.moomooCli.Enabled() {
+func (s *Service) triggerBackgroundRefresh(parentCtx context.Context) {
+	if s.cfgMgr.IsMock() || s.moomooCli == nil || !s.moomooCli.Enabled() {
+		return
+	}
+	s.mu.Lock()
+	if s.refreshing || time.Now().Before(s.failUntil) {
+		s.mu.Unlock()
+		return
+	}
+	s.refreshing = true
+	s.mu.Unlock()
+
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.refreshing = false
+			s.mu.Unlock()
+		}()
+		baseCtx := parentCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		fetchCtx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
+		defer cancel()
+
+		syms, session, out := s.buildMockQuotes()
 		cfg := s.cfgMgr.Current()
 		codes := make([]string, 0, len(syms))
 		codeToSym := make(map[string]string, len(syms))
@@ -309,29 +336,65 @@ func (s *Service) GetQuotes(ctx context.Context) map[string]domain.Quote {
 			codes = append(codes, code)
 			codeToSym[code] = sym
 		}
-		snap, err := s.moomooCli.Snapshot(ctx, codes)
+		snap, err := s.moomooCli.Snapshot(fetchCtx, codes)
 		if err != nil {
 			s.mu.Lock()
 			s.failUntil = time.Now().Add(120 * time.Second)
+			if len(s.quoteCache) == 0 {
+				s.quoteCache = copyQuoteMap(out)
+				s.quoteCacheAt = time.Now()
+			}
 			s.mu.Unlock()
-		} else {
-			for code, sym := range codeToSym {
-				if liveQ, ok := snap[code]; ok && liveQ.LastPrice != nil {
-					picked, srcLabel := quotes.PickSessionPrice(liveQ, session)
-					liveQ.Symbol = sym
-					liveQ.LastPrice = picked
-					liveQ.Session = session
-					liveQ.Source = srcLabel
-					out[sym] = liveQ
-				}
+			return
+		}
+		for code, sym := range codeToSym {
+			if liveQ, ok := snap[code]; ok && liveQ.LastPrice != nil {
+				picked, srcLabel := quotes.PickSessionPrice(liveQ, session)
+				liveQ.Symbol = sym
+				liveQ.LastPrice = picked
+				liveQ.Session = session
+				liveQ.Source = srcLabel
+				out[sym] = liveQ
 			}
 		}
-	}
+		s.mu.Lock()
+		s.quoteCache = copyQuoteMap(out)
+		s.quoteCacheAt = time.Now()
+		s.mu.Unlock()
+	}()
+}
 
+// GetQuotes returns live Moomoo quotes for DemoUniverse or deterministic mock quotes
+// using non-blocking Stale-While-Revalidate so visitor requests NEVER stall on upstream REST latency.
+func (s *Service) GetQuotes(ctx context.Context) map[string]domain.Quote {
 	s.mu.Lock()
-	s.quoteCache = copyQuoteMap(out)
-	s.quoteCacheAt = time.Now()
+	hasCached := len(s.quoteCache) > 0
+	isFresh := hasCached && time.Since(s.quoteCacheAt) < demoQuoteCacheTTL
+	if isFresh {
+		cp := copyQuoteMap(s.quoteCache)
+		s.mu.Unlock()
+		return cp
+	}
+	if hasCached {
+		cp := copyQuoteMap(s.quoteCache)
+		s.mu.Unlock()
+		s.triggerBackgroundRefresh(context.Background())
+		return cp
+	}
 	s.mu.Unlock()
+
+	_, _, out := s.buildMockQuotes()
+	s.mu.Lock()
+	if len(s.quoteCache) == 0 {
+		s.quoteCache = copyQuoteMap(out)
+		// Mark slightly stale so a background live refresh immediately populates real quotes
+		s.quoteCacheAt = time.Now().Add(-demoQuoteCacheTTL)
+	} else {
+		out = copyQuoteMap(s.quoteCache)
+	}
+	s.mu.Unlock()
+
+	s.triggerBackgroundRefresh(context.Background())
 	return out
 }
 

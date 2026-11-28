@@ -116,7 +116,7 @@ func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
-	WriteOK(w, http.StatusOK, map[string]any{
+	WriteOKCacheable(w, r, "ledger-summary:"+string(id.Mode), map[string]any{
 		"method":  rep.Method,
 		"summary": rep.Summary,
 	})
@@ -133,7 +133,7 @@ func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
-	WriteOK(w, http.StatusOK, rep)
+	WriteOKCacheable(w, r, "ledger-tax-lots:"+string(id.Mode), rep)
 }
 
 func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +148,7 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
-	WriteOK(w, http.StatusOK, map[string]any{"items": txs, "count": len(txs)})
+	WriteOKCacheable(w, r, "ledger-tx:"+string(id.Mode), map[string]any{"items": txs, "count": len(txs)})
 }
 
 func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +177,7 @@ func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
 		return
 	}
-	WriteOK(w, http.StatusOK, rep)
+	WriteOKCacheable(w, r, "ledger-div:"+string(id.Mode), rep)
 }
 
 func (s *Server) handleLedgerSync(w http.ResponseWriter, r *http.Request) {
@@ -199,6 +199,7 @@ func (s *Server) demoQuotesIfDemo(r *http.Request) (bool, map[string]domain.Quot
 }
 
 func (s *Server) handleResearchOverview(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
 	isDemo, dq := s.demoQuotesIfDemo(r)
 	force := r.URL.Query().Get("refresh") == "1" && !isDemo
 	res, err := s.insightSv.ResearchOverview(r.Context(), r.PathValue("symbol"), force, isDemo, dq)
@@ -206,10 +207,11 @@ func (s *Server) handleResearchOverview(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 		return
 	}
-	WriteOK(w, http.StatusOK, res)
+	WriteOKCacheable(w, r, "res-ov:"+string(id.Mode), res)
 }
 
 func (s *Server) handleResearchFinancials(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
 	isDemo, dq := s.demoQuotesIfDemo(r)
 	force := r.URL.Query().Get("refresh") == "1" && !isDemo
 	res, err := s.insightSv.ResearchFinancials(r.Context(), r.PathValue("symbol"), force, isDemo, dq)
@@ -217,7 +219,7 @@ func (s *Server) handleResearchFinancials(w http.ResponseWriter, r *http.Request
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 		return
 	}
-	WriteOK(w, http.StatusOK, res)
+	WriteOKCacheable(w, r, "res-fin:"+string(id.Mode), res)
 }
 
 func (s *Server) handleResearchSmartMoney(w http.ResponseWriter, r *http.Request) {
@@ -228,7 +230,7 @@ func (s *Server) handleResearchSmartMoney(w http.ResponseWriter, r *http.Request
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 		return
 	}
-	WriteOK(w, http.StatusOK, res)
+	WriteOKCacheable(w, r, "res-sm:"+string(id.Mode), res)
 }
 
 func (s *Server) handleResearchSignals(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +241,7 @@ func (s *Server) handleResearchSignals(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 		return
 	}
-	WriteOK(w, http.StatusOK, res)
+	WriteOKCacheable(w, r, "res-sig:"+string(id.Mode), res)
 }
 
 func (s *Server) handleResearchOrderBook(w http.ResponseWriter, r *http.Request) {
@@ -260,7 +262,7 @@ func (s *Server) handleResearchNews(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 		return
 	}
-	WriteOK(w, http.StatusOK, res)
+	WriteOKCacheable(w, r, "res-news:"+string(id.Mode), res)
 }
 
 func (s *Server) handleResearchExecutions(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +272,7 @@ func (s *Server) handleResearchExecutions(w http.ResponseWriter, r *http.Request
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 		return
 	}
-	WriteOK(w, http.StatusOK, res)
+	WriteOKCacheable(w, r, "res-exec:"+string(id.Mode), res)
 }
 
 // --- Radar, Search & US Watchlist ---
@@ -326,10 +328,11 @@ func (s *Server) handleRadarFeed(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	WriteOK(w, http.StatusOK, s.insightSv.RadarFeed(ctx, pf, watchSyms, force, id.IsDemo))
+	WriteOKCacheable(w, r, "radar:"+string(id.Mode), s.insightSv.RadarFeed(ctx, pf, watchSyms, force, id.IsDemo))
 }
 
 func (s *Server) handleUSWatchlist(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
 	isDemo, dq := s.demoQuotesIfDemo(r)
 	ctx := r.Context()
 	force := r.URL.Query().Get("refresh") == "1" && !isDemo
@@ -339,5 +342,5 @@ func (s *Server) handleUSWatchlist(w http.ResponseWriter, r *http.Request) {
 	} else {
 		pf, _ = s.engine.PortfolioSummary(ctx)
 	}
-	WriteOK(w, http.StatusOK, s.insightSv.USWatchlist(ctx, pf, force, isDemo, dq))
+	WriteOKCacheable(w, r, "watchlist:"+string(id.Mode), s.insightSv.USWatchlist(ctx, pf, force, isDemo, dq))
 }

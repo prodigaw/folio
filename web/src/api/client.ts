@@ -96,7 +96,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
         headers,
         body: payload,
         credentials: 'same-origin',
-        cache: 'no-store',
+        cache: method === 'GET' ? 'no-cache' : 'no-store',
         signal: controller.signal,
       });
       window.clearTimeout(timer);
@@ -160,7 +160,14 @@ declare global {
   }
 }
 
+export interface BootstrapResponse {
+  session: SessionInfo;
+  state: StateResponse | null;
+  workspace_layout: { synced: boolean; readonly: boolean; layout: unknown; updated_at?: string } | null;
+}
+
 export const api = {
+  bootstrap: (slim = true) => request<BootstrapResponse>(`/api/v1/bootstrap?slim=${slim ? '1' : '0'}`),
   session: () => request<SessionInfo>('/api/v1/auth/session'),
   login: (username: string, password: string, totp_code?: string) =>
     request<import('../types/api').LoginResponse>('/api/v1/auth/login', {

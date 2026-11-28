@@ -973,7 +973,10 @@ interface WorkspaceLayoutContextValue {
   resetAllLayouts: () => void;
   exportConfigJson: () => string;
   importConfigJson: (jsonText: string) => { ok: boolean; error?: string };
-  syncSessionMode: (mode: SessionInfo['mode']) => void;
+  syncSessionMode: (
+    mode: SessionInfo['mode'],
+    bootLayout?: { synced: boolean; readonly: boolean; layout: unknown } | null
+  ) => void;
 }
 
 const WorkspaceLayoutContext = createContext<WorkspaceLayoutContextValue | null>(null);
@@ -991,22 +994,28 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
   const cloudWritableRef = useRef(false);
   const hydratedRef = useRef(false);
   const skipNextUploadRef = useRef(false);
+  const bootLayoutRef = useRef<{ synced: boolean; readonly: boolean; layout: unknown } | null>(null);
 
   // Strictly isolate Demo Mode vs Owner workspace layouts & cloud persistence.
   const syncSessionMode = useCallback(
-    (mode: SessionInfo['mode']) => {
+    (mode: SessionInfo['mode'], bootLayout?: { synced: boolean; readonly: boolean; layout: unknown } | null) => {
       if (isTestEnv) return;
       if (mode === 'demo') {
+        bootLayoutRef.current = null;
         cloudWritableRef.current = false;
         hydratedRef.current = true;
         setSessionScope('demo');
         return;
       }
       if (mode === 'owner' || mode === 'local') {
+        if (bootLayout !== undefined) {
+          bootLayoutRef.current = bootLayout;
+        }
         setSessionScope('owner');
         return;
       }
       // Expired or anonymous: wipe Owner local layout cache so private notes never remain on shared devices
+      bootLayoutRef.current = null;
       cloudWritableRef.current = false;
       hydratedRef.current = false;
       clearOwnerWorkspaceCache();
@@ -1033,6 +1042,22 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
     hydratedRef.current = false;
     skipNextUploadRef.current = true;
     setLayout(loadStoredLayout(false));
+
+    // Reuse cloud layout bundled inside /api/v1/bootstrap when available to eliminate an extra RTT.
+    if (bootLayoutRef.current) {
+      const res = bootLayoutRef.current;
+      bootLayoutRef.current = null;
+      cloudWritableRef.current = !res.readonly;
+      if (res.synced && res.layout && typeof res.layout === 'object') {
+        skipNextUploadRef.current = true;
+        setLayout(sanitizeState(res.layout));
+      }
+      hydratedRef.current = true;
+      return () => {
+        active = false;
+      };
+    }
+
     void api
       .getWorkspaceLayout()
       .then((res) => {

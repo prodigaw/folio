@@ -483,9 +483,26 @@ func (s *Service) GetPulse(ctx context.Context) []PulseItem {
 		return s.RefreshBenchmarks(ctx)
 	}
 	if len(cached) > 0 {
+		// Stale-While-Revalidate: return cached pulse immediately and refresh asynchronously via singleflight.
+		go func() {
+			_, _, _ = s.benchSF.Do("pulse", func() (any, error) {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				return s.RefreshBenchmarks(bgCtx), nil
+			})
+		}()
 		return cached
 	}
-	return s.RefreshBenchmarks(ctx)
+	// Cold cache: coalesce concurrent callers via singleflight with bounded timeout.
+	v, _, _ := s.benchSF.Do("pulse", func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return s.RefreshBenchmarks(fetchCtx), nil
+	})
+	if items, ok := v.([]PulseItem); ok && len(items) > 0 {
+		return items
+	}
+	return nil
 }
 
 // recordLiveBenchmarkETFIntraday samples live SPY & QQQ session prices (including overnight NightPrice,
