@@ -24,12 +24,15 @@ import (
 
 // AllowedKTypes strictly enforces the supported K-line interval whitelist.
 var AllowedKTypes = map[int]string{
+	1:  "1m",
 	2:  "day",
 	3:  "week",
 	4:  "month",
 	5:  "year",
 	6:  "5m",
+	7:  "15m",
 	8:  "60m",
+	10: "30m",
 	11: "quarter",
 }
 
@@ -815,6 +818,8 @@ func mockBarCount(ktype, num int) int {
 		return num
 	}
 	switch ktype {
+	case 1:
+		return 390 // 1 full US regular session of 1m bars
 	case 3:
 		return 520 // ~10 years of weekly bars
 	case 4:
@@ -823,11 +828,19 @@ func mockBarCount(ktype, num int) int {
 		return 80 // 20 years of quarterly bars
 	case 5:
 		return 25 // 25 years of yearly bars
-	case 6, 8:
+	case 6, 7, 8, 10:
 		return 370
 	default:
 		return 1500 // ~6 years of daily bars in mock/demo mode
 	}
+}
+
+func isIntradayKType(ktype int) bool {
+	return ktype == 1 || ktype == 6 || ktype == 7 || ktype == 8 || ktype == 10
+}
+
+func isLongHorizonKType(ktype int) bool {
+	return ktype == 2 || ktype == 3 || ktype == 4 || ktype == 5 || ktype == 11
 }
 
 // SyntheticKlines returns deterministic synthetic OHLCV bars without hitting any external upstream API.
@@ -838,7 +851,7 @@ func (s *Service) SyntheticKlines(symbol string, ktype, num int, endDate ...stri
 		return nil, "", err
 	}
 	if _, ok := AllowedKTypes[ktype]; !ok {
-		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 4=月K / 11=季K / 5=年K / 6=5分 / 8=60分）", ktype)
+		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 1=1分 / 2=日K / 3=周K / 4=月K / 11=季K / 5=年K / 6=5分 / 7=15分 / 10=30分 / 8=60分）", ktype)
 	}
 	reqNum := mockBarCount(ktype, num)
 	endStr := ""
@@ -857,7 +870,7 @@ func (s *Service) SyntheticKlines(symbol string, ktype, num int, endDate ...stri
 	return bars, "demo", nil
 }
 
-// Klines returns OHLCV bars with Schwab Market Data API primary (full historical depth) -> moomoo REST fallback.
+// Klines returns OHLCV bars with Schwab Market Data API primary (full historical depth + SQLite incremental daily cache) -> moomoo REST fallback.
 // When num <= 0, returns all available historical bars without truncation.
 func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, extended bool, isDemo bool, endDate ...string) ([]domain.KlineBar, string, error) {
 	sym, err := domain.ValidateSymbol(symbol)
@@ -865,7 +878,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		return nil, "", err
 	}
 	if _, ok := AllowedKTypes[ktype]; !ok {
-		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 2=日K / 3=周K / 4=月K / 11=季K / 5=年K / 6=5分 / 8=60分）", ktype)
+		return nil, "", fmt.Errorf("不支持的 K 线周期 ktype=%d（支持 1=1分 / 2=日K / 3=周K / 4=月K / 11=季K / 5=年K / 6=5分 / 7=15分 / 10=30分 / 8=60分）", ktype)
 	}
 	if num < 0 {
 		num = 0
@@ -883,7 +896,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 
 	cacheKey := fmt.Sprintf("%s:%d:%d:%v:%s", sym, ktype, num, extended, endStr)
 	ttl := 15 * time.Second
-	if ktype == 2 || ktype == 3 || ktype == 4 || ktype == 5 || ktype == 11 {
+	if isLongHorizonKType(ktype) {
 		ttl = 60 * time.Second
 	}
 	if isDemo {
@@ -932,14 +945,54 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 		defer cancel()
 
-		// 1) Schwab Market Data pricehistory (PRIMARY: supports complete IPO-to-date history)
 		cfg := s.cfgMgr.Current()
+
+		// Load persisted SQLite daily history when eligible (ktype=2, live window, non-demo)
+		var persistedDaily []domain.KlineBar
+		var persistedSrc string
+		if ktype == 2 && endStr == "" && !isDemo && s.store != nil {
+			if cachedBars, cSrc, _, cErr := s.store.QueryDailyKlineCache(fetchCtx, sym); cErr == nil && len(cachedBars) >= 20 {
+				persistedDaily = cachedBars
+				persistedSrc = cSrc
+			}
+		}
+
+		// 1) Schwab Market Data pricehistory (PRIMARY: supports complete IPO-to-date history)
 		if s.schwabCli != nil && s.schwabCli.Enabled() {
-			bars, err := s.schwabCli.GetPriceHistory(fetchCtx, sym, ktype, num, extended, endStr)
+			var bars []domain.KlineBar
+			var err error
+			usedIncremental := false
+
+			// Fast path: incremental daily tail fetch against SQLite persisted full history
+			if ktype == 2 && endStr == "" && !isDemo && len(persistedDaily) >= 20 && persistedSrc == "schwab" {
+				lastCachedTS := persistedDaily[len(persistedDaily)-1].Time
+				since := time.Unix(lastCachedTS, 0).UTC().AddDate(0, 0, -10)
+				tailBars, tailErr := s.schwabCli.GetPriceHistorySince(fetchCtx, sym, 2, since, false)
+				if tailErr == nil && len(tailBars) > 0 {
+					if hasSplitAdjustmentDivergence(persistedDaily, tailBars) {
+						// Corporate split / adjustment detected: fall through to full refresh and replace cache
+						slog.Info("detected price adjustment divergence in daily kline cache, triggering full refresh", "symbol", sym)
+					} else {
+						bars = mergeKlineBars(persistedDaily, tailBars)
+						usedIncremental = true
+						if s.store != nil {
+							_ = s.store.UpsertDailyKlineCache(fetchCtx, sym, tailBars, "schwab", false)
+						}
+					}
+				}
+			}
+
+			if !usedIncremental {
+				bars, err = s.schwabCli.GetPriceHistory(fetchCtx, sym, ktype, num, extended, endStr)
+				if err == nil && len(bars) > 0 && ktype == 2 && endStr == "" && !isDemo && num == 0 && s.store != nil {
+					_ = s.store.UpsertDailyKlineCache(fetchCtx, sym, bars, "schwab", len(persistedDaily) > 0)
+				}
+			}
+
 			if err == nil && len(bars) > 0 {
 				src := "schwab"
 				// If Schwab intraday bars are missing today's active session candles, supplement newer bars from moomoo.
-				if endStr == "" && (ktype == 6 || ktype == 8) && s.intradayNeedsFreshnessFallback(bars, extended) && s.moomooCli != nil && s.moomooCli.Enabled() {
+				if endStr == "" && isIntradayKType(ktype) && s.intradayNeedsFreshnessFallback(bars, extended) && s.moomooCli != nil && s.moomooCli.Enabled() {
 					code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 					mmNum := num
 					if mmNum <= 0 || mmNum > 370 {
@@ -948,15 +1001,15 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 					if mmBars, mmErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, s.clock.NowET().Format("2006-01-02"), extended); mmErr == nil && len(mmBars) > 0 {
 						if mmBars[len(mmBars)-1].Time > bars[len(bars)-1].Time {
 							bars = mergeKlineBars(bars, mmBars)
-							if num > 0 && len(bars) > num {
-								bars = bars[len(bars)-num:]
-							}
 							src = "schwab+moomoo"
 						}
 					}
 				}
-				if endStr == "" && ktype == 2 {
-					bars = s.enrichLiveDailyBar(fetchCtx, sym, bars)
+				if endStr == "" && isLongHorizonKType(ktype) {
+					bars = s.enrichLivePeriodBar(fetchCtx, sym, ktype, bars)
+				}
+				if num > 0 && len(bars) > num {
+					bars = bars[len(bars)-num:]
 				}
 				s.putKlineCache(isDemo, cacheKey, bars, src)
 				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: src}, nil
@@ -979,15 +1032,34 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			}
 			bars, err := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, extended)
 			if err == nil && len(bars) > 0 {
-				if endStr == "" && ktype == 2 {
-					bars = s.enrichLiveDailyBar(fetchCtx, sym, bars)
+				// If we have deep persisted history, merge recent moomoo tail to preserve full depth
+				src := "moomoo"
+				if ktype == 2 && endStr == "" && len(persistedDaily) > len(bars) && !hasSplitAdjustmentDivergence(persistedDaily, bars) {
+					bars = mergeKlineBars(persistedDaily, bars)
+					src = "cache+moomoo"
 				}
-				s.putKlineCache(isDemo, cacheKey, bars, "moomoo")
-				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "moomoo"}, nil
+				if endStr == "" && isLongHorizonKType(ktype) {
+					bars = s.enrichLivePeriodBar(fetchCtx, sym, ktype, bars)
+				}
+				if num > 0 && len(bars) > num {
+					bars = bars[len(bars)-num:]
+				}
+				s.putKlineCache(isDemo, cacheKey, bars, src)
+				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: src}, nil
 			}
 			if err != nil {
 				slog.Warn("moomoo klines fallback failed", "symbol", sym, "ktype", ktype, "err", err)
 			}
+		}
+
+		// 3) Offline / upstream-outage graceful fallback to persisted SQLite daily history
+		if len(persistedDaily) > 0 {
+			bars := s.enrichLivePeriodBar(fetchCtx, sym, ktype, persistedDaily)
+			if num > 0 && len(bars) > num {
+				bars = bars[len(bars)-num:]
+			}
+			s.putKlineCache(isDemo, cacheKey, bars, "cache")
+			return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "cache"}, nil
 		}
 
 		if isDemo {
@@ -1002,6 +1074,43 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 	}
 	res := v.(sfRes)
 	return append([]domain.KlineBar(nil), res.bars...), res.source, nil
+}
+
+// hasSplitAdjustmentDivergence detects when overlapping historical bars differ materially
+// (>3% close delta on the same calendar date), indicating a stock split or dividend restatement.
+func hasSplitAdjustmentDivergence(cached, tail []domain.KlineBar) bool {
+	if len(cached) == 0 || len(tail) == 0 {
+		return false
+	}
+	byDay := make(map[string]float64, 32)
+	start := len(cached) - 30
+	if start < 0 {
+		start = 0
+	}
+	for _, b := range cached[start:] {
+		if b.Close > 0 {
+			byDay[time.Unix(b.Time, 0).UTC().Format("2006-01-02")] = b.Close
+		}
+	}
+	// Skip the very latest bar in tail (which may still be forming intraday)
+	checkLimit := len(tail)
+	if checkLimit > 1 {
+		checkLimit--
+	}
+	for i := 0; i < checkLimit; i++ {
+		tb := tail[i]
+		if tb.Close <= 0 {
+			continue
+		}
+		day := time.Unix(tb.Time, 0).UTC().Format("2006-01-02")
+		if oldClose, ok := byDay[day]; ok && oldClose > 0 {
+			diffRatio := math.Abs(tb.Close-oldClose) / oldClose
+			if diffRatio > 0.03 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar, source string) {
@@ -1081,9 +1190,9 @@ func mergeKlineBars(base, extra []domain.KlineBar) []domain.KlineBar {
 	return out
 }
 
-// enrichLiveDailyBar appends or updates today's in-progress daily candle from the latest
-// post-open live quote in SQLite when upstream daily history has not emitted today's bar yet.
-func (s *Service) enrichLiveDailyBar(ctx context.Context, sym string, bars []domain.KlineBar) []domain.KlineBar {
+// enrichLivePeriodBar appends or updates the current in-progress daily/weekly/monthly/quarterly/yearly
+// candle from the single-symbol live quote in SQLite during active regular/post sessions.
+func (s *Service) enrichLivePeriodBar(ctx context.Context, sym string, ktype int, bars []domain.KlineBar) []domain.KlineBar {
 	if s.store == nil || s.clock == nil || len(bars) == 0 {
 		return bars
 	}
@@ -1097,12 +1206,8 @@ func (s *Service) enrichLiveDailyBar(ctx context.Context, sym string, bars []dom
 	if nowET.Before(openET) {
 		return bars
 	}
-	stored, err := s.store.GetQuotes(ctx)
-	if err != nil {
-		return bars
-	}
-	q, ok := stored[sym]
-	if !ok || q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
+	q, ok, err := s.store.GetQuote(ctx, sym)
+	if err != nil || !ok || q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
 		return bars
 	}
 	asOf, err := time.Parse(time.RFC3339, q.AsOf)
@@ -1126,12 +1231,55 @@ func (s *Service) enrichLiveDailyBar(ctx context.Context, sym string, bars []dom
 		low = math.Min(open, last)
 	}
 
-	todayET := nowET.Format("2006-01-02")
+	return applyLiveQuoteToPeriodBars(bars, ktype, nowET, openET, open, high, low, last, vol, s.clock.InET)
+}
+
+func applyLiveQuoteToPeriodBars(
+	bars []domain.KlineBar,
+	ktype int,
+	nowET, openET time.Time,
+	open, high, low, last, vol float64,
+	toET func(time.Time) time.Time,
+) []domain.KlineBar {
+	if len(bars) == 0 || last <= 0 {
+		return bars
+	}
 	lastIdx := len(bars) - 1
 	lastTime := time.Unix(bars[lastIdx].Time, 0)
-	lastDateET := s.clock.InET(lastTime).Format("2006-01-02")
-	lastDateUTC := lastTime.UTC().Format("2006-01-02")
-	if lastDateET == todayET || lastDateUTC == todayET {
+	lastET := toET(lastTime)
+	lastUTC := lastTime.UTC()
+
+	todayET := nowET.Format("2006-01-02")
+	sameBucket := false
+	beforeCurrentBucket := false
+
+	switch ktype {
+	case 2: // daily
+		lastDateET := lastET.Format("2006-01-02")
+		lastDateUTC := lastUTC.Format("2006-01-02")
+		sameBucket = lastDateET == todayET || lastDateUTC == todayET
+		beforeCurrentBucket = lastDateET < todayET && lastDateUTC < todayET
+	case 3: // weekly (ISO week in ET)
+		cy, cw := nowET.ISOWeek()
+		ly, lw := lastET.ISOWeek()
+		sameBucket = cy == ly && cw == lw
+		beforeCurrentBucket = ly < cy || (ly == cy && lw < cw)
+	case 4: // monthly
+		sameBucket = lastET.Year() == nowET.Year() && lastET.Month() == nowET.Month()
+		beforeCurrentBucket = lastET.Year() < nowET.Year() || (lastET.Year() == nowET.Year() && lastET.Month() < nowET.Month())
+	case 11: // quarterly
+		cq := int(nowET.Month()-1) / 3
+		lq := int(lastET.Month()-1) / 3
+		sameBucket = lastET.Year() == nowET.Year() && lq == cq
+		beforeCurrentBucket = lastET.Year() < nowET.Year() || (lastET.Year() == nowET.Year() && lq < cq)
+	case 5: // yearly
+		sameBucket = lastET.Year() == nowET.Year()
+		beforeCurrentBucket = lastET.Year() < nowET.Year()
+	default:
+		return bars
+	}
+
+	if sameBucket {
 		out := append([]domain.KlineBar(nil), bars...)
 		out[lastIdx].Close = last
 		if high > out[lastIdx].High {
@@ -1140,14 +1288,14 @@ func (s *Service) enrichLiveDailyBar(ctx context.Context, sym string, bars []dom
 		if low > 0 && (out[lastIdx].Low <= 0 || low < out[lastIdx].Low) {
 			out[lastIdx].Low = low
 		}
-		if vol > out[lastIdx].Volume {
+		if ktype == 2 && vol > out[lastIdx].Volume {
 			out[lastIdx].Volume = vol
 		}
 		return out
 	}
-	if lastDateET < todayET && lastDateUTC < todayET {
+	if beforeCurrentBucket {
 		out := append([]domain.KlineBar(nil), bars...)
-		// Anchor at 09:30 ET (= 13:30/14:30 UTC = 21:30/22:30 Asia/Shanghai) so the calendar date matches in ET, UTC, and Beijing Time.
+		// Anchor at 09:30 ET (= 13:30/14:30 UTC = 21:30/22:30 Asia/Shanghai) so calendar dates align cleanly across ET/UTC/CST.
 		out = append(out, domain.KlineBar{
 			Time:   openET.Unix(),
 			Open:   open,
@@ -1428,6 +1576,9 @@ func GenerateMockKlines(symbol string, ktype, num int, endDate ...string) []doma
 	step := 24 * time.Hour
 	volScale := 0.017
 	switch ktype {
+	case 1:
+		step = time.Minute
+		volScale = 0.0012
 	case 3:
 		step = 7 * 24 * time.Hour
 		volScale = 0.032
@@ -1443,6 +1594,12 @@ func GenerateMockKlines(symbol string, ktype, num int, endDate ...string) []doma
 	case 8:
 		step = time.Hour
 		volScale = 0.0065
+	case 10:
+		step = 30 * time.Minute
+		volScale = 0.0048
+	case 7:
+		step = 15 * time.Minute
+		volScale = 0.0036
 	case 6:
 		step = 5 * time.Minute
 		volScale = 0.0025

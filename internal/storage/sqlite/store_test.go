@@ -357,3 +357,36 @@ func TestQueryEquityCurveTimeScales(t *testing.T) {
 		t.Fatalf("1w merged daily+30m unexpected: %+v", rows1wMerged)
 	}
 }
+
+func TestDailyKlineCacheUpsertAndReplace(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	seed := []domain.KlineBar{
+		{Time: 1700000000, Open: 100, High: 105, Low: 99, Close: 104, Volume: 1000},
+		{Time: 1700086400, Open: 104, High: 108, Low: 103, Close: 107, Volume: 1200},
+	}
+	if err := st.UpsertDailyKlineCache(ctx, "NVDA", seed, "schwab", false); err != nil {
+		t.Fatal(err)
+	}
+	got, src, upd, err := st.QueryDailyKlineCache(ctx, "nvda")
+	if err != nil || src != "schwab" || upd.IsZero() || len(got) != 2 || got[1].Close != 107 {
+		t.Fatalf("QueryDailyKlineCache unexpected: len=%d src=%q err=%v", len(got), src, err)
+	}
+
+	// Replace all (e.g. post-split) must cleanly remove stale timestamps
+	replaced := []domain.KlineBar{
+		{Time: 1700086400, Open: 52, High: 54, Low: 51.5, Close: 53.5, Volume: 2400},
+	}
+	if err := st.UpsertDailyKlineCache(ctx, "NVDA", replaced, "schwab", true); err != nil {
+		t.Fatal(err)
+	}
+	got2, _, _, err := st.QueryDailyKlineCache(ctx, "NVDA")
+	if err != nil || len(got2) != 1 || got2[0].Close != 53.5 {
+		t.Fatalf("replaceAll unexpected: %+v err=%v", got2, err)
+	}
+}

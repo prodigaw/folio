@@ -1,44 +1,74 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   dispose,
   init,
   type Chart,
+  type Crosshair,
   type DeepPartial,
   type KLineData,
   type Period,
   type Styles,
 } from 'klinecharts';
 import {
+  ArrowRight,
   Calendar,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  Maximize2,
+  Minimize2,
   Pencil,
+  Ruler,
   SlidersHorizontal,
   Trash2,
+  Undo2,
 } from 'lucide-react';
-import type { KlineBar, SymbolExecutionsResponse } from '../../types/api';
+import type { AlertRule, KlineBar, SymbolExecutionsResponse, TradeOrder } from '../../types/api';
 import {
   usePreferences,
+  type KlineCompareSymbol,
   type KlineRange,
+  type KlineScaleType,
   type SubIndicator,
 } from '../../context/PreferencesContext';
+import { subscribeLiveQuote } from '../../hooks/useLiveStream';
 import { fmtCompactMoney, fmtPrice } from '../../utils/format';
 import {
   ChartIndicatorModal,
   countActiveKlineIndicators,
 } from './ChartIndicatorModal';
 import {
+  aggregateExecutionsByBar,
+  computeSessionBands,
   ensureKLineExtensionsRegistered,
+  findNearestBarIndex,
+  type CompareExtendData,
   type CostLineExtendData,
+  type EventMarkerExtendData,
   type ExecMarkerExtendData,
+  type MeasureExtendData,
+  type SessionBandExtendData,
 } from './klineExtensions';
 
 export const KLINE_RANGE_MAP: Record<KlineRange, { ktype: number; label: string }> = {
+  intraday: { ktype: 1, label: '分时' },
+  '1m': { ktype: 1, label: '1分' },
+  '5m': { ktype: 6, label: '5分' },
+  '15m': { ktype: 7, label: '15分' },
+  '30m': { ktype: 10, label: '30分' },
+  '60m': { ktype: 8, label: '60分' },
   day: { ktype: 2, label: '日' },
   week: { ktype: 3, label: '周' },
   month: { ktype: 4, label: '月' },
   quarter: { ktype: 11, label: '季' },
   year: { ktype: 5, label: '年' },
-  '5m': { ktype: 6, label: '5分' },
 };
+
+export interface KlineCorporateEvent {
+  date: string; // YYYY-MM-DD
+  kind: 'earnings' | 'dividend' | 'split';
+  label: string;
+}
 
 export interface KlineDateRange {
   start: string;
@@ -46,12 +76,20 @@ export interface KlineDateRange {
 }
 
 const KLINE_PERIOD_BUTTONS: Array<{ value: KlineRange; label: string }> = [
+  { value: 'intraday', label: '分时' },
   { value: 'day', label: '日' },
   { value: 'week', label: '周' },
   { value: 'month', label: '月' },
   { value: 'quarter', label: '季' },
   { value: 'year', label: '年' },
   { value: '5m', label: '5分' },
+];
+
+const EXTRA_MINUTE_OPTIONS: Array<{ value: KlineRange; label: string }> = [
+  { value: '1m', label: '1分' },
+  { value: '15m', label: '15分' },
+  { value: '30m', label: '30分' },
+  { value: '60m', label: '60分' },
 ];
 
 const BOTTOM_SUB_OPTIONS: Array<{ value: SubIndicator; label: string }> = [
@@ -62,7 +100,17 @@ const BOTTOM_SUB_OPTIONS: Array<{ value: SubIndicator; label: string }> = [
   { value: 'none', label: '无' },
 ];
 
-const DRAWING_TOOLS: Array<{ id: string; label: string }> = [
+const QUICK_ZOOM_WINDOWS: Array<{ id: string; label: string; days: number | 'ytd' | 'all' }> = [
+  { id: '1m', label: '1M', days: 30 },
+  { id: '3m', label: '3M', days: 90 },
+  { id: '6m', label: '6M', days: 180 },
+  { id: 'ytd', label: 'YTD', days: 'ytd' },
+  { id: '1y', label: '1Y', days: 365 },
+  { id: '5y', label: '5Y', days: 1825 },
+  { id: 'all', label: '全景', days: 'all' },
+];
+
+const DRAWING_TOOLS: Array<{ id: string; label: string; isMeasure?: boolean }> = [
   { id: 'straightLine', label: '趋势线' },
   { id: 'rayLine', label: '射线' },
   { id: 'segment', label: '线段' },
@@ -71,6 +119,7 @@ const DRAWING_TOOLS: Array<{ id: string; label: string }> = [
   { id: 'fibonacciLine', label: '斐波那契' },
   { id: 'priceLine', label: '价格标' },
   { id: 'brush', label: '画笔' },
+  { id: 'folioMeasure', label: '测距尺', isMeasure: true },
 ];
 
 export const DEFAULT_KLINE_TIMEZONE = 'Asia/Shanghai';
@@ -84,6 +133,17 @@ export function resolveTimezoneLabel(timezone: string): string {
     return '美东时间 (ET)';
   }
   return tz;
+}
+
+export function isIntradayKlineRange(range: KlineRange): boolean {
+  return (
+    range === 'intraday' ||
+    range === '1m' ||
+    range === '5m' ||
+    range === '15m' ||
+    range === '30m' ||
+    range === '60m'
+  );
 }
 
 export function fmtBarTimestamp(
@@ -111,7 +171,7 @@ export function fmtBarTimestamp(
     if (range === 'year') return `${y}年`;
     if (range === 'quarter') return `${y} Q${Math.floor((Number(m) - 1) / 3) + 1}`;
     if (range === 'month') return `${y}-${m}`;
-    if (range === '5m') return `${y}-${m}-${day} ${hh}:${mm}`;
+    if (isIntradayKlineRange(range)) return `${y}-${m}-${day} ${hh}:${mm}`;
     return `${y}-${m}-${day}`;
   } catch {
     const d = new Date(tsMs);
@@ -121,7 +181,7 @@ export function fmtBarTimestamp(
     if (range === 'year') return `${y}年`;
     if (range === 'quarter') return `${y} Q${Math.floor(d.getMonth() / 3) + 1}`;
     if (range === 'month') return `${y}-${m}`;
-    if (range === '5m') {
+    if (isIntradayKlineRange(range)) {
       const hh = String(d.getHours()).padStart(2, '0');
       const mm = String(d.getMinutes()).padStart(2, '0');
       return `${y}-${m}-${day} ${hh}:${mm}`;
@@ -132,8 +192,17 @@ export function fmtBarTimestamp(
 
 function toKLinePeriod(range: KlineRange): Period {
   switch (range) {
+    case 'intraday':
+    case '1m':
+      return { type: 'minute', span: 1 };
     case '5m':
       return { type: 'minute', span: 5 };
+    case '15m':
+      return { type: 'minute', span: 15 };
+    case '30m':
+      return { type: 'minute', span: 30 };
+    case '60m':
+      return { type: 'hour', span: 1 };
     case 'week':
       return { type: 'week', span: 1 };
     case 'month':
@@ -149,11 +218,23 @@ function toKLinePeriod(range: KlineRange): Period {
 
 /**
  * Moomoo / TradingView-style comfortable initial visible bar count per timeframe.
- * Full historical bars (e.g. 1999–2026) remain loaded in KLineChart so users can pan left,
- * wheel-zoom out, pick any date range, or click "全景" at zero latency.
+ * Full historical bars remain loaded in KLineChart so users can pan left,
+ * wheel-zoom out, or click quick zoom windows at zero latency.
  */
 export function resolveDefaultVisibleBars(range: KlineRange, isMobile: boolean): number | null {
   switch (range) {
+    case 'intraday':
+      return isMobile ? 160 : 390;
+    case '1m':
+      return isMobile ? 80 : 160;
+    case '5m':
+      return isMobile ? 56 : 96;
+    case '15m':
+      return isMobile ? 56 : 96;
+    case '30m':
+      return isMobile ? 56 : 96;
+    case '60m':
+      return isMobile ? 56 : 96;
     case 'day':
       return isMobile ? 72 : 120;
     case 'week':
@@ -164,8 +245,6 @@ export function resolveDefaultVisibleBars(range: KlineRange, isMobile: boolean):
       return isMobile ? 32 : 48;
     case 'year':
       return null;
-    case '5m':
-      return isMobile ? 56 : 96;
     default:
       return isMobile ? 72 : 120;
   }
@@ -195,12 +274,68 @@ function colorWithAlpha(rawColor: string, alpha: number): string {
   return c;
 }
 
+function fmtSignedPct(val: number): string {
+  const sign = val >= 0 ? '+' : '';
+  return `${sign}${val.toFixed(1)}%`;
+}
+
+// LocalStorage persistence for per-symbol user drawings
+interface PersistedDrawing {
+  name: string;
+  points: Array<{ timestamp?: number; value?: number }>;
+}
+
+const DRAWINGS_LS_PREFIX = 'folio.klineDrawings.v1.';
+
+function loadPersistedDrawings(symbol: string): PersistedDrawing[] {
+  if (!symbol || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DRAWINGS_LS_PREFIX + symbol.toUpperCase());
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (d): d is PersistedDrawing =>
+        Boolean(d) && typeof d.name === 'string' && Array.isArray(d.points) && d.points.length > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedDrawings(symbol: string, drawings: PersistedDrawing[]) {
+  if (!symbol || typeof localStorage === 'undefined') return;
+  try {
+    const key = DRAWINGS_LS_PREFIX + symbol.toUpperCase();
+    if (drawings.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(drawings.slice(-40)));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 const CANDLE_PANE_ID = 'candle_pane';
 const VOL_PANE_ID = 'folio_vol_pane';
 const SUB_PANE_ID = 'folio_sub_pane';
+const SUB_PANE_2_ID = 'folio_sub_pane_2';
 const REF_OVERLAY_GROUP = 'folio_refs';
 const EXEC_OVERLAY_GROUP = 'folio_execs';
+const EVENT_OVERLAY_GROUP = 'folio_events';
+const SESSION_OVERLAY_GROUP = 'folio_sessions';
 const USER_DRAW_GROUP = 'folio_user_drawings';
+
+interface HoverOhlcSnapshot {
+  ts: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  prevClose: number;
+  volume: number;
+}
 
 export const KlineChart: React.FC<{
   title?: string;
@@ -208,10 +343,15 @@ export const KlineChart: React.FC<{
   symbol?: string;
   bars: KlineBar[];
   source?: string;
+  prevClose?: number | null;
   avgCost?: number | null;
   hifoNextCost?: number | null;
   analystTargetAvg?: number | null;
   executions?: SymbolExecutionsResponse['markers'];
+  activeOrders?: TradeOrder[];
+  priceAlerts?: AlertRule[];
+  corporateEvents?: KlineCorporateEvent[];
+  compareBars?: KlineBar[];
   loading?: boolean;
   extendedHours?: boolean;
   onToggleExtendedHours?: () => void;
@@ -222,10 +362,16 @@ export const KlineChart: React.FC<{
   subtitle,
   symbol = '',
   bars,
+  source,
+  prevClose,
   avgCost,
   hifoNextCost,
   analystTargetAvg,
   executions,
+  activeOrders,
+  priceAlerts,
+  corporateEvents,
+  compareBars,
   loading,
   extendedHours,
   onToggleExtendedHours,
@@ -238,8 +384,15 @@ export const KlineChart: React.FC<{
     privacy,
     klineRange,
     setKlineRange,
+    klineScale,
+    setKlineScale,
+    klineStyle,
+    klineCompare,
+    setKlineCompare,
+    klineParams,
     subInd,
     setSubInd,
+    subInd2,
     klineSettings,
     updateKlineSettings,
   } = usePreferences();
@@ -248,20 +401,42 @@ export const KlineChart: React.FC<{
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const barsRef = useRef<KLineData[]>([]);
+  const liveUpdateCbRef = useRef<((bar: KLineData) => void) | null>(null);
   const klineRangeRef = useRef<KlineRange>(klineRange);
   klineRangeRef.current = klineRange;
   const timezoneRef = useRef<string>(resolvedTimezone);
   timezoneRef.current = resolvedTimezone;
   const lastViewportKeyRef = useRef<string>('');
   const lastDataSigRef = useRef<string>('');
+  const lastFirstTsRef = useRef<number>(0);
+  const lastBarLenRef = useRef<number>(0);
+  const selectedDrawingIdRef = useRef<string | null>(null);
+  const pendingDrawIdRef = useRef<string | null>(null);
 
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
   const [drawBarOpen, setDrawBarOpen] = useState(false);
+  const [minuteMenuOpen, setMinuteMenuOpen] = useState(false);
   const [activeDrawTool, setActiveDrawTool] = useState<string | null>(null);
   const [drawingCount, setDrawingCount] = useState(0);
+  const [drawingsHidden, setDrawingsHidden] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [scrolledAway, setScrolledAway] = useState(false);
+  const [hoverOhlc, setHoverOhlc] = useState<HoverOhlcSnapshot | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
 
-  const isIntraday = klineRange === '5m';
-  const activeIndicatorCount = countActiveKlineIndicators(klineSettings, subInd);
+  const isIntraday = isIntradayKlineRange(klineRange);
+  const isTimeShare = klineRange === 'intraday';
+  const activeCompareSymbol: KlineCompareSymbol =
+    klineCompare && klineCompare !== symbol.toUpperCase() && (compareBars?.length ?? 0) > 1
+      ? klineCompare
+      : '';
+  const effectiveScale: KlineScaleType =
+    activeCompareSymbol && klineScale === 'normal' ? 'percentage' : klineScale;
+
+  const activeIndicatorCount = countActiveKlineIndicators(klineSettings, subInd, subInd2);
+  const activeExtraMinute = EXTRA_MINUTE_OPTIONS.find((m) => m.value === klineRange);
 
   const klineData = useMemo<KLineData[]>(
     () =>
@@ -277,53 +452,111 @@ export const KlineChart: React.FC<{
   );
   barsRef.current = klineData;
 
-  const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 640;
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let raf: number | null = null;
+    const onResize = () => {
+      if (raf !== null) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = null;
+        setViewportWidth(window.innerWidth);
+      });
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (raf !== null) window.cancelAnimationFrame(raf);
+    };
+  }, []);
+
+  const isMobileViewport = viewportWidth <= 640;
   const latestClose = bars[bars.length - 1]?.c ?? 100;
-  // Lock Y-axis width so tick label length changes (e.g. 99.5 <-> 100.0, 900K <-> 1.2M)
-  // never resize the main plot width and shake candles horizontally while pinching/panning.
-  const fixedYAxisWidth = latestClose >= 10000 ? 72 : isMobileViewport ? 56 : 64;
-  const baseMainHeight = isMobileViewport
+  // Lock Y-axis width so tick label length changes never shake candles horizontally
+  const fixedYAxisWidth =
+    effectiveScale === 'percentage'
+      ? isMobileViewport
+        ? 58
+        : 66
+      : latestClose >= 10000
+      ? 72
+      : isMobileViewport
+      ? 56
+      : 64;
+
+  const effectiveSubInd2: SubIndicator = subInd2 !== 'none' && subInd2 !== subInd ? subInd2 : 'none';
+  const volPaneH = klineSettings.volume ? (isMobileViewport ? 64 : 78) : 0;
+  const subPaneH = subInd !== 'none' ? (isMobileViewport ? 84 : 100) : 0;
+  const subPane2H = effectiveSubInd2 !== 'none' ? (isMobileViewport ? 80 : 94) : 0;
+
+  const baseMainHeight = isFullscreen
+    ? Math.max(
+        320,
+        (typeof window !== 'undefined' ? window.innerHeight : 800) - 170 - volPaneH - subPaneH - subPane2H
+      )
+    : isMobileViewport
     ? 276
     : customMainHeight
     ? Math.max(240, Math.min(640, customMainHeight))
     : 368;
-  const volPaneH = klineSettings.volume ? (isMobileViewport ? 68 : 82) : 0;
-  const subPaneH = subInd !== 'none' ? (isMobileViewport ? 88 : 104) : 0;
-  const totalChartHeight = baseMainHeight + volPaneH + subPaneH;
+  const totalChartHeight = baseMainHeight + volPaneH + subPaneH + subPane2H;
 
   // Apply comfortable default visible bar count per timeframe (moomoo/TradingView style)
-  const applyDefaultViewport = (
-    chart: Chart | null,
-    seriesBars: KlineBar[],
-    period: KlineRange
-  ) => {
-    if (!chart || seriesBars.length === 0) return;
+  const applyDefaultViewport = useCallback(
+    (chart: Chart | null, seriesBars: KlineBar[], period: KlineRange) => {
+      if (!chart || seriesBars.length === 0) return;
+      const size = chart.getSize(CANDLE_PANE_ID, 'main');
+      const plotW = Math.max(240, size?.width || containerRef.current?.clientWidth || 720);
+      const mobile = typeof window !== 'undefined' && window.innerWidth <= 640;
+      const rightPadPx = mobile ? 30 : 48;
+
+      const defBars = resolveDefaultVisibleBars(period, mobile);
+      const count = defBars === null ? seriesBars.length : Math.min(seriesBars.length, defBars);
+      const targetBarSpace = Math.max(0.08, Math.min(36, (plotW - rightPadPx) / Math.max(12, count)));
+      chart.setOffsetRightDistance(rightPadPx);
+      chart.setBarSpace(targetBarSpace);
+      chart.scrollToRealTime(0);
+      setScrolledAway(false);
+    },
+    []
+  );
+
+  // Quick range zoom (1M / 3M / 6M / YTD / 1Y / 5Y / 全景)
+  const handleQuickZoom = (days: number | 'ytd' | 'all') => {
+    const chart = chartRef.current;
+    if (!chart || bars.length === 0) return;
     const size = chart.getSize(CANDLE_PANE_ID, 'main');
     const plotW = Math.max(240, size?.width || containerRef.current?.clientWidth || 720);
-    const mobile = typeof window !== 'undefined' && window.innerWidth <= 640;
-    const rightPadPx = mobile ? 30 : 48;
+    const rightPadPx = isMobileViewport ? 28 : 44;
 
-    const defBars = resolveDefaultVisibleBars(period, mobile);
-    const count = defBars === null ? seriesBars.length : Math.min(seriesBars.length, defBars);
-    const targetBarSpace = Math.max(0.08, Math.min(36, (plotW - rightPadPx) / Math.max(12, count)));
+    let count = bars.length;
+    if (days !== 'all') {
+      const lastSec = bars[bars.length - 1].t;
+      let cutoffSec = lastSec;
+      if (days === 'ytd') {
+        const yr = new Date(lastSec * 1000).getUTCFullYear();
+        cutoffSec = Math.floor(Date.UTC(yr, 0, 1) / 1000);
+      } else {
+        cutoffSec = lastSec - days * 86400;
+      }
+      const startIdx = findNearestBarIndex(bars, cutoffSec);
+      count = Math.max(10, bars.length - startIdx);
+    }
+    const targetBarSpace = Math.max(0.06, Math.min(36, (plotW - rightPadPx) / Math.max(8, count)));
     chart.setOffsetRightDistance(rightPadPx);
     chart.setBarSpace(targetBarSpace);
-    chart.scrollToRealTime(0);
+    chart.scrollToRealTime(160);
+    setScrolledAway(false);
   };
 
   // Helper: deterministic Folio "Nova" palette directly from React theme + updown state
-  // Matches pre-migration lightweight-charts & index.css tokens while avoiding stale CSS var reads
-  // and keeping market direction colors strictly decoupled from system status colors.
   const readPalette = () => {
     const isDark = resolvedTheme === 'dark';
     const isCN = updown === 'cn';
-    // Exact Nova --market-up / --market-down tokens from web/src/styles/index.css
     const marketGreen = isDark ? '#22d39a' : '#0ea56a';
     const marketRed = isDark ? '#ff5c6c' : '#e5484d';
     const upColor = isCN ? marketRed : marketGreen;
     const downColor = isCN ? marketGreen : marketRed;
 
-    // Exact Nova --accent / --status-warning / --status-info tokens (aligned with ChartIndicatorModal)
     const accentColor = isDark ? '#8b7dff' : '#5b4dff';
     const warningColor = isDark ? '#ffb224' : '#d88a0b';
     const infoColor = isDark ? '#5eb0ff' : '#3b82f6';
@@ -339,12 +572,10 @@ export const KlineChart: React.FC<{
       textSecondary,
       surfaceRaised: isDark ? '#151820' : '#ffffff',
       borderStrong: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 18, 30, 0.15)',
-      // Clean TradingView / Nova crosshair — clearly visible without harshness
       crosshairLine: isDark ? 'rgba(163, 169, 182, 0.58)' : 'rgba(74, 81, 98, 0.5)',
       crosshairBadgeBg: isDark ? '#232836' : '#1f2430',
       crosshairBadgeBorder: isDark ? 'rgba(255, 255, 255, 0.14)' : '#1f2430',
       crosshairBadgeText: isDark ? '#f4f5f7' : '#ffffff',
-      // Pre-migration Nova moving average & reference line colors
       ma5Color: warningColor,
       ma10Color: '#06b6d4',
       ma20Color: accentColor,
@@ -366,6 +597,7 @@ export const KlineChart: React.FC<{
       accentColor,
       warningColor,
       infoColor,
+      compareColor: '#38bdf8',
       fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
       gridColor: isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.075)',
       axisBorderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.12)',
@@ -375,6 +607,13 @@ export const KlineChart: React.FC<{
 
   const buildStyles = (): DeepPartial<Styles> => {
     const p = readPalette();
+    const resolvedCandleType = isTimeShare ? 'area' : klineStyle;
+    const areaLineColor = isTimeShare
+      ? latestClose >= (prevClose ?? latestClose)
+        ? p.upColor
+        : p.downColor
+      : p.accentColor;
+
     return {
       grid: {
         show: true,
@@ -382,7 +621,7 @@ export const KlineChart: React.FC<{
         vertical: { show: true, size: 1, color: p.gridColor, style: 'solid' },
       },
       candle: {
-        type: 'candle_solid',
+        type: resolvedCandleType,
         bar: {
           compareRule: 'current_open',
           upColor: p.upColor,
@@ -395,10 +634,29 @@ export const KlineChart: React.FC<{
           downWickColor: p.downColor,
           noChangeWickColor: p.textMuted,
         },
+        area: {
+          lineSize: 1.8,
+          lineColor: areaLineColor,
+          value: 'close',
+          smooth: false,
+          backgroundColor: [
+            { offset: 0, color: colorWithAlpha(areaLineColor, 0.02) },
+            { offset: 1, color: colorWithAlpha(areaLineColor, p.isDark ? 0.24 : 0.18) },
+          ],
+          point: {
+            show: true,
+            color: areaLineColor,
+            radius: 3.5,
+            rippleColor: colorWithAlpha(areaLineColor, 0.28),
+            rippleRadius: 7,
+            animation: true,
+            animationDuration: 1200,
+          },
+        },
         priceMark: {
           show: true,
-          high: { show: true, color: p.textSecondary, textSize: 10, textFamily: p.fontFamily },
-          low: { show: true, color: p.textSecondary, textSize: 10, textFamily: p.fontFamily },
+          high: { show: !isTimeShare, color: p.textSecondary, textSize: 10, textFamily: p.fontFamily },
+          low: { show: !isTimeShare, color: p.textSecondary, textSize: 10, textFamily: p.fontFamily },
           last: {
             show: true,
             upColor: p.upColor,
@@ -419,21 +677,21 @@ export const KlineChart: React.FC<{
             },
           },
         },
-        // Futu / Broker immersive floating detail card on crosshair hover
+        // Floating detail card on crosshair hover (enriched with Δ$ & Amplitude%)
         tooltip: {
           showRule: 'follow_cross',
           showType: 'rect',
           offsetLeft: 8,
           offsetTop: 24,
           rect: {
-            position: 'fixed',
+            position: 'pointer',
             paddingLeft: 8,
             paddingRight: 8,
             paddingTop: 6,
             paddingBottom: 6,
-            offsetLeft: 8,
-            offsetTop: 24,
-            offsetRight: 8,
+            offsetLeft: 10,
+            offsetTop: 22,
+            offsetRight: 10,
             offsetBottom: 8,
             borderRadius: 8,
             borderSize: 1,
@@ -447,16 +705,18 @@ export const KlineChart: React.FC<{
             weight: 600,
             color: p.textColor,
             marginLeft: 0,
-            marginTop: 3,
+            marginTop: 2.5,
             marginRight: 0,
-            marginBottom: 3,
+            marginBottom: 2.5,
             defaultValue: '—',
             template: ({ prev, current }) => {
               if (!current) return [];
-              const prevClose = prev?.close ?? current.open;
-              const chgPct = prevClose > 0 ? ((current.close - prevClose) / prevClose) * 100 : 0;
-              const chgColor = chgPct >= 0 ? p.upColor : p.downColor;
-              const chgSign = chgPct >= 0 ? '+' : '';
+              const refPrev = prev?.close ?? current.open;
+              const chgAmt = current.close - refPrev;
+              const chgPct = refPrev > 0 ? (chgAmt / refPrev) * 100 : 0;
+              const ampPct = refPrev > 0 ? ((current.high - current.low) / refPrev) * 100 : 0;
+              const chgColor = chgAmt >= 0 ? p.upColor : p.downColor;
+              const chgSign = chgAmt >= 0 ? '+' : '';
               return [
                 {
                   title: { text: '时间 ', color: p.textMuted },
@@ -483,7 +743,14 @@ export const KlineChart: React.FC<{
                 },
                 {
                   title: { text: '涨跌 ', color: p.textMuted },
-                  value: { text: `${chgSign}${chgPct.toFixed(2)}%`, color: chgColor },
+                  value: {
+                    text: `${chgSign}${chgAmt.toFixed(2)} (${chgSign}${chgPct.toFixed(2)}%)`,
+                    color: chgColor,
+                  },
+                },
+                {
+                  title: { text: '振幅 ', color: p.textMuted },
+                  value: { text: `${ampPct.toFixed(2)}%`, color: p.textSecondary },
                 },
                 {
                   title: { text: '成交 ', color: p.textMuted },
@@ -611,7 +878,30 @@ export const KlineChart: React.FC<{
     };
   };
 
-  // 1. Initialize KLineChart v10 instance once when canvas container mounts
+  // Helper: persist all completed user drawings for the active symbol
+  const persistCurrentDrawings = useCallback(
+    (chart: Chart | null, sym: string) => {
+      if (!chart || !sym) return;
+      const list = chart.getOverlays({ groupId: USER_DRAW_GROUP });
+      const serializable: PersistedDrawing[] = [];
+      for (const ov of list) {
+        if (!ov.points || ov.points.length === 0) continue;
+        // Skip unfinished drawing in progress
+        if (ov.id === pendingDrawIdRef.current) continue;
+        const pts = ov.points
+          .filter((pt) => pt.timestamp !== undefined || pt.value !== undefined)
+          .map((pt) => ({ timestamp: pt.timestamp, value: pt.value }));
+        if (pts.length > 0) {
+          serializable.push({ name: ov.name, points: pts });
+        }
+      }
+      setDrawingCount(serializable.length);
+      savePersistedDrawings(sym, serializable);
+    },
+    []
+  );
+
+  // 1. Initialize KLineChart v10 instance + ResizeObserver + smooth mobile pinch gesture + crosshair/range hooks
   useEffect(() => {
     const el = containerRef.current;
     if (!el || bars.length === 0) return;
@@ -637,12 +927,66 @@ export const KlineChart: React.FC<{
           callback([], false);
         }
       },
+      subscribeBar: ({ callback }) => {
+        liveUpdateCbRef.current = callback;
+      },
+      unsubscribeBar: () => {
+        liveUpdateCbRef.current = null;
+      },
     });
 
-    // Smooth, jitter-free mobile pinch-zoom interception (capture phase on container):
-    // 1. Replaces KLineChart's noisy 5x incremental pinch with direct EMA-filtered proportional scaling.
-    // 2. Coalesces zoom updates to 1 requestAnimationFrame + 1.8px / 0.8% dead-zone to remove finger tremor.
-    // 3. Keeps scroll locked through the 2->1 finger lift transition so releasing a pinch never drifts/flings.
+    // Track crosshair for desktop top OHLC strip
+    const onCrosshair = (raw: unknown) => {
+      const ch = raw as Crosshair | undefined;
+      if (!ch || !ch.kLineData) {
+        setHoverOhlc(null);
+        return;
+      }
+      const d = ch.kLineData;
+      const idx = ch.dataIndex ?? -1;
+      const prevBar = idx > 0 ? barsRef.current[idx - 1] : undefined;
+      setHoverOhlc({
+        ts: d.timestamp,
+        open: d.open,
+        high: d.high,
+        low: d.low,
+        close: d.close,
+        prevClose: prevBar?.close ?? d.open,
+        volume: d.volume ?? 0,
+      });
+    };
+
+    // Track visible range to show/hide "回到最新" jump-to-realtime pill
+    const onRangeChange = () => {
+      try {
+        const vr = chart.getVisibleRange();
+        const total = barsRef.current.length;
+        setScrolledAway(total > 12 && vr.to < total - 3);
+      } catch {
+        // ignore if chart disposing
+      }
+    };
+
+    chart.subscribeAction('onCrosshairChange', onCrosshair);
+    chart.subscribeAction('onVisibleRangeChange', onRangeChange);
+
+    // ResizeObserver for sidebar collapse, window resize, workspace card span change, orientation change
+    let roRaf: number | null = null;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (roRaf !== null) return;
+        roRaf = window.requestAnimationFrame(() => {
+          roRaf = null;
+          if (chartRef.current === chart) {
+            chart.resize();
+          }
+        });
+      });
+      ro.observe(el);
+    }
+
+    // Smooth, jitter-free mobile pinch-zoom interception (capture phase on container)
     let pinching = false;
     let suppressSyntheticCancel = false;
     let startDist = 0;
@@ -766,6 +1110,10 @@ export const KlineChart: React.FC<{
     el.addEventListener('touchcancel', onTouchEndOrCancelCapture, { capture: true, passive: true });
 
     return () => {
+      chart.unsubscribeAction('onCrosshairChange', onCrosshair);
+      chart.unsubscribeAction('onVisibleRangeChange', onRangeChange);
+      if (ro) ro.disconnect();
+      if (roRaf !== null) window.cancelAnimationFrame(roRaf);
       el.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
       el.removeEventListener('touchmove', onTouchMoveCapture, { capture: true });
       el.removeEventListener('touchend', onTouchEndOrCancelCapture, { capture: true });
@@ -773,16 +1121,20 @@ export const KlineChart: React.FC<{
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (cooldownTimer !== null) window.clearTimeout(cooldownTimer);
       chart.setScrollEnabled(true);
+      liveUpdateCbRef.current = null;
       lastViewportKeyRef.current = '';
       lastDataSigRef.current = '';
+      lastFirstTsRef.current = 0;
+      lastBarLenRef.current = 0;
       chartRef.current = null;
       dispose(el);
     };
-    // Only recreate chart instance if transitioning between empty <-> non-empty bars
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bars.length > 0]);
 
-  // 2. Sync symbol, period, and bars into the live KLineChart instance without resetting user zoom on idle refetches
+  // 2. Sync symbol, period, and bars into live KLineChart:
+  //    - Incremental update via subscribeBar callback when only the tail bar(s) changed (zero flicker / zero resetData!)
+  //    - Full resetData + comfortable default viewport only on symbol/period switch or history shape change.
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
@@ -794,8 +1146,27 @@ export const KlineChart: React.FC<{
     }
 
     const viewportChanged = viewportKey !== lastViewportKeyRef.current;
+    const prevFirstT = lastFirstTsRef.current;
+    const prevLen = lastBarLenRef.current;
+    const canIncrementalUpdate =
+      !viewportChanged &&
+      liveUpdateCbRef.current !== null &&
+      prevFirstT === bars[0].t &&
+      bars.length >= prevLen &&
+      bars.length - prevLen <= 3;
+
     lastViewportKeyRef.current = viewportKey;
     lastDataSigRef.current = dataSig;
+    lastFirstTsRef.current = bars[0].t;
+    lastBarLenRef.current = bars.length;
+
+    if (canIncrementalUpdate && liveUpdateCbRef.current) {
+      const startIdx = Math.max(0, prevLen - 1);
+      for (let i = startIdx; i < klineData.length; i++) {
+        liveUpdateCbRef.current(klineData[i]);
+      }
+      return;
+    }
 
     const latestPrice = lastBar?.c ?? 100;
     const pricePrecision = latestPrice < 2 ? 4 : 2;
@@ -812,113 +1183,299 @@ export const KlineChart: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, klineRange, klineData]);
 
-  // Clear user drawings when switching to another ticker
+  // 2b. Direct SSE real-time tick streaming into the forming last candle (zero React re-renders)
+  useEffect(() => {
+    if (!symbol) return;
+    return subscribeLiveQuote(symbol, (tick) => {
+      const cb = liveUpdateCbRef.current;
+      const list = barsRef.current;
+      if (!cb || list.length === 0) return;
+      const px = tick.last_price;
+      if (!Number.isFinite(px) || px <= 0) return;
+      const last = list[list.length - 1];
+      const updated: KLineData = {
+        ...last,
+        close: px,
+        high: Math.max(last.high, px),
+        low: last.low > 0 ? Math.min(last.low, px) : px,
+      };
+      list[list.length - 1] = updated;
+      cb(updated);
+    });
+  }, [symbol]);
+
+  // 2c. Restore persisted user drawings when switching symbol or mounting canvas
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || bars.length === 0) return;
+    chart.removeOverlay({ groupId: USER_DRAW_GROUP });
+    selectedDrawingIdRef.current = null;
+    pendingDrawIdRef.current = null;
+    setActiveDrawTool(null);
+
+    const saved = loadPersistedDrawings(symbol);
+    if (saved.length === 0) {
+      setDrawingCount(0);
+      return;
+    }
+    const p = readPalette();
+    for (const item of saved) {
+      const isMeasure = item.name === 'folioMeasure';
+      chart.createOverlay({
+        name: item.name,
+        paneId: CANDLE_PANE_ID,
+        groupId: USER_DRAW_GROUP,
+        visible: !drawingsHidden,
+        points: item.points,
+        extendData: isMeasure
+          ? ({
+              upColor: p.upColor,
+              downColor: p.downColor,
+              textColor: p.textColor,
+              bgColor: colorWithAlpha(p.surfaceRaised, 0.95),
+              borderColor: p.borderStrong,
+            } satisfies MeasureExtendData)
+          : undefined,
+        onSelected: ({ overlay }) => {
+          selectedDrawingIdRef.current = overlay.id;
+        },
+        onDeselected: () => {
+          selectedDrawingIdRef.current = null;
+        },
+        onPressedMoveEnd: () => {
+          persistCurrentDrawings(chart, symbol);
+        },
+        onRemoved: () => {
+          persistCurrentDrawings(chart, symbol);
+        },
+      });
+    }
+    setDrawingCount(saved.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbol, bars.length > 0]);
+
+  // 2d. Toggle visibility of user drawings cleanly
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.removeOverlay({ groupId: USER_DRAW_GROUP });
-    setDrawingCount(0);
-    setActiveDrawTool(null);
-  }, [symbol]);
+    chart.overrideOverlay({ groupId: USER_DRAW_GROUP, visible: !drawingsHidden });
+  }, [drawingsHidden]);
 
-  // 3. Sync theme, updown semantic colors, timezone (default Beijing Time), and static Y-axis width dynamically
+  // 2e. Keyboard shortcuts: Esc cancels active drawing or exits fullscreen; Delete/Backspace removes selected drawing
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (pendingDrawIdRef.current && chartRef.current) {
+          chartRef.current.removeOverlay({ id: pendingDrawIdRef.current });
+          pendingDrawIdRef.current = null;
+          setActiveDrawTool(null);
+          return;
+        }
+        if (minuteMenuOpen) {
+          setMinuteMenuOpen(false);
+          return;
+        }
+        if (isFullscreen) {
+          setIsFullscreen(false);
+        }
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingIdRef.current && chartRef.current) {
+        const id = selectedDrawingIdRef.current;
+        selectedDrawingIdRef.current = null;
+        chartRef.current.removeOverlay({ id });
+        persistCurrentDrawings(chartRef.current, symbol);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen, minuteMenuOpen, persistCurrentDrawings, symbol]);
+
+  // Trigger resize when toggling fullscreen
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const raf = window.requestAnimationFrame(() => chart.resize());
+    return () => window.cancelAnimationFrame(raf);
+  }, [isFullscreen, totalChartHeight]);
+
+  // 3. Sync theme, updown semantic colors, timezone, candle style, static Y-axis width, and Y-axis scale (linear/log/%)
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
     chart.setTimezone(resolvedTimezone);
     chart.setStyles(buildStyles());
+    // Apply Y-axis scale type on candle pane (normal | logarithm | percentage)
+    const chartWithAxis = chart as Chart & {
+      overrideYAxis?: (yAxis: { paneId?: string; name?: string }) => void;
+    };
+    if (typeof chartWithAxis.overrideYAxis === 'function') {
+      try {
+        chartWithAxis.overrideYAxis({ paneId: CANDLE_PANE_ID, name: effectiveScale });
+      } catch {
+        // ignore if unsupported in mocked test environment
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedTheme, updown, fixedYAxisWidth, resolvedTimezone]);
+  }, [resolvedTheme, updown, fixedYAxisWidth, resolvedTimezone, klineStyle, isTimeShare, effectiveScale, prevClose]);
 
-  // 6. Sync main-pane indicators (MA/EMA/BOLL/VWAP), Volume pane, and Sub-pane (MACD/RSI/KDJ/ATR)
+  // 4. Sync main-pane indicators (MA/EMA/BOLL/VWAP/COMPARE), Volume pane, Sub-pane 1, and optional Sub-pane 2
+  const applySubIndicator = (chart: Chart, paneId: string, ind: SubIndicator, height: number, minHeight: number) => {
+    const p = readPalette();
+    const guideColor = p.isDark ? 'rgba(163, 169, 182, 0.36)' : 'rgba(74, 81, 98, 0.34)';
+    const bandFill = p.isDark ? 'rgba(139, 125, 255, 0.055)' : 'rgba(91, 77, 255, 0.045)';
+
+    if (ind === 'macd') {
+      chart.createIndicator(
+        {
+          name: 'MACD',
+          paneId,
+          calcParams: [...klineParams.macd],
+          styles: {
+            lines: [
+              { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.warningColor },
+              { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.accentColor },
+            ],
+          },
+        },
+        false
+      );
+    } else if (ind === 'rsi') {
+      chart.createIndicator(
+        {
+          name: 'FOLIO_RSI',
+          paneId,
+          calcParams: [klineParams.rsi],
+          extendData: { guideColor, bandFill },
+          styles: {
+            lines: [{ style: 'solid', smooth: false, size: 1.5, dashedValue: [2, 2], color: p.accentColor }],
+          },
+        },
+        false
+      );
+    } else if (ind === 'kdj') {
+      chart.createIndicator(
+        {
+          name: 'FOLIO_KDJ',
+          paneId,
+          calcParams: [...klineParams.kdj],
+          extendData: { guideColor, bandFill },
+          styles: {
+            lines: [
+              { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.warningColor },
+              { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.infoColor },
+              { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.accentColor },
+            ],
+          },
+        },
+        false
+      );
+    } else if (ind === 'atr') {
+      chart.createIndicator(
+        {
+          name: 'ATR',
+          paneId,
+          calcParams: [klineParams.atr],
+          styles: {
+            lines: [{ style: 'solid', smooth: false, size: 1.5, dashedValue: [2, 2], color: '#14b8a6' }],
+          },
+        },
+        false
+      );
+    }
+    chart.setPaneOptions({ id: paneId, height, minHeight, dragEnabled: true });
+  };
+
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
 
     const p = readPalette();
 
-    // Clear existing indicators cleanly before re-applying enabled set
     chart.removeIndicator({ paneId: CANDLE_PANE_ID });
     chart.removeIndicator({ paneId: VOL_PANE_ID });
     chart.removeIndicator({ paneId: SUB_PANE_ID });
+    chart.removeIndicator({ paneId: SUB_PANE_2_ID });
 
-    // Main pane: Moving Averages (MA5/10/20/50/120/200)
-    const maSpecs: Array<{ on: boolean; period: number; color: string }> = [
-      { on: klineSettings.ma5, period: 5, color: p.ma5Color },
-      { on: klineSettings.ma10, period: 10, color: p.ma10Color },
-      { on: klineSettings.ma20, period: 20, color: p.ma20Color },
-      { on: klineSettings.ma50, period: 50, color: p.ma50Color },
-      { on: klineSettings.ma120, period: 120, color: p.ma120Color },
-      { on: klineSettings.ma200, period: 200, color: p.ma200Color },
-    ];
-    const activeMa = maSpecs.filter((m) => m.on);
-    if (activeMa.length > 0) {
-      chart.createIndicator(
-        {
-          name: 'MA',
-          paneId: CANDLE_PANE_ID,
-          calcParams: activeMa.map((m) => m.period),
-          styles: {
-            lines: activeMa.map((m) => ({
-              style: 'solid' as const,
-              smooth: false,
-              size: m.period === 200 ? 1.8 : 1.35,
-              dashedValue: [2, 2],
-              color: m.color,
-            })),
+    // Main pane: Moving Averages (hidden on Time-sharing to keep intraday curve clean)
+    if (!isTimeShare) {
+      const maSpecs: Array<{ on: boolean; period: number; color: string }> = [
+        { on: klineSettings.ma5, period: klineParams.ma[0], color: p.ma5Color },
+        { on: klineSettings.ma10, period: klineParams.ma[1], color: p.ma10Color },
+        { on: klineSettings.ma20, period: klineParams.ma[2], color: p.ma20Color },
+        { on: klineSettings.ma50, period: klineParams.ma[3], color: p.ma50Color },
+        { on: klineSettings.ma120, period: klineParams.ma[4], color: p.ma120Color },
+        { on: klineSettings.ma200, period: klineParams.ma[5], color: p.ma200Color },
+      ];
+      const activeMa = maSpecs.filter((m) => m.on);
+      if (activeMa.length > 0) {
+        chart.createIndicator(
+          {
+            name: 'MA',
+            paneId: CANDLE_PANE_ID,
+            calcParams: activeMa.map((m) => m.period),
+            styles: {
+              lines: activeMa.map((m) => ({
+                style: 'solid' as const,
+                smooth: false,
+                size: m.period >= 200 ? 1.8 : 1.35,
+                dashedValue: [2, 2],
+                color: m.color,
+              })),
+            },
           },
-        },
-        true
-      );
+          true
+        );
+      }
+
+      const emaSpecs: Array<{ on: boolean; period: number; color: string }> = [
+        { on: klineSettings.ema12, period: klineParams.ema[0], color: '#14b8a6' },
+        { on: klineSettings.ema26, period: klineParams.ema[1], color: '#f97316' },
+      ];
+      const activeEma = emaSpecs.filter((e) => e.on);
+      if (activeEma.length > 0) {
+        chart.createIndicator(
+          {
+            name: 'EMA',
+            paneId: CANDLE_PANE_ID,
+            calcParams: activeEma.map((e) => e.period),
+            styles: {
+              lines: activeEma.map((e) => ({
+                style: 'solid' as const,
+                smooth: false,
+                size: 1.2,
+                dashedValue: [2, 2],
+                color: e.color,
+              })),
+            },
+          },
+          true
+        );
+      }
+
+      if (klineSettings.boll) {
+        chart.createIndicator(
+          {
+            name: 'BOLL',
+            paneId: CANDLE_PANE_ID,
+            calcParams: [...klineParams.boll],
+            styles: {
+              lines: [
+                { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
+                { style: 'dashed', smooth: false, size: 1, dashedValue: [2, 3], color: colorWithAlpha('#38bdf8', 0.45) },
+                { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
+              ],
+            },
+          },
+          true
+        );
+      }
     }
 
-    // Main pane: Exponential MAs (EMA12/26)
-    const emaSpecs: Array<{ on: boolean; period: number; color: string }> = [
-      { on: klineSettings.ema12, period: 12, color: '#14b8a6' },
-      { on: klineSettings.ema26, period: 26, color: '#f97316' },
-    ];
-    const activeEma = emaSpecs.filter((e) => e.on);
-    if (activeEma.length > 0) {
-      chart.createIndicator(
-        {
-          name: 'EMA',
-          paneId: CANDLE_PANE_ID,
-          calcParams: activeEma.map((e) => e.period),
-          styles: {
-            lines: activeEma.map((e) => ({
-              style: 'solid' as const,
-              smooth: false,
-              size: 1.2,
-              dashedValue: [2, 2],
-              color: e.color,
-            })),
-          },
-        },
-        true
-      );
-    }
-
-    // Main pane: BOLL(20, 2)
-    if (klineSettings.boll) {
-      chart.createIndicator(
-        {
-          name: 'BOLL',
-          paneId: CANDLE_PANE_ID,
-          calcParams: [20, 2],
-          styles: {
-            lines: [
-              { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
-              { style: 'dashed', smooth: false, size: 1, dashedValue: [2, 3], color: colorWithAlpha('#38bdf8', 0.45) },
-              { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
-            ],
-          },
-        },
-        true
-      );
-    }
-
-    // Main pane: VWAP
-    if (klineSettings.vwap) {
+    // VWAP: enabled explicitly OR automatically on 分时 (Time-sharing) mode as classic average price line
+    if (klineSettings.vwap || isTimeShare) {
       chart.createIndicator(
         {
           name: 'VWAP',
@@ -926,7 +1483,13 @@ export const KlineChart: React.FC<{
           extendData: isIntraday,
           styles: {
             lines: [
-              { style: 'dashed', smooth: false, size: 1.2, dashedValue: [2, 3], color: '#eab308' },
+              {
+                style: isTimeShare ? 'solid' : 'dashed',
+                smooth: false,
+                size: isTimeShare ? 1.3 : 1.2,
+                dashedValue: [2, 3],
+                color: '#eab308',
+              },
             ],
           },
         },
@@ -934,7 +1497,27 @@ export const KlineChart: React.FC<{
       );
     }
 
-    // Dedicated Volume Pane (cleanly separated from candles, resizable via drag)
+    // Main pane: Optional Benchmark Overlay Comparison (SPY / QQQ)
+    if (activeCompareSymbol && compareBars && compareBars.length > 1) {
+      const cmpExt: CompareExtendData = {
+        symbol: activeCompareSymbol,
+        bars: compareBars,
+        color: p.compareColor,
+      };
+      chart.createIndicator(
+        {
+          name: 'FOLIO_COMPARE',
+          paneId: CANDLE_PANE_ID,
+          extendData: cmpExt,
+          styles: {
+            lines: [{ style: 'solid', smooth: false, size: 1.5, dashedValue: [2, 2], color: p.compareColor }],
+          },
+        },
+        true
+      );
+    }
+
+    // Dedicated Volume Pane
     if (klineSettings.volume) {
       chart.createIndicator(
         {
@@ -961,89 +1544,42 @@ export const KlineChart: React.FC<{
         },
         false
       );
-      chart.setPaneOptions({
-        id: VOL_PANE_ID,
-        height: volPaneH,
-        minHeight: 54,
-        dragEnabled: true,
-      });
+      chart.setPaneOptions({ id: VOL_PANE_ID, height: volPaneH, minHeight: 54, dragEnabled: true });
     }
 
-    // Dedicated Sub-Pane (MACD / RSI / KDJ / ATR)
+    // Sub-Pane 1
     if (subInd !== 'none') {
-      if (subInd === 'macd') {
-        chart.createIndicator(
-          {
-            name: 'MACD',
-            paneId: SUB_PANE_ID,
-            calcParams: [12, 26, 9],
-            styles: {
-              lines: [
-                { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.warningColor },
-                { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.accentColor },
-              ],
-            },
-          },
-          false
-        );
-      } else if (subInd === 'rsi') {
-        chart.createIndicator(
-          {
-            name: 'RSI',
-            paneId: SUB_PANE_ID,
-            calcParams: [14],
-            styles: {
-              lines: [
-                { style: 'solid', smooth: false, size: 1.5, dashedValue: [2, 2], color: p.accentColor },
-              ],
-            },
-          },
-          false
-        );
-      } else if (subInd === 'kdj') {
-        chart.createIndicator(
-          {
-            name: 'KDJ',
-            paneId: SUB_PANE_ID,
-            calcParams: [9, 3, 3],
-            styles: {
-              lines: [
-                { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.warningColor },
-                { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.infoColor },
-                { style: 'solid', smooth: false, size: 1.2, dashedValue: [2, 2], color: p.accentColor },
-              ],
-            },
-          },
-          false
-        );
-      } else if (subInd === 'atr') {
-        chart.createIndicator(
-          {
-            name: 'ATR',
-            paneId: SUB_PANE_ID,
-            calcParams: [14],
-            styles: {
-              lines: [
-                { style: 'solid', smooth: false, size: 1.5, dashedValue: [2, 2], color: '#14b8a6' },
-              ],
-            },
-          },
-          false
-        );
-      }
-      chart.setPaneOptions({
-        id: SUB_PANE_ID,
-        height: subPaneH,
-        minHeight: 72,
-        dragEnabled: true,
-      });
+      applySubIndicator(chart, SUB_PANE_ID, subInd, subPaneH, 70);
+    }
+
+    // Sub-Pane 2 (optional dual sub-pane)
+    if (effectiveSubInd2 !== 'none') {
+      applySubIndicator(chart, SUB_PANE_2_ID, effectiveSubInd2, subPane2H, 68);
     }
 
     chart.resize();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [klineSettings, subInd, isIntraday, resolvedTheme, updown, totalChartHeight, bars.length > 0]);
+  }, [
+    klineSettings,
+    klineParams,
+    subInd,
+    effectiveSubInd2,
+    isIntraday,
+    isTimeShare,
+    activeCompareSymbol,
+    compareBars,
+    resolvedTheme,
+    updown,
+    totalChartHeight,
+    bars.length > 0,
+  ]);
 
-  // 7. Sync Position Cost Lines (Avg Cost / HIFO Cost / Analyst Target) & Execution Markers
+  // Stable bar structural signature so reference overlays & execution markers don't thrash on every quote tick
+  const barStructureSig =
+    bars.length > 0 ? `${bars.length}:${bars[0].t}:${bars[bars.length - 1].t}` : 'empty';
+
+  // 5. Sync Cost Lines (with % delta), Active Orders, Price Alerts, Prev-Close, Aggregated Execution Markers,
+  //    Corporate Events (E/D/S), and Extended-Hours Session Bands
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
@@ -1051,7 +1587,10 @@ export const KlineChart: React.FC<{
     const p = readPalette();
     chart.removeOverlay({ groupId: REF_OVERLAY_GROUP });
     chart.removeOverlay({ groupId: EXEC_OVERLAY_GROUP });
+    chart.removeOverlay({ groupId: EVENT_OVERLAY_GROUP });
+    chart.removeOverlay({ groupId: SESSION_OVERLAY_GROUP });
 
+    const refPrice = bars[bars.length - 1]?.c ?? 0;
     const refOverlays: Array<{
       name: string;
       paneId: string;
@@ -1061,7 +1600,30 @@ export const KlineChart: React.FC<{
       extendData: CostLineExtendData;
     }> = [];
 
+    // Time-sharing: yesterday's close reference line
+    if (isTimeShare && prevClose && prevClose > 0) {
+      refOverlays.push({
+        name: 'folioCostLine',
+        paneId: CANDLE_PANE_ID,
+        groupId: REF_OVERLAY_GROUP,
+        lock: true,
+        points: [{ value: prevClose }],
+        extendData: {
+          label: '昨收',
+          priceText: fmtPrice(prevClose),
+          color: p.textMuted,
+          textColor: p.lastBadgeText,
+          labelBg: colorWithAlpha(p.surfaceRaised, 0.9),
+          labelBorder: p.borderStrong,
+          dashedValue: [3, 3],
+          kind: 'prev_close',
+        },
+      });
+    }
+
+    // Avg Cost line with relative % distance
     if (klineSettings.avgCost && !privacy && avgCost && avgCost > 0) {
+      const deltaText = refPrice > 0 ? fmtSignedPct(((refPrice - avgCost) / avgCost) * 100) : undefined;
       refOverlays.push({
         name: 'folioCostLine',
         paneId: CANDLE_PANE_ID,
@@ -1071,14 +1633,18 @@ export const KlineChart: React.FC<{
         extendData: {
           label: '均价成本',
           priceText: fmtPrice(avgCost),
+          deltaText,
           color: p.avgCostColor,
           textColor: p.avgCostText,
           labelBg: p.avgCostLabelBg,
           labelBorder: p.avgCostLabelBorder,
           dashedValue: [5, 4],
+          kind: 'cost',
         },
       });
     }
+
+    // HIFO Next Lot Cost line
     if (
       klineSettings.hifoCost &&
       !privacy &&
@@ -1086,6 +1652,7 @@ export const KlineChart: React.FC<{
       hifoNextCost > 0 &&
       (!klineSettings.avgCost || !avgCost || Math.abs(hifoNextCost - avgCost) > 0.05)
     ) {
+      const deltaText = refPrice > 0 ? fmtSignedPct(((refPrice - hifoNextCost) / hifoNextCost) * 100) : undefined;
       refOverlays.push({
         name: 'folioCostLine',
         paneId: CANDLE_PANE_ID,
@@ -1095,15 +1662,20 @@ export const KlineChart: React.FC<{
         extendData: {
           label: 'HIFO首抵',
           priceText: fmtPrice(hifoNextCost),
+          deltaText,
           color: p.hifoCostColor,
           textColor: p.hifoCostText,
           labelBg: p.hifoCostLabelBg,
           labelBorder: p.hifoCostLabelBorder,
           dashedValue: [2, 3],
+          kind: 'cost',
         },
       });
     }
+
+    // Analyst Consensus Target line with upside/downside %
     if (klineSettings.targetLine && analystTargetAvg && analystTargetAvg > 0) {
+      const deltaText = refPrice > 0 ? fmtSignedPct(((analystTargetAvg - refPrice) / refPrice) * 100) : undefined;
       refOverlays.push({
         name: 'folioCostLine',
         paneId: CANDLE_PANE_ID,
@@ -1113,75 +1685,207 @@ export const KlineChart: React.FC<{
         extendData: {
           label: '一致目标',
           priceText: fmtPrice(analystTargetAvg),
+          deltaText,
           color: p.targetColor,
           textColor: p.targetText,
           labelBg: p.targetLabelBg,
           labelBorder: p.targetLabelBorder,
           dashedValue: [5, 4],
+          kind: 'target',
         },
       });
+    }
+
+    // Active Limit / Stop Orders on this symbol
+    if (klineSettings.orders && !privacy && activeOrders && activeOrders.length > 0) {
+      for (const ord of activeOrders.slice(0, 6)) {
+        const ordPx = ord.price && ord.price > 0 ? ord.price : ord.stop_price && ord.stop_price > 0 ? ord.stop_price : 0;
+        if (ordPx <= 0) continue;
+        const isBuy = ord.side === 'BUY';
+        const clr = isBuy ? p.upColor : p.downColor;
+        const kindLabel = ord.order_type === 'STOP' || ord.order_type === 'STOP_LIMIT' ? '止损' : '限价';
+        const qtyTag = ord.quantity > 0 ? ` · ${ord.quantity}股` : '';
+        refOverlays.push({
+          name: 'folioCostLine',
+          paneId: CANDLE_PANE_ID,
+          groupId: REF_OVERLAY_GROUP,
+          lock: true,
+          points: [{ value: ordPx }],
+          extendData: {
+            label: `${isBuy ? '买' : '卖'}${kindLabel}${qtyTag}`,
+            priceText: fmtPrice(ordPx),
+            color: clr,
+            textColor: p.lastBadgeText,
+            labelBg: colorWithAlpha(clr, p.isDark ? 0.16 : 0.1),
+            labelBorder: colorWithAlpha(clr, 0.45),
+            dashedValue: [6, 3],
+            kind: 'order',
+          },
+        });
+      }
+    }
+
+    // Enabled Price Alerts on this symbol
+    if (klineSettings.alerts && priceAlerts && priceAlerts.length > 0) {
+      for (const al of priceAlerts.slice(0, 6)) {
+        if (!al.enabled || al.threshold <= 0) continue;
+        const arrow = al.kind === 'PRICE_BELOW' ? '≤' : '≥';
+        refOverlays.push({
+          name: 'folioCostLine',
+          paneId: CANDLE_PANE_ID,
+          groupId: REF_OVERLAY_GROUP,
+          lock: true,
+          points: [{ value: al.threshold }],
+          extendData: {
+            label: `预警 ${arrow}`,
+            priceText: fmtPrice(al.threshold),
+            color: p.warningColor,
+            textColor: p.hifoCostText,
+            labelBg: p.hifoCostLabelBg,
+            labelBorder: p.hifoCostLabelBorder,
+            dashedValue: [3, 3],
+            kind: 'alert',
+          },
+        });
+      }
     }
 
     if (refOverlays.length > 0) {
       chart.createOverlay(refOverlays);
     }
 
-    // Execution BUY / SELL markers
+    // Aggregated Execution BUY / SELL markers (O(M log N) + deduplicated per candlestick)
     if (klineSettings.executions && !privacy && executions && executions.length > 0) {
+      const grouped = aggregateExecutionsByBar(bars, executions);
+      if (grouped.length > 0) {
+        const execOverlays = grouped.map((g) => ({
+          name: 'folioExecMarker',
+          paneId: CANDLE_PANE_ID,
+          groupId: EXEC_OVERLAY_GROUP,
+          lock: true,
+          points: [{ timestamp: g.barTime * 1000, value: g.anchorPrice }],
+          extendData: {
+            side: g.side,
+            text: g.text,
+            color: g.side === 'BUY' ? p.upColor : p.downColor,
+            textColor: p.lastBadgeText,
+            count: g.count,
+            avgPrice: g.avgPrice,
+            totalQty: g.totalQty,
+          } satisfies ExecMarkerExtendData,
+        }));
+        chart.createOverlay(execOverlays);
+      }
+    }
+
+    // Corporate Action Event Markers (Earnings / Ex-Dividend / Split) on daily/weekly/monthly charts
+    if (
+      klineSettings.events &&
+      !isIntraday &&
+      corporateEvents &&
+      corporateEvents.length > 0
+    ) {
       const firstT = bars[0].t - 7 * 86400;
       const lastT = bars[bars.length - 1].t + 7 * 86400;
-      const execOverlays: Array<{
+      const seenEventKeys = new Set<string>();
+      const eventOverlays: Array<{
         name: string;
         paneId: string;
         groupId: string;
         lock: boolean;
         points: Array<{ timestamp: number; value: number }>;
-        extendData: ExecMarkerExtendData;
+        extendData: EventMarkerExtendData;
       }> = [];
 
-      for (const ex of executions) {
-        if (ex.ts < firstT || ex.ts > lastT) continue;
-        let bestBar = bars[0];
-        let minDiff = Math.abs(bars[0].t - ex.ts);
-        for (const b of bars) {
-          const diff = Math.abs(b.t - ex.ts);
-          if (diff < minDiff) {
-            minDiff = diff;
-            bestBar = b;
-          }
-        }
-        const isBuy = ex.side === 'BUY';
-        execOverlays.push({
-          name: 'folioExecMarker',
+      for (const ev of corporateEvents) {
+        const parsedMs = Date.parse(`${ev.date}T16:00:00Z`);
+        if (!Number.isFinite(parsedMs)) continue;
+        const sec = Math.floor(parsedMs / 1000);
+        if (sec < firstT || sec > lastT) continue;
+        const idx = findNearestBarIndex(bars, sec);
+        if (idx < 0) continue;
+        const dedupeKey = `${idx}:${ev.kind}`;
+        if (seenEventKeys.has(dedupeKey)) continue;
+        seenEventKeys.add(dedupeKey);
+
+        const bar = bars[idx];
+        const badge = ev.kind === 'earnings' ? 'E' : ev.kind === 'dividend' ? 'D' : 'S';
+        const color =
+          ev.kind === 'earnings'
+            ? p.accentColor
+            : ev.kind === 'dividend'
+            ? p.infoColor
+            : p.warningColor;
+        eventOverlays.push({
+          name: 'folioEventMarker',
           paneId: CANDLE_PANE_ID,
-          groupId: EXEC_OVERLAY_GROUP,
+          groupId: EVENT_OVERLAY_GROUP,
           lock: true,
-          points: [{ timestamp: bestBar.t * 1000, value: isBuy ? bestBar.l : bestBar.h }],
+          points: [{ timestamp: bar.t * 1000, value: bar.l }],
           extendData: {
-            side: isBuy ? 'BUY' : 'SELL',
-            text: `${isBuy ? 'B' : 'S'} $${ex.price.toFixed(0)}`,
-            color: isBuy ? p.upColor : p.downColor,
-            textColor: p.lastBadgeText,
+            kind: ev.kind,
+            badge,
+            label: ev.label,
+            color,
+            textColor: '#ffffff',
           },
         });
       }
+      if (eventOverlays.length > 0) {
+        chart.createOverlay(eventOverlays);
+      }
+    }
 
-      if (execOverlays.length > 0) {
-        chart.createOverlay(execOverlays);
+    // Extended-Hours Background Session Bands (Pre-market / After-hours visual shading)
+    if (isIntraday && extendedHours && klineSettings.sessionBands) {
+      const bands = computeSessionBands(bars);
+      if (bands.length > 0) {
+        const bandOverlays = bands.map((b) => ({
+          name: 'folioSessionBand',
+          paneId: CANDLE_PANE_ID,
+          groupId: SESSION_OVERLAY_GROUP,
+          lock: true,
+          points: [{ timestamp: b.startMs }, { timestamp: b.endMs }],
+          extendData: {
+            session: b.session,
+            fillColor:
+              b.session === 'pre'
+                ? p.isDark
+                  ? 'rgba(255, 178, 36, 0.055)'
+                  : 'rgba(216, 138, 11, 0.06)'
+                : p.isDark
+                ? 'rgba(139, 125, 255, 0.065)'
+                : 'rgba(91, 77, 255, 0.055)',
+            label: b.session === 'pre' ? '盘前' : '盘后',
+            labelColor: p.textMuted,
+          } satisfies SessionBandExtendData,
+        }));
+        chart.createOverlay(bandOverlays);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    bars,
+    barStructureSig,
+    isIntraday,
+    isTimeShare,
+    extendedHours,
+    prevClose,
     avgCost,
     hifoNextCost,
     analystTargetAvg,
     executions,
+    activeOrders,
+    priceAlerts,
+    corporateEvents,
     privacy,
     klineSettings.avgCost,
     klineSettings.hifoCost,
     klineSettings.targetLine,
     klineSettings.executions,
+    klineSettings.orders,
+    klineSettings.alerts,
+    klineSettings.events,
+    klineSettings.sessionBands,
     resolvedTheme,
     updown,
   ]);
@@ -1202,32 +1906,123 @@ export const KlineChart: React.FC<{
   const handleStartDrawing = (toolId: string) => {
     const chart = chartRef.current;
     if (!chart) return;
+    // If clicking same active tool again, cancel it
+    if (activeDrawTool === toolId && pendingDrawIdRef.current) {
+      chart.removeOverlay({ id: pendingDrawIdRef.current });
+      pendingDrawIdRef.current = null;
+      setActiveDrawTool(null);
+      return;
+    }
+    setDrawingsHidden(false);
     setActiveDrawTool(toolId);
-    chart.createOverlay({
+    const p = readPalette();
+    const isMeasure = toolId === 'folioMeasure';
+    const createdId = chart.createOverlay({
       name: toolId,
       paneId: CANDLE_PANE_ID,
       groupId: USER_DRAW_GROUP,
       mode: 'weak_magnet',
+      extendData: isMeasure
+        ? ({
+            upColor: p.upColor,
+            downColor: p.downColor,
+            textColor: p.textColor,
+            bgColor: colorWithAlpha(p.surfaceRaised, 0.95),
+            borderColor: p.borderStrong,
+          } satisfies MeasureExtendData)
+        : undefined,
       onDrawEnd: () => {
+        pendingDrawIdRef.current = null;
         setActiveDrawTool(null);
-        setDrawingCount(chart.getOverlays({ groupId: USER_DRAW_GROUP }).length);
+        persistCurrentDrawings(chart, symbol);
+      },
+      onSelected: ({ overlay }) => {
+        selectedDrawingIdRef.current = overlay.id;
+      },
+      onDeselected: () => {
+        selectedDrawingIdRef.current = null;
+      },
+      onPressedMoveEnd: () => {
+        persistCurrentDrawings(chart, symbol);
       },
       onRemoved: () => {
-        setDrawingCount(chart.getOverlays({ groupId: USER_DRAW_GROUP }).length);
+        persistCurrentDrawings(chart, symbol);
       },
     });
+    pendingDrawIdRef.current = typeof createdId === 'string' ? createdId : null;
+  };
+
+  const handleUndoDrawing = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const list = chart.getOverlays({ groupId: USER_DRAW_GROUP });
+    if (list.length === 0) return;
+    const lastOv = list[list.length - 1];
+    chart.removeOverlay({ id: lastOv.id });
+    if (pendingDrawIdRef.current === lastOv.id) {
+      pendingDrawIdRef.current = null;
+      setActiveDrawTool(null);
+    }
+    persistCurrentDrawings(chart, symbol);
   };
 
   const handleClearDrawings = () => {
     const chart = chartRef.current;
     if (!chart) return;
     chart.removeOverlay({ groupId: USER_DRAW_GROUP });
+    pendingDrawIdRef.current = null;
+    selectedDrawingIdRef.current = null;
     setDrawingCount(0);
     setActiveDrawTool(null);
+    savePersistedDrawings(symbol, []);
   };
 
+  const handleCycleScale = () => {
+    const next: KlineScaleType =
+      klineScale === 'normal' ? 'logarithm' : klineScale === 'logarithm' ? 'percentage' : 'normal';
+    setKlineScale(next);
+  };
+
+  const scaleLabel =
+    effectiveScale === 'logarithm' ? '对数' : effectiveScale === 'percentage' ? '%' : '线性';
+
+  const latestBarSnapshot = useMemo<HoverOhlcSnapshot | null>(() => {
+    if (bars.length === 0) return null;
+    const cur = bars[bars.length - 1];
+    const prev = bars.length > 1 ? bars[bars.length - 2] : undefined;
+    return {
+      ts: cur.t * 1000,
+      open: cur.o,
+      high: cur.h,
+      low: cur.l,
+      close: cur.c,
+      prevClose: prev?.c ?? cur.o,
+      volume: cur.v ?? 0,
+    };
+  }, [bars]);
+
+  const stripOhlc = hoverOhlc ?? latestBarSnapshot;
+  const stripDelta = stripOhlc ? stripOhlc.close - stripOhlc.prevClose : 0;
+  const stripPct = stripOhlc && stripOhlc.prevClose > 0 ? (stripDelta / stripOhlc.prevClose) * 100 : 0;
+  const stripAmp =
+    stripOhlc && stripOhlc.prevClose > 0 ? ((stripOhlc.high - stripOhlc.low) / stripOhlc.prevClose) * 100 : 0;
+
+  const degradedSourceHint =
+    source === 'moomoo'
+      ? '降级源 · 370根上限'
+      : source === 'cache'
+      ? '离线缓存'
+      : null;
+
+  const rootClass = isFullscreen
+    ? 'fixed inset-0 z-50 flex flex-col p-3 sm:p-5 overflow-y-auto space-y-2'
+    : 'space-y-2';
+
   return (
-    <div className="space-y-2">
+    <div
+      className={rootClass}
+      style={isFullscreen ? { backgroundColor: 'var(--surface)' } : undefined}
+    >
       {title && (
         <div data-testid="kline-header-row" className="flex items-center justify-between gap-2 pb-0.5">
           <div className="min-w-0 flex-1">
@@ -1268,7 +2063,7 @@ export const KlineChart: React.FC<{
         </div>
       )}
 
-      {/* Unified Compact Top Toolbar: 日/周/月/季/年/5分 + Drawing + Indicator Manager */}
+      {/* Unified Compact Top Toolbar: 分时/日/周/月/季/年/5分 + 更多分钟 + 对数/画线/指标/全屏 */}
       <div
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-1.5"
         style={{
@@ -1276,13 +2071,13 @@ export const KlineChart: React.FC<{
           boxShadow: 'inset 0 0 0 1px var(--border)',
         }}
       >
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
           <span
             className="inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 pr-0.5"
             style={{ color: 'var(--text-muted)' }}
           >
             <Calendar className="h-3.5 w-3.5" />
-            日期
+            周期
           </span>
           {KLINE_PERIOD_BUTTONS.map((p) => {
             const active = klineRange === p.value;
@@ -1290,7 +2085,10 @@ export const KlineChart: React.FC<{
               <button
                 key={p.value}
                 type="button"
-                onClick={() => setKlineRange(p.value)}
+                onClick={() => {
+                  setMinuteMenuOpen(false);
+                  setKlineRange(p.value);
+                }}
                 style={
                   active
                     ? {
@@ -1307,9 +2105,84 @@ export const KlineChart: React.FC<{
               </button>
             );
           })}
+
+          {/* Extra Minute Selector (1m / 15m / 30m / 60m) */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              data-testid="kline-more-minutes-btn"
+              onClick={() => setMinuteMenuOpen((v) => !v)}
+              style={
+                activeExtraMinute
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                  : { color: 'var(--text-secondary)' }
+              }
+              className="press inline-flex items-center gap-0.5 h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            >
+              <span>{activeExtraMinute ? activeExtraMinute.label : '分钟'}</span>
+              <ChevronDown className="h-3 w-3" />
+            </button>
+            {minuteMenuOpen && (
+              <div
+                data-testid="kline-minute-dropdown"
+                className="fixed sm:absolute left-auto right-auto sm:left-0 mt-1.5 z-40 rounded-xl p-1 flex items-center gap-1 shadow-lg"
+                style={{
+                  backgroundColor: 'var(--surface-raised)',
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.28), inset 0 0 0 1px var(--border-strong)',
+                }}
+              >
+                {EXTRA_MINUTE_OPTIONS.map((opt) => {
+                  const active = klineRange === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setKlineRange(opt.value);
+                        setMinuteMenuOpen(false);
+                      }}
+                      style={
+                        active
+                          ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                          : { color: 'var(--text-secondary)' }
+                      }
+                      className="press h-6 rounded-lg px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)]"
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className={`${title ? 'hidden md:flex' : 'flex'} flex-wrap items-center gap-1.5 num text-xs`}>
+          {/* Quick Scale Toggle (线性 / 对数 / %) */}
+          <button
+            type="button"
+            data-testid="kline-scale-toggle-btn"
+            onClick={handleCycleScale}
+            title="切换 Y 轴坐标（线性 / 对数 / 百分比）"
+            style={chipStyle(effectiveScale !== 'normal')}
+            className="press shrink-0 inline-flex items-center h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
+          >
+            {scaleLabel}
+          </button>
+
+          {/* Active Compare Badge (click to clear) */}
+          {activeCompareSymbol && (
+            <button
+              type="button"
+              onClick={() => setKlineCompare('')}
+              title="点击取消叠加对比"
+              style={chipStyle(true)}
+              className="press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+            >
+              <span>对比 {activeCompareSymbol} ×</span>
+            </button>
+          )}
+
           {/* Collapsible Drawing Tool Drawer Toggle */}
           <button
             type="button"
@@ -1352,10 +2225,23 @@ export const KlineChart: React.FC<{
               {activeIndicatorCount}
             </span>
           </button>
+
+          {/* Fullscreen Toggle */}
+          <button
+            type="button"
+            data-testid="kline-fullscreen-btn"
+            onClick={() => setIsFullscreen((v) => !v)}
+            title={isFullscreen ? '退出全屏 (Esc)' : '全屏看盘'}
+            aria-label={isFullscreen ? '退出全屏' : '全屏看盘'}
+            style={chipStyle(isFullscreen)}
+            className="press shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full cursor-pointer"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
         </div>
       </div>
 
-      {/* Expandable Pro Drawing Tool Strip (hidden by default for clean canvas) */}
+      {/* Expandable Pro Drawing Tool Strip (with Measure Ruler, Undo, Hide/Show, Clear & Persistence) */}
       {drawBarOpen && (
         <div
           data-testid="kline-draw-toolbar"
@@ -1378,17 +2264,40 @@ export const KlineChart: React.FC<{
                       ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
                       : { color: 'var(--text-secondary)' }
                   }
-                  className="press h-6 rounded-full px-2.5 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                  className="press inline-flex items-center gap-1 h-6 rounded-full px-2.5 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                 >
+                  {tool.isMeasure && <Ruler className="h-3 w-3" />}
                   {tool.label}
                 </button>
               );
             })}
           </div>
-          <div className="flex items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             {activeDrawTool && (
-              <span style={{ color: 'var(--accent)' }}>在图表点击选点绘制…</span>
+              <span style={{ color: 'var(--accent)' }}>点击选点绘制 (Esc 取消)</span>
             )}
+            <button
+              type="button"
+              disabled={drawingCount === 0}
+              onClick={handleUndoDrawing}
+              title="撤销上一条画线"
+              className="press inline-flex items-center gap-1 h-6 rounded-full px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40 disabled:cursor-default"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Undo2 className="h-3 w-3" />
+              撤销
+            </button>
+            <button
+              type="button"
+              disabled={drawingCount === 0}
+              onClick={() => setDrawingsHidden((v) => !v)}
+              title={drawingsHidden ? '显示全部画线' : '暂时隐藏画线'}
+              className="press inline-flex items-center gap-1 h-6 rounded-full px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40 disabled:cursor-default"
+              style={{ color: drawingsHidden ? 'var(--accent)' : 'var(--text-secondary)' }}
+            >
+              {drawingsHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              {drawingsHidden ? '显示' : '隐藏'}
+            </button>
             <button
               type="button"
               disabled={drawingCount === 0}
@@ -1403,7 +2312,7 @@ export const KlineChart: React.FC<{
         </div>
       )}
 
-      {/* Style C: Immersive Futu/Broker Single-Canvas Multi-Pane Frame + Bottom Direct Sub-Pane Strip */}
+      {/* Main Multi-Pane KLineChart Frame */}
       {loading && bars.length === 0 ? (
         <div
           className="h-[340px] sm:h-[440px] animate-pulse rounded-2xl"
@@ -1422,13 +2331,61 @@ export const KlineChart: React.FC<{
         </div>
       ) : (
         <div
-          className="rounded-xl overflow-hidden"
+          className="rounded-xl overflow-hidden flex flex-col"
           style={{
             backgroundColor:
               resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.015)' : 'rgba(15, 23, 42, 0.015)',
             boxShadow: 'inset 0 0 0 1px var(--border)',
           }}
         >
+          {/* Desktop Permanent Compact OHLC / Delta / Amplitude Strip (tracks crosshair without covering candles) */}
+          {stripOhlc && (
+            <div
+              data-testid="kline-ohlc-strip"
+              className="hidden sm:flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1 text-[11px] num"
+              style={{
+                borderBottom: '1px solid var(--border)',
+                backgroundColor: 'var(--surface-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span style={{ color: 'var(--text-muted)' }}>
+                {fmtBarTimestamp(stripOhlc.ts, klineRange, resolvedTimezone)}
+              </span>
+              <span>
+                开 <strong style={{ color: 'var(--text)' }}>{fmtPrice(stripOhlc.open)}</strong>
+              </span>
+              <span>
+                高 <strong style={{ color: 'var(--market-up)' }}>{fmtPrice(stripOhlc.high)}</strong>
+              </span>
+              <span>
+                低 <strong style={{ color: 'var(--market-down)' }}>{fmtPrice(stripOhlc.low)}</strong>
+              </span>
+              <span>
+                收{' '}
+                <strong style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                  {fmtPrice(stripOhlc.close)}
+                </strong>
+              </span>
+              <span style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                {stripDelta >= 0 ? '+' : ''}
+                {stripDelta.toFixed(2)} ({stripPct >= 0 ? '+' : ''}
+                {stripPct.toFixed(2)}%)
+              </span>
+              <span>
+                振幅 <strong style={{ color: 'var(--text)' }}>{stripAmp.toFixed(2)}%</strong>
+              </span>
+              {stripOhlc.volume > 0 && (
+                <span>
+                  量{' '}
+                  <strong style={{ color: 'var(--text)' }}>
+                    {fmtCompactMoney(stripOhlc.volume, false).replace(/^\$/, '')}
+                  </strong>
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Main Multi-Pane KLineChart Canvas */}
           <div className="relative w-full">
             <div
@@ -1436,9 +2393,29 @@ export const KlineChart: React.FC<{
               className="w-full"
               style={{ height: `${totalChartHeight}px` }}
             />
+            {/* Jump Back to Real-time Floating Pill (only shown when panned left into history) */}
+            {scrolledAway && (
+              <button
+                type="button"
+                data-testid="kline-jump-latest-btn"
+                onClick={() => {
+                  chartRef.current?.scrollToRealTime(220);
+                  setScrolledAway(false);
+                }}
+                className="press absolute bottom-8 right-16 z-20 inline-flex items-center gap-1 h-7 rounded-full px-3 text-[11px] font-semibold cursor-pointer shadow-md anim-fade"
+                style={{
+                  backgroundColor: 'var(--surface-raised)',
+                  color: 'var(--accent)',
+                  boxShadow: '0 4px 14px rgba(0,0,0,0.22), inset 0 0 0 1px var(--border-strong)',
+                }}
+              >
+                <span>回到最新</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            )}
           </div>
 
-          {/* Style C Signature Bottom Strip: Direct Sub-Pane Switcher */}
+          {/* Bottom Direct Sub-Pane Switcher + Quick Range Zoom + Timezone / Degraded Source Hint */}
           <div
             data-testid="kline-bottom-strip"
             className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]"
@@ -1483,19 +2460,57 @@ export const KlineChart: React.FC<{
                   </button>
                 );
               })}
+
+              {/* Quick Time-Horizon Zoom Shortcuts (Daily/Weekly/Monthly) */}
+              {!isIntraday && (
+                <>
+                  <span
+                    className="hidden lg:inline-block mx-1 h-3.5 w-px shrink-0"
+                    style={{ backgroundColor: 'var(--border-strong)' }}
+                  />
+                  <div className="hidden lg:flex items-center gap-0.5 num">
+                    {QUICK_ZOOM_WINDOWS.map((win) => (
+                      <button
+                        key={win.id}
+                        type="button"
+                        onClick={() => handleQuickZoom(win.days)}
+                        className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {win.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
-            <span
-              data-testid="kline-timezone-label"
-              className="shrink-0 text-[10.5px] font-medium whitespace-nowrap"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {resolveTimezoneLabel(resolvedTimezone)}
-            </span>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {degradedSourceHint && (
+                <span
+                  data-testid="kline-degraded-hint"
+                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--status-warning) 16%, transparent)',
+                    color: 'var(--status-warning)',
+                  }}
+                >
+                  {degradedSourceHint}
+                </span>
+              )}
+              <span
+                data-testid="kline-timezone-label"
+                className="shrink-0 text-[10.5px] font-medium whitespace-nowrap"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {resolveTimezoneLabel(resolvedTimezone)}
+              </span>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Dedicated Chart Indicator & Cost Line Manager Modal */}
+      {/* Dedicated Chart Indicator, Scale, Compare & Cost Line Manager Modal */}
       <ChartIndicatorModal
         open={indicatorModalOpen}
         onClose={() => setIndicatorModalOpen(false)}
@@ -1503,6 +2518,9 @@ export const KlineChart: React.FC<{
         hifoNextCost={hifoNextCost}
         analystTargetAvg={analystTargetAvg}
         executionsCount={executions?.length ?? 0}
+        activeOrdersCount={activeOrders?.length ?? 0}
+        priceAlertsCount={priceAlerts?.length ?? 0}
+        eventsCount={corporateEvents?.length ?? 0}
         extendedHours={extendedHours}
         onToggleExtendedHours={onToggleExtendedHours}
       />

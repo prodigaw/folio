@@ -400,6 +400,113 @@ func (s *Store) LoadTradingCalendar(ctx context.Context, market string) ([]domai
 	return out, src, upd, rows.Err()
 }
 
+// QueryDailyKlineCache loads persisted historical daily OHLCV bars for symbol sorted ascending.
+func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]domain.KlineBar, string, time.Time, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" {
+		return nil, "", time.Time{}, nil
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT bar_ts, open, high, low, close, volume, source, updated_at
+		FROM kline_daily_cache
+		WHERE symbol = ?
+		ORDER BY bar_ts ASC
+	`, sym)
+	if err != nil {
+		return nil, "", time.Time{}, err
+	}
+	defer rows.Close()
+
+	bars := make([]domain.KlineBar, 0, 512)
+	src := ""
+	var latestUpd time.Time
+	for rows.Next() {
+		var b domain.KlineBar
+		var rowSrc, updStr string
+		if err := rows.Scan(&b.Time, &b.Open, &b.High, &b.Low, &b.Close, &b.Volume, &rowSrc, &updStr); err != nil {
+			return nil, "", time.Time{}, err
+		}
+		bars = append(bars, b)
+		if rowSrc != "" {
+			src = rowSrc
+		}
+		if t, err := time.Parse(time.RFC3339, updStr); err == nil && t.After(latestUpd) {
+			latestUpd = t
+		}
+	}
+	return bars, src, latestUpd, rows.Err()
+}
+
+// UpsertDailyKlineCache persists daily OHLCV bars for symbol. When replaceAll is true (e.g. split adjustment),
+// existing cached bars for that symbol are replaced atomically. Evicts oldest symbols past maxCachedSymbols.
+func (s *Store) UpsertDailyKlineCache(ctx context.Context, symbol string, bars []domain.KlineBar, source string, replaceAll bool) error {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" || len(bars) == 0 {
+		return nil
+	}
+	if source == "" {
+		source = "schwab"
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	const maxCachedSymbols = 120
+
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if replaceAll {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM kline_daily_cache WHERE symbol = ?`, sym); err != nil {
+				return err
+			}
+		}
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO kline_daily_cache (symbol, bar_ts, open, high, low, close, volume, source, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(symbol, bar_ts) DO UPDATE SET
+				open = excluded.open,
+				high = excluded.high,
+				low = excluded.low,
+				close = excluded.close,
+				volume = excluded.volume,
+				source = excluded.source,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, b := range bars {
+			if b.Time <= 0 || b.Close <= 0 {
+				continue
+			}
+			if _, err := stmt.ExecContext(ctx, sym, b.Time, b.Open, b.High, b.Low, b.Close, b.Volume, source, nowISO); err != nil {
+				return err
+			}
+		}
+
+		// Bound cache symbol cardinality to protect VPS disk usage.
+		rows, err := tx.QueryContext(ctx, `
+			SELECT symbol
+			FROM kline_daily_cache
+			GROUP BY symbol
+			ORDER BY MAX(updated_at) DESC
+			LIMIT -1 OFFSET ?
+		`, maxCachedSymbols)
+		if err == nil {
+			var staleSyms []string
+			for rows.Next() {
+				var oldSym string
+				if rows.Scan(&oldSym) == nil && oldSym != "" && oldSym != sym {
+					staleSyms = append(staleSyms, oldSym)
+				}
+			}
+			rows.Close()
+			for _, oldSym := range staleSyms {
+				_, _ = tx.ExecContext(ctx, `DELETE FROM kline_daily_cache WHERE symbol = ?`, oldSym)
+			}
+		}
+		return nil
+	})
+}
+
 func nullDec(d *decimal.Decimal) sql.NullString {
 	if d == nil {
 		return sql.NullString{}

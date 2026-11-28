@@ -374,3 +374,20 @@ CREATE TABLE IF NOT EXISTS auth_mfa (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Persistent Daily K-Line Cache (incremental fetch & offline resilience)
+
+CREATE TABLE IF NOT EXISTS kline_daily_cache (
+    symbol TEXT NOT NULL,
+    bar_ts INTEGER NOT NULL,
+    open REAL NOT NULL,
+    high REAL NOT NULL,
+    low REAL NOT NULL,
+    close REAL NOT NULL,
+    volume REAL NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'schwab',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(symbol, bar_ts)
+);
+
+CREATE INDEX IF NOT EXISTS idx_kline_daily_cache_sym_ts ON kline_daily_cache(symbol, bar_ts ASC);

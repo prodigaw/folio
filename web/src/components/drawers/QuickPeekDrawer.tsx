@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowUpRight, ExternalLink, Layers, Newspaper, ShieldCheck, X } from 'lucide-react';
 import { usePreferences } from '../../context/PreferencesContext';
 import {
+  useKlinesQuery,
   useResearchExecutionsQuery,
   useResearchNewsQuery,
   useResearchOrderBookQuery,
@@ -14,6 +15,7 @@ import { safeExternalUrl } from '../../utils/url';
 import type { TradeDraft } from './OrderTicketDrawer';
 import { Badge, Button, DeltaPill, IconButton, SegmentedControl, Skeleton, StatTile } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
+import { MiniSparklineChart } from '../charts/MiniSparklineChart';
 
 type PeekTab = 'book' | 'lots' | 'news';
 
@@ -29,11 +31,19 @@ export const QuickPeekDrawer: React.FC<{
   const open = Boolean(symbol);
   const sym = symbol ? symbol.toUpperCase() : '';
   const [tab, setTab] = useState<PeekTab>('book');
+  const [miniMode, setMiniMode] = useState<'5m' | 'day'>('day');
 
   useEffect(() => {
     if (open) setTab('book');
   }, [open, sym]);
 
+  const { data: miniKlines, isLoading: miniLoading } = useKlinesQuery(
+    sym,
+    miniMode === '5m' ? 6 : 2,
+    open,
+    false,
+    90
+  );
   const { data: book, isLoading: bookLoading } = useResearchOrderBookQuery(sym, open && tab === 'book');
   const { data: execs, isLoading: execLoading } = useResearchExecutionsQuery(sym, open && tab === 'lots');
   const { data: news, isLoading: newsLoading } = useResearchNewsQuery(sym, open && tab === 'news');
@@ -256,6 +266,16 @@ export const QuickPeekDrawer: React.FC<{
               <Badge tone="neutral">未持有仓位</Badge>
             </div>
           ) : null}
+
+          {/* Lightweight Interactive Mini Trend Sparkline (5m / Daily + Avg Cost Line) */}
+          <MiniSparklineChart
+            bars={miniKlines?.bars ?? []}
+            loading={miniLoading}
+            mode={miniMode}
+            onModeChange={setMiniMode}
+            avgCost={position?.avg_cost ?? null}
+            privacy={privacy}
+          />
 
           {/* Focused View Switcher */}
           <SegmentedControl<PeekTab>

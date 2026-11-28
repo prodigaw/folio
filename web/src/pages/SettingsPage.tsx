@@ -442,12 +442,15 @@ export const SettingsPage: React.FC<{
                     value={klineRange}
                     onChange={setKlineRange}
                     options={[
+                      { value: 'intraday', label: '分时' },
                       { value: 'day', label: '日' },
                       { value: 'week', label: '周' },
                       { value: 'month', label: '月' },
                       { value: 'quarter', label: '季' },
                       { value: 'year', label: '年' },
                       { value: '5m', label: '5分' },
+                      { value: '15m', label: '15分' },
+                      { value: '60m', label: '60分' },
                     ]}
                   />
                   <SegmentedControl<SubIndicator>

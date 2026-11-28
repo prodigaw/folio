@@ -7,8 +7,14 @@ import {
   type WidgetInstance,
   type WidgetSpan,
 } from '../context/WorkspaceLayoutContext';
-import { KLINE_RANGE_MAP, KlineChart } from '../components/charts/KlineChart';
 import {
+  isIntradayKlineRange,
+  KLINE_RANGE_MAP,
+  KlineChart,
+  type KlineCorporateEvent,
+} from '../components/charts/KlineChart';
+import {
+  useAlertsQuery,
   useKlinesQuery,
   useResearchExecutionsQuery,
   useResearchFinancialsQuery,
@@ -17,8 +23,9 @@ import {
   useResearchOverviewQuery,
   useResearchSignalsQuery,
   useResearchSmartMoneyQuery,
+  useTradeOrdersQuery,
 } from '../hooks/useAppQueries';
-import type { StateResponse } from '../types/api';
+import { ACTIVE_ORDER_STATUSES, type StateResponse } from '../types/api';
 import { fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { safeExternalUrl } from '../utils/url';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
@@ -48,7 +55,14 @@ export const ResearchPage: React.FC<{
   const navigate = useNavigate();
   const params = useParams<{ symbol?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { klineRange, klineExtendedHours, setKlineExtendedHours, privacy } = usePreferences();
+  const {
+    klineRange,
+    klineExtendedHours,
+    setKlineExtendedHours,
+    klineCompare,
+    klineSettings,
+    privacy,
+  } = usePreferences();
   const { editMode } = useWorkspaceLayout();
 
   const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
@@ -82,7 +96,9 @@ export const ResearchPage: React.FC<{
   };
 
   const ktype = KLINE_RANGE_MAP[klineRange].ktype;
-  const isIntraday = klineRange === '5m';
+  const isIntraday = isIntradayKlineRange(klineRange);
+  const sseLive = Boolean(state && !state.is_demo && (state.status?.sse_clients ?? 0) > 0);
+  const activeCompare = klineCompare && klineCompare !== symbol ? klineCompare : '';
 
   const { data: overview, isLoading: ovLoading } = useResearchOverviewQuery(symbol, Boolean(symbol));
 
@@ -103,14 +119,25 @@ export const ResearchPage: React.FC<{
     );
   }, [overview?.is_etf, fund?.holdings, fund?.style, fund?.aum, heldPos?.asset_type, symbol]);
 
-  // Natively fetch complete historical K-lines (num=0 -> all history via Schwab primary, moomoo fallback).
+  // Natively fetch complete historical K-lines (num=0 -> all history via Schwab primary + SQLite incremental daily cache).
   const { data: klinesData, isLoading: klineLoading } = useKlinesQuery(
     symbol,
     ktype,
     Boolean(symbol) && (activeSection === 'market' || editMode),
     isIntraday && klineExtendedHours,
     0,
-    ''
+    '',
+    sseLive
+  );
+  // Optional benchmark overlay comparison (SPY / QQQ)
+  const { data: compareKlinesData } = useKlinesQuery(
+    activeCompare,
+    ktype,
+    Boolean(activeCompare) && (activeSection === 'market' || editMode),
+    isIntraday && klineExtendedHours,
+    0,
+    '',
+    sseLive
   );
   const { data: bookData } = useResearchOrderBookQuery(
     symbol,
@@ -120,10 +147,72 @@ export const ResearchPage: React.FC<{
     symbol,
     Boolean(symbol) && (activeSection === 'market' || activeSection === 'position' || editMode)
   );
+  const { data: ordersData } = useTradeOrdersQuery(
+    14,
+    Boolean(symbol) && canTrade && klineSettings.orders && activeSection === 'market'
+  );
+  const { data: alertsData } = useAlertsQuery(
+    Boolean(symbol) && klineSettings.alerts && activeSection === 'market'
+  );
   const { data: finData, isLoading: finLoading } = useResearchFinancialsQuery(
     symbol,
-    !isETF && (activeSection === 'fundamentals' || editMode)
+    !isETF &&
+      (activeSection === 'fundamentals' ||
+        editMode ||
+        (activeSection === 'market' && klineSettings.events))
   );
+
+  const symbolActiveOrders = useMemo(
+    () =>
+      (ordersData?.orders ?? []).filter(
+        (o) => o.symbol.toUpperCase() === symbol && ACTIVE_ORDER_STATUSES.has(o.status)
+      ),
+    [ordersData?.orders, symbol]
+  );
+
+  const symbolPriceAlerts = useMemo(
+    () =>
+      (alertsData?.rules ?? []).filter(
+        (r) =>
+          r.enabled &&
+          r.symbol.toUpperCase() === symbol &&
+          (r.kind === 'PRICE_ABOVE' || r.kind === 'PRICE_BELOW')
+      ),
+    [alertsData?.rules, symbol]
+  );
+
+  const corporateEvents = useMemo<KlineCorporateEvent[]>(() => {
+    const evs: KlineCorporateEvent[] = [];
+    for (const d of fund?.div_history ?? []) {
+      if (d.ex) {
+        evs.push({
+          date: d.ex.slice(0, 10),
+          kind: 'dividend',
+          label: `除息 $${d.ps.toFixed(2)}`,
+        });
+      }
+    }
+    for (const sp of fund?.splits ?? []) {
+      if (sp.ex) {
+        evs.push({
+          date: sp.ex.slice(0, 10),
+          kind: 'split',
+          label: `拆股 ${sp.rate}`,
+        });
+      }
+    }
+    for (const er of finData?.estimates?.historical ?? []) {
+      if (er.date) {
+        const surp = Number.isFinite(er.surprise) ? ` (${er.surprise >= 0 ? '+' : ''}${er.surprise.toFixed(1)}%)` : '';
+        evs.push({
+          date: er.date.slice(0, 10),
+          kind: 'earnings',
+          label: `财报 EPS ${er.eps_act.toFixed(2)}${surp}`,
+        });
+      }
+    }
+    return evs;
+  }, [fund?.div_history, fund?.splits, finData?.estimates?.historical]);
   const { data: smartData, isLoading: smartLoading } = useResearchSmartMoneyQuery(
     symbol,
     activeSection === 'capital' || editMode
@@ -286,10 +375,15 @@ export const ResearchPage: React.FC<{
               symbol={symbol}
               bars={klinesData?.bars ?? []}
               source={klinesData?.source}
+              prevClose={prevPx}
               avgCost={heldPos?.avg_cost ?? null}
               hifoNextCost={execData?.hifo_next_cost ?? heldPos?.hifo_next_cost ?? null}
               analystTargetAvg={overview?.analyst?.avg ?? null}
               executions={execData?.markers}
+              activeOrders={symbolActiveOrders}
+              priceAlerts={symbolPriceAlerts}
+              corporateEvents={corporateEvents}
+              compareBars={compareKlinesData?.bars}
               loading={klineLoading}
               extendedHours={klineExtendedHours}
               onToggleExtendedHours={() => setKlineExtendedHours(!klineExtendedHours)}

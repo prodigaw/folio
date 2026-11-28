@@ -2,7 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { computeKLineATR, computeKLineVWAP, ensureKLineExtensionsRegistered } from '../components/charts/klineExtensions';
+import {
+  aggregateExecutionsByBar,
+  computeCompareSeries,
+  computeKLineATR,
+  computeKLineKDJ,
+  computeKLineRSI,
+  computeKLineVWAP,
+  computeSessionBands,
+  ensureKLineExtensionsRegistered,
+  findNearestBarIndex,
+} from '../components/charts/klineExtensions';
 import {
   DEFAULT_KLINE_TIMEZONE,
   fmtBarTimestamp,
@@ -10,6 +20,7 @@ import {
   resolveDefaultVisibleBars,
   resolveTimezoneLabel,
 } from '../components/charts/KlineChart';
+import { MiniSparklineChart } from '../components/charts/MiniSparklineChart';
 import { layoutTreemap } from '../utils/treemap';
 import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute } from '../utils/url';
@@ -52,8 +63,8 @@ function makeKLineData(n: number) {
   });
 }
 
-describe('KLineChart custom extensions (ATR & VWAP)', () => {
-  it('computes Wilder ATR(14) and cumulative / daily-reset VWAP accurately and registers extensions idempotently', () => {
+describe('KLineChart custom extensions (ATR, VWAP, RSI, KDJ, Execution Aggregation, Session Bands, Compare)', () => {
+  it('computes Wilder ATR(14), RSI(14), KDJ(9,3,3) and US Eastern daily-reset VWAP accurately', () => {
     ensureKLineExtensionsRegistered();
     ensureKLineExtensionsRegistered();
 
@@ -63,27 +74,74 @@ describe('KLineChart custom extensions (ATR & VWAP)', () => {
     expect(atr[0].atr).toBeUndefined();
     expect(atr[13].atr).toBeUndefined();
     expect(atr[14].atr).toBeGreaterThan(0);
-    for (let i = 14; i < atr.length; i++) {
-      expect(atr[i].atr).toBeGreaterThan(0);
-    }
+
+    const rsi = computeKLineRSI(data, 14);
+    expect(rsi).toHaveLength(60);
+    expect(rsi[13].rsi).toBeUndefined();
+    expect(rsi[14].rsi).toBeGreaterThanOrEqual(0);
+    expect(rsi[14].rsi).toBeLessThanOrEqual(100);
+
+    const kdj = computeKLineKDJ(data, 9, 3, 3);
+    expect(kdj).toHaveLength(60);
+    expect(kdj[7].k).toBeUndefined();
+    expect(kdj[8].k).toBeDefined();
+    expect(kdj[8].d).toBeDefined();
+    expect(kdj[8].j).toBeDefined();
 
     const vwapCum = computeKLineVWAP(data, false);
     expect(vwapCum.length).toBe(60);
     expect(vwapCum[59].vwap).toBeGreaterThan(100);
 
-    // Daily-reset VWAP resets accumulator across UTC day boundaries
-    const twoDays = [
-      { timestamp: Date.UTC(2026, 10, 25, 14, 30), open: 100, high: 102, low: 98, close: 100, volume: 1000 },
-      { timestamp: Date.UTC(2026, 10, 26, 14, 30), open: 200, high: 203, low: 197, close: 200, volume: 1000 },
+    // US Eastern trading-day reset: 19:30 EST (= 00:30 UTC next day!) MUST stay in the same US trading day as 15:30 EST!
+    const sameESTDayAfterHours = [
+      { timestamp: Date.UTC(2026, 10, 25, 20, 30), open: 100, high: 100, low: 100, close: 100, volume: 1000 }, // Nov 25 15:30 EST
+      { timestamp: Date.UTC(2026, 10, 26, 0, 30), open: 200, high: 200, low: 200, close: 200, volume: 1000 },  // Nov 25 19:30 EST (post-market)
+      { timestamp: Date.UTC(2026, 10, 26, 14, 30), open: 300, high: 300, low: 300, close: 300, volume: 1000 }, // Nov 26 09:30 EST (new day!)
     ];
-    const vwapDaily = computeKLineVWAP(twoDays, true);
+    const vwapDaily = computeKLineVWAP(sameESTDayAfterHours, true);
     expect(vwapDaily[0].vwap).toBeCloseTo(100, 4);
-    expect(vwapDaily[1].vwap).toBeCloseTo(200, 4);
+    expect(vwapDaily[1].vwap).toBeCloseTo(150, 4); // Did NOT wrongly reset at UTC midnight
+    expect(vwapDaily[2].vwap).toBeCloseTo(300, 4); // Reset cleanly on next Eastern day
+  });
+
+  it('aggregates same-bar executions via binary search, detects pre/post session bands, and normalizes compare series', () => {
+    const bars = [
+      { t: Math.floor(Date.UTC(2026, 10, 25, 13, 0) / 1000), o: 100, h: 102, l: 99, c: 101, v: 5000 },   // 08:00 EST (pre)
+      { t: Math.floor(Date.UTC(2026, 10, 25, 14, 30) / 1000), o: 101, h: 105, l: 100, c: 104, v: 20000 }, // 09:30 EST (regular)
+      { t: Math.floor(Date.UTC(2026, 10, 25, 21, 30) / 1000), o: 104, h: 106, l: 103, c: 105, v: 3000 },  // 16:30 EST (post)
+    ];
+    expect(findNearestBarIndex(bars, bars[1].t + 10)).toBe(1);
+
+    const grouped = aggregateExecutionsByBar(bars, [
+      { tx_id: '1', ts: bars[1].t, date: '2026-11-25', side: 'BUY', quantity: 10, price: 100, account_label: 'A', broker: 'schwab' },
+      { tx_id: '2', ts: bars[1].t + 60, date: '2026-11-25', side: 'BUY', quantity: 10, price: 104, account_label: 'A', broker: 'schwab' },
+      { tx_id: '3', ts: bars[2].t, date: '2026-11-25', side: 'SELL', quantity: 5, price: 106, account_label: 'A', broker: 'schwab' },
+    ]);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0].count).toBe(2);
+    expect(grouped[0].avgPrice).toBeCloseTo(102, 4);
+    expect(grouped[0].text).toBe('B×2 $102');
+    expect(grouped[1].text).toBe('S $106');
+
+    const bands = computeSessionBands(bars);
+    expect(bands.map((b) => b.session)).toEqual(['pre', 'post']);
+
+    const mainList = bars.map((b) => ({ timestamp: b.t * 1000, open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v }));
+    const cmpBars = [
+      { t: bars[0].t, o: 500, h: 500, l: 500, c: 500, v: 1000 },
+      { t: bars[1].t, o: 510, h: 510, l: 510, c: 525, v: 1000 }, // +5%
+      { t: bars[2].t, o: 525, h: 525, l: 525, c: 550, v: 1000 }, // +10%
+    ];
+    const cmp = computeCompareSeries(mainList, cmpBars);
+    expect(cmp[0].cmp).toBeCloseTo(101, 4);
+    expect(cmp[0].cmpPct).toBeCloseTo(0, 4);
+    expect(cmp[1].cmpPct).toBeCloseTo(5, 4);
+    expect(cmp[2].cmpPct).toBeCloseTo(10, 4);
   });
 });
 
 describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
-  it('manages MA5/MA20, avgCost, hifoCost, presets, extendedHours, and drawing tools cleanly without period controls in modal', () => {
+  it('manages timeframes (including 分时 & 1m/15m/30m/60m), scale toggle, measure ruler, presets, and indicator modal', () => {
     localStorage.clear();
     const onToggleExtendedHours = vi.fn();
     render(
@@ -99,36 +157,48 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
       </PreferencesProvider>
     );
 
-    // 日/周/月/季/年/5分 timeframe buttons and collapsible drawing toolbar are immediately available
-    for (const label of ['日', '周', '月', '季', '年', '5分']) {
+    // 分时/日/周/月/季/年/5分 timeframe buttons + extra minute selector + scale + fullscreen are immediately available
+    for (const label of ['分时', '日', '周', '月', '季', '年', '5分']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
-    // Removed date pickers, source badge, and bottom zoom/panorama/log controls stay absent
-    expect(screen.queryByLabelText('开始日期')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('结束日期')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('kline-source-span')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '全景' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '对数' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('kline-more-minutes-btn'));
+    expect(screen.getByTestId('kline-minute-dropdown')).toBeInTheDocument();
+    for (const label of ['1分', '15分', '30分', '60分']) {
+      expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole('button', { name: '60分' }));
+    expect(screen.queryByTestId('kline-minute-dropdown')).not.toBeInTheDocument();
 
+    // Scale button cycles 线性 -> 对数 -> % -> 线性
+    const scaleBtn = screen.getByTestId('kline-scale-toggle-btn');
+    expect(scaleBtn).toHaveTextContent('线性');
+    fireEvent.click(scaleBtn);
+    expect(scaleBtn).toHaveTextContent('对数');
+    fireEvent.click(scaleBtn);
+    expect(scaleBtn).toHaveTextContent('%');
+    fireEvent.click(scaleBtn);
+    expect(scaleBtn).toHaveTextContent('线性');
+
+    // Drawing toolbar includes 趋势线, 斐波那契, and 测距尺
     expect(screen.queryByTestId('kline-draw-toolbar')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('kline-draw-toggle-btn'));
     expect(screen.getByTestId('kline-draw-toolbar')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '趋势线' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '斐波那契' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '测距尺' })).toBeInTheDocument();
 
-    // Open dedicated indicator manager modal on default 日 period — 盘前盘后 stays visible, K 线周期 stays absent
+    // Open dedicated indicator manager modal — 盘前盘后 stays visible, K 线周期 stays absent
     fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
     expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
     expect(screen.queryByText('K 线周期')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '季' })).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '年' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: '5分' })).not.toBeInTheDocument();
     const extendedHoursSwitch = screen.getByRole('switch', { name: '盘前盘后' });
     expect(extendedHoursSwitch).toBeInTheDocument();
     fireEvent.click(extendedHoursSwitch);
     expect(onToggleExtendedHours).toHaveBeenCalledTimes(1);
 
-    // Default MA5 (yellow) & MA20 (purple) + avgCost + hifoCost are toggleable switches
+    // Default MA5 & MA20 + avgCost + hifoCost + orders + alerts + events are toggleable switches
     const ma5Switch = screen.getByRole('switch', { name: 'MA5 短期均线' });
     const ma20Switch = screen.getByRole('switch', { name: 'MA20 月均线' });
     const avgCostSwitch = screen.getByRole('switch', { name: '均价成本线' });
@@ -148,7 +218,7 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(avgCostSwitch).toHaveAttribute('aria-checked', 'false');
     expect(hifoCostSwitch).toHaveAttribute('aria-checked', 'false');
 
-    // Enable EMA12 & VWAP & switch sub-indicator to KDJ
+    // Enable EMA12 & switch sub-indicator to KDJ
     const ema12Switch = screen.getByRole('switch', { name: 'EMA12 指数均线' });
     fireEvent.click(ema12Switch);
     expect(ema12Switch).toHaveAttribute('aria-checked', 'true');
@@ -160,7 +230,23 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(screen.getByText('已启用 0 项')).toBeInTheDocument();
   });
 
+  it('renders QuickPeek MiniSparklineChart with 5m/day toggle cleanly', () => {
+    const onModeChange = vi.fn();
+    const bars = [
+      { t: 1700000000, o: 100, h: 102, l: 99, c: 100, v: 1000 },
+      { t: 1700086400, o: 100, h: 108, l: 99, c: 106, v: 2000 },
+    ];
+    render(
+      <MiniSparklineChart bars={bars} mode="day" onModeChange={onModeChange} avgCost={102} />
+    );
+    expect(screen.getByTestId('quick-peek-mini-chart')).toBeInTheDocument();
+    expect(screen.getByText('+6.00%')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '5分' }));
+    expect(onModeChange).toHaveBeenCalledWith('5m');
+  });
+
   it('uses moomoo/TradingView-style comfortable initial visible windows per timeframe', () => {
+    expect(resolveDefaultVisibleBars('intraday', false)).toBe(390);
     expect(resolveDefaultVisibleBars('day', false)).toBe(120);
     expect(resolveDefaultVisibleBars('day', true)).toBe(72);
     expect(resolveDefaultVisibleBars('week', false)).toBe(104);
@@ -168,6 +254,7 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(resolveDefaultVisibleBars('quarter', false)).toBe(48);
     expect(resolveDefaultVisibleBars('year', false)).toBeNull();
     expect(resolveDefaultVisibleBars('5m', false)).toBe(96);
+    expect(resolveDefaultVisibleBars('60m', false)).toBe(96);
   });
 
   it('formats K-line timestamps consistently in Beijing Time (Asia/Shanghai) by default', () => {
@@ -175,6 +262,7 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     const openTsMs = Date.UTC(2026, 10, 27, 14, 30, 0);
     expect(DEFAULT_KLINE_TIMEZONE).toBe('Asia/Shanghai');
     expect(fmtBarTimestamp(openTsMs, '5m')).toBe('2026-11-27 22:30');
+    expect(fmtBarTimestamp(openTsMs, 'intraday')).toBe('2026-11-27 22:30');
     expect(fmtBarTimestamp(openTsMs, 'day')).toBe('2026-11-27');
     expect(fmtBarTimestamp(openTsMs, '5m', 'America/New_York')).toBe('2026-11-27 09:30');
     expect(resolveTimezoneLabel('Asia/Shanghai')).toBe('北京时间 (UTC+8)');

@@ -134,10 +134,19 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 }
 
 // GetPriceHistory pulls OHLCV bars from Schwab /marketdata/v1/pricehistory
-// (mapped cleanly to Folio's ktype: 2=day, 3=week, 4=month, 5=year, 6=5m, 8=60m, 11=quarter).
+// (mapped cleanly to Folio's ktype: 1=1m, 2=day, 3=week, 4=month, 5=year, 6=5m, 7=15m, 8=60m, 10=30m, 11=quarter).
 // When num <= 0, all available history (from IPO / earliest Schwab candle) is returned.
 // Optional endDate (YYYY-MM-DD) caps the returned window to that date.
 func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num int, extended bool, endDate ...string) ([]domain.KlineBar, error) {
+	return c.getPriceHistoryRange(ctx, symbol, ktype, num, extended, time.Time{}, endDate...)
+}
+
+// GetPriceHistorySince pulls OHLCV bars starting from since (UTC) for incremental daily history refresh.
+func (c *Client) GetPriceHistorySince(ctx context.Context, symbol string, ktype int, since time.Time, extended bool, endDate ...string) ([]domain.KlineBar, error) {
+	return c.getPriceHistoryRange(ctx, symbol, ktype, 0, extended, since, endDate...)
+}
+
+func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype, num int, extended bool, since time.Time, endDate ...string) ([]domain.KlineBar, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	var endCutoff int64
 	var endDay time.Time
@@ -157,7 +166,7 @@ func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num 
 			"symbol":                {sym},
 			"needExtendedHoursData": {"false"},
 		}
-		if extended && (ktype == 6 || ktype == 8) {
+		if extended && (ktype == 1 || ktype == 6 || ktype == 7 || ktype == 8 || ktype == 10) {
 			q.Set("needExtendedHoursData", "true")
 		}
 		return q
@@ -216,76 +225,70 @@ func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num 
 		endMs = strconv.FormatInt(endDay.UnixMilli(), 10)
 	}
 
+	fetchIntraday := func(freq string, lookbackDays int, fallbackPeriod string) ([]domain.KlineBar, error) {
+		endAnchor := nowUTC.Add(15 * time.Minute)
+		if !endDay.IsZero() {
+			endAnchor = endDay
+		}
+		q := buildBase()
+		q.Set("periodType", "day")
+		q.Set("frequencyType", "minute")
+		q.Set("frequency", freq)
+		q.Set("startDate", strconv.FormatInt(endAnchor.AddDate(0, 0, -lookbackDays).UnixMilli(), 10))
+		q.Set("endDate", strconv.FormatInt(endAnchor.UnixMilli(), 10))
+		bars, err := fetchCandles(q)
+		if err != nil || len(bars) == 0 {
+			q2 := buildBase()
+			q2.Set("periodType", "day")
+			q2.Set("period", fallbackPeriod)
+			q2.Set("frequencyType", "minute")
+			q2.Set("frequency", freq)
+			if !endDay.IsZero() {
+				q2.Set("endDate", endMs)
+			}
+			if bars2, err2 := fetchCandles(q2); err2 == nil && len(bars2) > 0 {
+				return bars2, nil
+			} else if err == nil {
+				err = err2
+			}
+		}
+		return bars, err
+	}
+
 	var bars []domain.KlineBar
 	var err error
 
 	switch ktype {
+	case 1: // 1m intraday (used for 1m K-line and Time-sharing / 分时图)
+		bars, err = fetchIntraday("1", 5, "5")
+		if err != nil {
+			return nil, err
+		}
+
+	case 6: // 5m intraday
+		bars, err = fetchIntraday("5", 10, "10")
+		if err != nil {
+			return nil, err
+		}
+
+	case 7: // 15m intraday
+		bars, err = fetchIntraday("15", 10, "10")
+		if err != nil {
+			return nil, err
+		}
+
+	case 10: // 30m intraday
+		bars, err = fetchIntraday("30", 10, "10")
+		if err != nil {
+			return nil, err
+		}
+
 	case 8: // 60m: Schwab minute API supports {1,5,10,15,30}; fetch 30m bars and aggregate into 60m
-		// Always query explicit startDate+endDate WITHOUT period first: Schwab's period=10
-		// anchors to the previous trading day's close and omits today's live intraday candles.
-		endAnchor := nowUTC.Add(15 * time.Minute)
-		if !endDay.IsZero() {
-			endAnchor = endDay
-		}
-		q := buildBase()
-		q.Set("periodType", "day")
-		q.Set("frequencyType", "minute")
-		q.Set("frequency", "30")
-		q.Set("startDate", strconv.FormatInt(endAnchor.AddDate(0, 0, -14).UnixMilli(), 10))
-		q.Set("endDate", strconv.FormatInt(endAnchor.UnixMilli(), 10))
-		bars, err = fetchCandles(q)
-		if err != nil || len(bars) == 0 {
-			q2 := buildBase()
-			q2.Set("periodType", "day")
-			q2.Set("period", "10")
-			q2.Set("frequencyType", "minute")
-			q2.Set("frequency", "30")
-			if !endDay.IsZero() {
-				q2.Set("endDate", endMs)
-			}
-			if bars2, err2 := fetchCandles(q2); err2 == nil && len(bars2) > 0 {
-				bars, err = bars2, nil
-			} else if err == nil {
-				err = err2
-			}
-		}
+		bars, err = fetchIntraday("30", 14, "10")
 		if err != nil {
 			return nil, err
 		}
 		bars = aggregateBarsToHourly(bars)
-
-	case 6: // 5m intraday
-		// Always query explicit startDate+endDate WITHOUT period first so today's pre-market
-		// and opening 5m candles are included in real time.
-		endAnchor := nowUTC.Add(15 * time.Minute)
-		if !endDay.IsZero() {
-			endAnchor = endDay
-		}
-		q := buildBase()
-		q.Set("periodType", "day")
-		q.Set("frequencyType", "minute")
-		q.Set("frequency", "5")
-		q.Set("startDate", strconv.FormatInt(endAnchor.AddDate(0, 0, -10).UnixMilli(), 10))
-		q.Set("endDate", strconv.FormatInt(endAnchor.UnixMilli(), 10))
-		bars, err = fetchCandles(q)
-		if err != nil || len(bars) == 0 {
-			q2 := buildBase()
-			q2.Set("periodType", "day")
-			q2.Set("period", "10")
-			q2.Set("frequencyType", "minute")
-			q2.Set("frequency", "5")
-			if !endDay.IsZero() {
-				q2.Set("endDate", endMs)
-			}
-			if bars2, err2 := fetchCandles(q2); err2 == nil && len(bars2) > 0 {
-				bars, err = bars2, nil
-			} else if err == nil {
-				err = err2
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
 
 	default: // 2=day, 3=week, 4=month, 11=quarter (from monthly), 5=year (from monthly)
 		freqType := "daily"
@@ -296,17 +299,22 @@ func (c *Client) GetPriceHistory(ctx context.Context, symbol string, ktype, num 
 			freqType = "monthly"
 		}
 
-		// Attempt 1: explicit startDate + endDate without period (returns full IPO-to-date history)
+		startMs := fullHistoryStartMs
+		if !since.IsZero() {
+			startMs = strconv.FormatInt(since.UTC().UnixMilli(), 10)
+		}
+
+		// Attempt 1: explicit startDate + endDate without period (returns full IPO-to-date history or incremental tail)
 		qFull := buildBase()
 		qFull.Set("periodType", "year")
 		qFull.Set("frequencyType", freqType)
 		qFull.Set("frequency", "1")
-		qFull.Set("startDate", fullHistoryStartMs)
+		qFull.Set("startDate", startMs)
 		qFull.Set("endDate", endMs)
 		bars, err = fetchCandles(qFull)
 
 		// Attempt 2: fallback to max 20-year period if Schwab rejects or returns empty for startDate range
-		if err != nil || len(bars) == 0 {
+		if (err != nil || len(bars) == 0) && since.IsZero() {
 			q20 := buildBase()
 			q20.Set("periodType", "year")
 			q20.Set("period", "20")

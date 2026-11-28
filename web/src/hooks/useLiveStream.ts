@@ -14,6 +14,49 @@ interface QuoteUpdate {
   source?: string;
 }
 
+type LiveQuoteListener = (tick: { symbol: string; last_price: number; ts: number; source?: string }) => void;
+
+const liveQuoteListeners = new Map<string, Set<LiveQuoteListener>>();
+
+/**
+ * Lightweight in-memory subscription for real-time SSE ticks by symbol,
+ * enabling zero-re-render incremental candlestick updates inside KlineChart.
+ */
+export function subscribeLiveQuote(symbol: string, fn: LiveQuoteListener): () => void {
+  const sym = symbol.trim().toUpperCase();
+  if (!sym) return () => {};
+  let set = liveQuoteListeners.get(sym);
+  if (!set) {
+    set = new Set();
+    liveQuoteListeners.set(sym, set);
+  }
+  set.add(fn);
+  return () => {
+    const cur = liveQuoteListeners.get(sym);
+    if (!cur) return;
+    cur.delete(fn);
+    if (cur.size === 0) liveQuoteListeners.delete(sym);
+  };
+}
+
+export function emitLiveQuoteTicks(updates: QuoteUpdate[]): void {
+  if (updates.length === 0 || liveQuoteListeners.size === 0) return;
+  const ts = Date.now();
+  for (const u of updates) {
+    const sym = u.symbol?.trim().toUpperCase();
+    if (!sym || !Number.isFinite(u.last_price) || u.last_price <= 0) continue;
+    const listeners = liveQuoteListeners.get(sym);
+    if (!listeners || listeners.size === 0) continue;
+    for (const fn of listeners) {
+      try {
+        fn({ symbol: sym, last_price: u.last_price, ts, source: u.source });
+      } catch {
+        // isolate listener failures
+      }
+    }
+  }
+}
+
 /**
  * Applies a single tick or batch of live quotes to the cached StateResponse,
  * atomically recalculating position P&L, day change, weights, and top-level portfolio NAV totals.
@@ -150,11 +193,13 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
       try {
         const parsed = JSON.parse(e.data) as { data?: { symbol?: string; last_price?: number } };
         if (!parsed.data?.symbol || !parsed.data?.last_price) return;
-        qc.setQueryData<StateResponse>(stateKey, (old) =>
-          applyLiveQuotesToState(old, [
-            { symbol: parsed.data!.symbol!, last_price: parsed.data!.last_price!, source: 'schwab-wss' },
-          ])
-        );
+        const tickUpdate = {
+          symbol: parsed.data.symbol,
+          last_price: parsed.data.last_price,
+          source: 'schwab-wss',
+        };
+        emitLiveQuoteTicks([tickUpdate]);
+        qc.setQueryData<StateResponse>(stateKey, (old) => applyLiveQuotesToState(old, [tickUpdate]));
       } catch {
         // ignore malformed tick
       }
@@ -164,6 +209,7 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
       try {
         const parsed = JSON.parse(e.data) as { data?: QuoteUpdate[] };
         if (!Array.isArray(parsed.data) || parsed.data.length === 0) return;
+        emitLiveQuoteTicks(parsed.data);
         qc.setQueryData<StateResponse>(stateKey, (old) => applyLiveQuotesToState(old, parsed.data!));
       } catch {
         // ignore malformed batch

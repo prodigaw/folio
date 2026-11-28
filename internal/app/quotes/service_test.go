@@ -308,3 +308,124 @@ func TestBenchmarkBarsForRangeIntradayMergesExtendedAndOvernightTicks(t *testing
 		t.Fatalf("unexpected merged intraday benchmark bar closes: %+v", bars)
 	}
 }
+
+func TestDailyKlineSQLiteIncrementalCacheAndSplitFallback(t *testing.T) {
+	var seenStartDates []string
+	splitFactor := 1.0
+	base := time.Date(2024, 1, 2, 14, 30, 0, 0, time.UTC)
+
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/marketdata/v1/pricehistory" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		startDate := q.Get("startDate")
+		seenStartDates = append(seenStartDates, startDate)
+		w.Header().Set("Content-Type", "application/json")
+
+		// Full history request (1970-01-02 = 86400000ms): return 40 bars
+		if startDate == "86400000" {
+			candles := make([]map[string]any, 0, 40)
+			for i := 0; i < 40; i++ {
+				px := (100.0 + float64(i)) * splitFactor
+				candles = append(candles, map[string]any{
+					"datetime": base.AddDate(0, 0, i).UnixMilli(),
+					"open":     px, "high": px + 1, "low": px - 1, "close": px, "volume": 100000,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"empty": false, "candles": candles})
+			return
+		}
+
+		// Incremental tail request: return bars 35..41 (with 2 brand new days)
+		candles := make([]map[string]any, 0, 7)
+		for i := 35; i < 42; i++ {
+			px := (100.0 + float64(i)) * splitFactor
+			candles = append(candles, map[string]any{
+				"datetime": base.AddDate(0, 0, i).UnixMilli(),
+				"open":     px, "high": px + 1, "low": px - 1, "close": px, "volume": 120000,
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"empty": false, "candles": candles})
+	}))
+	defer schwabSrv.Close()
+
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("sqlite open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	_ = sc.SaveTokens(context.Background(), schwab.TokenSet{
+		AccessToken: "tok", RefreshToken: "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+	})
+
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), nil, sc, nil)
+
+	// 1. First fetch: cold cache -> full history fetch (40 bars) & persisted in SQLite
+	bars1, src1, err := svc.Klines(context.Background(), "MSFT", 2, 0, false, false)
+	if err != nil || src1 != "schwab" || len(bars1) != 40 {
+		t.Fatalf("first fetch unexpected: len=%d src=%q err=%v", len(bars1), src1, err)
+	}
+	if len(seenStartDates) != 1 || seenStartDates[0] != "86400000" {
+		t.Fatalf("expected initial full history startDate=86400000, got %v", seenStartDates)
+	}
+
+	// 2. Simulate restart (new Service sharing same SQLite store): must fetch incremental tail only & merge to 42 bars
+	svc2 := NewService(cfgMgr, store, domain.NewMarketClock(), nil, sc, nil)
+	bars2, src2, err := svc2.Klines(context.Background(), "MSFT", 2, 0, false, false)
+	if err != nil || src2 != "schwab" || len(bars2) != 42 {
+		t.Fatalf("incremental fetch unexpected: len=%d src=%q err=%v", len(bars2), src2, err)
+	}
+	if len(seenStartDates) != 2 || seenStartDates[1] == "86400000" {
+		t.Fatalf("expected second fetch to use incremental startDate, got %v", seenStartDates)
+	}
+
+	// 3. Simulate a 2-for-1 split adjustment on upstream -> divergence detected -> automatic full refresh
+	splitFactor = 0.5
+	svc3 := NewService(cfgMgr, store, domain.NewMarketClock(), nil, sc, nil)
+	bars3, _, err := svc3.Klines(context.Background(), "MSFT", 2, 0, false, false)
+	if err != nil || len(bars3) != 40 || bars3[0].Close != 50.0 {
+		t.Fatalf("expected split divergence to trigger full refresh with adjusted close 50.0, got len=%d first=%+v err=%v", len(bars3), bars3[0], err)
+	}
+	if len(seenStartDates) != 4 || seenStartDates[3] != "86400000" {
+		t.Fatalf("expected split divergence to issue full startDate=86400000 after tail check, got %v", seenStartDates)
+	}
+}
+
+func TestApplyLiveQuoteToPeriodBarsUpdatesWeeklyAndMonthly(t *testing.T) {
+	clock := domain.NewMarketClock()
+	loc := clock.InET(time.Now()).Location()
+	// Wednesday 2026-11-25 11:00 ET
+	nowET := time.Date(2026, 11, 25, 11, 0, 0, 0, loc)
+	openET := time.Date(2026, 11, 25, 9, 30, 0, 0, loc)
+
+	// Weekly bar from Monday 2026-11-23 (same ISO week) -> updated in place
+	monET := time.Date(2026, 11, 23, 9, 30, 0, 0, loc)
+	wBars := []domain.KlineBar{
+		{Time: monET.Unix(), Open: 100, High: 105, Low: 99, Close: 103, Volume: 10000},
+	}
+	gotW := applyLiveQuoteToPeriodBars(wBars, 3, nowET, openET, 104, 110, 102, 109, 5000, clock.InET)
+	if len(gotW) != 1 || gotW[0].Close != 109 || gotW[0].High != 110 || gotW[0].Low != 99 {
+		t.Fatalf("expected weekly live bar updated in place, got %+v", gotW)
+	}
+
+	// Monthly bar from October 2026 (previous month) -> appends new November bar
+	octET := time.Date(2026, 10, 30, 9, 30, 0, 0, loc)
+	mBars := []domain.KlineBar{
+		{Time: octET.Unix(), Open: 90, High: 100, Low: 88, Close: 98, Volume: 50000},
+	}
+	gotM := applyLiveQuoteToPeriodBars(mBars, 4, nowET, openET, 104, 110, 102, 109, 5000, clock.InET)
+	if len(gotM) != 2 || gotM[1].Close != 109 || gotM[1].Time != openET.Unix() {
+		t.Fatalf("expected new monthly bar appended, got %+v", gotM)
+	}
+}

@@ -181,15 +181,25 @@ export function useKlinesQuery(
   enabled = true,
   extended = false,
   num = 0,
-  endDate = ''
+  endDate = '',
+  sseConnected = false
 ) {
   const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
+  // When SSE live stream is active, last-bar ticks stream incrementally without full-history reloads;
+  // relax background reconciliation interval to reduce bandwidth and server load.
+  const pollMs = sseConnected
+    ? isLongHorizon
+      ? 120_000
+      : 30_000
+    : isLongHorizon
+    ? 60_000
+    : 15_000;
   return useQuery({
     queryKey: ['klines', symbol.toUpperCase(), ktype, extended ? 'ext' : 'reg', num > 0 ? num : 'all', endDate || 'latest'],
     enabled: enabled && Boolean(symbol),
     queryFn: () => api.klines(symbol, ktype, num, extended, endDate),
     staleTime: isLongHorizon ? 60_000 : 15_000,
-    refetchInterval: !endDate ? (isLongHorizon ? 60_000 : 15_000) : false,
+    refetchInterval: !endDate ? pollMs : false,
     refetchIntervalInBackground: false,
   });
 }

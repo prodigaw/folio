@@ -4,9 +4,43 @@ import type { CostBasisMethod, CurveRange } from '../types/api';
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type UpDownMode = 'us' | 'cn';
 export type TableViewMode = 'detail' | 'value' | 'income';
-export type KlineRange = 'day' | 'week' | 'month' | 'quarter' | 'year' | '5m';
+export type KlineRange =
+  | 'intraday'
+  | '1m'
+  | '5m'
+  | '15m'
+  | '30m'
+  | '60m'
+  | 'day'
+  | 'week'
+  | 'month'
+  | 'quarter'
+  | 'year';
 export type SubIndicator = 'none' | 'macd' | 'rsi' | 'kdj' | 'atr';
+export type KlineScaleType = 'normal' | 'logarithm' | 'percentage';
+export type KlineCandleStyle = 'candle_solid' | 'candle_up_stroke' | 'ohlc' | 'area';
+export type KlineCompareSymbol = '' | 'SPY' | 'QQQ';
 export type BenchmarkSymbol = '' | 'SPY' | 'QQQ';
+
+export interface KlineIndicatorParams {
+  ma: [number, number, number, number, number, number];
+  ema: [number, number];
+  boll: [number, number];
+  macd: [number, number, number];
+  rsi: number;
+  kdj: [number, number, number];
+  atr: number;
+}
+
+export const DEFAULT_KLINE_PARAMS: KlineIndicatorParams = {
+  ma: [5, 10, 20, 50, 120, 200],
+  ema: [12, 26],
+  boll: [20, 2],
+  macd: [12, 26, 9],
+  rsi: 14,
+  kdj: [9, 3, 3],
+  atr: 14,
+};
 
 export interface KlineChartSettings {
   ma5: boolean;
@@ -23,6 +57,10 @@ export interface KlineChartSettings {
   hifoCost: boolean;
   targetLine: boolean;
   executions: boolean;
+  orders: boolean;
+  alerts: boolean;
+  events: boolean;
+  sessionBands: boolean;
   volume: boolean;
 }
 
@@ -43,6 +81,10 @@ export const DEFAULT_KLINE_SETTINGS: KlineChartSettings = {
   hifoCost: true,
   targetLine: true,
   executions: true,
+  orders: true,
+  alerts: true,
+  events: true,
+  sessionBands: true,
   volume: true,
 };
 
@@ -68,6 +110,10 @@ export const KLINE_INDICATOR_PRESETS: Record<
       hifoCost: false,
       targetLine: false,
       executions: false,
+      orders: false,
+      alerts: false,
+      events: false,
+      sessionBands: false,
       volume: false,
     },
     subInd: 'none',
@@ -96,13 +142,17 @@ export const KLINE_INDICATOR_PRESETS: Record<
       hifoCost: false,
       targetLine: true,
       executions: false,
+      orders: false,
+      alerts: true,
+      events: true,
+      sessionBands: true,
       volume: true,
     },
     subInd: 'rsi',
   },
   position: {
     label: '持仓复盘',
-    desc: '均价成本 + HIFO 首抵成本 + 买卖点标注 + MA20',
+    desc: '均价成本 + HIFO 首抵 + 买卖点 + 挂单/预警 + MA20',
     settings: {
       ma5: false,
       ma10: false,
@@ -118,6 +168,10 @@ export const KLINE_INDICATOR_PRESETS: Record<
       hifoCost: true,
       targetLine: true,
       executions: true,
+      orders: true,
+      alerts: true,
+      events: true,
+      sessionBands: true,
       volume: true,
     },
     subInd: 'macd',
@@ -176,8 +230,24 @@ interface PreferencesContextValue {
   klineExtendedHours: boolean;
   setKlineExtendedHours: (v: boolean) => void;
 
+  klineScale: KlineScaleType;
+  setKlineScale: (s: KlineScaleType) => void;
+
+  klineStyle: KlineCandleStyle;
+  setKlineStyle: (s: KlineCandleStyle) => void;
+
+  klineCompare: KlineCompareSymbol;
+  setKlineCompare: (c: KlineCompareSymbol) => void;
+
+  klineParams: KlineIndicatorParams;
+  updateKlineParams: (patch: Partial<KlineIndicatorParams>) => void;
+  resetKlineParams: () => void;
+
   subInd: SubIndicator;
   setSubInd: (s: SubIndicator) => void;
+
+  subInd2: SubIndicator;
+  setSubInd2: (s: SubIndicator) => void;
 
   showBoll: boolean;
   setShowBoll: (b: boolean) => void;
@@ -225,6 +295,84 @@ function writeLS(key: string, val: string) {
 }
 
 const KLINE_SETTINGS_LS_KEY = 'folio.klineSettings.v1';
+const KLINE_PARAMS_LS_KEY = 'folio.klineParams.v1';
+
+const ALL_KLINE_RANGES: KlineRange[] = [
+  'intraday',
+  '1m',
+  '5m',
+  '15m',
+  '30m',
+  '60m',
+  'day',
+  'week',
+  'month',
+  'quarter',
+  'year',
+];
+
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function readKlineParams(): KlineIndicatorParams {
+  try {
+    const raw = localStorage.getItem(KLINE_PARAMS_LS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<KlineIndicatorParams>;
+      const ma = Array.isArray(p.ma) && p.ma.length === 6
+        ? ([
+            clampInt(p.ma[0], 2, 500, DEFAULT_KLINE_PARAMS.ma[0]),
+            clampInt(p.ma[1], 2, 500, DEFAULT_KLINE_PARAMS.ma[1]),
+            clampInt(p.ma[2], 2, 500, DEFAULT_KLINE_PARAMS.ma[2]),
+            clampInt(p.ma[3], 2, 500, DEFAULT_KLINE_PARAMS.ma[3]),
+            clampInt(p.ma[4], 2, 500, DEFAULT_KLINE_PARAMS.ma[4]),
+            clampInt(p.ma[5], 2, 500, DEFAULT_KLINE_PARAMS.ma[5]),
+          ] as [number, number, number, number, number, number])
+        : DEFAULT_KLINE_PARAMS.ma;
+      const ema = Array.isArray(p.ema) && p.ema.length === 2
+        ? ([
+            clampInt(p.ema[0], 2, 200, DEFAULT_KLINE_PARAMS.ema[0]),
+            clampInt(p.ema[1], 2, 200, DEFAULT_KLINE_PARAMS.ema[1]),
+          ] as [number, number])
+        : DEFAULT_KLINE_PARAMS.ema;
+      const boll = Array.isArray(p.boll) && p.boll.length === 2
+        ? ([
+            clampInt(p.boll[0], 5, 100, DEFAULT_KLINE_PARAMS.boll[0]),
+            Math.max(1, Math.min(5, Number(p.boll[1]) || DEFAULT_KLINE_PARAMS.boll[1])),
+          ] as [number, number])
+        : DEFAULT_KLINE_PARAMS.boll;
+      const macd = Array.isArray(p.macd) && p.macd.length === 3
+        ? ([
+            clampInt(p.macd[0], 2, 100, DEFAULT_KLINE_PARAMS.macd[0]),
+            clampInt(p.macd[1], 3, 200, DEFAULT_KLINE_PARAMS.macd[1]),
+            clampInt(p.macd[2], 2, 100, DEFAULT_KLINE_PARAMS.macd[2]),
+          ] as [number, number, number])
+        : DEFAULT_KLINE_PARAMS.macd;
+      const kdj = Array.isArray(p.kdj) && p.kdj.length === 3
+        ? ([
+            clampInt(p.kdj[0], 2, 100, DEFAULT_KLINE_PARAMS.kdj[0]),
+            clampInt(p.kdj[1], 1, 30, DEFAULT_KLINE_PARAMS.kdj[1]),
+            clampInt(p.kdj[2], 1, 30, DEFAULT_KLINE_PARAMS.kdj[2]),
+          ] as [number, number, number])
+        : DEFAULT_KLINE_PARAMS.kdj;
+      return {
+        ma,
+        ema,
+        boll,
+        macd,
+        rsi: clampInt(p.rsi, 2, 100, DEFAULT_KLINE_PARAMS.rsi),
+        kdj,
+        atr: clampInt(p.atr, 2, 100, DEFAULT_KLINE_PARAMS.atr),
+      };
+    }
+  } catch {
+    // ignore invalid stored json
+  }
+  return { ...DEFAULT_KLINE_PARAMS };
+}
 
 function readKlineSettings(): KlineChartSettings {
   try {
@@ -246,6 +394,10 @@ function readKlineSettings(): KlineChartSettings {
         hifoCost: typeof parsed.hifoCost === 'boolean' ? parsed.hifoCost : DEFAULT_KLINE_SETTINGS.hifoCost,
         targetLine: typeof parsed.targetLine === 'boolean' ? parsed.targetLine : DEFAULT_KLINE_SETTINGS.targetLine,
         executions: typeof parsed.executions === 'boolean' ? parsed.executions : DEFAULT_KLINE_SETTINGS.executions,
+        orders: typeof parsed.orders === 'boolean' ? parsed.orders : DEFAULT_KLINE_SETTINGS.orders,
+        alerts: typeof parsed.alerts === 'boolean' ? parsed.alerts : DEFAULT_KLINE_SETTINGS.alerts,
+        events: typeof parsed.events === 'boolean' ? parsed.events : DEFAULT_KLINE_SETTINGS.events,
+        sessionBands: typeof parsed.sessionBands === 'boolean' ? parsed.sessionBands : DEFAULT_KLINE_SETTINGS.sessionBands,
         volume: typeof parsed.volume === 'boolean' ? parsed.volume : DEFAULT_KLINE_SETTINGS.volume,
       };
     }
@@ -276,14 +428,33 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [benchmark, setBenchmarkState] = useState<BenchmarkSymbol>(() => readLS<BenchmarkSymbol>('folio.curveBenchmark', ''));
   const [klineRange, setKlineRangeState] = useState<KlineRange>(() => {
     const saved = readLS<KlineRange>('folio.klineRange', 'day');
-    return (['day', 'week', 'month', 'quarter', 'year', '5m'] as KlineRange[]).includes(saved) ? saved : 'day';
+    return ALL_KLINE_RANGES.includes(saved) ? saved : 'day';
   });
   const [klineExtendedHours, setKlineExtendedHoursState] = useState<boolean>(
     () => readLS<string>('folio.klineExtendedHours', '0') === '1'
   );
+  const [klineScale, setKlineScaleState] = useState<KlineScaleType>(() => {
+    const saved = readLS<KlineScaleType>('folio.klineScale', 'normal');
+    return (['normal', 'logarithm', 'percentage'] as KlineScaleType[]).includes(saved) ? saved : 'normal';
+  });
+  const [klineStyle, setKlineStyleState] = useState<KlineCandleStyle>(() => {
+    const saved = readLS<KlineCandleStyle>('folio.klineStyle', 'candle_solid');
+    return (['candle_solid', 'candle_up_stroke', 'ohlc', 'area'] as KlineCandleStyle[]).includes(saved)
+      ? saved
+      : 'candle_solid';
+  });
+  const [klineCompare, setKlineCompareState] = useState<KlineCompareSymbol>(() => {
+    const saved = readLS<KlineCompareSymbol>('folio.klineCompare', '');
+    return (['', 'SPY', 'QQQ'] as KlineCompareSymbol[]).includes(saved) ? saved : '';
+  });
+  const [klineParams, setKlineParamsState] = useState<KlineIndicatorParams>(() => readKlineParams());
   const [subInd, setSubIndState] = useState<SubIndicator>(() => {
     const saved = readLS<SubIndicator>('folio.subInd', 'macd');
     return (['none', 'macd', 'rsi', 'kdj', 'atr'] as SubIndicator[]).includes(saved) ? saved : 'macd';
+  });
+  const [subInd2, setSubInd2State] = useState<SubIndicator>(() => {
+    const saved = readLS<SubIndicator>('folio.subInd2', 'none');
+    return (['none', 'macd', 'rsi', 'kdj', 'atr'] as SubIndicator[]).includes(saved) ? saved : 'none';
   });
   const [klineSettings, setKlineSettingsState] = useState<KlineChartSettings>(() => readKlineSettings());
   const showBoll = klineSettings.boll;
@@ -341,7 +512,23 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setBenchmark = useCallback((b: BenchmarkSymbol) => { setBenchmarkState(b); writeLS('folio.curveBenchmark', b); }, []);
   const setKlineRange = useCallback((r: KlineRange) => { setKlineRangeState(r); writeLS('folio.klineRange', r); }, []);
   const setKlineExtendedHours = useCallback((v: boolean) => { setKlineExtendedHoursState(v); writeLS('folio.klineExtendedHours', v ? '1' : '0'); }, []);
+  const setKlineScale = useCallback((s: KlineScaleType) => { setKlineScaleState(s); writeLS('folio.klineScale', s); }, []);
+  const setKlineStyle = useCallback((s: KlineCandleStyle) => { setKlineStyleState(s); writeLS('folio.klineStyle', s); }, []);
+  const setKlineCompare = useCallback((c: KlineCompareSymbol) => { setKlineCompareState(c); writeLS('folio.klineCompare', c); }, []);
+  const updateKlineParams = useCallback((patch: Partial<KlineIndicatorParams>) => {
+    setKlineParamsState((prev) => {
+      const next = { ...prev, ...patch };
+      writeLS(KLINE_PARAMS_LS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+  const resetKlineParams = useCallback(() => {
+    const next = { ...DEFAULT_KLINE_PARAMS };
+    setKlineParamsState(next);
+    writeLS(KLINE_PARAMS_LS_KEY, JSON.stringify(next));
+  }, []);
   const setSubInd = useCallback((s: SubIndicator) => { setSubIndState(s); writeLS('folio.subInd', s); }, []);
+  const setSubInd2 = useCallback((s: SubIndicator) => { setSubInd2State(s); writeLS('folio.subInd2', s); }, []);
   const updateKlineSettings = useCallback((patch: Partial<KlineChartSettings>) => {
     setKlineSettingsState((prev) => {
       const next = { ...prev, ...patch };
@@ -359,7 +546,12 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     writeLS(KLINE_SETTINGS_LS_KEY, JSON.stringify(next));
     writeLS('folio.boll', '0');
     setSubInd('macd');
-  }, [setSubInd]);
+    setSubInd2('none');
+    setKlineScale('normal');
+    setKlineStyle('candle_solid');
+    setKlineCompare('');
+    resetKlineParams();
+  }, [setSubInd, setSubInd2, setKlineScale, setKlineStyle, setKlineCompare, resetKlineParams]);
   const applyKlinePreset = useCallback((preset: KlineIndicatorPreset) => {
     const p = KLINE_INDICATOR_PRESETS[preset];
     if (!p) return;
@@ -368,7 +560,10 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     writeLS(KLINE_SETTINGS_LS_KEY, JSON.stringify(next));
     writeLS('folio.boll', next.boll ? '1' : '0');
     setSubInd(p.subInd);
-  }, [setSubInd]);
+    if (preset === 'clean') {
+      setSubInd2('none');
+    }
+  }, [setSubInd, setSubInd2]);
   const setAccountScope = useCallback((scope: string) => { setAccountScopeState(scope || 'ALL'); writeLS('folio.accountScope', scope || 'ALL'); }, []);
   const setSidebarCollapsed = useCallback((c: boolean) => { setSidebarCollapsedState(c); writeLS('folio.sidebarCollapsed', c ? '1' : '0'); }, []);
   const setLedgerMethod = useCallback((m: CostBasisMethod) => { setLedgerMethodState(m); writeLS('folio.ledgerMethod', m); }, []);
@@ -410,7 +605,12 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       benchmark, setBenchmark,
       klineRange, setKlineRange,
       klineExtendedHours, setKlineExtendedHours,
+      klineScale, setKlineScale,
+      klineStyle, setKlineStyle,
+      klineCompare, setKlineCompare,
+      klineParams, updateKlineParams, resetKlineParams,
       subInd, setSubInd,
+      subInd2, setSubInd2,
       showBoll, setShowBoll,
       klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope,
@@ -426,7 +626,9 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       posLayout, setPosLayout, curveRange, setCurveRange,
       benchmark, setBenchmark, klineRange, setKlineRange,
       klineExtendedHours, setKlineExtendedHours,
-      subInd, setSubInd, showBoll, setShowBoll,
+      klineScale, setKlineScale, klineStyle, setKlineStyle,
+      klineCompare, setKlineCompare, klineParams, updateKlineParams, resetKlineParams,
+      subInd, setSubInd, subInd2, setSubInd2, showBoll, setShowBoll,
       klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope, sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
