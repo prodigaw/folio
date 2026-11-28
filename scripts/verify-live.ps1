@@ -103,7 +103,6 @@ try {
             "/api/v1/lab/tax-harvest",
             "/api/v1/lab/stress-test",
             "/api/v1/lab/briefing",
-            "/api/v1/share/card?range=1m",
             "/api/v1/settings",
             "/api/v1/trade/status",
             "/api/v1/trade/accounts",

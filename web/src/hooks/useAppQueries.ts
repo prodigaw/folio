@@ -383,15 +383,6 @@ export function useBriefingQuery(account = 'ALL', enabled = true) {
   });
 }
 
-export function useShareCardQuery(range: CurveRange = '1m', account = 'ALL', enabled = true) {
-  return useQuery({
-    queryKey: ['share-card', range, account],
-    enabled,
-    queryFn: () => api.shareCard(range, account),
-    staleTime: 60_000,
-  });
-}
-
 export function useAlertsQuery(enabled = true) {
   return useQuery({
     queryKey: ['alerts'],

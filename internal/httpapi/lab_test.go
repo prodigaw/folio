@@ -47,20 +47,12 @@ func TestP1ToP4BackendLabAlertsMetricsWorkspaceAndSSEIsolation(t *testing.T) {
 		"/api/v1/lab/tax-harvest?st_rate=35&lt_rate=15",
 		"/api/v1/lab/stress-test",
 		"/api/v1/lab/briefing",
-		"/api/v1/share/card?range=1m",
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
 		if rec.Code != 200 {
 			t.Fatalf("lab endpoint %s failed: %d %s", ep, rec.Code, rec.Body.String())
 		}
-	}
-
-	// Verify Share Card never exposes absolute dollar amounts
-	recCard := httptest.NewRecorder()
-	h.ServeHTTP(recCard, httptest.NewRequest(http.MethodGet, "/api/v1/share/card?range=1m", nil))
-	if strings.Contains(recCard.Body.String(), `"total_assets"`) || strings.Contains(recCard.Body.String(), `"market_value"`) {
-		t.Fatalf("share card leaked dollar field: %s", recCard.Body.String())
 	}
 
 	// Rebalance POST respecting Schwab whole-share vs IBKR fractional

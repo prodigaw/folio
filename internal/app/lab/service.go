@@ -150,28 +150,6 @@ func (s *Service) StressTest(ctx context.Context, account string, isDemo bool) (
 	return domain.ComputeStressTest(pf, margins), nil
 }
 
-func (s *Service) ShareCard(ctx context.Context, rangeKey, account string, isDemo bool) (domain.SharePerformanceCard, error) {
-	if rangeKey == "" {
-		rangeKey = "1m"
-	}
-	pf, _, err := s.portfolioAndMargins(ctx, account, isDemo)
-	if err != nil {
-		return domain.SharePerformanceCard{}, err
-	}
-	var metrics *domain.EquityMetrics
-	if isDemo {
-		_, metrics = s.demoSvc.EquityCurve(ctx, rangeKey, "SPY")
-	} else {
-		rows, _ := s.store.QueryEquityCurve(ctx, rangeKey, 0)
-		var benchBars []domain.BenchmarkBar
-		if len(rows) > 0 {
-			benchBars, _ = s.store.QueryBenchmarkBars(ctx, "SPY", "daily", rows[0].Day)
-		}
-		metrics = domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, "SPY", benchBars)
-	}
-	return domain.BuildShareCard(pf, metrics, rangeKey), nil
-}
-
 type BriefingSection struct {
 	Title    string   `json:"title"`
 	Severity string   `json:"severity"` // info | success | warning | danger

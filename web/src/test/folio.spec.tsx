@@ -1714,20 +1714,6 @@ describe('ResearchPage tabbed stock view', () => {
       fx_exposure: [],
       mcp_context: {},
     });
-    vi.spyOn(api, 'shareCard').mockResolvedValue({
-      generated_at: '2026-11-26T00:00:00Z',
-      range: '1m',
-      twr_pct: 3.2,
-      benchmark_symbol: 'SPY',
-      max_drawdown_pct: -2.1,
-      win_rate_pct: 60,
-      annualized_vol_pct: 14,
-      holding_count: 2,
-      cash_ratio_pct: 10,
-      top_holdings: [],
-      top_sectors: [],
-      privacy_note: '',
-    });
 
     const labState = {
       is_demo: true,
@@ -1897,20 +1883,6 @@ describe('ResearchPage tabbed stock view', () => {
         ],
         fx_exposure: [],
         mcp_context: { total_assets: 418450.25 },
-      });
-      vi.spyOn(api, 'shareCard').mockResolvedValue({
-        generated_at: '2026-11-26T00:00:00Z',
-        range: '1m',
-        twr_pct: 3.2,
-        benchmark_symbol: 'SPY',
-        max_drawdown_pct: -2.1,
-        win_rate_pct: 60,
-        annualized_vol_pct: 14,
-        holding_count: 1,
-        cash_ratio_pct: 10,
-        top_holdings: [],
-        top_sectors: [],
-        privacy_note: '',
       });
 
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

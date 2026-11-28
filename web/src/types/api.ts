@@ -1098,22 +1098,6 @@ export interface PortfolioBriefing {
   mcp_context: Record<string, unknown>;
 }
 
-export interface SharePerformanceCard {
-  generated_at: string;
-  range: string;
-  twr_pct: number;
-  alpha_pct?: number | null;
-  benchmark_symbol: string;
-  max_drawdown_pct: number;
-  win_rate_pct: number;
-  annualized_vol_pct: number;
-  holding_count: number;
-  cash_ratio_pct: number;
-  top_holdings: Array<{ name: string; weight_pct: number; return_pct?: number }>;
-  top_sectors: Array<{ name: string; weight_pct: number }>;
-  privacy_note: string;
-}
-
 export type AlertRuleKind =
   | 'PRICE_ABOVE'
   | 'PRICE_BELOW'

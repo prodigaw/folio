@@ -29,7 +29,6 @@ import type {
   ResearchSmartMoneyResponse,
   SessionInfo,
   SettingsResponse,
-  SharePerformanceCard,
   StateResponse,
   StressTestReport,
   SymbolDetailResponse,
@@ -374,11 +373,6 @@ export const api = {
     const q = new URLSearchParams({ llm: llm ? '1' : '0' });
     if (account && account !== 'ALL') q.set('account', account);
     return request<PortfolioBriefing>(`/api/v1/lab/briefing?${q.toString()}`);
-  },
-  shareCard: (range: CurveRange = '1m', account = '') => {
-    const q = new URLSearchParams({ range });
-    if (account && account !== 'ALL') q.set('account', account);
-    return request<SharePerformanceCard>(`/api/v1/share/card?${q.toString()}`);
   },
 
   // P4 Multi-Channel Real-Time Alerts

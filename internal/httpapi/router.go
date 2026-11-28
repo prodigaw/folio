@@ -310,13 +310,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/workspace/layout", requireOwnerOrDemo(s.handleGetWorkspaceLayout))
 	mux.HandleFunc("PUT /api/v1/workspace/layout", requireOwner(s.handleSaveWorkspaceLayout))
 
-	// Strategy & Risk Lab (Tax-Harvest, Rebalancer, Stress/Monte Carlo, Option Overlay, AI Briefing, Share Card)
+	// Strategy & Risk Lab (Tax-Harvest, Rebalancer, Stress/Monte Carlo, Option Overlay, AI Briefing)
 	mux.HandleFunc("GET /api/v1/lab/tax-harvest", requireOwnerOrDemo(s.handleLabTaxHarvest))
 	mux.HandleFunc("POST /api/v1/lab/rebalance", requireOwnerOrDemo(s.handleLabRebalance))
 	mux.HandleFunc("GET /api/v1/lab/stress-test", requireOwnerOrDemo(s.handleLabStressTest))
 	mux.HandleFunc("POST /api/v1/lab/option-overlay", requireOwnerOrDemo(s.handleLabOptionOverlay))
 	mux.HandleFunc("GET /api/v1/lab/briefing", requireOwnerOrDemo(s.handleLabBriefing))
-	mux.HandleFunc("GET /api/v1/share/card", requireOwnerOrDemo(s.handleShareCard))
 
 	// Multi-Channel Real-Time Alert Rules & History
 	mux.HandleFunc("GET /api/v1/alerts", requireOwnerOrDemo(s.handleListAlerts))

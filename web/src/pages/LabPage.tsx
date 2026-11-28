@@ -6,7 +6,6 @@ import {
   Bot,
   Calculator,
   Copy,
-  Download,
   Flame,
   Globe,
   Plus,
@@ -14,7 +13,6 @@ import {
   Scale,
   Scissors,
   Search,
-  Share2,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -25,7 +23,6 @@ import { usePreferences } from '../context/PreferencesContext';
 import {
   useAlertsQuery,
   useBriefingQuery,
-  useShareCardQuery,
   useStressTestQuery,
   useTaxHarvestQuery,
 } from '../hooks/useAppQueries';
@@ -33,14 +30,12 @@ import type {
   AggregatedPosition,
   AlertChannel,
   AlertRuleKind,
-  CurveRange,
   OptionOverlayResult,
   RebalancePlan,
   StateResponse,
 } from '../types/api';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import {
-  directionColor,
   fmtCompactMoney,
   fmtMoney,
   fmtPct,
@@ -50,7 +45,6 @@ import {
   fmtSignedDollar,
   maskMoneyInText,
 } from '../utils/format';
-import { escapeXml } from '../utils/url';
 import {
   Badge,
   Button,
@@ -132,12 +126,6 @@ function formatAccountBrokerSubtitle(accountLabel: string, broker: string): stri
   const bUp = (broker || '').toUpperCase();
   if (!bUp || accountLabel.toUpperCase().includes(bUp)) return accountLabel;
   return `${accountLabel} · ${bUp}`;
-}
-
-function readCssToken(name: string, fallback: string): string {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return fallback;
-  const val = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return val || fallback;
 }
 
 function parseStrictNumber(raw: string): number | null {
@@ -450,8 +438,7 @@ export const LabPage: React.FC<{
     }
   };
 
-  // --- Tab 5: Intelligent Briefing, Option Overlay (Scheme B), FX & Share Card ---
-  const [shareRange, setShareRange] = useState<CurveRange>('1m');
+  // --- Tab 5: Intelligent Briefing, Option Overlay (Scheme B) & FX ---
   const {
     data: briefing,
     isLoading: briefingLoading,
@@ -459,13 +446,6 @@ export const LabPage: React.FC<{
     error: briefingErrObj,
     refetch: refetchBriefing,
   } = useBriefingQuery(accountScope, tab === 'copilot');
-  const {
-    data: shareCard,
-    isLoading: shareCardLoading,
-    isError: shareCardError,
-    error: shareCardErrObj,
-    refetch: refetchShareCard,
-  } = useShareCardQuery(shareRange, accountScope, tab === 'copilot');
   const [optSym, setOptSym] = useState(positions[0]?.symbol || 'NVDA');
   const [optStrategy, setOptStrategy] = useState<'COVERED_CALL' | 'CASH_SECURED_PUT'>('COVERED_CALL');
   const [optSpot, setOptSpot] = useState(String(positions[0]?.last_price ?? 140));
@@ -571,54 +551,6 @@ export const LabPage: React.FC<{
     } catch {
       toast('浏览器剪贴板权限受限，请手动复制', 'warning');
     }
-  };
-
-  const downloadShareCardSvg = () => {
-    if (!shareCard) return;
-    const svgBg = readCssToken('--surface', 'rgb(15, 17, 22)');
-    const svgBorder = readCssToken('--border-strong', 'rgba(255, 255, 255, 0.14)');
-    const svgAccent = readCssToken('--accent', 'rgb(139, 125, 255)');
-    const svgText = readCssToken('--text', 'rgb(244, 245, 247)');
-    const svgSecondary = readCssToken('--text-secondary', 'rgb(163, 169, 182)');
-    const svgMuted = readCssToken('--text-muted', 'rgb(108, 115, 131)');
-    const svgUp = readCssToken('--market-up', 'rgb(34, 211, 154)');
-    const svgDown = readCssToken('--market-down', 'rgb(255, 92, 108)');
-    const heroColor = shareCard.twr_pct >= 0 ? svgUp : svgDown;
-
-    const rows = shareCard.top_holdings
-      .map(
-        (h, i) =>
-          `<text x="36" y="${250 + i * 26}" fill="${escapeXml(svgText)}" font-size="13" font-family="monospace">${escapeXml(h.name.padEnd(8, ' '))} ${h.weight_pct.toFixed(1)}%  (${(h.return_pct ?? 0) >= 0 ? '+' : ''}${(h.return_pct ?? 0).toFixed(1)}%)</text>`
-      )
-      .join('');
-    const safeRange = escapeXml(shareCard.range.toUpperCase());
-    const safeBench = escapeXml(shareCard.benchmark_symbol);
-    const safeDate = escapeXml(shareCard.generated_at.slice(0, 10));
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="440" viewBox="0 0 640 440">
-      <rect width="640" height="440" rx="20" fill="${escapeXml(svgBg)}"/>
-      <rect x="16" y="16" width="608" height="408" rx="14" fill="none" stroke="${escapeXml(svgBorder)}" stroke-width="1.5"/>
-      <text x="36" y="54" fill="${escapeXml(svgAccent)}" font-size="14" font-weight="700" font-family="sans-serif">FOLIO WORKSTATION v4 · VERIFIED PERFORMANCE CARD</text>
-      <text x="36" y="80" fill="${escapeXml(svgSecondary)}" font-size="12" font-family="sans-serif">区间: ${safeRange} · 持仓数: ${shareCard.holding_count} · 现金仓位: ${shareCard.cash_ratio_pct.toFixed(1)}% · 零金额脱敏</text>
-      <text x="36" y="138" fill="${escapeXml(heroColor)}" font-size="40" font-weight="800" font-family="monospace">${shareCard.twr_pct >= 0 ? '+' : ''}${shareCard.twr_pct.toFixed(2)}%</text>
-      <text x="270" y="122" fill="${escapeXml(svgSecondary)}" font-size="12" font-family="sans-serif">Alpha vs ${safeBench}</text>
-      <text x="270" y="144" fill="${escapeXml(svgText)}" font-size="18" font-weight="700" font-family="monospace">${shareCard.alpha_pct != null ? `${shareCard.alpha_pct >= 0 ? '+' : ''}${shareCard.alpha_pct.toFixed(2)}%` : '—'}</text>
-      <text x="430" y="122" fill="${escapeXml(svgSecondary)}" font-size="12" font-family="sans-serif">最大回撤 / 胜率</text>
-      <text x="430" y="144" fill="${escapeXml(svgText)}" font-size="18" font-weight="700" font-family="monospace">${shareCard.max_drawdown_pct.toFixed(2)}% / ${shareCard.win_rate_pct.toFixed(0)}%</text>
-      <line x1="36" y1="176" x2="604" y2="176" stroke="${escapeXml(svgBorder)}"/>
-      <text x="36" y="206" fill="${escapeXml(svgSecondary)}" font-size="12" font-weight="700" font-family="sans-serif">核心重仓结构（仅权重与收益率）</text>
-      ${rows}
-      <text x="36" y="408" fill="${escapeXml(svgMuted)}" font-size="11" font-family="sans-serif">Generated ${safeDate} · Folio Workstation</text>
-    </svg>`;
-    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `folio-performance-${shareCard.range}.svg`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 3000);
-    toast('已导出零金额脱敏业绩名片 SVG', 'success');
   };
 
   return (
@@ -1887,7 +1819,7 @@ export const LabPage: React.FC<{
         </div>
       )}
 
-      {/* TAB 5: AI Briefing + MCP Context + Option Overlay + FX + Share Card */}
+      {/* TAB 5: AI Briefing + MCP Context + Option Overlay + FX */}
       {tab === 'copilot' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -2245,107 +2177,6 @@ export const LabPage: React.FC<{
                     </div>
                   )}
                 </div>
-              </Card>
-
-              <Card
-                icon={<Share2 className="h-4 w-4" />}
-                title="零金额脱敏业绩分享名片"
-                subtitle="仅展示收益率、Alpha、最大回撤与权重比例，绝不泄露金额"
-                action={
-                  <SegmentedControl<CurveRange>
-                    size="xs"
-                    value={shareRange}
-                    onChange={setShareRange}
-                    options={[
-                      { value: '1w', label: '1W' },
-                      { value: '1m', label: '1M' },
-                      { value: '6m', label: '6M' },
-                      { value: 'ytd', label: 'YTD' },
-                    ]}
-                  />
-                }
-              >
-                {shareCardLoading ? (
-                  <Skeleton className="h-44" />
-                ) : shareCardError ? (
-                  <QueryErrorPanel
-                    title="无法加载脱敏业绩名片"
-                    message={shareCardErrObj instanceof Error ? shareCardErrObj.message : '接口请求异常'}
-                    onRetry={() => void refetchShareCard()}
-                  />
-                ) : shareCard && (
-                  <div className="space-y-3.5">
-                    <div className="hero-surface p-5 space-y-4">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="eyebrow" style={{ color: 'var(--accent)' }}>
-                          VERIFIED · {shareCard.range.toUpperCase()}
-                        </span>
-                        <Badge tone="neutral">零金额脱敏</Badge>
-                      </div>
-
-                      <div>
-                        <div className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          TWR 区间收益率
-                        </div>
-                        <div
-                          className="num text-[32px] sm:text-[36px] font-bold tracking-tight leading-none mt-1"
-                          style={{ color: shareCard.twr_pct >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
-                        >
-                          {fmtPct(shareCard.twr_pct)}
-                        </div>
-                      </div>
-
-                      <div
-                        className="grid grid-cols-3 gap-2 pt-3 text-[12px]"
-                        style={{ borderTop: '1px solid var(--border)' }}
-                      >
-                        <div>
-                          <div style={{ color: 'var(--text-muted)' }}>Alpha vs {shareCard.benchmark_symbol}</div>
-                          <div
-                            className="num font-semibold mt-0.5"
-                            style={{ color: directionColor(shareCard.alpha_pct) }}
-                          >
-                            {shareCard.alpha_pct != null ? fmtPct(shareCard.alpha_pct) : '—'}
-                          </div>
-                        </div>
-                        <div>
-                          <div style={{ color: 'var(--text-muted)' }}>最大回撤</div>
-                          <div className="num font-semibold mt-0.5" style={{ color: 'var(--market-down)' }}>
-                            {fmtPct(shareCard.max_drawdown_pct)}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div style={{ color: 'var(--text-muted)' }}>胜率 / 现金</div>
-                          <div className="num font-semibold mt-0.5">
-                            {shareCard.win_rate_pct.toFixed(0)}% · {shareCard.cash_ratio_pct.toFixed(0)}%
-                          </div>
-                        </div>
-                      </div>
-
-                      {shareCard.top_holdings.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {shareCard.top_holdings.slice(0, 5).map((h) => (
-                            <span
-                              key={h.name}
-                              className="num inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                              style={{
-                                backgroundColor: 'var(--surface-subtle)',
-                                boxShadow: 'inset 0 0 0 1px var(--border)',
-                              }}
-                            >
-                              <strong>{h.name}</strong>
-                              <span style={{ color: 'var(--text-secondary)' }}>{h.weight_pct.toFixed(1)}%</span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <Button size="md" variant="secondary" block onClick={downloadShareCardSvg}>
-                      <Share2 className="h-4 w-4" /> <Download className="h-4 w-4" /> 导出脱敏业绩名片 (SVG)
-                    </Button>
-                  </div>
-                )}
               </Card>
             </div>
           </div>

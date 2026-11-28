@@ -221,22 +221,6 @@ func (s *Server) handleLabBriefing(w http.ResponseWriter, r *http.Request) {
 	WriteOK(w, http.StatusOK, rep)
 }
 
-func (s *Server) handleShareCard(w http.ResponseWriter, r *http.Request) {
-	id := GetIdentity(r)
-	rangeKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
-	if rangeKey == "" {
-		rangeKey = "1m"
-	}
-	account := strings.TrimSpace(r.URL.Query().Get("account"))
-	card, err := s.labSvc.ShareCard(r.Context(), rangeKey, account, id.IsDemo)
-	if err != nil {
-		slog.Error("share card error", "err", err)
-		WriteError(w, http.StatusInternalServerError, "share_error", "生成业绩名片失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, card)
-}
-
 // --- P4: Multi-Channel Real-Time Alerts ---
 
 func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {

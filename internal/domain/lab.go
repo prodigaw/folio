@@ -99,13 +99,6 @@ func positionSector(p AggregatedPosition) string {
 	return ""
 }
 
-func positionWeightVal(p AggregatedPosition) float64 {
-	if p.Weight != nil {
-		return *p.Weight
-	}
-	return 0
-}
-
 func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerTransaction, stRatePct, ltRatePct float64, now time.Time) TaxHarvestReport {
 	if math.IsNaN(stRatePct) || math.IsInf(stRatePct, 0) || stRatePct < 0 || stRatePct > 55 {
 		stRatePct = 35.0
@@ -1392,97 +1385,4 @@ func ComputeFXExposure(pf PortfolioSummary) []FXCurrencyView {
 		})
 	}
 	return out
-}
-
-// --- 6. Sanitized Read-Only Share Card (Zero Dollar Amounts!) ---
-
-type ShareCardWeight struct {
-	Name      string  `json:"name"`
-	WeightPct float64 `json:"weight_pct"`
-	ReturnPct float64 `json:"return_pct,omitempty"`
-}
-
-type SharePerformanceCard struct {
-	GeneratedAt      string            `json:"generated_at"`
-	Range            string            `json:"range"`
-	TWRPct           float64           `json:"twr_pct"`
-	AlphaPct         *float64          `json:"alpha_pct,omitempty"`
-	BenchmarkSymbol  string            `json:"benchmark_symbol"`
-	MaxDrawdownPct   float64           `json:"max_drawdown_pct"`
-	WinRatePct       float64           `json:"win_rate_pct"`
-	AnnualizedVolPct float64           `json:"annualized_vol_pct"`
-	HoldingCount     int               `json:"holding_count"`
-	CashRatioPct     float64           `json:"cash_ratio_pct"`
-	TopHoldings      []ShareCardWeight `json:"top_holdings"`
-	TopSectors       []ShareCardWeight `json:"top_sectors"`
-	PrivacyNote      string            `json:"privacy_note"`
-}
-
-func BuildShareCard(pf PortfolioSummary, metrics *EquityMetrics, rangeKey string) SharePerformanceCard {
-	nav := pf.TotalAssets
-	if nav <= 0 {
-		nav = pf.MarketValue + pf.Cash
-	}
-	cashRatio := 0.0
-	if nav > 0 {
-		cashRatio = math.Round((pf.Cash/nav)*10000) / 100
-	}
-
-	posCopy := append([]AggregatedPosition(nil), pf.Positions...)
-	sort.Slice(posCopy, func(i, j int) bool { return positionWeightVal(posCopy[i]) > positionWeightVal(posCopy[j]) })
-	topHoldings := make([]ShareCardWeight, 0, 6)
-	secMap := map[string]float64{}
-	for idx, p := range posCopy {
-		w := positionWeightVal(p)
-		sec := positionSector(p)
-		if strings.TrimSpace(sec) == "" {
-			sec = "其他 / ETF"
-		}
-		secMap[sec] += w
-		if idx < 6 {
-			ret := 0.0
-			if p.UnrealizedPct != nil {
-				ret = *p.UnrealizedPct
-			}
-			topHoldings = append(topHoldings, ShareCardWeight{
-				Name:      p.Symbol,
-				WeightPct: math.Round(w*100) / 100,
-				ReturnPct: math.Round(ret*100) / 100,
-			})
-		}
-	}
-	topSectors := make([]ShareCardWeight, 0, len(secMap))
-	for k, v := range secMap {
-		topSectors = append(topSectors, ShareCardWeight{Name: k, WeightPct: math.Round(v*100) / 100})
-	}
-	sort.Slice(topSectors, func(i, j int) bool { return topSectors[i].WeightPct > topSectors[j].WeightPct })
-	if len(topSectors) > 5 {
-		topSectors = topSectors[:5]
-	}
-
-	card := SharePerformanceCard{
-		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
-		Range:           rangeKey,
-		BenchmarkSymbol: "SPY",
-		HoldingCount:    len(pf.Positions),
-		CashRatioPct:    cashRatio,
-		TopHoldings:     topHoldings,
-		TopSectors:      topSectors,
-		PrivacyNote:     "已严格脱敏：仅包含百分比收益、风险指标与权重结构，不含任何绝对金额、股数或券商账号。",
-	}
-	if metrics != nil {
-		card.TWRPct = metrics.TWRPct
-		card.AlphaPct = metrics.AlphaPct
-		if metrics.BenchmarkSymbol != "" {
-			card.BenchmarkSymbol = metrics.BenchmarkSymbol
-		}
-		card.MaxDrawdownPct = metrics.MaxDrawdownPct
-		if metrics.WinRatePct != nil {
-			card.WinRatePct = *metrics.WinRatePct
-		}
-		if metrics.AnnualizedVolatility != nil {
-			card.AnnualizedVolPct = *metrics.AnnualizedVolatility
-		}
-	}
-	return card
 }
