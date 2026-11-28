@@ -12,6 +12,8 @@ import {
   computeSessionBands,
   ensureKLineExtensionsRegistered,
   findNearestBarIndex,
+  getEasternSession,
+  isNYSEHalfDay,
 } from '../components/charts/klineExtensions';
 import {
   DEFAULT_KLINE_TIMEZONE,
@@ -125,6 +127,41 @@ describe('KLineChart custom extensions (ATR, VWAP, RSI, KDJ, Execution Aggregati
 
     const bands = computeSessionBands(bars);
     expect(bands.map((b) => b.session)).toEqual(['pre', 'post']);
+
+    // Verify EST (winter, UTC-5 = CST-13h), EDT (summer, UTC-4 = CST-12h), Overnight, and NYSE Half-Day sessions
+    expect(isNYSEHalfDay(2026, 11, 27)).toBe(true);  // Black Friday 2026
+    expect(isNYSEHalfDay(2026, 11, 25)).toBe(false); // Regular Wednesday
+    expect(isNYSEHalfDay(2026, 7, 3)).toBe(false);   // July 3, 2026 is Friday (July 4 observed holiday)
+    expect(isNYSEHalfDay(2026, 12, 24)).toBe(true);  // Christmas Eve Thursday
+
+    // EST winter regular day (2026-11-25):
+    // 17:00 CST = 04:00 EST (pre), 22:30 CST = 09:30 EST (regular),
+    // 05:00 CST = 16:00 EST (post), 09:00 CST = 20:00 EST (overnight), 16:59 CST = 03:59 EST (overnight)
+    expect(getEasternSession(Date.UTC(2026, 10, 25, 9, 0))).toBe('pre');        // 17:00 CST -> 04:00 EST
+    expect(getEasternSession(Date.UTC(2026, 10, 25, 14, 30))).toBe('regular');  // 22:30 CST -> 09:30 EST
+    expect(getEasternSession(Date.UTC(2026, 10, 25, 21, 0))).toBe('post');      // 05:00 CST -> 16:00 EST
+    expect(getEasternSession(Date.UTC(2026, 10, 26, 1, 0))).toBe('overnight');  // 09:00 CST -> 20:00 EST
+    expect(getEasternSession(Date.UTC(2026, 10, 26, 8, 59))).toBe('overnight'); // 16:59 CST -> 03:59 EST
+
+    // Black Friday half-day (2026-11-27): regular ends 13:00 EST (02:00 CST), post 13:00-17:00 EST (02:00-06:00 CST)
+    expect(getEasternSession(Date.UTC(2026, 10, 27, 17, 59))).toBe('regular');  // 01:59 CST -> 12:59 EST
+    expect(getEasternSession(Date.UTC(2026, 10, 27, 18, 0))).toBe('post');      // 02:00 CST -> 13:00 EST
+    expect(getEasternSession(Date.UTC(2026, 10, 27, 21, 59))).toBe('post');     // 05:59 CST -> 16:59 EST
+    expect(getEasternSession(Date.UTC(2026, 10, 27, 22, 0))).toBe('overnight'); // 06:00 CST -> 17:00 EST
+
+    // EDT summer regular day (2026-07-15): 16:00 CST = 04:00 EDT (pre), 04:00 CST = 16:00 EDT (post), 08:00 CST = 20:00 EDT (overnight)
+    expect(getEasternSession(Date.UTC(2026, 6, 15, 8, 0))).toBe('pre');         // 16:00 CST -> 04:00 EDT
+    expect(getEasternSession(Date.UTC(2026, 6, 15, 20, 0))).toBe('post');       // 04:00 CST -> 16:00 EDT
+    expect(getEasternSession(Date.UTC(2026, 6, 16, 0, 0))).toBe('overnight');   // 08:00 CST -> 20:00 EDT
+
+    // Contiguous overnight bars crossing ET midnight merge into a single 'overnight' band
+    const overnightBars = [
+      { t: Math.floor(Date.UTC(2026, 10, 26, 2, 0) / 1000), o: 100, h: 101, l: 99, c: 100.5, v: 500 }, // 21:00 EST Nov 25
+      { t: Math.floor(Date.UTC(2026, 10, 26, 5, 30) / 1000), o: 100.5, h: 102, l: 100, c: 101, v: 600 }, // 00:30 EST Nov 26
+    ];
+    const overnightBands = computeSessionBands(overnightBars);
+    expect(overnightBands).toHaveLength(1);
+    expect(overnightBands[0].session).toBe('overnight');
 
     const mainList = bars.map((b) => ({ timestamp: b.t * 1000, open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v }));
     const cmpBars = [

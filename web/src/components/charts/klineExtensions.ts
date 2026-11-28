@@ -34,7 +34,7 @@ export interface EventMarkerExtendData {
 }
 
 export interface SessionBandExtendData {
-  session: 'pre' | 'post';
+  session: 'pre' | 'post' | 'overnight';
   fillColor: string;
   label?: string;
   labelColor?: string;
@@ -101,16 +101,52 @@ export function getEasternDayKey(tsMs: number): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
-export function getEasternSession(tsMs: number): 'pre' | 'regular' | 'post' {
+/**
+ * Matches backend domain.IsNYSEHalfDay: standard NYSE 13:00 ET early-close days
+ * (Black Friday, July 3 when Mon-Thu, Dec 24 when Mon-Fri).
+ */
+export function isNYSEHalfDay(year: number, month: number, day: number): boolean {
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  const wd = dt.getUTCDay(); // 0=Sun..6=Sat
+  if (wd === 0 || wd === 6) return false;
+  // Day after US Thanksgiving (4th Thursday of November -> Black Friday)
+  if (month === 11) {
+    const nov1Wd = new Date(Date.UTC(year, 10, 1)).getUTCDay();
+    const firstThu = 1 + ((4 - nov1Wd + 7) % 7);
+    const blackFriday = firstThu + 21 + 1;
+    if (day === blackFriday) return true;
+  }
+  // July 3 when July 4 falls on Tue-Fri
+  if (month === 7 && day === 3 && wd >= 1 && wd <= 4) return true;
+  // Christmas Eve when weekday
+  if (month === 12 && day === 24 && wd >= 1 && wd <= 5) return true;
+  return false;
+}
+
+/**
+ * Classifies a bar timestamp into US Eastern trading sessions (auto EST/EDT + NYSE half-days):
+ * - Pre-market: 04:00–09:30 ET (EST winter: 17:00–22:30 CST, EDT summer: 16:00–21:30 CST)
+ * - Regular:    09:30–16:00 ET (half-day: 09:30–13:00 ET)
+ * - Post-market:16:00–20:00 ET (EST winter: 05:00–09:00 CST; half-day: 13:00–17:00 ET / 02:00–06:00 CST)
+ * - Overnight:  20:00–04:00 ET (EST winter: 09:00–17:00 CST, EDT summer: 08:00–16:00 CST)
+ */
+export function getEasternSession(tsMs: number): 'pre' | 'regular' | 'post' | 'overnight' {
   if (nyDateTimeFmt) {
     try {
       const parts = nyDateTimeFmt.formatToParts(new Date(tsMs));
+      const year = Number(parts.find((p) => p.type === 'year')?.value ?? '2026');
+      const month = Number(parts.find((p) => p.type === 'month')?.value ?? '1');
+      const day = Number(parts.find((p) => p.type === 'day')?.value ?? '1');
       const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
       const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
       const mins = (hh === 24 ? 0 : hh) * 60 + mm;
-      if (mins < 9 * 60 + 30) return 'pre';
-      if (mins >= 16 * 60) return 'post';
-      return 'regular';
+      const halfDay = isNYSEHalfDay(year, month, day);
+      const closeMin = halfDay ? 13 * 60 : 16 * 60;
+      const postEndMin = halfDay ? 17 * 60 : 20 * 60;
+      if (mins >= 4 * 60 && mins < 9 * 60 + 30) return 'pre';
+      if (mins >= 9 * 60 + 30 && mins < closeMin) return 'regular';
+      if (mins >= closeMin && mins < postEndMin) return 'post';
+      return 'overnight';
     } catch {
       // fallback below
     }
@@ -206,15 +242,15 @@ export function aggregateExecutionsByBar(
 }
 
 /**
- * Computes contiguous pre-market (04:00-09:30 ET) and post-market (16:00-20:00 ET) timestamp ranges
- * for intraday charts so extended-hours background shading clearly separates regular trading hours.
+ * Computes contiguous pre-market (04:00-09:30 ET), post-market (16:00-20:00 ET; 13:00-17:00 ET on half-days),
+ * and overnight (20:00-04:00 ET) timestamp ranges for intraday charts so background shading separates sessions cleanly.
  */
 export function computeSessionBands(
   bars: KlineBar[]
-): Array<{ session: 'pre' | 'post'; startMs: number; endMs: number }> {
+): Array<{ session: 'pre' | 'post' | 'overnight'; startMs: number; endMs: number }> {
   if (bars.length < 2) return [];
-  const bands: Array<{ session: 'pre' | 'post'; startMs: number; endMs: number }> = [];
-  let activeSession: 'pre' | 'post' | null = null;
+  const bands: Array<{ session: 'pre' | 'post' | 'overnight'; startMs: number; endMs: number }> = [];
+  let activeSession: 'pre' | 'post' | 'overnight' | null = null;
   let activeDay = '';
   let startMs = 0;
   let endMs = 0;
@@ -234,8 +270,13 @@ export function computeSessionBands(
       flush();
       continue;
     }
-    if (activeSession === sess && activeDay === day) {
+    // Overnight spans midnight ET (20:00-23:59 D -> 00:00-03:59 D+1); merge contiguous overnight bars across ET midnight.
+    const canContinue =
+      activeSession === sess &&
+      (activeDay === day || (sess === 'overnight' && ms - endMs <= 4 * 3600 * 1000));
+    if (canContinue) {
       endMs = ms;
+      activeDay = day;
     } else {
       flush();
       activeSession = sess;

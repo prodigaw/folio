@@ -1826,7 +1826,7 @@ export const KlineChart: React.FC<{
       }
     }
 
-    // Extended-Hours Background Session Bands (Pre-market / After-hours visual shading)
+    // Extended-Hours Background Session Bands (Pre-market / After-hours / Overnight visual shading)
     if (isIntraday && extendedHours && klineSettings.sessionBands) {
       const bands = computeSessionBands(bars);
       if (bands.length > 0) {
@@ -1843,10 +1843,14 @@ export const KlineChart: React.FC<{
                 ? p.isDark
                   ? 'rgba(255, 178, 36, 0.055)'
                   : 'rgba(216, 138, 11, 0.06)'
+                : b.session === 'overnight'
+                ? p.isDark
+                  ? 'rgba(56, 189, 248, 0.055)'
+                  : 'rgba(14, 116, 144, 0.055)'
                 : p.isDark
                 ? 'rgba(139, 125, 255, 0.065)'
                 : 'rgba(91, 77, 255, 0.055)',
-            label: b.session === 'pre' ? '盘前' : '盘后',
+            label: b.session === 'pre' ? '盘前' : b.session === 'overnight' ? '夜盘' : '盘后',
             labelColor: p.textMuted,
           } satisfies SessionBandExtendData,
         }));
