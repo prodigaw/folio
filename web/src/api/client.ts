@@ -298,6 +298,26 @@ export const api = {
       timeoutMs: 120_000,
     }),
 
+  schwabStatus: () => request<Record<string, unknown>>('/api/v1/schwab/status'),
+  schwabOAuthStart: () =>
+    request<{ auth_url: string; state: string; redirect_uri: string; is_loopback_callback: boolean }>(
+      '/api/v1/schwab/oauth/start',
+      { method: 'POST' }
+    ),
+  schwabOAuthComplete: (callback_input: string, state: string) =>
+    request<{ ok: boolean; token?: Record<string, unknown>; status: Record<string, unknown> }>(
+      '/api/v1/schwab/oauth/complete',
+      {
+        method: 'POST',
+        body: { callback_input, state },
+      }
+    ),
+  schwabKeepalive: () =>
+    request<{ ok: boolean; token?: Record<string, unknown>; status: Record<string, unknown> }>(
+      '/api/v1/schwab/keepalive',
+      { method: 'POST' }
+    ),
+
   ibkrStatus: () => request<Record<string, unknown>>('/api/v1/ibkr/status'),
   ibkrOAuthStart: () =>
     request<{ auth_url: string; state: string; redirect_uri: string; scope: string; mcp_url: string }>(

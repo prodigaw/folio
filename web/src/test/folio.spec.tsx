@@ -44,6 +44,7 @@ import { PortfolioPage } from '../pages/PortfolioPage';
 import { RadarPage } from '../pages/RadarPage';
 import { LabPage } from '../pages/LabPage';
 import { LoginPage } from '../pages/LoginPage';
+import { SettingsPage } from '../pages/SettingsPage';
 import { MfaSecurityCard } from '../components/settings/MfaSecurityCard';
 import { OrderTicketDrawer } from '../components/drawers/OrderTicketDrawer';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
@@ -2802,5 +2803,124 @@ describe('ResearchHeroHeader scrollable desktop symbol strip', () => {
     expect(mobileExt).toHaveTextContent('$156.12');
     fireEvent.click(screen.getAllByRole('button', { name: '收起' })[0]);
     expect(mobileExt).not.toHaveTextContent('$156.12');
+  });
+
+  it('provides Schwab OAuth re-authorization flow in SettingsPage brokers tab when token expires', async () => {
+    vi.spyOn(api, 'settings').mockResolvedValue({
+      readonly: false,
+      values: {
+        group: 'Schwab',
+        manage_mode: 'mirror',
+        prune_scope: 'managed_only',
+        quotes_provider: 'auto',
+        display_timezone: 'Asia/Shanghai',
+        cost_basis_method: 'hifo',
+        poll_seconds_market: 30,
+        poll_seconds_offhours: 300,
+        orders_poll_seconds: 10,
+        quote_seconds: 15,
+        reconcile_seconds: 600,
+        debounce_seconds: 5,
+        sync_dry_run: false,
+      },
+      defaults: {} as never,
+      overrides: {},
+      limits: {} as never,
+      options: {
+        moomoo_groups: ['Schwab'],
+        quotes_provider: ['auto'],
+        display_timezone: ['Asia/Shanghai'],
+        cost_basis_method: ['hifo'],
+        manage_mode: ['mirror', 'additive'],
+        prune_scope: ['managed_only', 'all'],
+      },
+    });
+    const startSpy = vi.spyOn(api, 'schwabOAuthStart').mockResolvedValue({
+      auth_url: 'https://api.schwabapi.com/v1/oauth/authorize?state=st-123',
+      state: 'st-123',
+      redirect_uri: 'https://127.0.0.1:8443/callback',
+      is_loopback_callback: true,
+    });
+    const completeSpy = vi.spyOn(api, 'schwabOAuthComplete').mockResolvedValue({
+      ok: true,
+      token: { refresh_valid: true, access_valid: true, refresh_days_left: 7 },
+      status: { enabled: true, mode: 'api' },
+    });
+
+    const expiredState = {
+      is_demo: false,
+      portfolio: { count: 0, positions: [], accounts: [] },
+      status: {
+        mode: 'api',
+        mock: false,
+        health: 'error',
+        health_reason: 'Charles Schwab 同步失败: invalid_grant',
+        market_session: 'closed',
+        market_label: '已收盘',
+        display_tz: 'Asia/Shanghai',
+        schwab: {
+          enabled: true,
+          mode: 'api',
+          token: {
+            authorized: true,
+            access_valid: false,
+            refresh_valid: false,
+            needs_reauth: true,
+            expiring_soon: true,
+            refresh_days_left: 0,
+            access_seconds_left: 0,
+          },
+        },
+        brokers: {},
+        moomoo: { enabled: true, group: 'Schwab', manage_mode: 'mirror', prune_scope: 'managed_only', dry_run: false, present: 0 },
+        quotes: { source: 'moomoo', priced: 0, total: 0 },
+        insights: { provider: 'moomoo' },
+        updated_at: '',
+      },
+      events: [],
+    } as unknown as StateResponse;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <MemoryRouter initialEntries={['/settings?tab=brokers']}>
+              <SettingsPage
+                isDemo={false}
+                sseConnected={true}
+                state={expiredState}
+                onSync={async () => {}}
+                onExportCsv={() => {}}
+                onOpenImportCsv={() => {}}
+                onLogout={() => {}}
+              />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    const schwabCard = await screen.findByTestId('schwab-broker-card');
+    expect(schwabCard).toHaveTextContent('需重新授权');
+
+    // Click 重新授权 Schwab -> reveals 2-step loopback guide panel
+    fireEvent.click(screen.getByRole('button', { name: /重新授权 Schwab/ }));
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    const panel = await screen.findByTestId('schwab-oauth-panel');
+    expect(panel).toHaveTextContent('打开嘉信登录页');
+
+    // Paste callback URL and submit
+    const input = screen.getByLabelText('嘉信回调链接或授权码');
+    fireEvent.change(input, { target: { value: 'https://127.0.0.1:8443/callback?code=CODE999&state=st-123' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交完成授权' }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(completeSpy).toHaveBeenCalledWith('https://127.0.0.1:8443/callback?code=CODE999&state=st-123', 'st-123');
+
+    unmount();
+    vi.restoreAllMocks();
   });
 });

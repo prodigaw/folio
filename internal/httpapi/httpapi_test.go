@@ -612,3 +612,104 @@ func TestKlinesEndDateParameterValidationAndAnchoring(t *testing.T) {
 		t.Fatalf("expected 400 invalid_start_date, got %d: %s", recBadStart.Code, recBadStart.Body.String())
 	}
 }
+
+func TestSchwabWebOAuthStartCompleteAndKeepalive(t *testing.T) {
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/oauth/token" {
+			_ = r.ParseForm()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "schwab-access-new",
+				"refresh_token": "schwab-refresh-new",
+				"expires_in":    1800,
+				"scope":         "api",
+				"token_type":    "Bearer",
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	}))
+	defer schwabSrv.Close()
+
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfg.Schwab.ClientID = "test-client"
+	cfg.Schwab.ClientSecret = "test-secret"
+	cfg.Schwab.RedirectURI = "https://127.0.0.1:8443/callback"
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	clock := domain.NewMarketClock()
+	keys := security.NewEphemeralKeyRing()
+	schwabCli := schwab.NewClient(cfgMgr, store, keys)
+	ibkrCli := ibkr.NewClient(cfgMgr)
+	moomooCli := moomoo.NewRestClient(cfgMgr)
+	registry := broker.NewRegistry(schwabCli, ibkrCli)
+	hub := stream.NewHub()
+	authSvc := auth.NewService(cfgMgr, store)
+	demoSvc := demo.NewService(cfgMgr, clock, moomooCli)
+	quoteSvc := quotes.NewService(cfgMgr, store, clock, moomooCli, schwabCli, hub)
+	insightSv := insights.NewService(cfgMgr, store, clock, moomooCli, schwabCli)
+	ledgerSvc := ledger.NewService(cfgMgr, store, clock, registry)
+	engine := syncengine.NewEngine(cfgMgr, store, clock, registry, schwabCli, moomooCli, quoteSvc, insightSv, ledgerSvc, hub)
+	tradeSvc := trading.NewService(cfgMgr, store, registry, schwabCli, quoteSvc, engine, ledgerSvc, hub)
+	srv := httpapi.NewServer(cfgMgr, store, clock, registry, authSvc, demoSvc, quoteSvc, insightSv, ledgerSvc, hub, engine, tradeSvc, nil, schwabCli)
+	h := srv.Handler()
+
+	// 1. Start OAuth flow -> returns auth_url, CSRF state, and is_loopback_callback=true
+	recStart := httptest.NewRecorder()
+	h.ServeHTTP(recStart, httptest.NewRequest(http.MethodPost, "/api/v1/schwab/oauth/start", nil))
+	if recStart.Code != 200 {
+		t.Fatalf("schwab oauth start expected 200, got %d: %s", recStart.Code, recStart.Body.String())
+	}
+	var startEnv struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			AuthURL            string `json:"auth_url"`
+			State              string `json:"state"`
+			RedirectURI        string `json:"redirect_uri"`
+			IsLoopbackCallback bool   `json:"is_loopback_callback"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recStart.Body.Bytes(), &startEnv); err != nil || !startEnv.OK {
+		t.Fatalf("parse start response: %v body=%s", err, recStart.Body.String())
+	}
+	if !startEnv.Data.IsLoopbackCallback || startEnv.Data.State == "" || !strings.Contains(startEnv.Data.AuthURL, "state="+startEnv.Data.State) {
+		t.Fatalf("unexpected start payload: %+v", startEnv.Data)
+	}
+
+	// 2. Reject mismatched state cleanly
+	badBody, _ := json.Marshal(map[string]string{
+		"callback_input": "https://127.0.0.1:8443/callback?code=AUTH123&state=wrong-state",
+		"state":          startEnv.Data.State,
+	})
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/schwab/oauth/complete", bytes.NewReader(badBody)))
+	if recBad.Code != 400 || !strings.Contains(recBad.Body.String(), "state_mismatch") {
+		t.Fatalf("expected 400 state_mismatch, got %d: %s", recBad.Code, recBad.Body.String())
+	}
+
+	// 3. Complete OAuth with full pasted loopback callback URL -> exchanges code & persists encrypted tokens
+	okBody, _ := json.Marshal(map[string]string{
+		"callback_input": "https://127.0.0.1:8443/callback?code=AUTH123&session=abc&state=" + startEnv.Data.State,
+		"state":          startEnv.Data.State,
+	})
+	recComplete := httptest.NewRecorder()
+	h.ServeHTTP(recComplete, httptest.NewRequest(http.MethodPost, "/api/v1/schwab/oauth/complete", bytes.NewReader(okBody)))
+	if recComplete.Code != 200 || !strings.Contains(recComplete.Body.String(), `"refresh_valid":true`) {
+		t.Fatalf("schwab oauth complete expected 200 with refresh_valid=true, got %d: %s", recComplete.Code, recComplete.Body.String())
+	}
+
+	// 4. Manual keepalive succeeds with persisted token
+	recKA := httptest.NewRecorder()
+	h.ServeHTTP(recKA, httptest.NewRequest(http.MethodPost, "/api/v1/schwab/keepalive", nil))
+	if recKA.Code != 200 || !strings.Contains(recKA.Body.String(), `"access_valid":true`) {
+		t.Fatalf("schwab keepalive expected 200 with access_valid=true, got %d: %s", recKA.Code, recKA.Body.String())
+	}
+}

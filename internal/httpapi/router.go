@@ -59,10 +59,12 @@ type Server struct {
 	labSvc    *lab.Service
 	alertSvc  *alerts.Service
 
-	mcpLimiter    *security.LoginRateLimiter
-	mcpReqLimiter *security.RequestRateLimiter
-	logos         *logoProxy
-	sseMu         sync.Mutex
+	mcpLimiter        *security.LoginRateLimiter
+	mcpReqLimiter     *security.RequestRateLimiter
+	logos             *logoProxy
+	schwabOAuthMu     sync.Mutex
+	schwabOAuthStates map[string]schwabOAuthPending
+	sseMu             sync.Mutex
 	sseByIP       map[string]int
 	demoSSEByIP   map[string]int
 	demoSSEAll    int
@@ -285,6 +287,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sync", requireOwner(s.handleSync))
 	mux.HandleFunc("POST /api/v1/import/csv", requireOwner(s.handleImportCSV))
 	mux.HandleFunc("GET /api/v1/import/template", requireOwner(s.handleImportTemplate))
+
+	// Charles Schwab OAuth 2.0 Re-Authorization & Keepalive
+	mux.HandleFunc("GET /api/v1/schwab/status", requireOwner(s.handleSchwabStatus))
+	mux.HandleFunc("POST /api/v1/schwab/oauth/start", requireOwner(s.handleSchwabOAuthStart))
+	mux.HandleFunc("POST /api/v1/schwab/oauth/complete", requireOwner(s.handleSchwabOAuthComplete))
+	mux.HandleFunc("GET /api/v1/schwab/oauth/callback", requireOwner(s.handleSchwabOAuthCallback))
+	mux.HandleFunc("POST /api/v1/schwab/keepalive", requireOwner(s.handleSchwabKeepalive))
 
 	// IBKR Remote MCP OAuth 2.1 & Auto-Keepalive
 	mux.HandleFunc("GET /api/v1/ibkr/status", requireOwner(s.handleIBKRStatus))

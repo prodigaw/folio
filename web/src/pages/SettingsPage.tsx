@@ -6,9 +6,11 @@ import {
   Calculator,
   CandlestickChart,
   Clock,
+  Copy,
   Cpu,
   Database,
   Download,
+  ExternalLink,
   EyeOff,
   FileSpreadsheet,
   Gauge,
@@ -132,6 +134,13 @@ export const SettingsPage: React.FC<{
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState('');
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
+  const [schwabOAuth, setSchwabOAuth] = useState<{
+    auth_url: string;
+    state: string;
+    redirect_uri: string;
+    is_loopback_callback: boolean;
+  } | null>(null);
+  const [schwabCallbackInput, setSchwabCallbackInput] = useState('');
   const [apkMeta, setApkMeta] = useState<{ version_name?: string; url?: string; size?: number; sha256?: string } | null>(null);
 
   useEffect(() => {
@@ -163,17 +172,29 @@ export const SettingsPage: React.FC<{
   }, [settingsData]);
 
   useEffect(() => {
-    const oauthState = searchParams.get('ibkr_oauth');
-    if (!oauthState) return;
+    const ibkrState = searchParams.get('ibkr_oauth');
+    const schwabState = searchParams.get('schwab_oauth');
+    if (!ibkrState && !schwabState) return;
     const msg = searchParams.get('msg') || '';
-    if (oauthState === 'ok') {
-      toast('IBKR MCP OAuth 授权成功，已开启自动保活并触发持仓同步', 'success');
-      invalidate();
-    } else {
-      toast(`IBKR OAuth 授权失败${msg ? `：${msg}` : ''}`, 'danger');
+    if (ibkrState) {
+      if (ibkrState === 'ok') {
+        toast('IBKR MCP OAuth 授权成功，已开启自动保活并触发持仓同步', 'success');
+        invalidate();
+      } else {
+        toast(`IBKR OAuth 授权失败${msg ? `：${msg}` : ''}`, 'danger');
+      }
+    }
+    if (schwabState) {
+      if (schwabState === 'ok') {
+        toast('Charles Schwab OAuth 授权成功，已更新 7 天加密令牌并触发同步', 'success');
+        invalidate();
+      } else {
+        toast(`Schwab OAuth 授权失败${msg ? `：${msg}` : ''}`, 'danger');
+      }
     }
     const next = new URLSearchParams(searchParams);
     next.delete('ibkr_oauth');
+    next.delete('schwab_oauth');
     next.delete('msg');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, toast, invalidate]);
@@ -278,8 +299,8 @@ export const SettingsPage: React.FC<{
         title="系统与工作台设置"
         subtitle="管理外观配色、分析默认参数、多券商热配置与本地数据维护"
         badge={
-          <Badge tone={healthTone} dot>
-            {state?.status?.health_reason || '运行中'}
+          <Badge tone={healthTone} dot className="max-w-full">
+            <span className="truncate">{state?.status?.health_reason || '运行中'}</span>
           </Badge>
         }
         metrics={[
@@ -620,25 +641,199 @@ export const SettingsPage: React.FC<{
               icon={<Link2 className="h-4 w-4" />}
             >
               <div className="space-y-3">
-                <div
-                  className="rounded-2xl p-4 space-y-2.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-semibold text-[14px]">Charles Schwab (嘉信理财)</div>
-                    <Badge tone={state?.status?.schwab?.enabled ? 'success' : 'neutral'} dot>
-                      {state?.status?.schwab?.enabled ? '已启用' : '演示/未配'}
-                    </Badge>
-                  </div>
-                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    仅整股委托 · 支持 120d 流水/HIFO · WSS 实时流 · {state?.status?.schwab?.mode || 'csv'}
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    <Badge tone="neutral">整股委托</Badge>
-                    <Badge tone="neutral">HIFO 税批</Badge>
-                    <Badge tone="info">WSS Level 1</Badge>
-                  </div>
-                </div>
+                {(() => {
+                  const schwab = state?.status?.schwab;
+                  const schwabEnabled = Boolean(schwab?.enabled);
+                  const schwabMode = String(schwab?.mode || 'csv');
+                  const schwabTok = (schwab?.token as Record<string, unknown> | undefined) || undefined;
+                  const schwabRefreshValid = Boolean(schwabTok?.refresh_valid);
+                  const schwabNeedsReauth = schwabEnabled && schwabMode === 'api' && (Boolean(schwabTok?.needs_reauth) || !schwabRefreshValid);
+                  const schwabExpiringSoon = schwabEnabled && schwabMode === 'api' && schwabRefreshValid && Boolean(schwabTok?.expiring_soon);
+                  const schwabDaysLeft = Number(schwabTok?.refresh_days_left || 0);
+                  const schwabAccessLeft = Number(schwabTok?.access_seconds_left || 0);
+                  const schwabBadgeTone = !schwabEnabled
+                    ? 'neutral'
+                    : schwabNeedsReauth
+                    ? 'danger'
+                    : schwabExpiringSoon
+                    ? 'warning'
+                    : 'success';
+                  const schwabBadgeText = !schwabEnabled
+                    ? '演示/未配'
+                    : schwabNeedsReauth
+                    ? '需重新授权'
+                    : schwabExpiringSoon
+                    ? `即将到期 (${schwabDaysLeft.toFixed(1)}天)`
+                    : '在线保活';
+
+                  return (
+                    <div
+                      className="rounded-2xl p-4 space-y-2.5"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      data-testid="schwab-broker-card"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-semibold text-[14px]">Charles Schwab (嘉信理财)</div>
+                        <Badge tone={schwabBadgeTone} dot>
+                          {schwabBadgeText}
+                        </Badge>
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        仅整股委托 · 支持 120d 流水/HIFO · WSS 实时流 · {schwabMode}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge tone="neutral">整股委托</Badge>
+                        <Badge tone="neutral">HIFO 税批</Badge>
+                        <Badge tone="info">WSS Level 1</Badge>
+                      </div>
+
+                      {!isDemo && schwabEnabled && schwabMode === 'api' && (
+                        <div className="pt-1 space-y-2.5">
+                          {schwabNeedsReauth ? (
+                            <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--status-danger)' }}>
+                              7 天刷新令牌已过期，请重新登录嘉信授权（手机/电脑网页均可直接完成）。
+                            </div>
+                          ) : (
+                            <div className="text-[11.5px] leading-relaxed num" style={{ color: 'var(--text-muted)' }}>
+                              Refresh 剩余 {schwabDaysLeft.toFixed(1)} 天 · Access 剩余 {schwabAccessLeft}s
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              variant={schwabNeedsReauth || schwabExpiringSoon ? 'primary' : 'secondary'}
+                              size="sm"
+                              disabled={busyAction !== ''}
+                              onClick={() =>
+                                runDataOp('schwab-oauth-start', async () => {
+                                  const res = await api.schwabOAuthStart();
+                                  const safeUrl = safeExternalUrl(res.auth_url);
+                                  if (!safeUrl) {
+                                    toast('Schwab OAuth 授权链接协议无效，已拒绝跳转', 'danger');
+                                    return;
+                                  }
+                                  if (!res.is_loopback_callback) {
+                                    window.location.href = safeUrl;
+                                    return;
+                                  }
+                                  setSchwabOAuth({ ...res, auth_url: safeUrl });
+                                  setSchwabCallbackInput('');
+                                })
+                              }
+                            >
+                              <Link2 className="h-3.5 w-3.5" />
+                              {schwabNeedsReauth ? '重新授权 Schwab' : '更新授权 Schwab'}
+                            </Button>
+
+                            {schwabRefreshValid && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={busyAction !== ''}
+                                onClick={() =>
+                                  runDataOp('schwab-keepalive', async () => {
+                                    await api.schwabKeepalive();
+                                    invalidate();
+                                    toast('Charles Schwab 访问令牌已刷新', 'success');
+                                  })
+                                }
+                              >
+                                <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'schwab-keepalive' ? 'animate-spin' : ''}`} />
+                                立即保活
+                              </Button>
+                            )}
+                          </div>
+
+                          {schwabOAuth && (
+                            <div
+                              data-testid="schwab-oauth-panel"
+                              className="rounded-xl p-3 space-y-2.5 anim-fade"
+                              style={{
+                                backgroundColor: 'var(--surface)',
+                                boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                              }}
+                            >
+                              <div className="text-xs font-semibold">两步完成嘉信 OAuth 重新授权</div>
+                              <ol className="text-[11.5px] leading-relaxed space-y-1 list-decimal pl-4" style={{ color: 'var(--text-secondary)' }}>
+                                <li>点击下方「打开嘉信登录页」登录账号并同意授权。</li>
+                                <li>
+                                  授权完成后页面会跳转到 <code className="num text-[11px]">{schwabOAuth.redirect_uri}?code=...</code>（提示无法访问属正常现象），请<strong>完整复制浏览器地址栏链接</strong>并粘贴到下方提交（授权码约 1 分钟内有效）。
+                                </li>
+                              </ol>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <a
+                                  href={schwabOAuth.auth_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold"
+                                  style={{ backgroundColor: 'var(--accent)', color: '#ffffff' }}
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  打开嘉信登录页
+                                </a>
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(schwabOAuth.auth_url);
+                                      toast('已复制嘉信授权链接', 'success');
+                                    } catch {
+                                      toast('复制失败，请长按上方按钮复制链接', 'warning');
+                                    }
+                                  }}
+                                >
+                                  <Copy className="h-3.5 w-3.5" /> 复制链接
+                                </Button>
+                              </div>
+
+                              <div className="space-y-2 pt-1">
+                                <input
+                                  type="text"
+                                  value={schwabCallbackInput}
+                                  onChange={(e) => setSchwabCallbackInput(e.target.value)}
+                                  placeholder="粘贴回调链接 https://127.0.0.1:8443/callback?code=..."
+                                  aria-label="嘉信回调链接或授权码"
+                                  className="field text-xs"
+                                />
+                                <div className="flex items-center gap-2">
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
+                                    disabled={busyAction !== '' || !schwabCallbackInput.trim()}
+                                    onClick={() =>
+                                      runDataOp('schwab-oauth-complete', async () => {
+                                        await api.schwabOAuthComplete(schwabCallbackInput.trim(), schwabOAuth.state);
+                                        setSchwabOAuth(null);
+                                        setSchwabCallbackInput('');
+                                        invalidate();
+                                        toast('Charles Schwab 重新授权成功，正在同步持仓与行情', 'success');
+                                      })
+                                    }
+                                  >
+                                    提交完成授权
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={busyAction !== ''}
+                                    onClick={() => {
+                                      setSchwabOAuth(null);
+                                      setSchwabCallbackInput('');
+                                    }}
+                                  >
+                                    取消
+                                  </Button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {(() => {
                   const ibkr = state?.status?.brokers?.ibkr as Record<string, unknown> | undefined;
