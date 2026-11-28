@@ -415,7 +415,7 @@ function readKlineSettings(): KlineChartSettings {
 }
 
 export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setThemeState] = useState<ThemeMode>(() => readLS('folio.theme', 'dark'));
+  const [theme, setThemeState] = useState<ThemeMode>(() => readLS('folio.theme', 'light'));
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
   );

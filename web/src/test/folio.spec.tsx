@@ -1692,8 +1692,8 @@ describe('ResearchPage tabbed stock view', () => {
     unmount();
   });
 
-  it('toggles light/dark theme directly from the topbar button', () => {
-    window.localStorage.setItem('folio.theme', 'dark');
+  it('defaults to light mode on first visit and toggles to dark mode only when switched manually', () => {
+    window.localStorage.removeItem('folio.theme');
     const setSystemBars = vi.fn();
     window.FolioApp = { setSystemBars };
     const { unmount } = render(
@@ -1717,21 +1717,24 @@ describe('ResearchPage tabbed stock view', () => {
     );
 
     const btn = screen.getByTestId('topbar-theme-toggle');
-    expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
-    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#07080b');
-    expect(setSystemBars).toHaveBeenLastCalledWith('#07080b', false);
-
-    fireEvent.click(btn);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(btn).toHaveAttribute('aria-label', '切换到夜晚模式');
-    expect(window.localStorage.getItem('folio.theme')).toBe('light');
     expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#f4f5f7');
     expect(setSystemBars).toHaveBeenLastCalledWith('#f4f5f7', true);
 
     fireEvent.click(btn);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
     expect(window.localStorage.getItem('folio.theme')).toBe('dark');
     expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#07080b');
     expect(setSystemBars).toHaveBeenLastCalledWith('#07080b', false);
+
+    fireEvent.click(btn);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(btn).toHaveAttribute('aria-label', '切换到夜晚模式');
+    expect(window.localStorage.getItem('folio.theme')).toBe('light');
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#f4f5f7');
+    expect(setSystemBars).toHaveBeenLastCalledWith('#f4f5f7', true);
 
     delete window.FolioApp;
     unmount();
