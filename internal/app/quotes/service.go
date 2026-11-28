@@ -681,24 +681,31 @@ func (s *Service) BenchmarkBarsForRange(ctx context.Context, symbol, rangeKey st
 			}
 		}
 
-		// 3) Append live session price (covers overnight / live forming bar right up to current second)
-		if livePrice, liveTS, ok := s.liveBenchmarkPrice(ctx, sym); ok && livePrice > 0 {
-			var maxTS int64
-			for ts := range byTS {
-				if ts > maxTS {
-					maxTS = ts
+		// 3) Append live session price ONLY during active sessions (pre/regular/post/overnight);
+		//    never append a weekend/closed tick hours after Friday close.
+		activeSess := ""
+		if s.clock != nil {
+			activeSess = s.clock.EffectiveSession(time.Now())
+		}
+		if activeSess == "" || activeSess == "pre" || activeSess == "regular" || activeSess == "post" || activeSess == "overnight" {
+			if livePrice, liveTS, ok := s.liveBenchmarkPrice(ctx, sym); ok && livePrice > 0 {
+				var maxTS int64
+				for ts := range byTS {
+					if ts > maxTS {
+						maxTS = ts
+					}
 				}
-			}
-			if liveTS > maxTS {
-				byTS[liveTS] = domain.BenchmarkBar{
-					Symbol:      sym,
-					Granularity: "intraday",
-					BarDate:     time.Unix(liveTS, 0).UTC().Format("2006-01-02T15:04:05Z"),
-					Timestamp:   liveTS,
-					Open:        livePrice,
-					High:        livePrice,
-					Low:         livePrice,
-					Close:       livePrice,
+				if liveTS > maxTS {
+					byTS[liveTS] = domain.BenchmarkBar{
+						Symbol:      sym,
+						Granularity: "intraday",
+						BarDate:     time.Unix(liveTS, 0).UTC().Format("2006-01-02T15:04:05Z"),
+						Timestamp:   liveTS,
+						Open:        livePrice,
+						High:        livePrice,
+						Low:         livePrice,
+						Close:       livePrice,
+					}
 				}
 			}
 		}
@@ -712,12 +719,20 @@ func (s *Service) BenchmarkBarsForRange(ctx context.Context, symbol, rangeKey st
 					earliestIntraTS = ts
 				}
 			}
-			// If 1w rows start earlier than the earliest 5m bar, prepend earlier daily bars as left anchors
+			// If rows start earlier than the earliest intraday bar, prepend earlier daily bars anchored at
+			// their TRUE US market close timestamp (16:00 ET / 13:00 ET half-day) — NEVER at Schwab's
+			// 06:00 UTC midnight-Chicago timestamp, which would inject end-of-day close 12h early and cause
+			// a look-ahead square-wave jump!
 			if s.store != nil && rows[0].Timestamp > 0 && rows[0].Timestamp < earliestIntraTS {
 				sinceDay := time.Unix(rows[0].Timestamp, 0).UTC().AddDate(0, 0, -5).Format("2006-01-02")
 				if dailyBars, err := s.store.QueryBenchmarkBars(ctx, sym, "daily", sinceDay); err == nil {
 					for _, db := range dailyBars {
-						if db.Timestamp > 0 && db.Timestamp < earliestIntraTS && db.Close > 0 {
+						if db.Close <= 0 {
+							continue
+						}
+						closeTS := s.dailyBarCloseUnix(db.BarDate, db.Timestamp)
+						if closeTS > 0 && closeTS < earliestIntraTS {
+							db.Timestamp = closeTS
 							merged = append(merged, db)
 						}
 					}
@@ -772,6 +787,33 @@ func (s *Service) BenchmarkBarsForRange(ctx context.Context, symbol, rangeKey st
 		}
 	}
 	return dailyBars
+}
+
+// dailyBarCloseUnix maps a US daily bar date (YYYY-MM-DD) to its actual US Eastern market close Unix timestamp
+// (13:00 ET on NYSE half-days, 16:00 ET on regular trading days) so daily bars never leak look-ahead closes
+// into intraday timelines before the session actually closed.
+func (s *Service) dailyBarCloseUnix(barDate string, fallbackTS int64) int64 {
+	if len(barDate) < 10 {
+		return fallbackTS
+	}
+	d, err := time.Parse("2006-01-02", barDate[:10])
+	if err != nil {
+		return fallbackTS
+	}
+	etLoc, locErr := time.LoadLocation("America/New_York")
+	if locErr != nil {
+		etLoc = time.FixedZone("America/New_York", -5*3600)
+	}
+	closeHour := 16
+	if s.clock != nil {
+		etMidnight := time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, etLoc)
+		if _, closeMin := s.clock.IsTradingDay(etMidnight); closeMin > 0 && closeMin < 16*60 {
+			closeHour = closeMin / 60
+		}
+	} else if domain.IsNYSEHalfDay(d.Year(), d.Month(), d.Day()) {
+		closeHour = 13
+	}
+	return time.Date(d.Year(), d.Month(), d.Day(), closeHour, 0, 0, 0, etLoc).Unix()
 }
 
 func (s *Service) LastRefreshStatus(ctx context.Context) map[string]any {
@@ -1031,6 +1073,12 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				mmNum = 370
 			}
 			bars, err := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, extended)
+			if err == nil && len(bars) == 0 && extended {
+				// Defensive retry without extended_time in case upstream omits extended bars on weekend/holiday
+				if regBars, regErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, false); regErr == nil && len(regBars) > 0 {
+					bars = regBars
+				}
+			}
 			if err == nil && len(bars) > 0 {
 				// If we have deep persisted history, merge recent moomoo tail to preserve full depth
 				src := "moomoo"
@@ -1049,6 +1097,8 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			}
 			if err != nil {
 				slog.Warn("moomoo klines fallback failed", "symbol", sym, "ktype", ktype, "err", err)
+			} else {
+				slog.Warn("moomoo klines fallback returned empty", "symbol", sym, "ktype", ktype, "end", targetEnd, "extended", extended)
 			}
 		}
 

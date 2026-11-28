@@ -71,6 +71,17 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 				lastD = firstPresent(regSec, "regularMarketLastPrice")
 			}
 			prevD := firstPresent(qSec, "closePrice", "prevClose")
+			netChgD := firstPresent(qSec, "netChange")
+			if netChgD.IsZero() {
+				netChgD = firstPresent(regSec, "regularMarketNetChange")
+			}
+			// On weekends/after EOD rollover, Schwab sets quote.closePrice == lastPrice on indices ($SPX/$NDX/$VIX)
+			// while netChange still carries the last session's net move; recover true prevClose from lastPrice - netChange.
+			if lastD.GreaterThan(domain.Zero) && (prevD.IsZero() || (lastD.Equal(prevD) && !netChgD.IsZero())) {
+				if derived := lastD.Sub(netChgD); derived.GreaterThan(domain.Zero) {
+					prevD = derived
+				}
+			}
 			extLastD := firstPresent(extSec, "lastPrice", "mark")
 
 			var lastPtr, prevPtr, extPtr *decimal.Decimal

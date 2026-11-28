@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -427,5 +428,115 @@ func TestApplyLiveQuoteToPeriodBarsUpdatesWeeklyAndMonthly(t *testing.T) {
 	gotM := applyLiveQuoteToPeriodBars(mBars, 4, nowET, openET, 104, 110, 102, 109, 5000, clock.InET)
 	if len(gotM) != 2 || gotM[1].Close != 109 || gotM[1].Time != openET.Unix() {
 		t.Fatalf("expected new monthly bar appended, got %+v", gotM)
+	}
+}
+
+func TestBenchmarkBarsAvoidsSameDayDailyLookAheadAndParsesMoomooNumericTimeKey(t *testing.T) {
+	// 1) Schwab fails (invalid_grant) & Moomoo returns numeric epoch-ms time_key bars!
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/marketdata/v1/quotes" {
+			// Weekend quote where closePrice == lastPrice but netChange carries Friday's real move!
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"$SPX": map[string]any{"quote": map[string]any{"lastPrice": 7297.49, "closePrice": 7297.49, "netChange": 107.49}},
+				"$NDX": map[string]any{"quote": map[string]any{"lastPrice": 26726.39, "closePrice": 26726.39, "netChange": 426.39}},
+				"$VIX": map[string]any{"quote": map[string]any{"lastPrice": 23.81, "closePrice": 23.81, "netChange": -1.19}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	defer schwabSrv.Close()
+
+	// Friday 2026-11-27 16:55 UTC (= 2026-11-28 00:55 CST) & 17:00 UTC (= 01:00 CST)
+	intraTS1 := time.Date(2026, 11, 27, 16, 55, 0, 0, time.UTC).Unix()
+	intraTS2 := time.Date(2026, 11, 27, 17, 0, 0, 0, time.UTC).Unix()
+	moomooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "history-kline") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ret_code": 0,
+				"data": map[string]any{
+					"kline_list": []map[string]any{
+						{"time_key": intraTS1 * 1000, "open": 646.0, "high": 647.0, "low": 645.5, "close": 646.79, "volume": 10000},
+						{"time_key": intraTS2 * 1000, "open": 646.79, "high": 647.5, "low": 646.0, "close": 647.20, "volume": 12000},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ret_code": 0, "data": map[string]any{}})
+	}))
+	defer moomooSrv.Close()
+
+	dir := t.TempDir()
+	pemPath := writeTempEd25519Key(t, dir)
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfg.Moomoo.Enabled = true
+	cfg.Moomoo.BaseURL = moomooSrv.URL
+	cfg.Moomoo.AppKeyID = "test-app-key"
+	cfg.Moomoo.AppKeyPEM = pemPath
+
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	origRefExp := time.Now().Add(3 * 24 * time.Hour).Unix()
+	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
+		AccessToken:      "tok",
+		RefreshToken:     "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: origRefExp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed Schwab daily benchmark bars with 06:00 UTC (= 14:00 CST) midnight-Chicago timestamps!
+	// 2026-11-27 daily bar has close=650.99 stamped at 2026-11-27 06:00 UTC (BEFORE intraTS1!).
+	if err := store.UpsertBenchmarkBars(context.Background(), []domain.BenchmarkBar{
+		{Symbol: "QQQ", Granularity: "daily", BarDate: "2026-11-25", Timestamp: time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC).Unix(), Close: 633.93},
+		{Symbol: "QQQ", Granularity: "daily", BarDate: "2026-11-27", Timestamp: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC).Unix(), Close: 650.99},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), moomoo.NewRestClient(cfgMgr), sc, nil)
+
+	// Verify weekend pulse recovers real non-zero change from Schwab netChange when closePrice == lastPrice
+	pulse := svc.RefreshBenchmarks(context.Background())
+	if len(pulse) != 3 || pulse[0].ChangePct <= 0 || pulse[1].ChangePct <= 0 || pulse[2].ChangePct >= 0 {
+		t.Fatalf("expected non-zero weekend pulse changes from netChange fallback, got %+v", pulse)
+	}
+
+	// Verify Moomoo fallback parses numeric epoch-ms time_key AND BenchmarkBarsForRange does NOT inject
+	// 2026-11-27's daily close (650.99) prematurely at 06:00 UTC before intraday bars!
+	rows := []domain.EquitySnapshot{
+		{Granularity: "intraday", Day: "2026-11-27", Timestamp: time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC).Unix(), Total: 123.86},
+		{Granularity: "intraday", Day: "2026-11-28", Timestamp: intraTS2, Total: 127.14},
+	}
+	bars := svc.BenchmarkBarsForRange(context.Background(), "QQQ", "1d", rows)
+	if len(bars) != 3 {
+		t.Fatalf("expected 3 bars (2026-11-25 close + 2 moomoo intraday bars, NO premature 2026-11-27 daily close), got %d: %+v", len(bars), bars)
+	}
+	if bars[0].BarDate != "2026-11-25" || bars[0].Close != 633.93 {
+		t.Fatalf("expected 2026-11-25 anchor first, got %+v", bars[0])
+	}
+	// 2026-11-25 regular close = 16:00 EST = 21:00 UTC
+	wantAnchorTS := time.Date(2026, 11, 25, 21, 0, 0, 0, time.UTC).Unix()
+	if bars[0].Timestamp != wantAnchorTS {
+		t.Fatalf("expected 2026-11-25 daily anchor at 21:00 UTC (16:00 EST), got %d want %d", bars[0].Timestamp, wantAnchorTS)
+	}
+	for _, b := range bars {
+		if b.BarDate == "2026-11-27" && b.Granularity == "daily" {
+			t.Fatalf("must NOT inject 2026-11-27 daily close (650.99) ahead of 2026-11-27 intraday bars: %+v", bars)
+		}
 	}
 }

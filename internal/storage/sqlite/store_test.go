@@ -390,3 +390,58 @@ func TestDailyKlineCacheUpsertAndReplace(t *testing.T) {
 		t.Fatalf("replaceAll unexpected: %+v err=%v", got2, err)
 	}
 }
+
+func TestQueryEquityCurveTrimsClosedWeekendFlatlines(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Simulate: 5 flat pre-open points (100), 4 active moving points (101..104), 10 flat weekend points (104)
+	now := time.Now().UTC()
+	baseTS := ((now.Add(-6 * time.Hour).Unix()) / 600) * 600
+	totals := []float64{
+		100, 100, 100, 100, 100,
+		101, 102, 103, 104,
+		104, 104, 104, 104, 104, 104, 104, 104, 104, 104,
+	}
+	for i, tot := range totals {
+		ts := baseTS + int64(i)*600
+		if err := st.RecordEquitySnapshots(ctx, domain.EquitySnapshot{
+			Day:           time.Unix(ts, 0).UTC().Format("2006-01-02"),
+			Timestamp:     ts,
+			MarketValue:   tot - 10,
+			CostBasis:     90,
+			UnrealizedPL:  tot - 100,
+			Cash:          10,
+			Total:         tot,
+			PricedCount:   5,
+			TotalCount:    5,
+			CoverageRatio: 1.0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows1d, err := st.QueryEquityCurve(ctx, "1d", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expect leading flat run collapsed to boundary idx=4 (100), active idx=5..8 (101..104), trailing flat run dropped -> 5 points!
+	if len(rows1d) != 5 {
+		t.Fatalf("expected 5 trimmed 1d points (100->101->102->103->104), got %d: %+v", len(rows1d), rows1d)
+	}
+	if rows1d[0].Total != 100 || rows1d[0].Timestamp != baseTS+4*600 {
+		t.Fatalf("expected trimmed start at boundary idx=4 (total=100), got %+v", rows1d[0])
+	}
+	if rows1d[len(rows1d)-1].Total != 104 || rows1d[len(rows1d)-1].Timestamp != baseTS+8*600 {
+		t.Fatalf("expected trimmed end at close idx=8 (total=104), got %+v", rows1d[len(rows1d)-1])
+	}
+
+	latest, ok, err := st.LatestIntradaySnapshot(ctx)
+	if err != nil || !ok || latest.Total != 104 {
+		t.Fatalf("LatestIntradaySnapshot unexpected: ok=%v err=%v latest=%+v", ok, err, latest)
+	}
+}

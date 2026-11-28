@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -176,22 +177,35 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 		return nil, err
 	}
 
-	// For 1d: if market was closed >36h (weekend/holiday), load the most recent 48 intraday snapshots
-	if rangeKey == "1d" && len(out) < 2 {
-		if recent, err := s.queryLatestIntradaySnapshots(ctx, 48); err == nil && len(recent) >= 2 {
-			out = recent
-		} else if dailyFallback, err := s.querySnapshotsWindow(ctx, "daily", 0, now.AddDate(0, 0, -10).Format("2006-01-02")); err == nil && len(dailyFallback) >= 2 {
-			out = dailyFallback
+	// For 1d: if market was closed >36h (weekend/holiday) or the 36h window contains only dead-flat
+	// closed-market snapshots, load recent intraday history to recover the latest active trading session.
+	if rangeKey == "1d" {
+		if len(out) < 2 || !hasSnapshotMovement(out) {
+			if recent, err := s.queryLatestIntradaySnapshots(ctx, 480); err == nil && len(recent) >= 2 {
+				if active := sliceLatestActiveTradingWindow(recent, 28*3600); len(active) >= 2 {
+					out = active
+				} else if len(out) < 2 {
+					out = recent
+					if len(out) > 48 {
+						out = out[len(out)-48:]
+					}
+				}
+			} else if len(out) < 2 {
+				if dailyFallback, err := s.querySnapshotsWindow(ctx, "daily", 0, now.AddDate(0, 0, -10).Format("2006-01-02")); err == nil && len(dailyFallback) >= 2 {
+					out = dailyFallback
+				}
+			}
 		}
+		out = trimIntraday1DPlateaus(out)
 	}
 
 	// For 1w: downsample 10-minute intraday snapshots into 30-minute (1800s) buckets
-	// while keeping 1d at native 10-minute resolution. If intraday snapshots only cover
-	// recent 1-3 days (e.g. fresh service start or mock seed), prepend daily snapshots
-	// from earlier in the 7-day window so the curve spans the full week.
+	// while keeping 1d at native 10-minute resolution. Compress long weekend/closed flat runs
+	// so closed hours don't swallow the weekly trajectory.
 	if rangeKey == "1w" {
 		rawIntraday := out
 		out = downsampleIntradaySnapshots(rawIntraday, 1800)
+		out = compressIntradayFlatRuns(out)
 		distinctDays := countDistinctDays(out)
 		if distinctDays < 4 {
 			dailyRows, dErr := s.querySnapshotsWindow(ctx, "daily", 0, sinceDay)
@@ -414,4 +428,123 @@ func (s *Store) LatestDailySnapshot(ctx context.Context) (domain.EquitySnapshot,
 	r.Total = domain.Float64(domain.D(totS), 2)
 	r.NetCashFlow = domain.Float64(domain.D(cfS), 2)
 	return r, true, nil
+}
+
+// LatestIntradaySnapshot returns the most recent intraday snapshot if any.
+func (s *Store) LatestIntradaySnapshot(ctx context.Context) (domain.EquitySnapshot, bool, error) {
+	rows, err := s.queryLatestIntradaySnapshots(ctx, 1)
+	if err != nil || len(rows) == 0 {
+		return domain.EquitySnapshot{}, false, err
+	}
+	return rows[0], true, nil
+}
+
+func sameSnapshotState(anchor, cand domain.EquitySnapshot) bool {
+	return math.Abs(anchor.Total-cand.Total) < 0.005 &&
+		math.Abs(anchor.MarketValue-cand.MarketValue) < 0.005 &&
+		math.Abs(anchor.Cash-cand.Cash) < 0.005 &&
+		cand.NetCashFlow == 0
+}
+
+func hasSnapshotMovement(rows []domain.EquitySnapshot) bool {
+	if len(rows) < 2 {
+		return false
+	}
+	first := rows[0]
+	for i := 1; i < len(rows); i++ {
+		if !sameSnapshotState(first, rows[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// sliceLatestActiveTradingWindow finds the most recent moving intraday snapshot and returns
+// up to windowSec of history ending there, preventing weekend/holiday flatlines from pushing
+// the last active session out of the 1d view.
+func sliceLatestActiveTradingWindow(rows []domain.EquitySnapshot, windowSec int64) []domain.EquitySnapshot {
+	if len(rows) < 2 {
+		return nil
+	}
+	lastMoveIdx := -1
+	for i := len(rows) - 1; i >= 1; i-- {
+		if !sameSnapshotState(rows[i-1], rows[i]) {
+			lastMoveIdx = i
+			break
+		}
+	}
+	if lastMoveIdx < 1 {
+		return nil
+	}
+	cutoffTS := rows[lastMoveIdx].Timestamp - windowSec
+	startIdx := 0
+	for startIdx < lastMoveIdx && rows[startIdx].Timestamp < cutoffTS {
+		startIdx++
+	}
+	return rows[startIdx : lastMoveIdx+1]
+}
+
+// trimIntraday1DPlateaus trims dead-flat closed-market plateaus (>=3 consecutive identical snapshots)
+// from the head and tail of a 1d intraday curve while preserving boundary anchor points right before
+// movement begins and right when the session closes.
+func trimIntraday1DPlateaus(rows []domain.EquitySnapshot) []domain.EquitySnapshot {
+	if len(rows) < 4 || !hasSnapshotMovement(rows) {
+		return rows
+	}
+	end := len(rows) - 1
+	for end > 0 && rows[end].Granularity == "intraday" && rows[end-1].Granularity == "intraday" && sameSnapshotState(rows[end-1], rows[end]) {
+		end--
+	}
+	if (len(rows)-1)-end < 2 {
+		end = len(rows) - 1
+	}
+
+	start := 0
+	for start < end && rows[start].Granularity == "intraday" && rows[start+1].Granularity == "intraday" && sameSnapshotState(rows[start], rows[start+1]) {
+		start++
+	}
+	if start < 2 {
+		start = 0
+	}
+
+	if end-start+1 < 2 {
+		return rows
+	}
+	return rows[start : end+1]
+}
+
+// compressIntradayFlatRuns collapses long weekend/holiday closed plateaus (>=4 identical 30m intraday buckets)
+// in 1w curves so 48h of flat weekend rows do not dominate the 7-day chart.
+func compressIntradayFlatRuns(rows []domain.EquitySnapshot) []domain.EquitySnapshot {
+	if len(rows) < 5 || !hasSnapshotMovement(rows) {
+		return rows
+	}
+	out := make([]domain.EquitySnapshot, 0, len(rows))
+	i := 0
+	for i < len(rows) {
+		if rows[i].Granularity != "intraday" {
+			out = append(out, rows[i])
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(rows) && rows[j].Granularity == "intraday" && sameSnapshotState(rows[i], rows[j]) {
+			j++
+		}
+		runLen := j - i
+		if runLen >= 4 {
+			out = append(out, rows[i])
+			// Keep the closing boundary only for interior runs; drop dead trailing weekend flatline
+			if j < len(rows) {
+				out = append(out, rows[j-1])
+			}
+		} else {
+			out = append(out, rows[i:j]...)
+		}
+		i = j
+	}
+	if len(out) < 2 {
+		return rows
+	}
+	return out
 }

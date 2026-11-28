@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -537,14 +538,21 @@ func (c *RestClient) Klines(ctx context.Context, code string, ktype, num int, en
 	if err != nil {
 		return nil, err
 	}
-	list, _ := dataMap(p)["kline_list"].([]any)
+	dm := dataMap(p)
+	var list []any
+	for _, key := range []string{"kline_list", "list", "items"} {
+		if arr, ok := dm[key].([]any); ok && len(arr) > 0 {
+			list = arr
+			break
+		}
+	}
 	bars := make([]domain.KlineBar, 0, len(list))
 	for _, raw := range list {
 		m, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		ts := parseKlineTime(m["time_key"], m["timestamp"])
+		ts := parseKlineTime(m["time_key"], m["timestamp"], m["date"])
 		if ts <= 0 {
 			continue
 		}
@@ -557,6 +565,9 @@ func (c *RestClient) Klines(ctx context.Context, code string, ktype, num int, en
 			Volume: toFloat(m["volume"]),
 		})
 	}
+	sort.Slice(bars, func(i, j int) bool {
+		return bars[i].Time < bars[j].Time
+	})
 	return bars, nil
 }
 
@@ -699,19 +710,48 @@ func getNYLocation() *time.Location {
 	return nyLoc
 }
 
-func parseKlineTime(timeKey, tsRaw any) int64 {
-	if n := int64(toFloat(tsRaw)); n > 0 {
-		if n > 1e12 {
-			return n / 1000
+func parseKlineTime(timeKey, tsRaw any, dateRaw ...any) int64 {
+	parseEpoch := func(v any) int64 {
+		if n := int64(toFloat(v)); n >= 1e8 {
+			if n > 1e11 {
+				return n / 1000
+			}
+			return n
 		}
-		return n
+		return 0
+	}
+	if ts := parseEpoch(tsRaw); ts > 0 {
+		return ts
+	}
+	if ts := parseEpoch(timeKey); ts > 0 {
+		return ts
 	}
 	s := safeStr(timeKey)
-	if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, getNYLocation()); err == nil {
-		return t.Unix()
+	if s != "" {
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.Unix()
+		}
+		if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, getNYLocation()); err == nil {
+			return t.Unix()
+		}
+		if t, err := time.ParseInLocation("2006-01-02 15:04", s, getNYLocation()); err == nil {
+			return t.Unix()
+		}
+		if t, err := time.ParseInLocation("2006-01-02", s, time.UTC); err == nil {
+			return t.Unix()
+		}
+		if t, err := time.ParseInLocation("20060102", s, time.UTC); err == nil {
+			return t.Unix()
+		}
 	}
-	if t, err := time.ParseInLocation("2006-01-02", s, time.UTC); err == nil {
-		return t.Unix()
+	if len(dateRaw) > 0 {
+		ds := safeStr(dateRaw[0])
+		if t, err := time.ParseInLocation("20060102", ds, time.UTC); err == nil {
+			return t.Unix()
+		}
+		if t, err := time.ParseInLocation("2006-01-02", ds, time.UTC); err == nil {
+			return t.Unix()
+		}
 	}
 	return 0
 }

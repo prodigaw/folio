@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -405,6 +406,16 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 				pl = *pf.UnrealizedPL
 			}
 			last := &rows[len(rows)-1]
+			isClosedUnchanged := false
+			if last.Granularity == "intraday" && s.clock != nil {
+				sess := s.clock.EffectiveSession(now)
+				if (sess == "closed" || sess == "holiday") &&
+					math.Abs(last.Total-pf.TotalAssets) < 0.005 &&
+					math.Abs(last.MarketValue-pf.MarketValue) < 0.005 &&
+					math.Abs(last.Cash-pf.Cash) < 0.005 {
+					isClosedUnchanged = true
+				}
+			}
 			if last.Day == today {
 				last.MarketValue = pf.MarketValue
 				last.CostBasis = pf.CostBasis
@@ -412,7 +423,7 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 				last.DayChange = pf.DayChange
 				last.Cash = pf.Cash
 				last.Total = pf.TotalAssets
-			} else if last.Day < today {
+			} else if last.Day < today && !isClosedUnchanged {
 				tailTS := now.UTC().Unix()
 				tailKey := today
 				if last.Granularity == "intraday" {

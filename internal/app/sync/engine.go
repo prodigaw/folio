@@ -3,6 +3,7 @@ package syncengine
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -657,6 +658,20 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 		loc = time.UTC
 	}
 	now := time.Now()
+	// During weekend/holiday closed sessions, skip writing duplicate flat 10-minute snapshots when
+	// portfolio values haven't changed (prevents 70+ flat Saturday/Sunday rows from polluting 1d/1w curves).
+	if e.clock != nil {
+		sess := e.clock.EffectiveSession(now)
+		if sess == "closed" || sess == "holiday" {
+			if prev, hasPrev, lErr := e.store.LatestIntradaySnapshot(ctx); lErr == nil && hasPrev {
+				if math.Abs(prev.Total-pf.TotalAssets) < 0.005 &&
+					math.Abs(prev.MarketValue-pf.MarketValue) < 0.005 &&
+					math.Abs(prev.Cash-pf.Cash) < 0.005 {
+					return
+				}
+			}
+		}
+	}
 	pl := 0.0
 	if pf.UnrealizedPL != nil {
 		pl = *pf.UnrealizedPL

@@ -361,6 +361,14 @@ func (c *Client) tokenRequest(ctx context.Context, form url.Values) (TokenSet, e
 
 	if resp.StatusCode >= 400 {
 		if (resp.StatusCode == 400 || resp.StatusCode == 401) && strings.Contains(strings.ToLower(string(body)), "invalid_grant") {
+			// Immediately mark stored token expired so doctor & Settings accurately show needs_reauth instead of stale "7 days left".
+			if old, loadErr := c.LoadTokens(ctx); loadErr == nil && old.RefreshToken != "" {
+				old.AccessExpiresAt = 0
+				old.RefreshExpiresAt = time.Now().Unix() - 1
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_ = c.SaveTokens(saveCtx, old)
+				cancel()
+			}
 			return TokenSet{}, fmt.Errorf("%w: invalid_grant，请重新登录嘉信授权", ErrAuthRequired)
 		}
 		return TokenSet{}, &APIError{Status: resp.StatusCode, Message: extractErrorText(body, resp.StatusCode)}
@@ -378,12 +386,15 @@ func (c *Client) tokenRequest(ctx context.Context, form url.Values) (TokenSet, e
 	now := time.Now().Unix()
 	old, _ := c.LoadTokens(ctx)
 	ref := payload.RefreshToken
-	refExpAt := now + 7*86400
+	isAuthCode := form.Get("grant_type") == "authorization_code"
+	// Schwab enforces a hard 7-day absolute TTL from the initial authorization_code login even though
+	// refresh_token responses echo/rotate a refresh_token string. Preserve original RefreshExpiresAt on refreshes!
+	refExpAt := old.RefreshExpiresAt
+	if isAuthCode || refExpAt <= 0 {
+		refExpAt = now + 7*86400
+	}
 	if ref == "" {
 		ref = old.RefreshToken
-		if old.RefreshExpiresAt > 0 {
-			refExpAt = old.RefreshExpiresAt
-		}
 	}
 	if ref == "" {
 		return TokenSet{}, fmt.Errorf("%w: 授权响应缺少 refresh_token", ErrAuthRequired)
