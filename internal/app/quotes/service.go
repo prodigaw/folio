@@ -954,6 +954,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 	}
 
 	cacheKey := fmt.Sprintf("%s:%d:%d:%v:%s", sym, ktype, num, extended, endStr)
+	fullCacheKey := fmt.Sprintf("%s:%d:0:%v:%s", sym, ktype, extended, endStr)
 	ttl := 15 * time.Second
 	if isLongHorizonKType(ktype) {
 		ttl = 60 * time.Second
@@ -974,6 +975,18 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		barsCopy := append([]domain.KlineBar(nil), hit.bars...)
 		s.mu.RUnlock()
 		return barsCopy, hit.source, nil
+	}
+	// If requesting a recent slice (num > 0) and full history (num=0) is already warm, slice in O(1).
+	if num > 0 {
+		if fullHit, ok := cache[fullCacheKey]; ok && time.Since(fullHit.fetchedAt) < ttl {
+			sliced := fullHit.bars
+			if len(sliced) > num {
+				sliced = sliced[len(sliced)-num:]
+			}
+			barsCopy := append([]domain.KlineBar(nil), sliced...)
+			s.mu.RUnlock()
+			return barsCopy, fullHit.source, nil
+		}
 	}
 	s.mu.RUnlock()
 
@@ -1067,6 +1080,11 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				if endStr == "" && isLongHorizonKType(ktype) {
 					bars = s.enrichLivePeriodBar(fetchCtx, sym, ktype, bars)
 				}
+				// When incremental SQLite history assembled the full series during a sliced Stage-1 request,
+				// warm the full-history cache entry too so Stage-2 backfill serves from RAM in <1ms.
+				if usedIncremental && num > 0 {
+					s.putKlineCache(isDemo, fullCacheKey, bars, src)
+				}
 				if num > 0 && len(bars) > num {
 					bars = bars[len(bars)-num:]
 				}
@@ -1105,6 +1123,9 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				}
 				if endStr == "" && isLongHorizonKType(ktype) {
 					bars = s.enrichLivePeriodBar(fetchCtx, sym, ktype, bars)
+				}
+				if src == "cache+moomoo" && num > 0 {
+					s.putKlineCache(isDemo, fullCacheKey, bars, src)
 				}
 				if num > 0 && len(bars) > num {
 					bars = bars[len(bars)-num:]

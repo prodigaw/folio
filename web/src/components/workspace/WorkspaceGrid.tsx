@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,7 +15,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  getCatalogMeta,
   LAYOUT_PRESETS,
   useWorkspaceLayout,
   type CanvasWidthMode,
@@ -25,6 +24,7 @@ import {
   type WidgetInstance,
   type WidgetSizePreset,
   type WidgetSpan,
+  type WidgetType,
 } from '../../context/WorkspaceLayoutContext';
 import { usePreferences } from '../../context/PreferencesContext';
 import { Badge, Button, EmptyState } from '../ui/Primitives';
@@ -125,6 +125,23 @@ export const WorkspaceGrid: React.FC<{
   const widgets = editMode || !filterWidget ? allWidgets : allWidgets.filter(filterWidget);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
+  const [catalogNames, setCatalogNames] = useState<Partial<Record<WidgetType, string>> | null>(null);
+
+  useEffect(() => {
+    if (!editMode || catalogNames) return;
+    let active = true;
+    void import('../../context/workspaceLayoutCatalog').then((mod) => {
+      if (!active) return;
+      const map: Partial<Record<WidgetType, string>> = {};
+      for (const item of mod.WIDGET_CATALOG) {
+        map[item.type] = item.name;
+      }
+      setCatalogNames(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [editMode, catalogNames]);
 
   return (
     <div className="space-y-4">
@@ -319,6 +336,7 @@ export const WorkspaceGrid: React.FC<{
                 key={widget.id}
                 page={page}
                 widget={widget}
+                catalogName={catalogNames?.[widget.type]}
                 effectiveSpan={effectiveSpan}
                 index={idx}
                 total={widgets.length}
@@ -361,6 +379,7 @@ export const WorkspaceGrid: React.FC<{
 const WidgetFrame: React.FC<{
   page: PageKey;
   widget: WidgetInstance;
+  catalogName?: string;
   effectiveSpan: WidgetSpan;
   index: number;
   total: number;
@@ -378,6 +397,7 @@ const WidgetFrame: React.FC<{
   children: React.ReactNode;
 }> = ({
   widget,
+  catalogName,
   effectiveSpan,
   index,
   total,
@@ -407,8 +427,7 @@ const WidgetFrame: React.FC<{
     };
   }, []);
 
-  const meta = useMemo(() => getCatalogMeta(widget.type), [widget.type]);
-  const displayName = widget.title || meta?.name || widget.type;
+  const displayName = widget.title || catalogName || widget.type;
   const activeSpan = liveSpan ?? effectiveSpan;
   const activeHeight = liveHeight ?? widget.customHeight ?? null;
 
@@ -643,7 +662,7 @@ const WidgetFrame: React.FC<{
               <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
 
-            {meta?.allowMultiple && (
+            {widget.type.startsWith('custom_') && (
               <button
                 type="button"
                 onClick={onDuplicate}

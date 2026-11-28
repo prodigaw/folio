@@ -2927,3 +2927,90 @@ describe('ResearchHeroHeader scrollable desktop symbol strip', () => {
     vi.restoreAllMocks();
   });
 });
+
+describe('Startup waterfall, hover-intent prefetch, and ephemeral session snapshot optimizations', () => {
+  it('consumes inline window.__FOLIO_BOOT_PREFETCH__ without duplicate fetch and wipes owner sessionStorage snapshot on clearCachedState', async () => {
+    const { clearCachedState } = await import('../hooks/useAppQueries');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const mockBoot = {
+      session: {
+        authenticated: true,
+        mode: 'owner' as const,
+        user: 'admin',
+        auth_enabled: true,
+        is_demo: false,
+        has_auth_hint: true,
+        public_demo: true,
+        mock: false,
+        display_tz: 'Asia/Shanghai',
+        refresh_seconds: 5,
+        ledger_method: 'hifo' as const,
+        version: '4.0.0',
+      },
+      state: null,
+      workspace_layout: null,
+      equity_curve: { range: '1m' as const, benchmark: 'SPY', rows: [], metrics: null },
+    };
+    window.__FOLIO_BOOT_PREFETCH__ = {
+      cr: '1m',
+      cb: 'SPY',
+      p: Promise.resolve({ ok: true, data: mockBoot }),
+    };
+
+    const res = await api.bootstrap(true, '1m', 'SPY');
+    expect(res.session.mode).toBe('owner');
+    expect(res.equity_curve?.range).toBe('1m');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(window.__FOLIO_BOOT_PREFETCH__).toBeUndefined();
+
+    sessionStorage.setItem('folio.owner.snapshot.v4', JSON.stringify({ savedAt: Date.now(), isDemo: false, data: {} }));
+    clearCachedState();
+    expect(sessionStorage.getItem('folio.owner.snapshot.v4')).toBeNull();
+    expect(localStorage.getItem('folio.snapshot.v4')).toBeNull();
+
+    vi.restoreAllMocks();
+  });
+
+  it('debounces hover prefetch by 80ms so quick mouse sweeps trigger zero data calls, and prefetches after 80ms dwell', async () => {
+    vi.useFakeTimers();
+    const { scheduleHoverPrefetch, cancelHoverPrefetch } = await import('../utils/routePrefetch');
+    const xraySpy = vi.spyOn(api, 'xray').mockResolvedValue({
+      as_of: '',
+      total_value: 0,
+      sectors: [],
+      underlying_stocks: [],
+      overlap_warnings: [],
+      etf_breakdown: [],
+    } as never);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ctx = {
+      qc,
+      enabled: true,
+      accountScope: 'ALL',
+      curveRange: '1m' as const,
+      benchmark: '' as const,
+      ledgerMethod: 'hifo' as const,
+      klineRange: 'day' as const,
+      klineExtendedHours: false,
+      canTrade: false,
+      defaultSymbol: 'NVDA',
+    };
+
+    // Quick sweep: leave after 40ms -> must NOT fetch
+    scheduleHoverPrefetch('/portfolio', ctx, 80);
+    vi.advanceTimersByTime(40);
+    cancelHoverPrefetch('/portfolio');
+    vi.advanceTimersByTime(100);
+    expect(xraySpy).not.toHaveBeenCalled();
+
+    // Dwell >= 80ms -> prefetches /portfolio X-Ray data
+    scheduleHoverPrefetch('/portfolio', ctx, 80);
+    vi.advanceTimersByTime(90);
+    expect(xraySpy).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+});

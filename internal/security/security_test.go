@@ -2,6 +2,7 @@ package security_test
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -279,5 +280,27 @@ func TestCSRFAndCFVisitorAndKeyRingHardening(t *testing.T) {
 	remLegacy, okLegacy := security.VerifyAndConsumeRecoveryCode(legacyHashes, "abcd-1234")
 	if !okLegacy || len(remLegacy) != 0 {
 		t.Fatalf("expected legacy 8-char recovery code compatibility, ok=%v len=%d", okLegacy, len(remLegacy))
+	}
+}
+
+func TestIndexHTMLInlineScriptMatchesCSP(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "web", "index.html"))
+	if err != nil {
+		t.Fatalf("read web/index.html failed: %v", err)
+	}
+	re := regexp.MustCompile(`(?s)<script>(.*?)</script>`)
+	matches := re.FindAllSubmatch(raw, -1)
+	if len(matches) == 0 {
+		t.Fatal("expected inline startup script in web/index.html")
+	}
+	rec := httptest.NewRecorder()
+	security.ApplySecurityHeaders(rec)
+	csp := rec.Header().Get("Content-Security-Policy")
+	for _, m := range matches {
+		sum := sha256.Sum256(m[1])
+		token := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		if !strings.Contains(csp, token) {
+			t.Fatalf("CSP missing SHA-256 hash %s for web/index.html inline script; got CSP=%q", token, csp)
+		}
 	}
 }

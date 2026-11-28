@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Briefcase, ChevronDown, ChevronUp, ExternalLink, ShieldCheck } from 'lucide-react';
 import { usePreferences } from '../context/PreferencesContext';
@@ -99,6 +99,22 @@ export const ResearchPage: React.FC<{
   const isIntraday = isIntradayKlineRange(klineRange);
   const sseLive = Boolean(state && !state.is_demo && (state.status?.sse_clients ?? 0) > 0);
   const activeCompare = klineCompare && klineCompare !== symbol ? klineCompare : '';
+  const klineExtended = isIntraday && klineExtendedHours;
+  const klineEnabled = Boolean(symbol) && (activeSection === 'market' || editMode);
+
+  // Two-stage progressive K-line loading:
+  // Stage 1 fetches recent ~1.4Y daily (360) or ~3Y weekly (160) bars for instant paint;
+  // Stage 2 seamlessly backfills full IPO-to-date history on idle, left pan, or 5Y/全景 zoom.
+  const stage1Num = ktype === 2 ? 360 : ktype === 3 ? 160 : 0;
+  const klineWindowKey = `${symbol}:${ktype}:${klineExtended ? '1' : '0'}`;
+  const [fullHistoryKey, setFullHistoryKey] = useState<string>('');
+  const fullHistoryRequested = stage1Num > 0 && fullHistoryKey === klineWindowKey;
+
+  const requestFullHistory = useCallback(() => {
+    if (stage1Num > 0) {
+      setFullHistoryKey(klineWindowKey);
+    }
+  }, [stage1Num, klineWindowKey]);
 
   const { data: overview, isLoading: ovLoading } = useResearchOverviewQuery(symbol, Boolean(symbol));
 
@@ -119,23 +135,59 @@ export const ResearchPage: React.FC<{
     );
   }, [overview?.is_etf, fund?.holdings, fund?.style, fund?.aum, heldPos?.asset_type, symbol]);
 
-  // Natively fetch complete historical K-lines (num=0 -> all history via Schwab primary + SQLite incremental daily cache).
-  const { data: klinesData, isLoading: klineLoading } = useKlinesQuery(
+  // Stage 1: Instant recent K-line slice (or full series for already-compact intraday/monthly timeframes)
+  const { data: stage1KlinesData, isLoading: klineLoading } = useKlinesQuery(
     symbol,
     ktype,
-    Boolean(symbol) && (activeSection === 'market' || editMode),
-    isIntraday && klineExtendedHours,
+    klineEnabled,
+    klineExtended,
+    stage1Num,
+    '',
+    sseLive
+  );
+
+  const stage1BarCount = stage1KlinesData?.bars?.length ?? 0;
+  const stage1MayHaveMore = stage1Num > 0 && stage1BarCount >= stage1Num;
+
+  // Automatically backfill full historical depth once Stage 1 paints and browser is idle.
+  useEffect(() => {
+    if (!klineEnabled || !stage1MayHaveMore || fullHistoryRequested) return;
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(() => setFullHistoryKey(klineWindowKey), { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => setFullHistoryKey(klineWindowKey), 650);
+    return () => window.clearTimeout(timer);
+  }, [klineEnabled, stage1MayHaveMore, fullHistoryRequested, klineWindowKey]);
+
+  // Stage 2: Full historical K-lines (num=0 -> complete IPO-to-date history seamlessly merged)
+  const { data: fullKlinesData } = useKlinesQuery(
+    symbol,
+    ktype,
+    klineEnabled && fullHistoryRequested,
+    klineExtended,
     0,
     '',
     sseLive
   );
-  // Optional benchmark overlay comparison (SPY / QQQ)
+
+  const klinesData =
+    stage1Num > 0 && fullKlinesData && (fullKlinesData.bars?.length ?? 0) >= stage1BarCount
+      ? fullKlinesData
+      : stage1KlinesData;
+  const hasMoreHistory = stage1MayHaveMore && !fullKlinesData;
+
+  // Optional benchmark overlay comparison (SPY / QQQ) aligned with active history depth
   const { data: compareKlinesData } = useKlinesQuery(
     activeCompare,
     ktype,
     Boolean(activeCompare) && (activeSection === 'market' || editMode),
-    isIntraday && klineExtendedHours,
-    0,
+    klineExtended,
+    stage1Num > 0 && !fullKlinesData ? stage1Num : 0,
     '',
     sseLive
   );
@@ -387,6 +439,8 @@ export const ResearchPage: React.FC<{
               loading={klineLoading}
               extendedHours={klineExtendedHours}
               onToggleExtendedHours={() => setKlineExtendedHours(!klineExtendedHours)}
+              hasMoreHistory={hasMoreHistory}
+              onRequestFullHistory={requestFullHistory}
               mainHeight={klineH}
               timezone={state?.server?.display_tz || 'Asia/Shanghai'}
             />

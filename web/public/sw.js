@@ -6,7 +6,7 @@
 // - Static brand icons: Cache-First with background refresh.
 // - /api/* and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.11';
+const SHELL_CACHE = 'folio-shell-v4.12';
 const ICON_PATHS = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png']);
 const ENTRY_SCRIPT_RE = /\/assets\/index-[^"'\s>]+\.js/;
 

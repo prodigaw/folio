@@ -65,6 +65,7 @@ type Server struct {
 	mcpLimiter        *security.LoginRateLimiter
 	mcpReqLimiter     *security.RequestRateLimiter
 	logos             *logoProxy
+	respCache         *responseCache
 	schwabOAuthMu     sync.Mutex
 	schwabOAuthStates map[string]schwabOAuthPending
 	sseMu             sync.Mutex
@@ -125,6 +126,7 @@ func NewServer(
 		mcpLimiter:    security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
 		mcpReqLimiter: security.NewRequestRateLimiter(120, time.Minute, 1024),
 		logos:         newLogoProxy(),
+		respCache:     newResponseCache(defaultRespCacheMaxEntries),
 		sseByIP:       map[string]int{},
 		demoSSEByIP:   map[string]int{},
 		bgCtx:         bgCtx,

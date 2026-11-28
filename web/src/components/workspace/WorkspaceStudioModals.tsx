@@ -15,10 +15,8 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  getCatalogMeta,
   LAYOUT_PRESETS,
   useWorkspaceLayout,
-  WIDGET_CATALOG,
   type CanvasWidthMode,
   type DensityMode,
   type FontScaleMode,
@@ -28,6 +26,7 @@ import {
   type WidgetSpan,
   type WidgetType,
 } from '../../context/WorkspaceLayoutContext';
+import { getCatalogMeta, WIDGET_CATALOG } from '../../context/workspaceLayoutCatalog';
 import { usePreferences } from '../../context/PreferencesContext';
 import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
 import { Badge, Button, EmptyState, IconButton, Modal, SegmentedControl, Switch } from '../ui/Primitives';
@@ -182,7 +181,11 @@ const WidgetCatalogModal: React.FC = () => {
                       size="sm"
                       disabled={alreadyAdded}
                       onClick={() => {
-                        addWidget(page, meta.type);
+                        addWidget(page, meta.type, {
+                          span: meta.defaultSpan,
+                          size: meta.defaultSize,
+                          config: meta.defaultConfig,
+                        });
                         toast(`已添加「${meta.name}」到${PAGE_LABELS[page]}`, 'success');
                       }}
                     >

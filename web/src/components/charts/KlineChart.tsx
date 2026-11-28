@@ -347,6 +347,8 @@ export const KlineChart: React.FC<{
   loading?: boolean;
   extendedHours?: boolean;
   onToggleExtendedHours?: () => void;
+  hasMoreHistory?: boolean;
+  onRequestFullHistory?: () => void;
   mainHeight?: number;
   timezone?: string;
 }> = ({
@@ -367,6 +369,8 @@ export const KlineChart: React.FC<{
   loading,
   extendedHours,
   onToggleExtendedHours,
+  hasMoreHistory = false,
+  onRequestFullHistory,
   mainHeight: customMainHeight,
   timezone = DEFAULT_KLINE_TIMEZONE,
 }) => {
@@ -400,6 +404,11 @@ export const KlineChart: React.FC<{
   const lastDataSigRef = useRef<string>('');
   const lastFirstTsRef = useRef<number>(0);
   const lastBarLenRef = useRef<number>(0);
+  const hasMoreHistoryRef = useRef<boolean>(hasMoreHistory);
+  hasMoreHistoryRef.current = hasMoreHistory;
+  const onRequestFullHistoryRef = useRef<(() => void) | undefined>(onRequestFullHistory);
+  onRequestFullHistoryRef.current = onRequestFullHistory;
+  const pendingZoomRef = useRef<number | 'ytd' | 'all' | null>(null);
   const selectedDrawingIdRef = useRef<string | null>(null);
   const pendingDrawIdRef = useRef<string | null>(null);
 
@@ -511,31 +520,45 @@ export const KlineChart: React.FC<{
   );
 
   // Quick range zoom (1M / 3M / 6M / YTD / 1Y / 5Y / 全景)
+  const applyQuickZoom = useCallback(
+    (chart: Chart, seriesBars: KlineBar[], days: number | 'ytd' | 'all', animateMs = 160) => {
+      if (seriesBars.length === 0) return;
+      const size = chart.getSize(CANDLE_PANE_ID, 'main');
+      const plotW = Math.max(240, size?.width || containerRef.current?.clientWidth || 720);
+      const rightPadPx = isMobileViewport ? 28 : 44;
+
+      let count = seriesBars.length;
+      if (days !== 'all') {
+        const lastSec = seriesBars[seriesBars.length - 1].t;
+        let cutoffSec = lastSec;
+        if (days === 'ytd') {
+          const yr = new Date(lastSec * 1000).getUTCFullYear();
+          cutoffSec = Math.floor(Date.UTC(yr, 0, 1) / 1000);
+        } else {
+          cutoffSec = lastSec - days * 86400;
+        }
+        const startIdx = findNearestBarIndex(seriesBars, cutoffSec);
+        count = Math.max(10, seriesBars.length - startIdx);
+      }
+      const targetBarSpace = Math.max(0.06, Math.min(36, (plotW - rightPadPx) / Math.max(8, count)));
+      chart.setOffsetRightDistance(rightPadPx);
+      chart.setBarSpace(targetBarSpace);
+      chart.scrollToRealTime(animateMs);
+      setScrolledAway(false);
+    },
+    [isMobileViewport]
+  );
+
   const handleQuickZoom = (days: number | 'ytd' | 'all') => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
-    const size = chart.getSize(CANDLE_PANE_ID, 'main');
-    const plotW = Math.max(240, size?.width || containerRef.current?.clientWidth || 720);
-    const rightPadPx = isMobileViewport ? 28 : 44;
-
-    let count = bars.length;
-    if (days !== 'all') {
-      const lastSec = bars[bars.length - 1].t;
-      let cutoffSec = lastSec;
-      if (days === 'ytd') {
-        const yr = new Date(lastSec * 1000).getUTCFullYear();
-        cutoffSec = Math.floor(Date.UTC(yr, 0, 1) / 1000);
-      } else {
-        cutoffSec = lastSec - days * 86400;
-      }
-      const startIdx = findNearestBarIndex(bars, cutoffSec);
-      count = Math.max(10, bars.length - startIdx);
+    if (hasMoreHistory && (days === 'all' || (typeof days === 'number' && days > 365))) {
+      pendingZoomRef.current = days;
+      onRequestFullHistory?.();
+    } else {
+      pendingZoomRef.current = null;
     }
-    const targetBarSpace = Math.max(0.06, Math.min(36, (plotW - rightPadPx) / Math.max(8, count)));
-    chart.setOffsetRightDistance(rightPadPx);
-    chart.setBarSpace(targetBarSpace);
-    chart.scrollToRealTime(160);
-    setScrolledAway(false);
+    applyQuickZoom(chart, bars, days, 160);
   };
 
   // Helper: deterministic Folio "Nova" palette directly from React theme + updown state
@@ -946,12 +969,15 @@ export const KlineChart: React.FC<{
       });
     };
 
-    // Track visible range to show/hide "回到最新" jump-to-realtime pill
+    // Track visible range to show/hide "回到最新" jump-to-realtime pill and trigger Stage-2 history backfill on left pan
     const onRangeChange = () => {
       try {
         const vr = chart.getVisibleRange();
         const total = barsRef.current.length;
         setScrolledAway(total > 12 && vr.to < total - 3);
+        if (hasMoreHistoryRef.current && total > 0 && vr.from <= 24) {
+          onRequestFullHistoryRef.current?.();
+        }
       } catch {
         // ignore if chart disposing
       }
@@ -1144,6 +1170,25 @@ export const KlineChart: React.FC<{
       prevFirstT === bars[0].t &&
       bars.length >= prevLen &&
       bars.length - prevLen <= 3;
+    const isHistoryBackfill =
+      !viewportChanged &&
+      prevLen > 0 &&
+      bars.length > prevLen &&
+      prevFirstT > bars[0].t;
+
+    let preservedBarSpace = 0;
+    let preservedRightOffset = 0;
+    let wasAtLatest = true;
+    if (isHistoryBackfill) {
+      try {
+        preservedBarSpace = chart.getBarSpace().bar;
+        const vr = chart.getVisibleRange();
+        wasAtLatest = vr.to >= prevLen - 2;
+        preservedRightOffset = Math.max(0, prevLen - 1 - vr.to);
+      } catch {
+        // ignore
+      }
+    }
 
     lastViewportKeyRef.current = viewportKey;
     lastDataSigRef.current = dataSig;
@@ -1168,7 +1213,24 @@ export const KlineChart: React.FC<{
     chart.setPeriod(toKLinePeriod(klineRange));
     chart.resetData();
     if (viewportChanged) {
+      pendingZoomRef.current = null;
       applyDefaultViewport(chart, bars, klineRange);
+    } else if (isHistoryBackfill) {
+      const pendingZoom = pendingZoomRef.current;
+      if (pendingZoom !== null) {
+        pendingZoomRef.current = null;
+        applyQuickZoom(chart, bars, pendingZoom, 0);
+      } else {
+        if (preservedBarSpace > 0) {
+          chart.setBarSpace(preservedBarSpace);
+        }
+        if (wasAtLatest) {
+          chart.scrollToRealTime(0);
+        } else {
+          const targetIdx = Math.max(0, bars.length - 1 - preservedRightOffset);
+          chart.scrollToDataIndex(targetIdx, 0);
+        }
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, klineRange, klineData]);

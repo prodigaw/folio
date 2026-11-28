@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { RefreshCw, X } from 'lucide-react';
 import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler } from './api/client';
 import { usePreferences } from './context/PreferencesContext';
 import { clearOwnerWorkspaceCache, useWorkspaceLayout } from './context/WorkspaceLayoutContext';
@@ -72,9 +73,16 @@ export const App: React.FC = () => {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast, confirm } = usePreferences();
-  const { syncSessionMode } = useWorkspaceLayout();
+  const { syncSessionMode, editMode, catalogPage, featureManagerOpen, editingWidget } = useWorkspaceLayout();
   const invalidate = useInvalidatePortfolio();
   const prevModeRef = useRef<string | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+
+  useEffect(() => {
+    const onUpdated = () => setUpdateAvailable(true);
+    window.addEventListener('folio:app-updated', onUpdated);
+    return () => window.removeEventListener('folio:app-updated', onUpdated);
+  }, []);
 
   const isLoginRoute = location.pathname === '/login';
   // Single-RTT startup: fetch session + slim state + cloud workspace layout in one coalesced request
@@ -129,13 +137,14 @@ export const App: React.FC = () => {
     // Isolate Demo vs Owner workspace layouts & wipe cross-mode React Query cache on any identity transition
     syncSessionMode(session.mode, bootData?.workspace_layout);
     if (prevModeRef.current && prevModeRef.current !== session.mode) {
+      clearCachedState();
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== 'bootstrap' });
     }
     prevModeRef.current = session.mode;
 
     if (location.pathname !== '/login' && (session.mode === 'expired' || session.mode === 'anonymous')) {
+      clearCachedState();
       if (session.mode === 'expired') {
-        clearCachedState();
         clearOwnerWorkspaceCache();
       }
       navigate('/login', { replace: true });
@@ -444,8 +453,52 @@ export const App: React.FC = () => {
           />
         )}
 
-        <WorkspaceStudioModals />
+        {(editMode || catalogPage !== null || featureManagerOpen || editingWidget !== null) && (
+          <WorkspaceStudioModals />
+        )}
       </Suspense>
+
+      {updateAvailable && (
+        <div
+          role="status"
+          data-testid="app-update-banner"
+          className="anim-pop fixed z-50 left-3 right-3 sm:left-auto sm:right-5 bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+18px)] md:bottom-5 sm:max-w-sm rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+          style={{
+            backgroundColor: 'var(--surface-raised)',
+            color: 'var(--text)',
+            boxShadow: 'inset 0 0 0 1px var(--border-strong), var(--shadow-popover)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-[12.5px] font-medium truncate">发现新版本，刷新以获取最新优化</span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="press rounded-xl px-2.5 h-7 text-[12px] font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              aria-label="稍后提醒"
+              onClick={() => setUpdateAvailable(false)}
+              className="press inline-flex h-7 w-7 items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)]"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <ConfirmDialogHost />
       <ToastHost />

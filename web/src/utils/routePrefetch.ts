@@ -1,3 +1,9 @@
+import type { QueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
+import type { CostBasisMethod, CurveRange } from '../types/api';
+import type { BenchmarkSymbol, KlineRange } from '../context/PreferencesContext';
+import { safeDecodeURIComponent } from './url';
+
 // Route-level chunk loaders shared between React.lazy and eager/hover prefetching.
 
 export const loadCockpitPage = () => import('../pages/CockpitPage');
@@ -10,6 +16,36 @@ export const loadSettingsPage = () => import('../pages/SettingsPage');
 export const loadLoginPage = () => import('../pages/LoginPage');
 
 const prefetched = new Set<string>();
+const hoverTimers = new Map<string, number>();
+
+const KLINE_KTYPE_BY_RANGE: Record<KlineRange, number> = {
+  intraday: 1,
+  '1m': 1,
+  '5m': 6,
+  '15m': 7,
+  '30m': 10,
+  '60m': 8,
+  day: 2,
+  week: 3,
+  month: 4,
+  quarter: 11,
+  year: 5,
+};
+
+const INTRADAY_KLINE_RANGES = new Set<KlineRange>(['intraday', '1m', '5m', '15m', '30m', '60m']);
+
+export interface RoutePrefetchContext {
+  qc: QueryClient;
+  enabled: boolean;
+  accountScope: string;
+  curveRange: CurveRange;
+  benchmark: BenchmarkSymbol;
+  ledgerMethod: CostBasisMethod;
+  klineRange: KlineRange;
+  klineExtendedHours: boolean;
+  canTrade: boolean;
+  defaultSymbol: string;
+}
 
 function runOnce(key: string, loader: () => Promise<unknown>) {
   if (prefetched.has(key)) return;
@@ -38,5 +74,139 @@ export function prefetchRoute(path: string): void {
     runOnce('settings', loadSettingsPage);
   } else if (p === '/login') {
     runOnce('login', loadLoginPage);
+  }
+}
+
+export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | null): void {
+  if (!path || !ctx || !ctx.enabled) return;
+  const { qc, accountScope, curveRange, benchmark, ledgerMethod, klineRange, klineExtendedHours, canTrade, defaultSymbol } = ctx;
+  const rawPath = path.split('?')[0];
+  const p = rawPath.toLowerCase();
+  const acctQuery = accountScope && accountScope !== 'ALL' ? accountScope : '';
+
+  if (p === '/' || p === '/overview' || p.startsWith('/cockpit')) {
+    const bench = benchmark || 'SPY';
+    void qc.prefetchQuery({
+      queryKey: ['equity-curve', curveRange, bench],
+      queryFn: () => api.equityCurve(curveRange, bench),
+      staleTime: 60_000,
+    });
+    void qc.prefetchQuery({
+      queryKey: ['ledger-tax-lots', ledgerMethod, accountScope, 0],
+      queryFn: () => api.ledgerTaxLots(ledgerMethod, accountScope, 0),
+      staleTime: 60_000,
+    });
+  } else if (p === '/positions' || p === '/holdings' || p.startsWith('/portfolio')) {
+    void qc.prefetchQuery({
+      queryKey: ['xray', acctQuery],
+      queryFn: () => api.xray(acctQuery),
+      staleTime: 5 * 60_000,
+    });
+    if (canTrade) {
+      void qc.prefetchQuery({
+        queryKey: ['trade-orders', 14],
+        queryFn: () => api.tradeOrders(14),
+        staleTime: 8_000,
+      });
+    }
+  } else if (p.startsWith('/research') || p.startsWith('/s/')) {
+    const rawSym = p.startsWith('/research/')
+      ? rawPath.slice(10)
+      : p.startsWith('/s/')
+      ? rawPath.slice(3)
+      : defaultSymbol;
+    const sym = (safeDecodeURIComponent(rawSym, defaultSymbol) || defaultSymbol || 'NVDA').trim().toUpperCase();
+    const ktype = KLINE_KTYPE_BY_RANGE[klineRange] ?? 2;
+    const ext = INTRADAY_KLINE_RANGES.has(klineRange) && klineExtendedHours;
+    const stage1Num = ktype === 2 ? 360 : ktype === 3 ? 160 : 0;
+    const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
+
+    void qc.prefetchQuery({
+      queryKey: ['research-overview', sym],
+      queryFn: () => api.researchOverview(sym, false),
+      staleTime: 20_000,
+    });
+    void qc.prefetchQuery({
+      queryKey: ['klines', sym, ktype, ext ? 'ext' : 'reg', stage1Num > 0 ? stage1Num : 'all', 'latest'],
+      queryFn: () => api.klines(sym, ktype, stage1Num, ext, ''),
+      staleTime: isLongHorizon ? 60_000 : 15_000,
+    });
+    void qc.prefetchQuery({
+      queryKey: ['research-executions', sym],
+      queryFn: () => api.researchExecutions(sym),
+      staleTime: 60_000,
+    });
+  } else if (p.startsWith('/ledger')) {
+    void qc.prefetchQuery({
+      queryKey: ['ledger-tax-lots', ledgerMethod, accountScope, 0],
+      queryFn: () => api.ledgerTaxLots(ledgerMethod, accountScope, 0),
+      staleTime: 60_000,
+    });
+    void qc.prefetchQuery({
+      queryKey: ['ledger-dividends', accountScope],
+      queryFn: () => api.ledgerDividends(accountScope),
+      staleTime: 60_000,
+    });
+  } else if (p.startsWith('/radar') || p.startsWith('/insight')) {
+    void qc.prefetchQuery({
+      queryKey: ['movers'],
+      queryFn: () => api.movers(false),
+      staleTime: 2 * 60_000,
+    });
+    void qc.prefetchQuery({
+      queryKey: ['radar-feed'],
+      queryFn: () => api.radarFeed(false),
+      staleTime: 2 * 60_000,
+    });
+    void qc.prefetchQuery({
+      queryKey: ['us-watchlist'],
+      queryFn: () => api.usWatchlist(false),
+      staleTime: 60_000,
+    });
+  } else if (p.startsWith('/lab')) {
+    void qc.prefetchQuery({
+      queryKey: ['alerts'],
+      queryFn: () => api.alertsList(),
+      staleTime: 20_000,
+    });
+    void qc.prefetchQuery({
+      queryKey: ['lab-tax-harvest', 35, 15, accountScope],
+      queryFn: () => api.labTaxHarvest(35, 15, accountScope),
+      staleTime: 60_000,
+    });
+  } else if (p.startsWith('/settings')) {
+    void qc.prefetchQuery({
+      queryKey: ['settings'],
+      queryFn: () => api.settings(),
+      staleTime: 30_000,
+    });
+  }
+}
+
+export function prefetchRouteWithData(path: string, ctx?: RoutePrefetchContext | null): void {
+  prefetchRoute(path);
+  prefetchRouteData(path, ctx);
+}
+
+/**
+ * Hover-intent prefetch: waits `delayMs` (default 80ms) before warming the target route's
+ * code chunk + core API queries so casual mouse sweeps never trigger unnecessary network traffic.
+ */
+export function scheduleHoverPrefetch(path: string, ctx?: RoutePrefetchContext | null, delayMs = 80): void {
+  if (!path || typeof window === 'undefined') return;
+  cancelHoverPrefetch(path);
+  const timer = window.setTimeout(() => {
+    hoverTimers.delete(path);
+    prefetchRouteWithData(path, ctx);
+  }, delayMs);
+  hoverTimers.set(path, timer);
+}
+
+export function cancelHoverPrefetch(path: string): void {
+  if (!path || typeof window === 'undefined') return;
+  const existing = hoverTimers.get(path);
+  if (existing !== undefined) {
+    window.clearTimeout(existing);
+    hoverTimers.delete(path);
   }
 }

@@ -717,9 +717,9 @@ func TestSchwabWebOAuthStartCompleteAndKeepalive(t *testing.T) {
 func TestBootstrapAndETagConditionalCaching(t *testing.T) {
 	h, _, _ := buildTestServer(t, true, true)
 
-	// 1. Demo visitor bootstrap coalesces session + state + workspace_layout in 1 RTT
+	// 1. Demo visitor bootstrap coalesces session + state + workspace_layout + default 1M equity_curve in 1 RTT
 	recBoot := httptest.NewRecorder()
-	h.ServeHTTP(recBoot, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap?slim=1", nil))
+	h.ServeHTTP(recBoot, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap?slim=1&curve_range=1m&curve_benchmark=SPY", nil))
 	if recBoot.Code != 200 {
 		t.Fatalf("bootstrap expected 200, got %d: %s", recBoot.Code, recBoot.Body.String())
 	}
@@ -732,6 +732,11 @@ func TestBootstrapAndETagConditionalCaching(t *testing.T) {
 			Session         map[string]any `json:"session"`
 			State           map[string]any `json:"state"`
 			WorkspaceLayout map[string]any `json:"workspace_layout"`
+			EquityCurve     struct {
+				Range     string `json:"range"`
+				Benchmark string `json:"benchmark"`
+				Rows      []any  `json:"rows"`
+			} `json:"equity_curve"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(recBoot.Body.Bytes(), &bootEnv); err != nil || !bootEnv.OK {
@@ -739,6 +744,9 @@ func TestBootstrapAndETagConditionalCaching(t *testing.T) {
 	}
 	if bootEnv.Data.Session["mode"] != "demo" || bootEnv.Data.State == nil || bootEnv.Data.WorkspaceLayout == nil {
 		t.Fatalf("unexpected demo bootstrap payload: %+v", bootEnv.Data)
+	}
+	if bootEnv.Data.EquityCurve.Range != "1m" || bootEnv.Data.EquityCurve.Benchmark != "SPY" || len(bootEnv.Data.EquityCurve.Rows) < 2 {
+		t.Fatalf("expected bundled 1m SPY equity_curve in bootstrap, got %+v", bootEnv.Data.EquityCurve)
 	}
 
 	// 2. Expired cookie on bootstrap MUST NOT leak demo state

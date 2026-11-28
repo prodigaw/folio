@@ -110,15 +110,23 @@ func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 	method := strings.TrimSpace(r.URL.Query().Get("method"))
 	acct := strings.TrimSpace(r.URL.Query().Get("account"))
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	rep, err := s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
-	if err != nil {
+	ttl := 45 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
+	}
+	cacheKey := fmt.Sprintf("ledger-summary:%s:%s:%s:%d", id.Mode, method, acct, days)
+	s.writeCachedEndpoint(w, r, cacheKey, "ledger-summary:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		rep, err := s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"method":  rep.Method,
+			"summary": rep.Summary,
+		}, nil
+	}, func(err error) {
 		slog.Error("ledger error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
-		return
-	}
-	WriteOKCacheable(w, r, "ledger-summary:"+string(id.Mode), map[string]any{
-		"method":  rep.Method,
-		"summary": rep.Summary,
 	})
 }
 
@@ -127,13 +135,17 @@ func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 	method := strings.TrimSpace(r.URL.Query().Get("method"))
 	acct := strings.TrimSpace(r.URL.Query().Get("account"))
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	rep, err := s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
-	if err != nil {
+	ttl := 45 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
+	}
+	cacheKey := fmt.Sprintf("ledger-tax-lots:%s:%s:%s:%d", id.Mode, method, acct, days)
+	s.writeCachedEndpoint(w, r, cacheKey, "ledger-tax-lots:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		return s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
+	}, func(err error) {
 		slog.Error("ledger error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
-		return
-	}
-	WriteOKCacheable(w, r, "ledger-tax-lots:"+string(id.Mode), rep)
+	})
 }
 
 func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request) {
@@ -142,42 +154,51 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
 	acct := strings.TrimSpace(r.URL.Query().Get("account"))
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	txs, err := s.ledgerSvc.Transactions(r.Context(), txType, sym, acct, days, id.IsDemo)
-	if err != nil {
+	ttl := 45 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
+	}
+	cacheKey := fmt.Sprintf("ledger-tx:%s:%s:%s:%s:%d", id.Mode, txType, sym, acct, days)
+	s.writeCachedEndpoint(w, r, cacheKey, "ledger-tx:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		txs, err := s.ledgerSvc.Transactions(r.Context(), txType, sym, acct, days, id.IsDemo)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"items": txs, "count": len(txs)}, nil
+	}, func(err error) {
 		slog.Error("ledger error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
-		return
-	}
-	WriteOKCacheable(w, r, "ledger-tx:"+string(id.Mode), map[string]any{"items": txs, "count": len(txs)})
+	})
 }
 
 func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	ctx := r.Context()
 	acct := strings.TrimSpace(r.URL.Query().Get("account"))
-
-	var pf domain.PortfolioSummary
-	var funds map[string]domain.FundamentalData
-	if id.IsDemo {
-		pf = s.demoSvc.PortfolioSummary(ctx)
-		funds = demo.BaseFundamentals(s.clock.NowET())
-	} else {
-		var err error
-		pf, err = s.engine.PortfolioSummary(ctx)
-		if err != nil {
-			slog.Error("ledger dividends portfolio error", "path", r.URL.Path, "err", err)
-			WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
-			return
-		}
-		funds, _ = s.store.GetFundamentals(ctx)
+	ttl := 45 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
 	}
-	rep, err := s.ledgerSvc.DividendsReport(ctx, pf, funds, acct, id.IsDemo)
-	if err != nil {
+	cacheKey := fmt.Sprintf("ledger-div:%s:%s", id.Mode, acct)
+	s.writeCachedEndpoint(w, r, cacheKey, "ledger-div:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		var pf domain.PortfolioSummary
+		var funds map[string]domain.FundamentalData
+		if id.IsDemo {
+			pf = s.demoSvc.PortfolioSummary(ctx)
+			funds = demo.BaseFundamentals(s.clock.NowET())
+		} else {
+			var err error
+			pf, err = s.engine.PortfolioSummary(ctx)
+			if err != nil {
+				return nil, err
+			}
+			funds, _ = s.store.GetFundamentals(ctx)
+		}
+		return s.ledgerSvc.DividendsReport(ctx, pf, funds, acct, id.IsDemo)
+	}, func(err error) {
 		slog.Error("ledger error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
-		return
-	}
-	WriteOKCacheable(w, r, "ledger-div:"+string(id.Mode), rep)
+	})
 }
 
 func (s *Server) handleLedgerSync(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +206,9 @@ func (s *Server) handleLedgerSync(w http.ResponseWriter, r *http.Request) {
 	if days <= 0 {
 		days = 90
 	}
-	WriteOK(w, http.StatusOK, s.ledgerSvc.SyncTransactions(r.Context(), days))
+	res := s.ledgerSvc.SyncTransactions(r.Context(), days)
+	s.invalidateOwnerRespCache()
+	WriteOK(w, http.StatusOK, res)
 }
 
 // --- Equity / ETF Research Workbench (Zero Options Endpoints) ---
@@ -311,24 +334,31 @@ func (s *Server) handleRadarFeed(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	ctx := r.Context()
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
-	var pf domain.PortfolioSummary
-	if id.IsDemo {
-		pf = s.demoSvc.PortfolioSummary(ctx)
-	} else {
-		pf, _ = s.engine.PortfolioSummary(ctx)
+	ttl := 45 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
 	}
-	var watchSyms []string
-	if !id.IsDemo {
-		cfg := s.cfgMgr.Current()
-		if items, err := s.store.ListWatchlistItems(ctx, "moomoo", cfg.Moomoo.Group); err == nil {
-			for sym, it := range items {
-				if it.Present {
-					watchSyms = append(watchSyms, sym)
+	cacheKey := fmt.Sprintf("radar:%s", id.Mode)
+	s.writeCachedEndpoint(w, r, cacheKey, "radar:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		var pf domain.PortfolioSummary
+		if id.IsDemo {
+			pf = s.demoSvc.PortfolioSummary(ctx)
+		} else {
+			pf, _ = s.engine.PortfolioSummary(ctx)
+		}
+		var watchSyms []string
+		if !id.IsDemo {
+			cfg := s.cfgMgr.Current()
+			if items, err := s.store.ListWatchlistItems(ctx, "moomoo", cfg.Moomoo.Group); err == nil {
+				for sym, it := range items {
+					if it.Present {
+						watchSyms = append(watchSyms, sym)
+					}
 				}
 			}
 		}
-	}
-	WriteOKCacheable(w, r, "radar:"+string(id.Mode), s.insightSv.RadarFeed(ctx, pf, watchSyms, force, id.IsDemo))
+		return s.insightSv.RadarFeed(ctx, pf, watchSyms, force, id.IsDemo), nil
+	}, nil)
 }
 
 func (s *Server) handleUSWatchlist(w http.ResponseWriter, r *http.Request) {
@@ -336,11 +366,18 @@ func (s *Server) handleUSWatchlist(w http.ResponseWriter, r *http.Request) {
 	isDemo, dq := s.demoQuotesIfDemo(r)
 	ctx := r.Context()
 	force := r.URL.Query().Get("refresh") == "1" && !isDemo
-	var pf domain.PortfolioSummary
-	if isDemo {
-		pf = s.demoSvc.PortfolioSummary(ctx)
-	} else {
-		pf, _ = s.engine.PortfolioSummary(ctx)
+	ttl := 30 * time.Second
+	if isDemo || s.isOffMarketNow() {
+		ttl = 90 * time.Second
 	}
-	WriteOKCacheable(w, r, "watchlist:"+string(id.Mode), s.insightSv.USWatchlist(ctx, pf, force, isDemo, dq))
+	cacheKey := fmt.Sprintf("watchlist:%s", id.Mode)
+	s.writeCachedEndpoint(w, r, cacheKey, "watchlist:"+string(id.Mode), ttl, !isDemo, force, func() (any, error) {
+		var pf domain.PortfolioSummary
+		if isDemo {
+			pf = s.demoSvc.PortfolioSummary(ctx)
+		} else {
+			pf, _ = s.engine.PortfolioSummary(ctx)
+		}
+		return s.insightSv.USWatchlist(ctx, pf, force, isDemo, dq), nil
+	}, nil)
 }

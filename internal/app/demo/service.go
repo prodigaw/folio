@@ -574,7 +574,7 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 	norm := curMV / factors[count-1]
 
 	rows := make([]domain.EquitySnapshot, 0, count)
-	anchor := now
+	anchor := now.Truncate(24 * time.Hour)
 	if gran == "intraday" {
 		anchor = now.Truncate(step)
 	}

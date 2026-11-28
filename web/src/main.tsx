@@ -52,8 +52,27 @@ if (typeof window !== 'undefined') {
   });
 
   if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      const data = event.data as { type?: string; entry?: string } | null;
+      if (data?.type === 'FOLIO_APP_UPDATED') {
+        window.dispatchEvent(new CustomEvent('folio:app-updated', { detail: data }));
+      }
+    });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((reg) => {
+          reg.addEventListener('updatefound', () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                window.dispatchEvent(new CustomEvent('folio:app-updated', { detail: { type: 'SW_UPDATED' } }));
+              }
+            });
+          });
+        })
+        .catch(() => {});
     });
   }
 }

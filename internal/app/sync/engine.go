@@ -118,6 +118,17 @@ func (e *Engine) InvalidateCache() {
 	e.cacheMu.Unlock()
 }
 
+// CacheVersion returns the monotonic version of the portfolio read-model cache.
+func (e *Engine) CacheVersion() int64 {
+	if e == nil {
+		return 0
+	}
+	e.cacheMu.RLock()
+	v := e.cacheVersion
+	e.cacheMu.RUnlock()
+	return v
+}
+
 // HeldSymbols returns the current unique held ticker set without replaying HIFO lots or decoding fundamentals.
 func (e *Engine) HeldSymbols(ctx context.Context) map[string]bool {
 	out := map[string]bool{}

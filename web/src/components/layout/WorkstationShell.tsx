@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { QueryClientContext } from '@tanstack/react-query';
 import {
   Activity,
   Briefcase,
@@ -32,7 +33,12 @@ import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
 import { fmtPct } from '../../utils/format';
-import { prefetchRoute } from '../../utils/routePrefetch';
+import {
+  cancelHoverPrefetch,
+  prefetchRouteWithData,
+  scheduleHoverPrefetch,
+  type RoutePrefetchContext,
+} from '../../utils/routePrefetch';
 import { BrandMark } from '../ui/BrandMark';
 
 const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
@@ -76,6 +82,7 @@ export const WorkstationShell: React.FC<{
 }) => {
   const location = useLocation();
   const navigate = useNavigate();
+  const qc = useContext(QueryClientContext);
   const {
     privacy,
     togglePrivacy,
@@ -86,6 +93,11 @@ export const WorkstationShell: React.FC<{
     setAccountScope,
     sidebarCollapsed,
     setSidebarCollapsed,
+    curveRange,
+    benchmark,
+    ledgerMethod,
+    klineRange,
+    klineExtendedHours,
   } = usePreferences();
   const { layout, editMode, toggleEditMode, openFeatureManager, updateAppearance } = useWorkspaceLayout();
   const [liveSidebarW, setLiveSidebarW] = useState<number | null>(null);
@@ -109,6 +121,25 @@ export const WorkstationShell: React.FC<{
   const sessionKey = state?.status?.market_session || 'closed';
   const canTrade = Boolean(state?.status?.trading?.can_trade);
   const topHoldingSym = state?.portfolio?.positions?.[0]?.symbol || 'NVDA';
+
+  const prefetchCtx = useMemo<RoutePrefetchContext | null>(
+    () =>
+      qc
+        ? {
+            qc,
+            enabled: Boolean(state),
+            accountScope,
+            curveRange,
+            benchmark,
+            ledgerMethod,
+            klineRange,
+            klineExtendedHours,
+            canTrade: !isDemo && canTrade,
+            defaultSymbol: topHoldingSym,
+          }
+        : null,
+    [qc, state, accountScope, curveRange, benchmark, ledgerMethod, klineRange, klineExtendedHours, isDemo, canTrade, topHoldingSym]
+  );
 
   const acctOptions = state?.portfolio?.account_details ?? [];
   const fallbackAccounts = state?.portfolio?.accounts ?? [];
@@ -215,8 +246,9 @@ export const WorkstationShell: React.FC<{
       title={sidebarCollapsed ? label : undefined}
       style={sideItemStyle(active)}
       className={sideItemCls(active)}
-      onMouseEnter={() => prefetchRoute(to)}
-      onFocus={() => prefetchRoute(to)}
+      onMouseEnter={() => scheduleHoverPrefetch(to, prefetchCtx)}
+      onMouseLeave={() => cancelHoverPrefetch(to)}
+      onFocus={() => prefetchRouteWithData(to, prefetchCtx)}
     >
       <Icon className="h-[18px] w-[18px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
       {!sidebarCollapsed && <span className="truncate">{label}</span>}
@@ -684,8 +716,9 @@ export const WorkstationShell: React.FC<{
             <NavLink
               key={item.id}
               to={target}
-              onTouchStart={() => prefetchRoute(target)}
-              onMouseEnter={() => prefetchRoute(target)}
+              onTouchStart={() => prefetchRouteWithData(target, prefetchCtx)}
+              onMouseEnter={() => scheduleHoverPrefetch(target, prefetchCtx)}
+              onMouseLeave={() => cancelHoverPrefetch(target)}
               className="press relative flex-1 flex flex-col items-center justify-center gap-1 h-full text-[10.5px] font-semibold"
               style={{ color: isActive ? 'var(--text)' : 'var(--text-muted)' }}
             >
@@ -788,6 +821,9 @@ export const WorkstationShell: React.FC<{
                   <NavLink
                     key={it.key}
                     to={it.to}
+                    onTouchStart={() => prefetchRouteWithData(it.to, prefetchCtx)}
+                    onMouseEnter={() => scheduleHoverPrefetch(it.to, prefetchCtx)}
+                    onMouseLeave={() => cancelHoverPrefetch(it.to)}
                     className="press flex flex-col items-center gap-1.5 rounded-2xl py-3 text-[11.5px] font-semibold"
                     style={{
                       backgroundColor: it.active ? 'var(--accent-soft)' : 'var(--surface-subtle)',

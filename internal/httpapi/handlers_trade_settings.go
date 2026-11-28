@@ -75,6 +75,7 @@ func (s *Server) handleTradePlaceOrder(w http.ResponseWriter, r *http.Request) {
 		writeTradeErr(w, err)
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusCreated, res)
 }
 
@@ -90,6 +91,7 @@ func (s *Server) handleTradeReplaceOrder(w http.ResponseWriter, r *http.Request)
 		writeTradeErr(w, err)
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, res)
 }
 
@@ -101,6 +103,7 @@ func (s *Server) handleTradeCancelOrder(w http.ResponseWriter, r *http.Request) 
 		writeTradeErr(w, err)
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{"order": ord})
 }
 
@@ -179,6 +182,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.cfgMgr.ReplaceCurrent(base)
+		s.invalidateOwnerRespCache()
 		s.sched.WakeAll()
 		s.store.AddSystemEvent(r.Context(), "info", "settings", "系统热配置已恢复为默认基线", nil)
 		WriteOK(w, http.StatusOK, map[string]any{
@@ -200,6 +204,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfgMgr.ReplaceCurrent(merged)
+	s.invalidateOwnerRespCache()
 	// Broadcast wake signal to ALL 8 background workers immediately!
 	s.sched.WakeAll()
 	s.store.AddSystemEvent(r.Context(), "info", "settings", "已更新运行时热配置并唤醒调度器", diff)

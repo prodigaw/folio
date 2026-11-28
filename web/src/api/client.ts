@@ -157,6 +157,11 @@ declare global {
       checkUpdate?: () => void;
       setSystemBars?: (bgColor: string, isLightSurface: boolean) => void;
     };
+    __FOLIO_BOOT_PREFETCH__?: {
+      cr: string;
+      cb: string;
+      p: Promise<ApiEnvelope<BootstrapResponse> | null>;
+    };
   }
 }
 
@@ -164,10 +169,32 @@ export interface BootstrapResponse {
   session: SessionInfo;
   state: StateResponse | null;
   workspace_layout: { synced: boolean; readonly: boolean; layout: unknown; updated_at?: string } | null;
+  equity_curve?: EquityCurveResponse | null;
 }
 
 export const api = {
-  bootstrap: (slim = true) => request<BootstrapResponse>(`/api/v1/bootstrap?slim=${slim ? '1' : '0'}`),
+  bootstrap: async (slim = true, curveRange: CurveRange = '1m', curveBenchmark = 'SPY'): Promise<BootstrapResponse> => {
+    if (slim && typeof window !== 'undefined' && window.__FOLIO_BOOT_PREFETCH__) {
+      const pre = window.__FOLIO_BOOT_PREFETCH__;
+      delete window.__FOLIO_BOOT_PREFETCH__;
+      if (pre.cr === curveRange && pre.cb === curveBenchmark) {
+        try {
+          const env = await pre.p;
+          if (env && env.ok && env.data) {
+            return env.data;
+          }
+        } catch {
+          // Fall through to normal request
+        }
+      }
+    }
+    const q = new URLSearchParams({
+      slim: slim ? '1' : '0',
+      curve_range: curveRange,
+      curve_benchmark: curveBenchmark,
+    });
+    return request<BootstrapResponse>(`/api/v1/bootstrap?${q.toString()}`);
+  },
   session: () => request<SessionInfo>('/api/v1/auth/session'),
   login: (username: string, password: string, totp_code?: string) =>
     request<import('../types/api').LoginResponse>('/api/v1/auth/login', {

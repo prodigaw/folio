@@ -77,8 +77,9 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	WriteOK(w, http.StatusOK, s.buildSessionPayload(r.Context(), id))
 }
 
-// handleBootstrap coalesces initial session, slim portfolio state, and workspace layout into a single RTT
-// to eliminate the multi-hop client startup waterfall while preserving strict identity isolation.
+// handleBootstrap coalesces initial session, slim portfolio state, workspace layout, and default
+// equity curve into a single RTT to eliminate the multi-hop client startup waterfall while preserving
+// strict identity isolation.
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := GetIdentity(r)
@@ -90,18 +91,27 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			"session":          sessionPayload,
 			"state":            nil,
 			"workspace_layout": nil,
+			"equity_curve":     nil,
 		})
 		return
 	}
 
 	slim := r.URL.Query().Get("slim") != "0"
+	curveRange := normalizeCurveRange(r.URL.Query().Get("curve_range"))
+	rawCurveBench := strings.TrimSpace(r.URL.Query().Get("curve_benchmark"))
+	curveBench := normalizeCurveBenchmark(rawCurveBench)
+	if rawCurveBench == "" {
+		curveBench = "SPY"
+	}
+
 	var (
 		wg            sync.WaitGroup
 		statePayload  map[string]any
 		stateErr      error
 		layoutPayload map[string]any
+		curvePayload  map[string]any
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		statePayload, stateErr = s.buildStatePayload(ctx, id, slim)
@@ -113,6 +123,12 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			layoutPayload = lp
 		}
 	}()
+	go func() {
+		defer wg.Done()
+		if cp, err := s.buildEquityCurvePayload(ctx, id, curveRange, 0, curveBench); err == nil {
+			curvePayload = cp
+		}
+	}()
 	wg.Wait()
 
 	if stateErr != nil {
@@ -121,6 +137,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			"session":          sessionPayload,
 			"state":            nil,
 			"workspace_layout": layoutPayload,
+			"equity_curve":     curvePayload,
 		})
 		return
 	}
@@ -128,6 +145,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"session":          sessionPayload,
 		"state":            statePayload,
 		"workspace_layout": layoutPayload,
+		"equity_curve":     curvePayload,
 	})
 }
 
@@ -421,42 +439,29 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	WriteOK(w, http.StatusOK, payload)
 }
 
-func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
-	id := GetIdentity(r)
-	rangeKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
-	if rangeKey == "" {
-		rangeKey = "1m"
-	}
-	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	bench := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("benchmark")))
-	if bench != "SPY" && bench != "QQQ" {
-		bench = ""
-	}
+func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, rangeKey string, days int, bench string) (map[string]any, error) {
 	metricsBench := bench
 	if metricsBench == "" {
 		metricsBench = "SPY"
 	}
 
 	if id.IsDemo {
-		rows, metrics := s.demoSvc.EquityCurve(r.Context(), rangeKey, metricsBench)
-		WriteOKCacheable(w, r, "curve:"+string(id.Mode), map[string]any{
+		rows, metrics := s.demoSvc.EquityCurve(ctx, rangeKey, metricsBench)
+		return map[string]any{
 			"range":     rangeKey,
 			"benchmark": bench,
 			"rows":      rows,
 			"metrics":   metrics,
-		})
-		return
+		}, nil
 	}
 
-	rows, err := s.store.QueryEquityCurve(r.Context(), rangeKey, days)
+	rows, err := s.store.QueryEquityCurve(ctx, rangeKey, days)
 	if err != nil {
-		slog.Error("equity curve query error", "err", err)
-		WriteError(w, http.StatusInternalServerError, "curve_error", "查询净值曲线失败")
-		return
+		return nil, err
 	}
 
 	// Anchor tail of the curve with the live PortfolioSummary (Total = MarketValue + Cash)
-	if pf, pfErr := s.engine.PortfolioSummary(r.Context()); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
+	if pf, pfErr := s.engine.PortfolioSummary(ctx); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
 		minCov := s.cfgMgr.Current().Sync.MinSnapshotCoverage
 		if pf.Count == 0 || pf.CoverageRatio >= minCov {
 			tzName := s.cfgMgr.Current().App.DisplayTimezone
@@ -509,11 +514,21 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 				last.Cash = pf.Cash
 				last.Total = pf.TotalAssets
 			} else if last.Day < today {
+				// Align tail anchor timestamp to 1-minute (active) / 10-minute (off-market) bucket
+				// so repeated conditional GETs compute a stable ETag and return 0-byte 304 Not Modified.
+				anchorBucket := int64(60)
+				if s.isOffMarketNow() {
+					anchorBucket = 600
+				}
+				tailTS := (now.UTC().Unix() / anchorBucket) * anchorBucket
+				if tailTS <= last.Timestamp {
+					tailTS = last.Timestamp + anchorBucket
+				}
 				rows = append(rows, domain.EquitySnapshot{
 					Granularity:   last.Granularity,
 					BucketKey:     today,
 					Day:           today,
-					Timestamp:     now.UTC().Unix(),
+					Timestamp:     tailTS,
 					MarketValue:   pf.MarketValue,
 					CostBasis:     pf.CostBasis,
 					UnrealizedPL:  pl,
@@ -530,14 +545,36 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 
 	var benchBars []domain.BenchmarkBar
 	if metricsBench != "" && len(rows) > 0 {
-		benchBars = s.quoteSvc.BenchmarkBarsForRange(r.Context(), metricsBench, rangeKey, rows)
+		benchBars = s.quoteSvc.BenchmarkBarsForRange(ctx, metricsBench, rangeKey, rows)
 	}
 	metrics := domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, metricsBench, benchBars)
-	WriteOKCacheable(w, r, "curve:"+string(id.Mode), map[string]any{
+	return map[string]any{
 		"range":     rangeKey,
 		"benchmark": bench,
 		"rows":      rows,
 		"metrics":   metrics,
+	}, nil
+}
+
+func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
+	id := GetIdentity(r)
+	rangeKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
+	if rangeKey == "" {
+		rangeKey = "1m"
+	}
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	bench := normalizeCurveBenchmark(r.URL.Query().Get("benchmark"))
+
+	ttl := 30 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
+	}
+	cacheKey := fmt.Sprintf("curve:%s:%s:%d:%s", id.Mode, rangeKey, days, bench)
+	s.writeCachedEndpoint(w, r, cacheKey, "curve:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		return s.buildEquityCurvePayload(r.Context(), id, rangeKey, days, bench)
+	}, func(err error) {
+		slog.Error("equity curve query error", "err", err)
+		WriteError(w, http.StatusInternalServerError, "curve_error", "查询净值曲线失败")
 	})
 }
 
@@ -580,49 +617,68 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var bars []domain.KlineBar
-	var src string
-	if id.IsDemo {
-		bars, src, err = s.quoteSvc.SyntheticKlines(sym, ktype, num, endDate)
-	} else {
-		bars, src, err = s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo, endDate)
+	ttl := 15 * time.Second
+	if ktype == 2 || ktype == 3 || ktype == 4 || ktype == 5 || ktype == 11 {
+		ttl = 60 * time.Second
 	}
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "kline_error", err.Error())
-		return
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
 	}
-	if startCutoff > 0 && len(bars) > 0 {
-		filtered := make([]domain.KlineBar, 0, len(bars))
-		for _, b := range bars {
-			if b.Time >= startCutoff {
-				filtered = append(filtered, b)
-			}
+	cacheKey := fmt.Sprintf("klines:%s:%s:%d:%d:%v:%s:%s", id.Mode, strings.ToUpper(sym), ktype, num, extended, startDate, endDate)
+	s.writeCachedEndpoint(w, r, cacheKey, "klines:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		var bars []domain.KlineBar
+		var src string
+		var kErr error
+		if id.IsDemo {
+			bars, src, kErr = s.quoteSvc.SyntheticKlines(sym, ktype, num, endDate)
+		} else {
+			bars, src, kErr = s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo, endDate)
 		}
-		bars = filtered
-	}
-	WriteOKCacheable(w, r, "klines:"+string(id.Mode), map[string]any{
-		"symbol": strings.ToUpper(sym),
-		"ktype":  ktype,
-		"source": src,
-		"bars":   bars,
+		if kErr != nil {
+			return nil, kErr
+		}
+		if startCutoff > 0 && len(bars) > 0 {
+			filtered := make([]domain.KlineBar, 0, len(bars))
+			for _, b := range bars {
+				if b.Time >= startCutoff {
+					filtered = append(filtered, b)
+				}
+			}
+			bars = filtered
+		}
+		return map[string]any{
+			"symbol": strings.ToUpper(sym),
+			"ktype":  ktype,
+			"source": src,
+			"bars":   bars,
+		}, nil
+	}, func(kErr error) {
+		WriteError(w, http.StatusBadRequest, "kline_error", kErr.Error())
 	})
 }
 
 func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	acctFilter := strings.TrimSpace(r.URL.Query().Get("account"))
-	if id.IsDemo {
-		WriteOKCacheable(w, r, "xray:"+string(id.Mode), s.demoSvc.XRay(r.Context(), acctFilter))
-		return
+	ttl := 60 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 180 * time.Second
 	}
-	pf, err := s.engine.PortfolioSummary(r.Context())
-	if err != nil {
+	cacheKey := fmt.Sprintf("xray:%s:%s", id.Mode, acctFilter)
+	s.writeCachedEndpoint(w, r, cacheKey, "xray:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		if id.IsDemo {
+			return s.demoSvc.XRay(r.Context(), acctFilter), nil
+		}
+		pf, err := s.engine.PortfolioSummary(r.Context())
+		if err != nil {
+			return nil, err
+		}
+		funds, _ := s.store.GetFundamentals(r.Context())
+		return domain.ComputeXRay(pf, funds, acctFilter), nil
+	}, func(err error) {
 		slog.Error("xray portfolio error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "xray_error", "计算持仓穿透失败")
-		return
-	}
-	funds, _ := s.store.GetFundamentals(r.Context())
-	WriteOKCacheable(w, r, "xray:"+string(id.Mode), domain.ComputeXRay(pf, funds, acctFilter))
+	})
 }
 
 func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
@@ -658,31 +714,45 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 		days = 14
 	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
-	var syms []string
-	if id.IsDemo {
-		pf := s.demoSvc.PortfolioSummary(r.Context())
-		for _, p := range pf.Positions {
-			syms = append(syms, p.Symbol)
-		}
-	} else {
-		pf, _ := s.engine.PortfolioSummary(r.Context())
-		for _, p := range pf.Positions {
-			syms = append(syms, p.Symbol)
-		}
+	ttl := 60 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 180 * time.Second
 	}
-	WriteOKCacheable(w, r, "calendar:"+string(id.Mode), s.insightSv.Calendar(r.Context(), syms, days, force, id.IsDemo))
+	cacheKey := fmt.Sprintf("calendar:%s:%d", id.Mode, days)
+	s.writeCachedEndpoint(w, r, cacheKey, "calendar:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		var syms []string
+		if id.IsDemo {
+			pf := s.demoSvc.PortfolioSummary(r.Context())
+			for _, p := range pf.Positions {
+				syms = append(syms, p.Symbol)
+			}
+		} else {
+			pf, _ := s.engine.PortfolioSummary(r.Context())
+			for _, p := range pf.Positions {
+				syms = append(syms, p.Symbol)
+			}
+		}
+		return s.insightSv.Calendar(r.Context(), syms, days, force, id.IsDemo), nil
+	}, nil)
 }
 
 func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
-	var pf domain.PortfolioSummary
-	if id.IsDemo {
-		pf = s.demoSvc.PortfolioSummary(r.Context())
-	} else {
-		pf, _ = s.engine.PortfolioSummary(r.Context())
+	ttl := 30 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
 	}
-	WriteOKCacheable(w, r, "movers:"+string(id.Mode), s.insightSv.Movers(r.Context(), pf, force, id.IsDemo))
+	cacheKey := fmt.Sprintf("movers:%s", id.Mode)
+	s.writeCachedEndpoint(w, r, cacheKey, "movers:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		var pf domain.PortfolioSummary
+		if id.IsDemo {
+			pf = s.demoSvc.PortfolioSummary(r.Context())
+		} else {
+			pf, _ = s.engine.PortfolioSummary(r.Context())
+		}
+		return s.insightSv.Movers(r.Context(), pf, force, id.IsDemo), nil
+	}, nil)
 }
 
 func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
@@ -704,6 +774,7 @@ func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFundamentalsRefresh(w http.ResponseWriter, r *http.Request) {
 	pos, _ := s.store.GetAccountPositions(r.Context())
 	res := s.insightSv.RefreshFundamentals(r.Context(), pos, true)
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, res)
 }
 
@@ -722,6 +793,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		what = "full"
 	}
 	ctx := r.Context()
+	defer s.invalidateOwnerRespCache()
 	switch what {
 	case "full":
 		WriteOK(w, http.StatusOK, s.engine.FullSync(ctx, "manual"))
@@ -801,6 +873,7 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "csv_parse_error", err.Error())
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, res)
 }
 

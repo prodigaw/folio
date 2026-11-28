@@ -1,10 +1,33 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '../api/client';
+import { api, type BootstrapResponse } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
-import { ACTIVE_ORDER_STATUSES, type CostBasisMethod, type CurveRange, type StateResponse } from '../types/api';
+import {
+  ACTIVE_ORDER_STATUSES,
+  type CostBasisMethod,
+  type CurveRange,
+  type EquityCurveResponse,
+  type SessionInfo,
+  type StateResponse,
+} from '../types/api';
 
 const LEGACY_LOCAL_SNAPSHOT_KEY = 'folio.snapshot.v4';
 const DEMO_SESSION_SNAPSHOT_KEY = 'folio.demo.snapshot.v4';
+const OWNER_SESSION_SNAPSHOT_KEY = 'folio.owner.snapshot.v4';
+const DEMO_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
+const OWNER_SNAPSHOT_TTL_MS = 3 * 60 * 1000;
+
+interface StoredSessionSnapshot {
+  savedAt: number;
+  isDemo: boolean;
+  session?: SessionInfo;
+  data: StateResponse;
+  workspaceLayout?: BootstrapResponse['workspace_layout'];
+  equityCurve?: {
+    range: CurveRange;
+    benchmark: string;
+    data: EquityCurveResponse;
+  } | null;
+}
 
 // Security: Purge any legacy plaintext portfolio snapshot persisted in localStorage.
 if (typeof window !== 'undefined') {
@@ -15,26 +38,67 @@ if (typeof window !== 'undefined') {
   }
 }
 
-function readCachedState(isDemo: boolean): StateResponse | undefined {
-  // Never read authenticated owner financial data from persistent browser storage.
-  if (!isDemo) return undefined;
+function readStoredSnapshot(isDemo: boolean): StoredSessionSnapshot | undefined {
+  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return undefined;
+  const key = isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY;
+  const ttl = isDemo ? DEMO_SNAPSHOT_TTL_MS : OWNER_SNAPSHOT_TTL_MS;
   try {
-    const raw = sessionStorage.getItem(DEMO_SESSION_SNAPSHOT_KEY);
+    const raw = sessionStorage.getItem(key);
     if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as { savedAt: number; isDemo: boolean; data: StateResponse };
-    if (!parsed.isDemo) return undefined;
-    if (Date.now() - parsed.savedAt > 15 * 60 * 1000) return undefined;
-    return parsed.data;
+    const parsed = JSON.parse(raw) as StoredSessionSnapshot;
+    if (Boolean(parsed.isDemo) !== isDemo || !parsed.data) {
+      sessionStorage.removeItem(key);
+      return undefined;
+    }
+    if (Date.now() - parsed.savedAt > ttl) {
+      sessionStorage.removeItem(key);
+      return undefined;
+    }
+    return parsed;
   } catch {
     return undefined;
   }
 }
 
-function writeCachedState(isDemo: boolean, data: StateResponse) {
-  // Strictly avoid writing private owner holdings/cash/audit events to localStorage/disk.
-  if (!isDemo) return;
+function readCachedState(isDemo: boolean): StateResponse | undefined {
+  return readStoredSnapshot(isDemo)?.data;
+}
+
+function readCachedBootstrap(): BootstrapResponse | undefined {
+  // Prefer owner tab-ephemeral 3-minute snapshot if present, else demo snapshot.
+  const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
+  if (!snap || !snap.session || !snap.data) return undefined;
+  return {
+    session: snap.session,
+    state: snap.data,
+    workspace_layout: snap.workspaceLayout ?? null,
+    equity_curve: snap.equityCurve?.data ?? null,
+  };
+}
+
+function writeCachedState(
+  isDemo: boolean,
+  data: StateResponse,
+  session?: SessionInfo,
+  equityCurve?: { range: CurveRange; benchmark: string; data: EquityCurveResponse } | null,
+  workspaceLayout?: BootstrapResponse['workspace_layout']
+) {
+  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return;
+  // Strictly tab-ephemeral sessionStorage ONLY (never localStorage/disk); auto-clears on tab close & logout.
+  const key = isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY;
+  const otherKey = isDemo ? OWNER_SESSION_SNAPSHOT_KEY : DEMO_SESSION_SNAPSHOT_KEY;
   try {
-    sessionStorage.setItem(DEMO_SESSION_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), isDemo: true, data }));
+    sessionStorage.removeItem(otherKey);
+    const existing = readStoredSnapshot(isDemo);
+    const payload: StoredSessionSnapshot = {
+      savedAt: Date.now(),
+      isDemo,
+      session: session ?? existing?.session,
+      data,
+      workspaceLayout: workspaceLayout !== undefined ? workspaceLayout : existing?.workspaceLayout,
+      equityCurve: equityCurve !== undefined ? equityCurve : existing?.equityCurve,
+    };
+    sessionStorage.setItem(key, JSON.stringify(payload));
   } catch {
     // ignore storage quota errors
   }
@@ -44,6 +108,7 @@ export function clearCachedState() {
   try {
     localStorage.removeItem(LEGACY_LOCAL_SNAPSHOT_KEY);
     sessionStorage.removeItem(DEMO_SESSION_SNAPSHOT_KEY);
+    sessionStorage.removeItem(OWNER_SESSION_SNAPSHOT_KEY);
   } catch {
     // ignore storage errors
   }
@@ -88,21 +153,39 @@ function mergeSlimState(
 
 export function useBootstrapQuery(enabled = true) {
   const qc = useQueryClient();
+  const { curveRange, benchmark } = usePreferences();
+  const effectiveBench = benchmark || 'SPY';
   return useQuery({
     queryKey: ['bootstrap'],
     enabled,
     staleTime: 30_000,
     retry: 1,
+    placeholderData: () => readCachedBootstrap(),
     queryFn: async () => {
-      const res = await api.bootstrap(true);
+      const res = await api.bootstrap(true, curveRange, effectiveBench);
       qc.setQueryData(['session'], res.session);
+      if (res.session.mode === 'expired' || res.session.mode === 'anonymous') {
+        clearCachedState();
+        return res;
+      }
+      const curveEntry =
+        res.equity_curve && Array.isArray(res.equity_curve.rows)
+          ? {
+              range: (res.equity_curve.range || curveRange) as CurveRange,
+              benchmark: res.equity_curve.benchmark || effectiveBench,
+              data: res.equity_curve,
+            }
+          : null;
       if (res.state) {
         const isDemo = Boolean(res.session.is_demo || res.state.is_demo);
         const stateKey = ['state', isDemo ? 'demo' : 'live'] as const;
         const prev = qc.getQueryData<StateResponse>(stateKey);
         const merged = mergeSlimState(prev, res.state, true);
-        writeCachedState(isDemo, merged);
+        writeCachedState(isDemo, merged, res.session, curveEntry, res.workspace_layout);
         qc.setQueryData(stateKey, merged);
+      }
+      if (curveEntry) {
+        qc.setQueryData(['equity-curve', curveEntry.range, curveEntry.benchmark], curveEntry.data);
       }
       return res;
     },
@@ -167,6 +250,13 @@ export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled =
   return useQuery({
     queryKey: ['equity-curve', range, benchmark],
     enabled,
+    placeholderData: () => {
+      const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
+      if (snap?.equityCurve && snap.equityCurve.range === range && snap.equityCurve.benchmark === benchmark) {
+        return snap.equityCurve.data;
+      }
+      return undefined;
+    },
     queryFn: () => api.equityCurve(range, benchmark),
     staleTime: 60_000,
   });
