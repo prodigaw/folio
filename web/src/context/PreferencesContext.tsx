@@ -61,6 +61,7 @@ export interface KlineChartSettings {
   alerts: boolean;
   events: boolean;
   sessionBands: boolean;
+  prevCloseLine: boolean;
   volume: boolean;
 }
 
@@ -85,6 +86,7 @@ export const DEFAULT_KLINE_SETTINGS: KlineChartSettings = {
   alerts: true,
   events: true,
   sessionBands: true,
+  prevCloseLine: false,
   volume: true,
 };
 
@@ -114,6 +116,7 @@ export const KLINE_INDICATOR_PRESETS: Record<
       alerts: false,
       events: false,
       sessionBands: false,
+      prevCloseLine: false,
       volume: false,
     },
     subInd: 'none',
@@ -146,6 +149,7 @@ export const KLINE_INDICATOR_PRESETS: Record<
       alerts: true,
       events: true,
       sessionBands: true,
+      prevCloseLine: true,
       volume: true,
     },
     subInd: 'rsi',
@@ -172,6 +176,7 @@ export const KLINE_INDICATOR_PRESETS: Record<
       alerts: true,
       events: true,
       sessionBands: true,
+      prevCloseLine: false,
       volume: true,
     },
     subInd: 'macd',
@@ -398,6 +403,7 @@ function readKlineSettings(): KlineChartSettings {
         alerts: typeof parsed.alerts === 'boolean' ? parsed.alerts : DEFAULT_KLINE_SETTINGS.alerts,
         events: typeof parsed.events === 'boolean' ? parsed.events : DEFAULT_KLINE_SETTINGS.events,
         sessionBands: typeof parsed.sessionBands === 'boolean' ? parsed.sessionBands : DEFAULT_KLINE_SETTINGS.sessionBands,
+        prevCloseLine: typeof parsed.prevCloseLine === 'boolean' ? parsed.prevCloseLine : DEFAULT_KLINE_SETTINGS.prevCloseLine,
         volume: typeof parsed.volume === 'boolean' ? parsed.volume : DEFAULT_KLINE_SETTINGS.volume,
       };
     }

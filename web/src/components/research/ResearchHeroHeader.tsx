@@ -9,8 +9,10 @@ import {
   Briefcase,
   Building2,
   CandlestickChart,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Newspaper,
   Search,
   ShieldCheck,
@@ -53,12 +55,33 @@ interface TabDef {
   badgeTone?: 'accent' | 'neutral';
 }
 
+interface ExtendedSessionPill {
+  key: 'pre' | 'post' | 'night';
+  label: string;
+  price: number;
+  chg?: number;
+}
+
+function resolveHeadlineSessionTag(session?: string, source?: string): { label: string; live: boolean } | null {
+  const s = (session || '').toLowerCase();
+  const src = source || '';
+  if (src.includes('盘前')) return { label: '盘前', live: s === 'pre' };
+  if (src.includes('盘后')) return { label: '盘后', live: s === 'post' };
+  if (src.includes('夜盘')) return { label: '夜盘', live: s === 'overnight' };
+  if (s === 'regular') return { label: '盘中', live: true };
+  if (s === 'pre' || s === 'post' || s === 'overnight' || s === 'closed' || s === 'holiday') {
+    return { label: '收盘', live: false };
+  }
+  return null;
+}
+
 export const ResearchHeroHeader: React.FC<{
   symbol: string;
   isETF: boolean;
   positions: AggregatedPosition[];
   heldPos?: AggregatedPosition;
   overview?: SymbolDetailResponse;
+  marketSession?: string;
   lastPx: number | null;
   dayPct: number | null;
   w52L: number;
@@ -74,13 +97,13 @@ export const ResearchHeroHeader: React.FC<{
   onOpenTrade: (draft?: TradeDraft) => void;
   newsCount?: number;
   openLotCount?: number;
-  hifoNextCost?: number | null;
 }> = ({
   symbol,
   isETF,
   positions,
   heldPos,
   overview,
+  marketSession,
   lastPx,
   dayPct,
   w52L,
@@ -96,10 +119,10 @@ export const ResearchHeroHeader: React.FC<{
   onOpenTrade,
   newsCount,
   openLotCount,
-  hifoNextCost,
 }) => {
   const navigate = useNavigate();
   const [mobileSwitcherOpen, setMobileSwitcherOpen] = useState(false);
+  const [otherSessionsOpen, setOtherSessionsOpen] = useState(false);
   const desktopStripRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
@@ -159,6 +182,10 @@ export const ResearchHeroHeader: React.FC<{
       ro?.disconnect();
     };
   }, [quickSymbolsKey, updateStripScrollState]);
+
+  useEffect(() => {
+    setOtherSessionsOpen(false);
+  }, [symbol]);
 
   useEffect(() => {
     return () => {
@@ -283,7 +310,64 @@ export const ResearchHeroHeader: React.FC<{
   const mcapVal = isETF ? fund?.aum : fund?.mcap || fund?.mv;
   const peVal = overview?.valuation?.current ?? (fund?.pe ? Number(fund.pe) : null);
   const divyVal = fund?.divy ? Number(fund.divy) : heldPos?.dividend_yield ?? null;
-  const hasExtendedQuotes = Boolean(q?.pre || q?.post || q?.night);
+
+  const activeSession = (q?.session || marketSession || '').toLowerCase();
+  const quoteSource = q?.source || heldPos?.quote_source || '';
+  const headlineSessionTag = resolveHeadlineSessionTag(activeSession, quoteSource);
+
+  const duplicatedSessionKey: ExtendedSessionPill['key'] | null = quoteSource.includes('盘前')
+    ? 'pre'
+    : quoteSource.includes('盘后')
+    ? 'post'
+    : quoteSource.includes('夜盘')
+    ? 'night'
+    : null;
+
+  const candidateSessionPills: ExtendedSessionPill[] = [];
+  if (q?.post && q.post > 0 && duplicatedSessionKey !== 'post') {
+    candidateSessionPills.push({
+      key: 'post',
+      label: '盘后',
+      price: q.post,
+      chg: fund?.post_chg !== undefined ? Number(fund.post_chg) : undefined,
+    });
+  }
+  if (q?.pre && q.pre > 0 && duplicatedSessionKey !== 'pre') {
+    candidateSessionPills.push({
+      key: 'pre',
+      label: '盘前',
+      price: q.pre,
+      chg: fund?.pre_chg !== undefined ? Number(fund.pre_chg) : undefined,
+    });
+  }
+  if (q?.night && q.night > 0 && duplicatedSessionKey !== 'night') {
+    candidateSessionPills.push({
+      key: 'night',
+      label: '夜盘',
+      price: q.night,
+      chg: fund?.night_chg !== undefined ? Number(fund.night_chg) : undefined,
+    });
+  }
+
+  const preferredPrimaryKey: ExtendedSessionPill['key'] | null =
+    activeSession === 'regular'
+      ? null
+      : activeSession === 'pre'
+      ? 'pre'
+      : activeSession === 'post' || activeSession === 'closed' || activeSession === 'holiday'
+      ? 'post'
+      : activeSession === 'overnight'
+      ? 'night'
+      : candidateSessionPills[0]?.key ?? null;
+
+  const primaryExtendedPill =
+    preferredPrimaryKey !== null
+      ? candidateSessionPills.find((p) => p.key === preferredPrimaryKey) ?? null
+      : null;
+  const secondaryExtendedPills = candidateSessionPills.filter(
+    (p) => !primaryExtendedPill || p.key !== primaryExtendedPill.key
+  );
+  const hasExtendedQuotes = Boolean(primaryExtendedPill || secondaryExtendedPills.length > 0);
 
   const prevClose = q?.prev_close ?? heldPos?.prev_close ?? null;
   const dayAmt =
@@ -444,8 +528,34 @@ export const ResearchHeroHeader: React.FC<{
         >
           <div className="flex items-end justify-between gap-3">
             <div className="min-w-0 space-y-1">
-              <div className="num text-[32px] font-bold tracking-[-0.03em] leading-none">
-                {fmtPrice(lastPx)}
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <span className="num text-[32px] font-bold tracking-[-0.03em] leading-none">
+                  {fmtPrice(lastPx)}
+                </span>
+                {headlineSessionTag && (
+                  <span
+                    data-testid="headline-session-badge-mobile"
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold leading-none"
+                    style={
+                      headlineSessionTag.live
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-muted)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    {headlineSessionTag.live && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--status-success)' }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {headlineSessionTag.label}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {signedDayAmtText && (
@@ -471,11 +581,7 @@ export const ResearchHeroHeader: React.FC<{
                 {!isETF && peVal !== null && Number.isFinite(peVal) && peVal > 0 ? ` · PE ${peVal.toFixed(1)}` : ''}
               </div>
               <div>
-                {hifoNextCost ? (
-                  <span>
-                    HIFO 首卖 <strong style={{ color: 'var(--status-warning)' }}>{fmtPrice(hifoNextCost)}</strong>
-                  </span>
-                ) : w52Pct !== null ? (
+                {w52Pct !== null ? (
                   <span>
                     52W 区间 <strong style={{ color: 'var(--accent)' }}>{w52Pct.toFixed(0)}%</strong>
                   </span>
@@ -487,39 +593,57 @@ export const ResearchHeroHeader: React.FC<{
           </div>
 
           {hasExtendedQuotes && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar overscroll-x-contain">
-              {q?.pre && (
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="mobile-extended-sessions">
+              {primaryExtendedPill && (
                 <span
                   className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                    color: 'var(--text-muted)',
+                  }}
                 >
-                  盘前 <strong style={{ color: 'var(--text)' }}>{fmtPrice(q.pre)}</strong>
-                  {fund?.pre_chg !== undefined && (
-                    <span style={{ color: directionColor(Number(fund.pre_chg)) }}>{fmtPct(Number(fund.pre_chg))}</span>
+                  {primaryExtendedPill.label}{' '}
+                  <strong style={{ color: 'var(--text)' }}>{fmtPrice(primaryExtendedPill.price)}</strong>
+                  {primaryExtendedPill.chg !== undefined && Number.isFinite(primaryExtendedPill.chg) && (
+                    <span style={{ color: directionColor(primaryExtendedPill.chg) }}>
+                      {fmtPct(primaryExtendedPill.chg)}
+                    </span>
                   )}
                 </span>
               )}
-              {q?.post && (
-                <span
-                  className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+              {otherSessionsOpen &&
+                secondaryExtendedPills.map((pill) => (
+                  <span
+                    key={pill.key}
+                    className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0 anim-fade"
+                    style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                  >
+                    {pill.label} <strong style={{ color: 'var(--text-secondary)' }}>{fmtPrice(pill.price)}</strong>
+                    {pill.chg !== undefined && Number.isFinite(pill.chg) && (
+                      <span style={{ color: directionColor(pill.chg) }}>{fmtPct(pill.chg)}</span>
+                    )}
+                  </span>
+                ))}
+              {secondaryExtendedPills.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOtherSessionsOpen((v) => !v)}
+                  aria-expanded={otherSessionsOpen}
+                  className="press inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10.5px] font-medium cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: 'transparent',
+                    color: 'var(--text-muted)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
                 >
-                  盘后 <strong style={{ color: 'var(--text)' }}>{fmtPrice(q.post)}</strong>
-                  {fund?.post_chg !== undefined && (
-                    <span style={{ color: directionColor(Number(fund.post_chg)) }}>{fmtPct(Number(fund.post_chg))}</span>
+                  <span>{otherSessionsOpen ? '收起' : '其他时段'}</span>
+                  {otherSessionsOpen ? (
+                    <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
                   )}
-                </span>
-              )}
-              {q?.night && (
-                <span
-                  className="num inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] shrink-0"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                >
-                  夜盘 <strong style={{ color: 'var(--text)' }}>{fmtPrice(q.night)}</strong>
-                  {fund?.night_chg !== undefined && (
-                    <span style={{ color: directionColor(Number(fund.night_chg)) }}>{fmtPct(Number(fund.night_chg))}</span>
-                  )}
-                </span>
+                </button>
               )}
             </div>
           )}
@@ -717,6 +841,30 @@ export const ResearchHeroHeader: React.FC<{
                 <span className="num text-[36px] sm:text-[44px] font-bold tracking-[-0.03em] leading-none">
                   {fmtPrice(lastPx)}
                 </span>
+                {headlineSessionTag && (
+                  <span
+                    data-testid="headline-session-badge-desktop"
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-semibold leading-none"
+                    style={
+                      headlineSessionTag.live
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : {
+                            backgroundColor: 'var(--surface-subtle)',
+                            color: 'var(--text-muted)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }
+                    }
+                  >
+                    {headlineSessionTag.live && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--status-success)' }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {headlineSessionTag.label}
+                  </span>
+                )}
 
                 <div className="inline-flex items-center gap-2 flex-wrap">
                   {signedDayAmtText && (
@@ -740,10 +888,10 @@ export const ResearchHeroHeader: React.FC<{
                 </div>
               </div>
 
-              {/* Extended Hours Strip (Pre / Post / Overnight) */}
+              {/* Extended Hours Strip (Active/Latest Session Primary, Others Collapsible) */}
               {hasExtendedQuotes && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  {q?.pre && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="desktop-extended-sessions">
+                  {primaryExtendedPill && (
                     <span
                       className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"
                       style={{
@@ -752,56 +900,58 @@ export const ResearchHeroHeader: React.FC<{
                         color: 'var(--text-muted)',
                       }}
                     >
-                      <span>盘前</span>
+                      <span>{primaryExtendedPill.label}</span>
                       <strong className="font-semibold" style={{ color: 'var(--text)' }}>
-                        {fmtPrice(q.pre)}
+                        {fmtPrice(primaryExtendedPill.price)}
                       </strong>
-                      {fund?.pre_chg !== undefined && (
-                        <span className="font-semibold" style={{ color: directionColor(Number(fund.pre_chg)) }}>
-                          {fmtPct(Number(fund.pre_chg))}
+                      {primaryExtendedPill.chg !== undefined && Number.isFinite(primaryExtendedPill.chg) && (
+                        <span className="font-semibold" style={{ color: directionColor(primaryExtendedPill.chg) }}>
+                          {fmtPct(primaryExtendedPill.chg)}
                         </span>
                       )}
                     </span>
                   )}
-                  {q?.post && (
-                    <span
-                      className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"
+                  {otherSessionsOpen &&
+                    secondaryExtendedPills.map((pill) => (
+                      <span
+                        key={pill.key}
+                        className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0 anim-fade"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <span>{pill.label}</span>
+                        <strong className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          {fmtPrice(pill.price)}
+                        </strong>
+                        {pill.chg !== undefined && Number.isFinite(pill.chg) && (
+                          <span className="font-semibold" style={{ color: directionColor(pill.chg) }}>
+                            {fmtPct(pill.chg)}
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                  {secondaryExtendedPills.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOtherSessionsOpen((v) => !v)}
+                      aria-expanded={otherSessionsOpen}
+                      className="press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer shrink-0"
                       style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                        backgroundColor: 'transparent',
                         color: 'var(--text-muted)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
                       }}
                     >
-                      <span>盘后</span>
-                      <strong className="font-semibold" style={{ color: 'var(--text)' }}>
-                        {fmtPrice(q.post)}
-                      </strong>
-                      {fund?.post_chg !== undefined && (
-                        <span className="font-semibold" style={{ color: directionColor(Number(fund.post_chg)) }}>
-                          {fmtPct(Number(fund.post_chg))}
-                        </span>
+                      <span>{otherSessionsOpen ? '收起' : '其他时段'}</span>
+                      {otherSessionsOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       )}
-                    </span>
-                  )}
-                  {q?.night && (
-                    <span
-                      className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                        color: 'var(--text-muted)',
-                      }}
-                    >
-                      <span>夜盘</span>
-                      <strong className="font-semibold" style={{ color: 'var(--text)' }}>
-                        {fmtPrice(q.night)}
-                      </strong>
-                      {fund?.night_chg !== undefined && (
-                        <span className="font-semibold" style={{ color: directionColor(Number(fund.night_chg)) }}>
-                          {fmtPct(Number(fund.night_chg))}
-                        </span>
-                      )}
-                    </span>
+                    </button>
                   )}
                 </div>
               )}

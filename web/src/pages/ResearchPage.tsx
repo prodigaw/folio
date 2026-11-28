@@ -1016,6 +1016,7 @@ export const ResearchPage: React.FC<{
             positions={positions}
             heldPos={heldPos}
             overview={overview}
+            marketSession={state?.status?.market_session}
             lastPx={lastPx}
             dayPct={dayPct}
             w52L={w52L}
@@ -1031,7 +1032,6 @@ export const ResearchPage: React.FC<{
             onOpenTrade={onOpenTrade}
             newsCount={newsData?.items?.length}
             openLotCount={execData?.open_lots?.length}
-            hifoNextCost={execData?.hifo_next_cost ?? heldPos?.hifo_next_cost ?? null}
           />
         }
         renderWidget={renderWidget}

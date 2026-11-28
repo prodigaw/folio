@@ -205,15 +205,22 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     fireEvent.click(extendedHoursSwitch);
     expect(onToggleExtendedHours).toHaveBeenCalledTimes(1);
 
-    // Default MA5 & MA20 + avgCost + hifoCost + orders + alerts + events are toggleable switches
+    // Default MA5 & MA20 + avgCost + hifoCost + orders + alerts + events are toggleable switches;
+    // prevCloseLine & VWAP start off to keep 分时 clean and avoid Y-axis compression
     const ma5Switch = screen.getByRole('switch', { name: 'MA5 短期均线' });
     const ma20Switch = screen.getByRole('switch', { name: 'MA20 月均线' });
     const avgCostSwitch = screen.getByRole('switch', { name: '均价成本线' });
     const hifoCostSwitch = screen.getByRole('switch', { name: 'HIFO 首抵成本线' });
+    const prevCloseSwitch = screen.getByRole('switch', { name: '分时昨收参考线' });
+    const vwapSwitch = screen.getByRole('switch', { name: 'VWAP 均价' });
     expect(ma5Switch).toHaveAttribute('aria-checked', 'true');
     expect(ma20Switch).toHaveAttribute('aria-checked', 'true');
     expect(avgCostSwitch).toHaveAttribute('aria-checked', 'true');
     expect(hifoCostSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(prevCloseSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(vwapSwitch).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(prevCloseSwitch);
+    expect(prevCloseSwitch).toHaveAttribute('aria-checked', 'true');
 
     // Toggle off MA5, MA20, avgCost, hifoCost individually
     fireEvent.click(ma5Switch);
@@ -2676,5 +2683,87 @@ describe('ResearchHeroHeader scrollable desktop symbol strip', () => {
     // Normal click without drag still selects symbol cleanly
     fireEvent.click(googBtn);
     expect(onSelectSymbol).toHaveBeenCalledWith('GOOG');
+  });
+
+  it('shows headline session badge, keeps only active/latest extended session visible by default, and omits HIFO cost from quote header', () => {
+    const mockOverview = {
+      symbol: 'NVDA',
+      code: 'US.NVDA',
+      quote: {
+        last: 150.49,
+        prev_close: 149.3,
+        pre: 151.63,
+        post: 149.8,
+        night: 156.12,
+        session: 'closed',
+        source: 'moomoo',
+        as_of: '2026-11-28T08:00:00Z',
+        error: '',
+        name: 'NVIDIA',
+        cn_name: '英伟达',
+      },
+      fund: {
+        mcap: 3.63e12,
+        pe: 16.2,
+        pre_chg: 1.56,
+        post_chg: -0.46,
+        night_chg: 3.74,
+      },
+      valuation: null,
+      analyst: null,
+      short: null,
+      profile: { name: 'NVIDIA' },
+      flow: null,
+      errors: [],
+      fetched_at: '2026-11-28T08:00:00Z',
+    } as never;
+
+    render(
+      <MemoryRouter>
+        <ResearchHeroHeader
+          symbol="NVDA"
+          isETF={false}
+          positions={[]}
+          overview={mockOverview}
+          marketSession="closed"
+          lastPx={150.49}
+          dayPct={0.8}
+          w52L={100}
+          w52H={180}
+          w52Pct={63}
+          privacy={false}
+          canTrade={true}
+          section="market"
+          onChangeSection={() => {}}
+          jumpInput=""
+          onJumpInputChange={() => {}}
+          onSelectSymbol={() => {}}
+          onOpenTrade={() => {}}
+        />
+      </MemoryRouter>
+    );
+
+    // Headline session label clarifies regular close
+    expect(screen.getByTestId('headline-session-badge-mobile')).toHaveTextContent('收盘');
+    expect(screen.getByTestId('headline-session-badge-desktop')).toHaveTextContent('收盘');
+
+    // Quote header shows pure market metrics (52W range) and never mixes HIFO cost basis
+    expect(screen.queryByText(/HIFO 首卖/)).not.toBeInTheDocument();
+    expect(screen.getByText(/52W 区间/)).toBeInTheDocument();
+
+    // Closed session shows only 盘后 by default; stale 夜盘 & old 盘前 stay collapsed under 其他时段
+    const mobileExt = screen.getByTestId('mobile-extended-sessions');
+    expect(mobileExt).toHaveTextContent('盘后');
+    expect(mobileExt).toHaveTextContent('$149.80');
+    expect(mobileExt).not.toHaveTextContent('$151.63');
+    expect(mobileExt).not.toHaveTextContent('$156.12');
+
+    // Expanding 其他时段 reveals 盘前 and 夜盘 on demand
+    const expandBtns = screen.getAllByRole('button', { name: '其他时段' });
+    fireEvent.click(expandBtns[0]);
+    expect(mobileExt).toHaveTextContent('$151.63');
+    expect(mobileExt).toHaveTextContent('$156.12');
+    fireEvent.click(screen.getAllByRole('button', { name: '收起' })[0]);
+    expect(mobileExt).not.toHaveTextContent('$156.12');
   });
 });

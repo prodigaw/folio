@@ -109,6 +109,7 @@ export function countActiveKlineIndicators(
 export const ChartIndicatorModal: React.FC<{
   open: boolean;
   onClose: () => void;
+  prevClose?: number | null;
   avgCost?: number | null;
   hifoNextCost?: number | null;
   analystTargetAvg?: number | null;
@@ -123,6 +124,7 @@ export const ChartIndicatorModal: React.FC<{
 }> = ({
   open,
   onClose,
+  prevClose,
   avgCost,
   hifoNextCost,
   analystTargetAvg,
@@ -178,7 +180,8 @@ export const ChartIndicatorModal: React.FC<{
     klineSettings.executions ||
     klineSettings.orders ||
     klineSettings.alerts ||
-    klineSettings.events;
+    klineSettings.events ||
+    klineSettings.prevCloseLine;
 
   const clearAllOverlays = () => {
     updateKlineSettings({
@@ -204,6 +207,7 @@ export const ChartIndicatorModal: React.FC<{
       orders: false,
       alerts: false,
       events: false,
+      prevCloseLine: false,
     });
   };
 
@@ -268,7 +272,7 @@ export const ChartIndicatorModal: React.FC<{
   };
 
   const refItems: Array<{
-    key: 'avgCost' | 'hifoCost' | 'targetLine' | 'executions' | 'orders' | 'alerts' | 'events';
+    key: 'avgCost' | 'hifoCost' | 'targetLine' | 'executions' | 'orders' | 'alerts' | 'events' | 'prevCloseLine';
     label: string;
     shortLabel: string;
     swatchColor: string;
@@ -298,6 +302,14 @@ export const ChartIndicatorModal: React.FC<{
       swatchColor: 'var(--accent)',
       swatchStyle: 'dashed',
       meta: analystTargetAvg && analystTargetAvg > 0 ? fmtPrice(analystTargetAvg) : null,
+    },
+    {
+      key: 'prevCloseLine',
+      label: '分时昨收参考线',
+      shortLabel: '分时昨收',
+      swatchColor: 'var(--text-muted)',
+      swatchStyle: 'dashed',
+      meta: prevClose && prevClose > 0 ? fmtPrice(prevClose) : null,
     },
     {
       key: 'executions',

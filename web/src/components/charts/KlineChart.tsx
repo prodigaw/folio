@@ -1464,8 +1464,8 @@ export const KlineChart: React.FC<{
       }
     }
 
-    // VWAP: enabled explicitly OR automatically on 分时 (Time-sharing) mode as classic average price line
-    if (klineSettings.vwap || isTimeShare) {
+    // VWAP: strictly follows user's indicator toggle (keeps 分时 Y-axis uncluttered unless explicitly enabled)
+    if (klineSettings.vwap) {
       chart.createIndicator(
         {
           name: 'VWAP',
@@ -1590,8 +1590,8 @@ export const KlineChart: React.FC<{
       extendData: CostLineExtendData;
     }> = [];
 
-    // Time-sharing: yesterday's close reference line
-    if (isTimeShare && prevClose && prevClose > 0) {
+    // Time-sharing: optional yesterday's close reference line (controlled via indicator modal)
+    if (isTimeShare && klineSettings.prevCloseLine && prevClose && prevClose > 0) {
       refOverlays.push({
         name: 'folioCostLine',
         paneId: CANDLE_PANE_ID,
@@ -2479,6 +2479,7 @@ export const KlineChart: React.FC<{
       <ChartIndicatorModal
         open={indicatorModalOpen}
         onClose={() => setIndicatorModalOpen(false)}
+        prevClose={prevClose}
         avgCost={avgCost}
         hifoNextCost={hifoNextCost}
         analystTargetAvg={analystTargetAvg}
