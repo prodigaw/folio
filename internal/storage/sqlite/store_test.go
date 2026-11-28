@@ -391,7 +391,7 @@ func TestDailyKlineCacheUpsertAndReplace(t *testing.T) {
 	}
 }
 
-func TestQueryEquityCurveTrimsClosedWeekendFlatlines(t *testing.T) {
+func TestQueryEquityCurvePreservesClosedFlatLine(t *testing.T) {
 	ctx := context.Background()
 	st, err := sqlite.Open(":memory:")
 	if err != nil {
@@ -399,14 +399,10 @@ func TestQueryEquityCurveTrimsClosedWeekendFlatlines(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Simulate: 5 flat pre-open points (100), 4 active moving points (101..104), 10 flat weekend points (104)
+	// Closed/off-hours snapshots remain visible as a flat horizontal line through current time
 	now := time.Now().UTC()
 	baseTS := ((now.Add(-6 * time.Hour).Unix()) / 600) * 600
-	totals := []float64{
-		100, 100, 100, 100, 100,
-		101, 102, 103, 104,
-		104, 104, 104, 104, 104, 104, 104, 104, 104, 104,
-	}
+	totals := []float64{100, 101, 102, 103, 104, 104, 104, 104, 104}
 	for i, tot := range totals {
 		ts := baseTS + int64(i)*600
 		if err := st.RecordEquitySnapshots(ctx, domain.EquitySnapshot{
@@ -429,15 +425,11 @@ func TestQueryEquityCurveTrimsClosedWeekendFlatlines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Expect leading flat run collapsed to boundary idx=4 (100), active idx=5..8 (101..104), trailing flat run dropped -> 5 points!
-	if len(rows1d) != 5 {
-		t.Fatalf("expected 5 trimmed 1d points (100->101->102->103->104), got %d: %+v", len(rows1d), rows1d)
+	if len(rows1d) != len(totals) {
+		t.Fatalf("expected all %d points including closed flat line, got %d", len(totals), len(rows1d))
 	}
-	if rows1d[0].Total != 100 || rows1d[0].Timestamp != baseTS+4*600 {
-		t.Fatalf("expected trimmed start at boundary idx=4 (total=100), got %+v", rows1d[0])
-	}
-	if rows1d[len(rows1d)-1].Total != 104 || rows1d[len(rows1d)-1].Timestamp != baseTS+8*600 {
-		t.Fatalf("expected trimmed end at close idx=8 (total=104), got %+v", rows1d[len(rows1d)-1])
+	if rows1d[len(rows1d)-1].Timestamp != baseTS+int64(len(totals)-1)*600 {
+		t.Fatalf("expected curve to extend to latest closed timestamp, got %+v", rows1d[len(rows1d)-1])
 	}
 
 	latest, ok, err := st.LatestIntradaySnapshot(ctx)

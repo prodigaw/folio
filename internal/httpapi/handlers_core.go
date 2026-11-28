@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -406,39 +405,49 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 				pl = *pf.UnrealizedPL
 			}
 			last := &rows[len(rows)-1]
-			isClosedUnchanged := false
-			if last.Granularity == "intraday" && s.clock != nil {
-				sess := s.clock.EffectiveSession(now)
-				if (sess == "closed" || sess == "holiday") &&
-					math.Abs(last.Total-pf.TotalAssets) < 0.005 &&
-					math.Abs(last.MarketValue-pf.MarketValue) < 0.005 &&
-					math.Abs(last.Cash-pf.Cash) < 0.005 {
-					isClosedUnchanged = true
+			if last.Granularity == "intraday" {
+				bucketSec := int64(600)
+				if rangeKey == "1w" {
+					bucketSec = 1800
 				}
-			}
-			if last.Day == today {
+				tailTS := (now.UTC().Unix() / bucketSec) * bucketSec
+				if tailTS > last.Timestamp {
+					rows = append(rows, domain.EquitySnapshot{
+						Granularity:   "intraday",
+						BucketKey:     strconv.FormatInt(tailTS, 10),
+						Day:           today,
+						Timestamp:     tailTS,
+						MarketValue:   pf.MarketValue,
+						CostBasis:     pf.CostBasis,
+						UnrealizedPL:  pl,
+						DayChange:     pf.DayChange,
+						Cash:          pf.Cash,
+						Total:         pf.TotalAssets,
+						PricedCount:   pf.PricedCount,
+						TotalCount:    pf.Count,
+						CoverageRatio: pf.CoverageRatio,
+					})
+				} else {
+					last.MarketValue = pf.MarketValue
+					last.CostBasis = pf.CostBasis
+					last.UnrealizedPL = pl
+					last.DayChange = pf.DayChange
+					last.Cash = pf.Cash
+					last.Total = pf.TotalAssets
+				}
+			} else if last.Day == today {
 				last.MarketValue = pf.MarketValue
 				last.CostBasis = pf.CostBasis
 				last.UnrealizedPL = pl
 				last.DayChange = pf.DayChange
 				last.Cash = pf.Cash
 				last.Total = pf.TotalAssets
-			} else if last.Day < today && !isClosedUnchanged {
-				tailTS := now.UTC().Unix()
-				tailKey := today
-				if last.Granularity == "intraday" {
-					bucketSec := int64(600)
-					if rangeKey == "1w" {
-						bucketSec = 1800
-					}
-					tailTS = (tailTS / bucketSec) * bucketSec
-					tailKey = strconv.FormatInt(tailTS, 10)
-				}
+			} else if last.Day < today {
 				rows = append(rows, domain.EquitySnapshot{
 					Granularity:   last.Granularity,
-					BucketKey:     tailKey,
+					BucketKey:     today,
 					Day:           today,
-					Timestamp:     tailTS,
+					Timestamp:     now.UTC().Unix(),
 					MarketValue:   pf.MarketValue,
 					CostBasis:     pf.CostBasis,
 					UnrealizedPL:  pl,
