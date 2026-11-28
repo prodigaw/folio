@@ -92,12 +92,12 @@ const EXTRA_MINUTE_OPTIONS: Array<{ value: KlineRange; label: string }> = [
   { value: '60m', label: '60分' },
 ];
 
-const BOTTOM_SUB_OPTIONS: Array<{ value: SubIndicator; label: string }> = [
-  { value: 'macd', label: 'MACD' },
-  { value: 'rsi', label: 'RSI' },
-  { value: 'kdj', label: 'KDJ' },
-  { value: 'atr', label: 'ATR' },
-  { value: 'none', label: '无' },
+const ALL_MINUTE_OPTIONS: Array<{ value: KlineRange; label: string }> = [
+  { value: '1m', label: '1分' },
+  { value: '5m', label: '5分' },
+  { value: '15m', label: '15分' },
+  { value: '30m', label: '30分' },
+  { value: '60m', label: '60分' },
 ];
 
 const QUICK_ZOOM_WINDOWS: Array<{ id: string; label: string; days: number | 'ytd' | 'all' }> = [
@@ -391,10 +391,8 @@ export const KlineChart: React.FC<{
     setKlineCompare,
     klineParams,
     subInd,
-    setSubInd,
     subInd2,
     klineSettings,
-    updateKlineSettings,
   } = usePreferences();
 
   const resolvedTimezone = timezone?.trim() || DEFAULT_KLINE_TIMEZONE;
@@ -2037,7 +2035,13 @@ export const KlineChart: React.FC<{
           <div className="md:hidden flex items-center gap-1.5 shrink-0 num text-xs">
             <button
               type="button"
-              onClick={() => setDrawBarOpen((v) => !v)}
+              onClick={() =>
+                setDrawBarOpen((v) => {
+                  const next = !v;
+                  if (next) setMinuteMenuOpen(false);
+                  return next;
+                })
+              }
               data-testid="kline-mobile-draw-toggle-btn"
               title="画线"
               aria-label="画线"
@@ -2063,7 +2067,7 @@ export const KlineChart: React.FC<{
         </div>
       )}
 
-      {/* Unified Compact Top Toolbar: 分时/日/周/月/季/年/5分 + 更多分钟 + 对数/画线/指标/全屏 */}
+      {/* Unified Compact Top Toolbar: 分时/日/周/月/季/年/5分 + 分钟展开 + 对数/画线/指标/全屏 */}
       <div
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-1.5"
         style={{
@@ -2071,7 +2075,7 @@ export const KlineChart: React.FC<{
           boxShadow: 'inset 0 0 0 1px var(--border)',
         }}
       >
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
           <span
             className="inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 pr-0.5"
             style={{ color: 'var(--text-muted)' }}
@@ -2099,62 +2103,37 @@ export const KlineChart: React.FC<{
                         color: 'var(--text-secondary)',
                       }
                 }
-                className="press h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                className="press shrink-0 h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
               >
                 {p.label}
               </button>
             );
           })}
 
-          {/* Extra Minute Selector (1m / 15m / 30m / 60m) */}
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              data-testid="kline-more-minutes-btn"
-              onClick={() => setMinuteMenuOpen((v) => !v)}
-              style={
-                activeExtraMinute
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                  : { color: 'var(--text-secondary)' }
-              }
-              className="press inline-flex items-center gap-0.5 h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-            >
-              <span>{activeExtraMinute ? activeExtraMinute.label : '分钟'}</span>
-              <ChevronDown className="h-3 w-3" />
-            </button>
-            {minuteMenuOpen && (
-              <div
-                data-testid="kline-minute-dropdown"
-                className="fixed sm:absolute left-auto right-auto sm:left-0 mt-1.5 z-40 rounded-xl p-1 flex items-center gap-1 shadow-lg"
-                style={{
-                  backgroundColor: 'var(--surface-raised)',
-                  boxShadow: '0 8px 24px rgba(0,0,0,0.28), inset 0 0 0 1px var(--border-strong)',
-                }}
-              >
-                {EXTRA_MINUTE_OPTIONS.map((opt) => {
-                  const active = klineRange === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => {
-                        setKlineRange(opt.value);
-                        setMinuteMenuOpen(false);
-                      }}
-                      style={
-                        active
-                          ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                          : { color: 'var(--text-secondary)' }
-                      }
-                      className="press h-6 rounded-lg px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)]"
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          {/* Responsive Minute Panel Trigger (opens dedicated full-width bar below, never clipped on mobile) */}
+          <button
+            type="button"
+            data-testid="kline-more-minutes-btn"
+            aria-expanded={minuteMenuOpen}
+            onClick={() => {
+              setMinuteMenuOpen((v) => {
+                const next = !v;
+                if (next) setDrawBarOpen(false);
+                return next;
+              });
+            }}
+            style={
+              activeExtraMinute || minuteMenuOpen
+                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                : { color: 'var(--text-secondary)' }
+            }
+            className="press shrink-0 inline-flex items-center gap-0.5 h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+          >
+            <span>{activeExtraMinute ? activeExtraMinute.label : '分钟'}</span>
+            <ChevronDown
+              className={`h-3 w-3 transition-transform ${minuteMenuOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
         </div>
 
         <div className={`${title ? 'hidden md:flex' : 'flex'} flex-wrap items-center gap-1.5 num text-xs`}>
@@ -2186,7 +2165,13 @@ export const KlineChart: React.FC<{
           {/* Collapsible Drawing Tool Drawer Toggle */}
           <button
             type="button"
-            onClick={() => setDrawBarOpen((v) => !v)}
+            onClick={() =>
+              setDrawBarOpen((v) => {
+                const next = !v;
+                if (next) setMinuteMenuOpen(false);
+                return next;
+              })
+            }
             data-testid="kline-draw-toggle-btn"
             style={chipStyle(drawBarOpen || Boolean(activeDrawTool) || drawingCount > 0)}
             className="press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
@@ -2240,6 +2225,60 @@ export const KlineChart: React.FC<{
           </button>
         </div>
       </div>
+
+      {/* Responsive Full-Width Minute Selector Strip (cleanly adapted for mobile touch & desktop, zero overflow clipping) */}
+      {minuteMenuOpen && (
+        <div
+          data-testid="kline-minute-dropdown"
+          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl px-2.5 py-2 anim-fade"
+          style={{
+            backgroundColor: 'var(--surface-subtle)',
+            boxShadow: 'inset 0 0 0 1px var(--border)',
+          }}
+        >
+          <div className="grid grid-cols-5 sm:flex sm:flex-wrap items-center gap-1.5">
+            {ALL_MINUTE_OPTIONS.map((opt) => {
+              const active = klineRange === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    setKlineRange(opt.value);
+                    setMinuteMenuOpen(false);
+                  }}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent)',
+                        }
+                      : {
+                          backgroundColor: 'var(--surface-raised)',
+                          color: 'var(--text-secondary)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }
+                  }
+                  className="press h-8 sm:h-6 rounded-lg sm:rounded-full px-2 sm:px-3 text-xs sm:text-[11px] font-semibold whitespace-nowrap cursor-pointer text-center hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          {onToggleExtendedHours && (
+            <button
+              type="button"
+              onClick={onToggleExtendedHours}
+              style={chipStyle(Boolean(extendedHours))}
+              className="press self-end sm:self-auto shrink-0 inline-flex items-center h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+            >
+              盘前盘后：{extendedHours ? '已开启' : '关闭'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Expandable Pro Drawing Tool Strip (with Measure Ruler, Undo, Hide/Show, Clear & Persistence) */}
       {drawBarOpen && (
@@ -2415,102 +2454,36 @@ export const KlineChart: React.FC<{
             )}
           </div>
 
-          {/* Bottom Direct Sub-Pane Switcher + Quick Range Zoom + Timezone / Degraded Source Hint */}
-          <div
-            data-testid="kline-bottom-strip"
-            className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]"
-            style={{
-              backgroundColor: 'var(--surface-subtle)',
-              borderTop: '1px solid var(--border)',
-            }}
-          >
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-              <span className="font-semibold pr-0.5 shrink-0" style={{ color: 'var(--text-muted)' }}>
-                副图
+          {/* Desktop-only Compact Quick Time-Horizon Zoom Bar (sub-pane & timezone live inside Indicator Manager modal) */}
+          {!isIntraday && (
+            <div
+              data-testid="kline-quick-zoom-strip"
+              className="hidden lg:flex items-center gap-1 px-2.5 py-1 text-[11px] num"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                borderTop: '1px solid var(--border)',
+              }}
+            >
+              <span className="font-semibold pr-1 shrink-0" style={{ color: 'var(--text-muted)' }}>
+                视野
               </span>
-              <button
-                type="button"
-                aria-pressed={klineSettings.volume}
-                onClick={() => updateKlineSettings({ volume: !klineSettings.volume })}
-                className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
-                style={
-                  klineSettings.volume
-                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                    : { color: 'var(--text-secondary)' }
-                }
-              >
-                VOL
-              </button>
-              <span className="mx-0.5 h-3.5 w-px shrink-0" style={{ backgroundColor: 'var(--border-strong)' }} />
-              {BOTTOM_SUB_OPTIONS.map((opt) => {
-                const active = subInd === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setSubInd(opt.value)}
-                    className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                    style={
-                      active
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : { color: 'var(--text-secondary)' }
-                    }
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-
-              {/* Quick Time-Horizon Zoom Shortcuts (Daily/Weekly/Monthly) */}
-              {!isIntraday && (
-                <>
-                  <span
-                    className="hidden lg:inline-block mx-1 h-3.5 w-px shrink-0"
-                    style={{ backgroundColor: 'var(--border-strong)' }}
-                  />
-                  <div className="hidden lg:flex items-center gap-0.5 num">
-                    {QUICK_ZOOM_WINDOWS.map((win) => (
-                      <button
-                        key={win.id}
-                        type="button"
-                        onClick={() => handleQuickZoom(win.days)}
-                        className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {win.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {degradedSourceHint && (
-                <span
-                  data-testid="kline-degraded-hint"
-                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                  style={{
-                    backgroundColor: 'color-mix(in srgb, var(--status-warning) 16%, transparent)',
-                    color: 'var(--status-warning)',
-                  }}
+              {QUICK_ZOOM_WINDOWS.map((win) => (
+                <button
+                  key={win.id}
+                  type="button"
+                  onClick={() => handleQuickZoom(win.days)}
+                  className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                  style={{ color: 'var(--text-muted)' }}
                 >
-                  {degradedSourceHint}
-                </span>
-              )}
-              <span
-                data-testid="kline-timezone-label"
-                className="shrink-0 text-[10.5px] font-medium whitespace-nowrap"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {resolveTimezoneLabel(resolvedTimezone)}
-              </span>
+                  {win.label}
+                </button>
+              ))}
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Dedicated Chart Indicator, Scale, Compare & Cost Line Manager Modal */}
+      {/* Dedicated Chart Indicator, Scale, Compare, Sub-Pane, Timezone & Cost Line Manager Modal */}
       <ChartIndicatorModal
         open={indicatorModalOpen}
         onClose={() => setIndicatorModalOpen(false)}
@@ -2523,6 +2496,8 @@ export const KlineChart: React.FC<{
         eventsCount={corporateEvents?.length ?? 0}
         extendedHours={extendedHours}
         onToggleExtendedHours={onToggleExtendedHours}
+        timezoneLabel={resolveTimezoneLabel(resolvedTimezone)}
+        degradedSourceHint={degradedSourceHint}
       />
     </div>
   );

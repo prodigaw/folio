@@ -9,6 +9,7 @@ import {
   Clock,
   EyeOff,
   GitCompare,
+  Globe,
   Layers,
   Receipt,
   RotateCcw,
@@ -200,6 +201,8 @@ export const ChartIndicatorModal: React.FC<{
   eventsCount?: number;
   extendedHours?: boolean;
   onToggleExtendedHours?: () => void;
+  timezoneLabel?: string;
+  degradedSourceHint?: string | null;
 }> = ({
   open,
   onClose,
@@ -212,6 +215,8 @@ export const ChartIndicatorModal: React.FC<{
   eventsCount = 0,
   extendedHours,
   onToggleExtendedHours,
+  timezoneLabel = '北京时间 (UTC+8)',
+  degradedSourceHint,
 }) => {
   const {
     privacy,
@@ -311,20 +316,46 @@ export const ChartIndicatorModal: React.FC<{
   return (
     <Modal open={open} onClose={onClose} title="K 线图表指标与参考线管理" maxWidth="max-w-2xl">
       <div className="space-y-5">
-        {/* Extended Hours Toggle */}
+        {/* Extended Hours Toggle, Timezone Hint & Active Count */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            className="inline-flex items-center gap-2 rounded-full px-3 h-8 text-xs font-medium"
-            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-          >
-            <Clock className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-            <span style={{ color: 'var(--text-secondary)' }}>盘前盘后</span>
-            {!isIntraday && (
-              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                分钟/分时生效
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex items-center gap-2 rounded-full px-3 h-8 text-xs font-medium"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              <Clock className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+              <span style={{ color: 'var(--text-secondary)' }}>盘前盘后</span>
+              {!isIntraday && (
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  分钟/分时生效
+                </span>
+              )}
+              <Switch checked={resolvedExtendedHours} onChange={handleToggleExtendedHours} label="盘前盘后" />
+            </div>
+            <div
+              data-testid="kline-timezone-label"
+              className="inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-[11.5px] font-medium"
+              style={{
+                backgroundColor: 'var(--surface-subtle)',
+                color: 'var(--text-secondary)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              <span>图表时间：{timezoneLabel}</span>
+            </div>
+            {degradedSourceHint && (
+              <span
+                data-testid="kline-degraded-hint"
+                className="inline-flex items-center rounded-full px-2.5 h-8 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--status-warning) 16%, transparent)',
+                  color: 'var(--status-warning)',
+                }}
+              >
+                {degradedSourceHint}
               </span>
             )}
-            <Switch checked={resolvedExtendedHours} onChange={handleToggleExtendedHours} label="盘前盘后" />
           </div>
           <Badge tone="accent">已启用 {enabledCount} 项</Badge>
         </div>

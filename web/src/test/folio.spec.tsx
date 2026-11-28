@@ -157,12 +157,17 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
       </PreferencesProvider>
     );
 
-    // 分时/日/周/月/季/年/5分 timeframe buttons + extra minute selector + scale + fullscreen are immediately available
+    // Sub-pane strip and timezone label are moved inside the indicator manager modal (not below the chart canvas)
+    expect(screen.queryByTestId('kline-bottom-strip')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('kline-timezone-label')).not.toBeInTheDocument();
+
+    // 分时/日/周/月/季/年/5分 timeframe buttons + responsive minute selector strip
     for (const label of ['分时', '日', '周', '月', '季', '年', '5分']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
     fireEvent.click(screen.getByTestId('kline-more-minutes-btn'));
-    expect(screen.getByTestId('kline-minute-dropdown')).toBeInTheDocument();
+    const minuteStrip = screen.getByTestId('kline-minute-dropdown');
+    expect(minuteStrip).toBeInTheDocument();
     for (const label of ['1分', '15分', '30分', '60分']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
@@ -187,9 +192,10 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(screen.getByRole('button', { name: '斐波那契' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '测距尺' })).toBeInTheDocument();
 
-    // Open dedicated indicator manager modal — 盘前盘后 stays visible, K 线周期 stays absent
+    // Open dedicated indicator manager modal — timezone hint & 盘前盘后 live inside modal, K 线周期 stays absent
     fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
     expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
+    expect(screen.getByTestId('kline-timezone-label')).toHaveTextContent('北京时间 (UTC+8)');
     expect(screen.queryByText('K 线周期')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '季' })).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '年' })).not.toBeInTheDocument();
