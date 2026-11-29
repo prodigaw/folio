@@ -143,7 +143,7 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 	switch rangeKey {
 	case "1d":
 		gran = "intraday"
-		sinceTS = now.Add(-36 * time.Hour).Unix()
+		sinceTS = now.Add(-24 * time.Hour).Unix()
 	case "1w":
 		gran = "intraday"
 		sinceTS = now.AddDate(0, 0, -7).Unix()
@@ -176,7 +176,7 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 		return nil, err
 	}
 
-	// For 1d: if market was closed >36h (weekend/holiday), load the most recent 48 intraday snapshots
+	// For 1d: if fewer than 2 snapshots exist within the last 24h (e.g. fresh start/outage), load the most recent 48 intraday snapshots
 	if rangeKey == "1d" && len(out) < 2 {
 		if recent, err := s.queryLatestIntradaySnapshots(ctx, 48); err == nil && len(recent) >= 2 {
 			out = recent
@@ -185,13 +185,13 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 		}
 	}
 
-	// For 1w: downsample 10-minute intraday snapshots into 30-minute (1800s) buckets
+	// For 1w: downsample 10-minute intraday snapshots into 1-hour (3600s) buckets
 	// while keeping 1d at native 10-minute resolution. If intraday snapshots only cover
 	// recent 1-3 days (e.g. fresh service start or mock seed), prepend daily snapshots
 	// from earlier in the 7-day window so the curve spans the full week.
 	if rangeKey == "1w" {
 		rawIntraday := out
-		out = downsampleIntradaySnapshots(rawIntraday, 1800)
+		out = downsampleIntradaySnapshots(rawIntraday, 3600)
 		distinctDays := countDistinctDays(out)
 		if distinctDays < 4 {
 			dailyRows, dErr := s.querySnapshotsWindow(ctx, "daily", 0, sinceDay)
@@ -298,7 +298,7 @@ func scanEquitySnapshotRows(rows *sql.Rows) ([]domain.EquitySnapshot, error) {
 }
 
 // downsampleIntradaySnapshots aggregates sorted intraday snapshots into coarser fixed-second buckets
-// (e.g. 1800s = 30 minutes for the 1w equity curve), taking the closing snapshot values of each bucket
+// (e.g. 3600s = 1 hour for the 1w equity curve), taking the closing snapshot values of each bucket
 // and summing additive NetCashFlow within the bucket.
 func downsampleIntradaySnapshots(rows []domain.EquitySnapshot, bucketSeconds int64) []domain.EquitySnapshot {
 	if bucketSeconds <= 0 || len(rows) == 0 {

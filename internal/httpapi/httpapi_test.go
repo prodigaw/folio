@@ -291,8 +291,8 @@ func TestMockTradingPreviewIdempotencyAndOversellProtection(t *testing.T) {
 			for i := 1; i < len(envC.Data.Rows); i++ {
 				prev, cur := envC.Data.Rows[i-1], envC.Data.Rows[i]
 				if prev.Granularity == "intraday" && cur.Granularity == "intraday" {
-					if cur.Timestamp%1800 != 0 || cur.Timestamp-prev.Timestamp < 1800 {
-						t.Fatalf("1w intraday points must be 30-minute aligned (>=1800s apart), got prev=%d cur=%d", prev.Timestamp, cur.Timestamp)
+					if cur.Timestamp%3600 != 0 || cur.Timestamp-prev.Timestamp < 3600 {
+						t.Fatalf("1w intraday points must be 1-hour aligned (>=3600s apart), got prev=%d cur=%d", prev.Timestamp, cur.Timestamp)
 					}
 				}
 			}

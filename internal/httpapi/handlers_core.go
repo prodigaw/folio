@@ -479,7 +479,7 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 			if last.Granularity == "intraday" {
 				bucketSec := int64(600)
 				if rangeKey == "1w" {
-					bucketSec = 1800
+					bucketSec = 3600
 				}
 				tailTS := (now.UTC().Unix() / bucketSec) * bucketSec
 				if tailTS > last.Timestamp {

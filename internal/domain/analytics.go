@@ -579,7 +579,7 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		if rangeKey == "1d" {
 			scale = math.Sqrt(252 * 39)
 		} else if rangeKey == "1w" {
-			scale = math.Sqrt(252 * 13)
+			scale = math.Sqrt(252 * 6.5)
 		}
 		v := math.Round(math.Sqrt(variance)*scale*10000) / 100
 		volPtr = &v

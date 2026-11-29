@@ -527,12 +527,12 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 	switch rangeKey {
 	case "1d":
 		gran = "intraday"
-		count = 40
+		count = 145
 		step = 10 * time.Minute
 	case "1w":
 		gran = "intraday"
-		count = 337
-		step = 30 * time.Minute
+		count = 169
+		step = time.Hour
 	case "1m":
 		count = 30
 		step = 24 * time.Hour
@@ -564,9 +564,9 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 		t := float64(i)
 		wave := math.Sin(t*0.18)*0.008 + math.Cos(t*0.07)*0.006 + 0.0011
 		if rangeKey == "1d" {
-			wave = math.Sin(t*0.25)*0.0018 + 0.0002
+			wave = math.Sin(t*0.11)*0.0008 + math.Cos(t*0.23)*0.0004 + 0.00005
 		} else if rangeKey == "1w" {
-			wave = math.Sin(t*0.045)*0.00075 + math.Cos(t*0.13)*0.00045 + 0.00006
+			wave = math.Sin(t*0.09)*0.0012 + math.Cos(t*0.26)*0.0007 + 0.00012
 		}
 		v *= (1.0 + wave)
 		factors[i] = v

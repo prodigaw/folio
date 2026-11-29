@@ -14,8 +14,8 @@ import { DeltaPill } from '../ui/Primitives';
 import { fmtCompactMoney, fmtMoney, fmtPct } from '../../utils/format';
 
 const RANGES: Array<{ key: CurveRange; label: string; desc: string }> = [
-  { key: '1d', label: '1日', desc: '盘中 10 分钟级涨跌幅（期初基准）' },
-  { key: '1w', label: '1周', desc: '近 7 日 30 分钟级含现金总资产轨迹' },
+  { key: '1d', label: '1日', desc: '近 24 小时 10 分钟级涨跌幅（期初基准）' },
+  { key: '1w', label: '1周', desc: '近 7 日 1 小时级含现金总资产轨迹' },
   { key: '1m', label: '1月', desc: '近 30 日含现金总资产轨迹' },
   { key: '6m', label: '6月', desc: '近半年含现金总资产轨迹' },
   { key: 'ytd', label: '今年', desc: '今年以来 (YTD) 净值轨迹' },
