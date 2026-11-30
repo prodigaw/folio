@@ -27,7 +27,7 @@ export const QuickPeekDrawer: React.FC<{
   onOpenTrade: (draft: TradeDraft) => void;
 }> = ({ symbol, position, canTrade, onClose, onOpenTrade }) => {
   const navigate = useNavigate();
-  const { privacy } = usePreferences();
+  const { privacy, klineExtendedHours } = usePreferences();
   const open = Boolean(symbol);
   const sym = symbol ? symbol.toUpperCase() : '';
   const [tab, setTab] = useState<PeekTab>('book');
@@ -41,7 +41,7 @@ export const QuickPeekDrawer: React.FC<{
     sym,
     miniMode === '5m' ? 6 : 2,
     open,
-    false,
+    miniMode === '5m' && klineExtendedHours,
     90
   );
   const { data: book, isLoading: bookLoading } = useResearchOrderBookQuery(sym, open && tab === 'book');

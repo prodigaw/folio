@@ -427,6 +427,10 @@ export const KlineChart: React.FC<{
 
   const isIntraday = isIntradayKlineRange(klineRange);
   const isTimeShare = klineRange === 'intraday';
+  const isIntradayRef = useRef<boolean>(isIntraday);
+  isIntradayRef.current = isIntraday;
+  const extendedHoursRef = useRef<boolean>(Boolean(extendedHours));
+  extendedHoursRef.current = Boolean(extendedHours);
   const activeCompareSymbol: KlineCompareSymbol =
     klineCompare && klineCompare !== symbol.toUpperCase() && (compareBars?.length ?? 0) > 1
       ? klineCompare
@@ -1154,7 +1158,7 @@ export const KlineChart: React.FC<{
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
-    const viewportKey = `${symbol}:${klineRange}`;
+    const viewportKey = `${symbol}:${klineRange}:${extendedHours ? 'ext' : 'reg'}`;
     const lastBar = bars[bars.length - 1];
     const dataSig = `${bars.length}:${bars[0].t}:${lastBar.t}:${lastBar.c}:${lastBar.v ?? 0}`;
     if (viewportKey === lastViewportKeyRef.current && dataSig === lastDataSigRef.current) {
@@ -1233,7 +1237,7 @@ export const KlineChart: React.FC<{
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, klineRange, klineData]);
+  }, [symbol, klineRange, extendedHours, klineData]);
 
   // 2b. Direct SSE real-time tick streaming into the forming last candle (zero React re-renders)
   useEffect(() => {
@@ -1244,6 +1248,12 @@ export const KlineChart: React.FC<{
       if (!cb || list.length === 0) return;
       const px = tick.last_price;
       if (!Number.isFinite(px) || px <= 0) return;
+      const src = tick.source ?? '';
+      const isExtendedTick =
+        src.includes('夜盘') || src.includes('盘前') || src.includes('盘后');
+      if (isIntradayRef.current && !extendedHoursRef.current && isExtendedTick) {
+        return;
+      }
       const last = list[list.length - 1];
       const updated: KLineData = {
         ...last,
@@ -2192,6 +2202,19 @@ export const KlineChart: React.FC<{
               className={`h-3 w-3 transition-transform ${minuteMenuOpen ? 'rotate-180' : ''}`}
             />
           </button>
+
+          {isIntraday && onToggleExtendedHours && (
+            <button
+              type="button"
+              data-testid="kline-extended-hours-btn"
+              onClick={onToggleExtendedHours}
+              title="切换盘前、盘后与夜盘（24小时）分时/分钟 K 线"
+              style={chipStyle(Boolean(extendedHours))}
+              className="press shrink-0 inline-flex items-center h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+            >
+              {extendedHours ? '盘前/夜盘' : '仅盘中'}
+            </button>
+          )}
         </div>
 
         <div className={`${title ? 'hidden md:flex' : 'flex'} flex-wrap items-center gap-1.5 num text-xs`}>
@@ -2332,7 +2355,7 @@ export const KlineChart: React.FC<{
               style={chipStyle(Boolean(extendedHours))}
               className="press self-end sm:self-auto shrink-0 inline-flex items-center h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
             >
-              盘前盘后：{extendedHours ? '已开启' : '关闭'}
+              盘前/盘后/夜盘：{extendedHours ? '已开启' : '关闭'}
             </button>
           )}
         </div>

@@ -1152,16 +1152,36 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 
 			if err == nil && len(bars) > 0 {
 				src := "schwab"
-				// If Schwab intraday bars are missing today's active session candles, supplement newer bars from moomoo.
-				if endStr == "" && isIntradayKType(ktype) && s.intradayNeedsFreshnessFallback(bars, extended) && s.moomooCli != nil && s.moomooCli.Enabled() {
+				// Supplement live intraday candles from moomoo:
+				// (a) When Schwab lags behind today's active session (pre/regular/post), merge moomoo pre/regular/post bars.
+				// (b) When extended hours are enabled, Schwab omits US overnight (20:00-04:00 ET) candles, so merge
+				//     moomoo cur-kline extended_time=2 overnight bars to render continuous 24h intraday K-lines.
+				if endStr == "" && isIntradayKType(ktype) && s.moomooCli != nil && s.moomooCli.Enabled() {
 					code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 					mmNum := num
 					if mmNum <= 0 || mmNum > 370 {
 						mmNum = 370
 					}
-					if mmBars, mmErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, s.clock.NowET().Format("2006-01-02"), extended); mmErr == nil && len(mmBars) > 0 {
-						if mmBars[len(mmBars)-1].Time > bars[len(bars)-1].Time {
-							bars = mergeKlineBars(bars, mmBars)
+					if s.clock.EffectiveSession(time.Now()) != "overnight" && s.intradayNeedsFreshnessFallback(bars, extended) {
+						extMode := 0
+						if extended {
+							extMode = 1
+						}
+						if mmBars, mmErr := s.moomooCli.CurKlines(fetchCtx, code, ktype, mmNum, extMode); mmErr == nil && len(mmBars) > 0 {
+							if mmBars[len(mmBars)-1].Time > bars[len(bars)-1].Time {
+								bars = mergeKlineBars(bars, mmBars)
+								src = "schwab+moomoo"
+							}
+						} else if mmBars, mmErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, s.clock.NowET().Format("2006-01-02"), extended); mmErr == nil && len(mmBars) > 0 {
+							if mmBars[len(mmBars)-1].Time > bars[len(bars)-1].Time {
+								bars = mergeKlineBars(bars, mmBars)
+								src = "schwab+moomoo"
+							}
+						}
+					}
+					if extended {
+						if ovBars := s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum); len(ovBars) > 0 {
+							bars = mergeKlineBars(bars, ovBars)
 							src = "schwab+moomoo"
 						}
 					}
@@ -1185,7 +1205,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			}
 		}
 
-		// 2) Moomoo REST history-kline (FALLBACK)
+		// 2) Moomoo REST klines (FALLBACK; uses cur-kline + extended_time=2 overnight merge for live extended intraday)
 		if s.moomooCli != nil && s.moomooCli.Enabled() {
 			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 			targetEnd := endStr
@@ -1196,11 +1216,30 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			if mmNum <= 0 || mmNum > 370 {
 				mmNum = 370
 			}
-			bars, err := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, extended)
+			var bars []domain.KlineBar
+			var err error
+			if endStr == "" && isIntradayKType(ktype) {
+				extMode := 0
+				if extended {
+					extMode = 1
+				}
+				bars, err = s.moomooCli.CurKlines(fetchCtx, code, ktype, mmNum, extMode)
+				if err != nil || len(bars) == 0 {
+					bars, err = s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, extended)
+				}
+			} else {
+				bars, err = s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, extended)
+			}
 			if err == nil && len(bars) == 0 && extended {
 				// Defensive retry without extended_time in case upstream omits extended bars on weekend/holiday
 				if regBars, regErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, targetEnd, false); regErr == nil && len(regBars) > 0 {
 					bars = regBars
+				}
+			}
+			if endStr == "" && isIntradayKType(ktype) && extended {
+				if ovBars := s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum); len(ovBars) > 0 {
+					bars = mergeKlineBars(bars, ovBars)
+					err = nil
 				}
 			}
 			if err == nil && len(bars) > 0 {
@@ -1315,33 +1354,96 @@ func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar,
 	cache[key] = klineEntry{fetchedAt: time.Now(), bars: storedBars, source: source}
 }
 
-// intradayNeedsFreshnessFallback returns true when the US market is in an active session today
-// but the primary K-line bars end strictly before today's session start (e.g. stuck on prior close).
+// isOvernightBar returns true when a Unix timestamp (seconds) falls inside the US overnight
+// trading window: 20:00-23:59 ET or 00:00-03:59 ET.
+// Exactly 04:00 ET is excluded so Schwab's 04:00 pre-market open bar is never overwritten.
+func (s *Service) isOvernightBar(ts int64) bool {
+	if s.clock == nil || ts <= 0 {
+		return false
+	}
+	et := s.clock.InET(time.Unix(ts, 0))
+	mins := et.Hour()*60 + et.Minute()
+	return mins >= 20*60 || mins < 4*60
+}
+
+// fetchMoomooOvernightBars retrieves live US overnight (20:00-04:00 ET) candles from moomoo
+// using extended_time=2 (regular+overnight) and filters strictly to overnight timestamps so
+// pre-market, regular, and post-market candles from Schwab remain untouched.
+func (s *Service) fetchMoomooOvernightBars(ctx context.Context, code string, ktype, num int) []domain.KlineBar {
+	if s.moomooCli == nil || !s.moomooCli.Enabled() {
+		return nil
+	}
+	reqNum := num
+	if reqNum <= 0 || reqNum > 370 {
+		reqNum = 370
+	}
+	raw, err := s.moomooCli.CurKlines(ctx, code, ktype, reqNum, 2)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	// For 1m bars, an overnight session runs up to 8h (480m), exceeding cur-kline's 370-bar cap
+	// after ~02:10 ET. Bridge the earlier 20:00-00:00 ET slice from history-kline when needed.
+	if ktype == 1 && s.clock != nil {
+		nowET := s.clock.NowET()
+		if nowET.Hour() < 4 {
+			overnightOpenET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 20, 0, 0, 0, nowET.Location()).AddDate(0, 0, -1)
+			if raw[0].Time > overnightOpenET.Add(5*time.Minute).Unix() {
+				if hist, hErr := s.moomooCli.KlinesWithExtendedMode(ctx, code, 1, 260, nowET.Format("2006-01-02"), 2); hErr == nil && len(hist) > 0 {
+					raw = mergeKlineBars(hist, raw)
+				}
+			}
+		}
+	}
+	out := make([]domain.KlineBar, 0, len(raw))
+	for _, b := range raw {
+		if b.Close > 0 && s.isOvernightBar(b.Time) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// intradayNeedsFreshnessFallback returns true when the US market is in an active session
+// (pre / regular / post / overnight) but the primary K-line bars end strictly before the
+// current session's start (e.g. stuck on prior close).
 func (s *Service) intradayNeedsFreshnessFallback(bars []domain.KlineBar, extended bool) bool {
 	if len(bars) == 0 || s.clock == nil {
 		return false
 	}
 	now := time.Now()
 	nowET := s.clock.InET(now)
-	trading, _ := s.clock.IsTradingDay(nowET)
-	if !trading {
-		return false
-	}
 	session := s.clock.EffectiveSession(now)
 	lastTS := bars[len(bars)-1].Time
 
 	switch session {
+	case "overnight":
+		if !extended {
+			return false
+		}
+		overnightStartET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 20, 0, 0, 0, nowET.Location())
+		if nowET.Hour() < 4 {
+			overnightStartET = overnightStartET.AddDate(0, 0, -1)
+		}
+		if nowET.After(overnightStartET.Add(5*time.Minute)) && lastTS < overnightStartET.Unix() {
+			return true
+		}
 	case "regular", "post":
+		trading, _ := s.clock.IsTradingDay(nowET)
+		if !trading {
+			return false
+		}
 		openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, nowET.Location())
 		if nowET.After(openET.Add(5*time.Minute)) && lastTS < openET.Unix() {
 			return true
 		}
 	case "pre":
-		if extended {
-			preET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 4, 0, 0, 0, nowET.Location())
-			if nowET.After(preET.Add(15*time.Minute)) && lastTS < preET.Unix() {
-				return true
-			}
+		trading, _ := s.clock.IsTradingDay(nowET)
+		if !trading || !extended {
+			return false
+		}
+		preET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 4, 0, 0, 0, nowET.Location())
+		if nowET.After(preET.Add(15*time.Minute)) && lastTS < preET.Unix() {
+			return true
 		}
 	}
 	return false

@@ -212,6 +212,11 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     }
     fireEvent.click(screen.getByRole('button', { name: '60分' }));
     expect(screen.queryByTestId('kline-minute-dropdown')).not.toBeInTheDocument();
+    // Intraday timeframes expose the direct 盘前/夜盘 toggle chip right in the period toolbar
+    const directExtBtn = screen.getByTestId('kline-extended-hours-btn');
+    expect(directExtBtn).toHaveTextContent('仅盘中');
+    fireEvent.click(directExtBtn);
+    expect(onToggleExtendedHours).toHaveBeenCalledTimes(1);
 
     // Scale button cycles 线性 -> 对数 -> % -> 线性
     const scaleBtn = screen.getByTestId('kline-scale-toggle-btn');
@@ -231,17 +236,17 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(screen.getByRole('button', { name: '斐波那契' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '测距尺' })).toBeInTheDocument();
 
-    // Open dedicated indicator manager modal — timezone hint & 盘前盘后 live inside modal, K 线周期 stays absent
+    // Open dedicated indicator manager modal — timezone hint & 盘前/盘后/夜盘 live inside modal, K 线周期 stays absent
     fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
     expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
     expect(screen.getByTestId('kline-timezone-label')).toHaveTextContent('北京时间 (UTC+8)');
     expect(screen.queryByText('K 线周期')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '季' })).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '年' })).not.toBeInTheDocument();
-    const extendedHoursSwitch = screen.getByRole('switch', { name: '盘前盘后' });
+    const extendedHoursSwitch = screen.getByRole('switch', { name: '盘前/盘后/夜盘' });
     expect(extendedHoursSwitch).toBeInTheDocument();
     fireEvent.click(extendedHoursSwitch);
-    expect(onToggleExtendedHours).toHaveBeenCalledTimes(1);
+    expect(onToggleExtendedHours).toHaveBeenCalledTimes(2);
 
     // Default MA5 & MA20 + avgCost + hifoCost + orders + alerts + events are toggleable switches;
     // prevCloseLine & VWAP start off to keep 分时 clean and avoid Y-axis compression

@@ -437,7 +437,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return ALL_KLINE_RANGES.includes(saved) ? saved : 'day';
   });
   const [klineExtendedHours, setKlineExtendedHoursState] = useState<boolean>(
-    () => readLS<string>('folio.klineExtendedHours', '0') === '1'
+    () => readLS<string>('folio.klineExtendedHours', '1') === '1'
   );
   const [klineScale, setKlineScaleState] = useState<KlineScaleType>(() => {
     const saved = readLS<KlineScaleType>('folio.klineScale', 'normal');

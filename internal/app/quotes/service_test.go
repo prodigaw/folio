@@ -639,3 +639,140 @@ func TestRecordLiveBenchmarkETFIntradaySkipsStaleRegularCloseDuringOvernight(t *
 		t.Fatalf("expected stored overnight quote with source=moomoo·夜盘 to be accepted")
 	}
 }
+
+func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
+	etLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		etLoc = time.FixedZone("America/New_York", -5*3600)
+	}
+	friPre := time.Date(2026, 11, 27, 4, 0, 0, 0, etLoc)
+	friReg := time.Date(2026, 11, 27, 10, 0, 0, 0, etLoc)
+	friPost := time.Date(2026, 11, 27, 16, 55, 0, 0, etLoc)
+	sunOvernight := time.Date(2026, 11, 29, 20, 5, 0, 0, etLoc)
+	monOvernight := time.Date(2026, 11, 30, 2, 30, 0, 0, etLoc)
+
+	schwabFail := false
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if schwabFail {
+			http.Error(w, "schwab down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		candles := []map[string]any{
+			{"datetime": friReg.UnixMilli(), "open": 149.0, "high": 150.0, "low": 148.5, "close": 149.5, "volume": 100000},
+		}
+		if r.URL.Query().Get("needExtendedHoursData") == "true" {
+			candles = []map[string]any{
+				{"datetime": friPre.UnixMilli(), "open": 148.0, "high": 148.5, "low": 147.8, "close": 148.2, "volume": 20000},
+				{"datetime": friReg.UnixMilli(), "open": 149.0, "high": 150.0, "low": 148.5, "close": 149.5, "volume": 100000},
+				{"datetime": friPost.UnixMilli(), "open": 149.6, "high": 149.9, "low": 149.5, "close": 149.8, "volume": 15000},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"empty": false, "candles": candles})
+	}))
+	defer schwabSrv.Close()
+
+	var seenCurExtModes []string
+	moomooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		extMode := r.URL.Query().Get("extended_time")
+		if strings.HasSuffix(r.URL.Path, "/cur-kline") {
+			seenCurExtModes = append(seenCurExtModes, extMode)
+			if extMode == "2" {
+				// Moomoo extended_time=2 returns regular + overnight + 04:00 boundary (and zero-close guard check)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ret_code": 0,
+					"data": map[string]any{
+						"kline_list": []map[string]any{
+							{"time_key": friPre.UnixMilli(), "open_price": 999.0, "high_price": 999.0, "low_price": 999.0, "close_price": 999.0, "volume": 1},
+							{"time_key": friReg.UnixMilli(), "open_price": 888.0, "high_price": 888.0, "low_price": 888.0, "close_price": 888.0, "volume": 1},
+							{"time_key": sunOvernight.UnixMilli(), "open_price": 150.0, "high_price": 150.8, "low_price": 149.9, "close_price": 150.5, "volume": 12000},
+							{"time_key": monOvernight.UnixMilli(), "open_price": 151.6, "high_price": 151.8, "low_price": 151.5, "close_price": 151.71, "volume": 27000},
+						},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ret_code": 0,
+				"data": map[string]any{
+					"kline_list": []map[string]any{
+						{"time_key": friPre.UnixMilli(), "open_price": 148.0, "high_price": 148.5, "low_price": 147.8, "close_price": 148.2, "volume": 20000},
+						{"time_key": friPost.UnixMilli(), "open_price": 149.6, "high_price": 149.9, "low_price": 149.5, "close_price": 149.8, "volume": 15000},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ret_code": 0, "data": map[string]any{"kline_list": []any{}}})
+	}))
+	defer moomooSrv.Close()
+
+	dir := t.TempDir()
+	pemPath := writeTempEd25519Key(t, dir)
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfg.Moomoo.Enabled = true
+	cfg.Moomoo.BaseURL = moomooSrv.URL
+	cfg.Moomoo.AppKeyID = "test-app-key"
+	cfg.Moomoo.AppKeyPEM = pemPath
+
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
+		AccessToken: "tok", RefreshToken: "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(3 * 24 * time.Hour).Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), moomoo.NewRestClient(cfgMgr), sc, nil)
+
+	// 1. Extended 5m intraday (primary Schwab + moomoo overnight merge):
+	//    must preserve Schwab's 04:00/10:00/16:55 bars untouched AND append Sunday 20:05 + Monday 02:30 overnight bars.
+	bars, src, err := svc.Klines(context.Background(), "NVDA", 6, 0, true, false)
+	if err != nil {
+		t.Fatalf("extended 5m klines failed: %v", err)
+	}
+	if src != "schwab+moomoo" {
+		t.Fatalf("expected source schwab+moomoo, got %q", src)
+	}
+	if len(bars) != 5 {
+		t.Fatalf("expected 5 merged bars (pre+reg+post+2 overnight), got %d: %+v", len(bars), bars)
+	}
+	if bars[0].Close != 148.2 || bars[1].Close != 149.5 {
+		t.Fatalf("expected Schwab 04:00 & 10:00 bars NOT overwritten by moomoo ext=2, got %+v", bars[:2])
+	}
+	if bars[3].Time != sunOvernight.Unix() || bars[4].Time != monOvernight.Unix() || bars[4].Close != 151.71 {
+		t.Fatalf("expected overnight bars appended cleanly, got %+v", bars[3:])
+	}
+
+	// 2. Non-extended 5m intraday: must NOT include overnight bars
+	regBars, _, err := svc.Klines(context.Background(), "NVDA", 6, 0, false, false)
+	if err != nil {
+		t.Fatalf("regular 5m klines failed: %v", err)
+	}
+	if len(regBars) != 1 || regBars[0].Time != friReg.Unix() {
+		t.Fatalf("expected regular-only 5m bar without overnight, got %+v", regBars)
+	}
+
+	// 3. Moomoo-only fallback (Schwab down) with extended=true: must merge ext=1 (pre+post) + ext=2 (overnight)
+	schwabFail = true
+	fbBars, fbSrc, err := svc.Klines(context.Background(), "AAPL", 6, 0, true, false)
+	if err != nil {
+		t.Fatalf("moomoo fallback extended 5m failed: %v", err)
+	}
+	if fbSrc != "moomoo" || len(fbBars) != 4 || fbBars[3].Time != monOvernight.Unix() {
+		t.Fatalf("expected moomoo fallback to merge pre+post+overnight (4 bars), got src=%q bars=%+v", fbSrc, fbBars)
+	}
+	_ = seenCurExtModes
+}

@@ -362,8 +362,8 @@ export const ChartIndicatorModal: React.FC<{
               style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
               <Clock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-              <span style={{ color: 'var(--text-secondary)' }}>盘前盘后</span>
-              <Switch checked={resolvedExtendedHours} onChange={handleToggleExtendedHours} label="盘前盘后" />
+              <span style={{ color: 'var(--text-secondary)' }}>盘前/盘后/夜盘</span>
+              <Switch checked={resolvedExtendedHours} onChange={handleToggleExtendedHours} label="盘前/盘后/夜盘" />
             </div>
             <span
               data-testid="kline-timezone-label"
@@ -689,16 +689,16 @@ export const ChartIndicatorModal: React.FC<{
               >
                 <div>
                   <div className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    盘前盘后背景色带
+                    盘前/盘后/夜盘背景色带
                   </div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    开启盘前盘后时以淡色区分常规盘时段
+                    开启全时段时以淡色区分盘前、盘后与夜盘时段
                   </div>
                 </div>
                 <Switch
                   checked={klineSettings.sessionBands}
                   onChange={(v) => updateKlineSettings({ sessionBands: v })}
-                  label="盘前盘后时段色带"
+                  label="盘前盘后夜盘时段色带"
                 />
               </div>
             </section>

@@ -518,8 +518,21 @@ func (c *RestClient) Snapshot(ctx context.Context, codes []string) (map[string]d
 	return out, nil
 }
 
-// Klines fetches OHLCV bars for allowed ktypes (2=day, 3=week, 4=month, 6=5m, 8=60m).
+// Klines fetches OHLCV bars for allowed ktypes via history-kline.
+// extended=true requests pre+regular+post (extended_time=1).
 func (c *RestClient) Klines(ctx context.Context, code string, ktype, num int, endDate string, extended bool) ([]domain.KlineBar, error) {
+	extMode := 0
+	if extended {
+		extMode = 1
+	}
+	return c.KlinesWithExtendedMode(ctx, code, ktype, num, endDate, extMode)
+}
+
+// KlinesWithExtendedMode fetches historical OHLCV bars with explicit moomoo extended_time mode:
+// 0 = regular hours only (09:30-16:00 ET),
+// 1 = pre + regular + post (04:00-20:00 ET),
+// 2 = regular + overnight (20:00-04:00 ET).
+func (c *RestClient) KlinesWithExtendedMode(ctx context.Context, code string, ktype, num int, endDate string, extendedMode int) ([]domain.KlineBar, error) {
 	if num <= 0 || num > 370 {
 		num = 370
 	} else if num < 20 {
@@ -531,13 +544,41 @@ func (c *RestClient) Klines(ctx context.Context, code string, ktype, num int, en
 		"autype": {"1"},
 		"end":    {endDate},
 	}
-	if extended {
-		params.Set("extended_time", "1")
+	if extendedMode == 1 || extendedMode == 2 {
+		params.Set("extended_time", strconv.Itoa(extendedMode))
 	}
 	p, err := c.RequestJSON(ctx, http.MethodGet, "/api/v1.0/quote/"+url.PathEscape(code)+"/history-kline", params, nil)
 	if err != nil {
 		return nil, err
 	}
+	return parseMoomooKlineList(p), nil
+}
+
+// CurKlines fetches the latest live OHLCV bars via /cur-kline with explicit extended_time mode
+// (0 = regular, 1 = pre+regular+post, 2 = regular+overnight). Unlike history-kline, cur-kline
+// always returns up-to-the-minute live candles including the active US overnight session.
+func (c *RestClient) CurKlines(ctx context.Context, code string, ktype, num int, extendedMode int) ([]domain.KlineBar, error) {
+	if num <= 0 || num > 370 {
+		num = 370
+	} else if num < 20 {
+		num = 20
+	}
+	params := url.Values{
+		"ktype":  {strconv.Itoa(ktype)},
+		"num":    {strconv.Itoa(num)},
+		"autype": {"1"},
+	}
+	if extendedMode == 1 || extendedMode == 2 {
+		params.Set("extended_time", strconv.Itoa(extendedMode))
+	}
+	p, err := c.RequestJSON(ctx, http.MethodGet, "/api/v1.0/quote/"+url.PathEscape(code)+"/cur-kline", params, nil)
+	if err != nil {
+		return nil, err
+	}
+	return parseMoomooKlineList(p), nil
+}
+
+func parseMoomooKlineList(p map[string]any) []domain.KlineBar {
 	dm := dataMap(p)
 	var list []any
 	for _, key := range []string{"kline_list", "list", "items"} {
@@ -553,22 +594,46 @@ func (c *RestClient) Klines(ctx context.Context, code string, ktype, num int, en
 			continue
 		}
 		ts := parseKlineTime(m["time_key"], m["timestamp"], m["date"])
-		if ts <= 0 {
+		closePx := firstFloat(m, "close_price", "close")
+		if ts <= 0 || closePx <= 0 {
 			continue
+		}
+		openPx := firstFloat(m, "open_price", "open")
+		if openPx <= 0 {
+			openPx = closePx
+		}
+		highPx := firstFloat(m, "high_price", "high")
+		if highPx <= 0 {
+			highPx = math.Max(openPx, closePx)
+		}
+		lowPx := firstFloat(m, "low_price", "low")
+		if lowPx <= 0 {
+			lowPx = math.Min(openPx, closePx)
 		}
 		bars = append(bars, domain.KlineBar{
 			Time:   ts,
-			Open:   toFloat(m["open"]),
-			High:   toFloat(m["high"]),
-			Low:    toFloat(m["low"]),
-			Close:  toFloat(m["close"]),
+			Open:   openPx,
+			High:   highPx,
+			Low:    lowPx,
+			Close:  closePx,
 			Volume: toFloat(m["volume"]),
 		})
 	}
 	sort.Slice(bars, func(i, j int) bool {
 		return bars[i].Time < bars[j].Time
 	})
-	return bars, nil
+	return bars
+}
+
+func firstFloat(m map[string]any, keys ...string) float64 {
+	for _, k := range keys {
+		if v, exists := m[k]; exists && v != nil {
+			if f := toFloat(v); f > 0 {
+				return f
+			}
+		}
+	}
+	return 0
 }
 
 func (c *RestClient) TradingDays(ctx context.Context, market, start, end string) ([]domain.TradingDayInfo, error) {
