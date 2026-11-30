@@ -39,14 +39,21 @@ export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; priva
         peak = item;
       }
     }
-    const mx = Math.max(...list.map((m) => m.total), 1);
+    const peakVal = Math.max(...list.map((m) => m.total), 0);
+    const mx = peakVal > 0 ? peakVal : 1;
     const sum = list.reduce((a, b) => a + b.total, 0);
     return { months: list, maxVal: mx, avgVal: sum / 12, sumVal: sum, peakMonth: peak };
   }, [positions]);
 
-  const avgPct = Math.min(100, (avgVal / maxVal) * 100);
+  const avgPct = sumVal > 0 ? Math.min(100, (avgVal / maxVal) * 100) : 0;
   const inspected = months.find((m) => m.key === activeKey) ?? null;
   const barAreaH = height ? Math.max(148, Math.min(440, height)) : 192;
+
+  const fmtBarTop = (val: number): string => {
+    if (val >= 100) return `$${Math.round(val)}`;
+    if (val >= 10) return `$${val.toFixed(1)}`;
+    return `$${val.toFixed(2)}`;
+  };
 
   return (
     <div className="space-y-3.5">
@@ -125,7 +132,7 @@ export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; priva
                   className="hidden sm:block num text-[11px] font-medium truncate max-w-full"
                   style={{ color: isSelected ? 'var(--accent)' : 'var(--text-muted)' }}
                 >
-                  {m.total > 0 ? (privacy ? '••' : `$${Math.round(m.total)}`) : ''}
+                  {m.total > 0 ? (privacy ? '••' : fmtBarTop(m.total)) : ''}
                 </span>
                 <div
                   className="w-full flex-1 flex items-end rounded-xl overflow-hidden p-[1px]"

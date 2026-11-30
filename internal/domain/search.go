@@ -169,6 +169,7 @@ var usCatalog = []CatalogEntry{
 	{Symbol: "SCHW", CNName: "嘉信理财", Name: "The Charles Schwab Corp", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"jiaxin", "jx", "schwab", "嘉信"}},
 	{Symbol: "IBKR", CNName: "盈透证券", Name: "Interactive Brokers", AssetType: "EQUITY", Exchange: "NASDAQ", Aliases: []string{"yingtou", "yt", "盈透"}},
 	{Symbol: "BLK", CNName: "贝莱德", Name: "BlackRock, Inc.", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"beilaide", "bld", "blackrock"}},
+	{Symbol: "BX", CNName: "黑石", Name: "Blackstone Inc.", AssetType: "EQUITY", Exchange: "NYSE", Aliases: []string{"heishi", "hs", "blackstone"}},
 
 	// --- 消费 / 医药 / 能源 / 工业 ---
 	{Symbol: "COST", CNName: "好市多 / 开市客", Name: "Costco Wholesale", AssetType: "EQUITY", Exchange: "NASDAQ", Aliases: []string{"haoshiduo", "kaishike", "hsd", "ksk", "costco"}},

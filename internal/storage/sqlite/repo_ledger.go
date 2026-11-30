@@ -158,6 +158,127 @@ func (s *Store) ListBrokerTransactions(ctx context.Context, f TransactionFilter)
 	return out, rows.Err()
 }
 
+// ListInstrumentNames returns cached symbol -> English name pairs from the instruments table.
+func (s *Store) ListInstrumentNames(ctx context.Context) (map[string]string, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT symbol, name FROM instruments WHERE name <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var sym, name string
+		if err := rows.Scan(&sym, &name); err != nil {
+			return nil, err
+		}
+		sym = strings.ToUpper(strings.TrimSpace(sym))
+		name = strings.TrimSpace(name)
+		if sym != "" && name != "" {
+			out[sym] = name
+		}
+	}
+	return out, rows.Err()
+}
+
+// ListKnownTransactionSymbols returns distinct non-empty symbol -> description pairs from historical transactions.
+func (s *Store) ListKnownTransactionSymbols(ctx context.Context) (map[string]string, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT DISTINCT symbol, description
+		FROM broker_transactions
+		WHERE symbol <> ''
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var sym, desc string
+		if err := rows.Scan(&sym, &desc); err != nil {
+			return nil, err
+		}
+		sym = strings.ToUpper(strings.TrimSpace(sym))
+		desc = strings.TrimSpace(desc)
+		if sym != "" {
+			if _, exists := out[sym]; !exists || desc != "" {
+				out[sym] = desc
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
+// ListEmptySymbolTransactions returns transactions of the given types that have empty symbol and non-empty description.
+func (s *Store) ListEmptySymbolTransactions(ctx context.Context, txTypes []string) ([]domain.BrokerTransaction, error) {
+	if len(txTypes) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(txTypes))
+	args := make([]any, len(txTypes))
+	for i, tt := range txTypes {
+		placeholders[i] = "?"
+		args[i] = strings.ToUpper(strings.TrimSpace(tt))
+	}
+	query := fmt.Sprintf(`
+		SELECT tx_id, broker, account_id, account_label, tx_type, sub_type, symbol, asset_type, side,
+		       quantity, price, net_amount, fees, currency, order_id, trade_date, settlement_date,
+		       tx_time, description, synced_at
+		FROM broker_transactions
+		WHERE symbol = '' AND description <> '' AND tx_type IN (%s)
+		ORDER BY tx_time DESC, tx_id DESC
+		LIMIT 1000
+	`, strings.Join(placeholders, ","))
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.BrokerTransaction, 0)
+	for rows.Next() {
+		var t domain.BrokerTransaction
+		var qtyS, pxS, netS, feeS string
+		if err := rows.Scan(
+			&t.TxID, &t.Broker, &t.AccountID, &t.AccountLabel, &t.TxType, &t.SubType,
+			&t.Symbol, &t.AssetType, &t.Side, &qtyS, &pxS, &netS, &feeS,
+			&t.Currency, &t.OrderID, &t.TradeDate, &t.SettlementDate,
+			&t.TxTime, &t.Description, &t.SyncedAt,
+		); err != nil {
+			return nil, err
+		}
+		t.Quantity = domain.Float64(domain.D(qtyS), 4)
+		t.Price = domain.Float64(domain.D(pxS), 4)
+		t.NetAmount = domain.Float64(domain.D(netS), 2)
+		t.Fees = domain.Float64(domain.D(feeS), 2)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// UpdateBrokerTransactionSymbols backfills missing symbols on existing rows without overwriting explicit symbols.
+func (s *Store) UpdateBrokerTransactionSymbols(ctx context.Context, updates map[string]string) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `UPDATE broker_transactions SET symbol = ? WHERE tx_id = ? AND symbol = ''`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for txID, sym := range updates {
+			cleanSym := strings.ToUpper(strings.TrimSpace(sym))
+			if strings.TrimSpace(txID) == "" || cleanSym == "" {
+				continue
+			}
+			if _, err := stmt.ExecContext(ctx, cleanSym, txID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // UpsertMarginSnapshots persists margin & buying power health for a broker's accounts.
 func (s *Store) UpsertMarginSnapshots(ctx context.Context, broker string, snaps []domain.MarginSnapshot) error {
 	nowISO := time.Now().UTC().Format(time.RFC3339)

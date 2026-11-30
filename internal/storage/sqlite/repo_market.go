@@ -266,8 +266,8 @@ func (s *Store) GetFundamentals(ctx context.Context) (map[string]domain.Fundamen
 	return out, rows.Err()
 }
 
-// GetFundamentalsLite fetches only lightweight classification/style fields, skipping heavy
-// ETF holdings, dividend histories, splits, and buyback blobs for fast slim polling.
+// GetFundamentalsLite fetches lightweight classification/style fields plus recent (last 18 months + upcoming)
+// dividend records for fast slim polling, skipping full multi-decade histories, ETF holdings, splits, and buybacks.
 func (s *Store) GetFundamentalsLite(ctx context.Context) (map[string]domain.FundamentalData, error) {
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT symbol, sector, industry, style_json, dividends_json, updated_at
@@ -278,6 +278,7 @@ func (s *Store) GetFundamentalsLite(ctx context.Context) (map[string]domain.Fund
 	}
 	defer rows.Close()
 
+	cutoff18M := time.Now().UTC().AddDate(0, -18, 0).Format("2006-01-02")
 	out := map[string]domain.FundamentalData{}
 	for rows.Next() {
 		var f domain.FundamentalData
@@ -298,12 +299,13 @@ func (s *Store) GetFundamentalsLite(ctx context.Context) (map[string]domain.Fund
 			f.StyleTone = styleObj.StyleTone
 		}
 		var divObj struct {
-			DivPsTTM        float64 `json:"div_ps_ttm"`
-			DivCount        int     `json:"div_count"`
-			LastEx          string  `json:"last_ex"`
-			NextEx          string  `json:"next_ex"`
-			NextPs          float64 `json:"next_ps"`
-			EstimatedNextPs float64 `json:"estimated_next_ps"`
+			DivPsTTM        float64                 `json:"div_ps_ttm"`
+			DivCount        int                     `json:"div_count"`
+			DivHistory      []domain.DividendRecord `json:"div_history"`
+			LastEx          string                  `json:"last_ex"`
+			NextEx          string                  `json:"next_ex"`
+			NextPs          float64                 `json:"next_ps"`
+			EstimatedNextPs float64                 `json:"estimated_next_ps"`
 		}
 		if json.Unmarshal([]byte(divS), &divObj) == nil {
 			f.DivPsTTM = divObj.DivPsTTM
@@ -312,6 +314,19 @@ func (s *Store) GetFundamentalsLite(ctx context.Context) (map[string]domain.Fund
 			f.NextEx = divObj.NextEx
 			f.NextPs = divObj.NextPs
 			f.EstimatedNextPs = divObj.EstimatedNextPs
+			if len(divObj.DivHistory) > 0 {
+				recent := make([]domain.DividendRecord, 0, 12)
+				for _, dh := range divObj.DivHistory {
+					d := dh.PayDate
+					if d == "" {
+						d = dh.ExDate
+					}
+					if d >= cutoff18M {
+						recent = append(recent, dh)
+					}
+				}
+				f.DivHistory = recent
+			}
 		}
 		out[f.Symbol] = f
 	}

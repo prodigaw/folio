@@ -42,6 +42,8 @@ import { ResearchHeroHeader } from '../components/research/ResearchHeroHeader';
 import { CockpitPage } from '../pages/CockpitPage';
 import { WorkstationShell } from '../components/layout/WorkstationShell';
 import { PortfolioPage } from '../pages/PortfolioPage';
+import { LedgerPage } from '../pages/LedgerPage';
+import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { RadarPage } from '../pages/RadarPage';
 import { LabPage } from '../pages/LabPage';
 import { LoginPage } from '../pages/LoginPage';
@@ -3127,6 +3129,101 @@ describe('Startup waterfall, hover-intent prefetch, and ephemeral session snapsh
     expect(xraySpy).toHaveBeenCalledTimes(1);
 
     vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('DividendBarChart sub-dollar precision & LedgerPage dividend symbol fallback', () => {
+  it('renders accurate fractional monthly dividend bars and totals without clamping below $1 to $0', () => {
+    const now = new Date();
+    const prevMo = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+    const payDate = `${prevMo.getFullYear()}-${String(prevMo.getMonth() + 1).padStart(2, '0')}-15`;
+
+    const positions = [
+      {
+        symbol: 'AVGO',
+        asset_type: 'EQUITY',
+        description: 'Broadcom Inc.',
+        quantity: 0.25,
+        avg_cost: 180,
+        cost_basis: 45,
+        last_price: 200,
+        prev_close: 198,
+        market_value: 50,
+        unrealized_pl: 5,
+        unrealized_pct: 11.1,
+        day_change: 0.5,
+        day_change_pct: 1.01,
+        weight_pct: 100,
+        annual_dividend: 0.65,
+        dividend_yield: 1.3,
+        lots: [],
+        fund: {
+          div_history: [{ ex: payDate, pay: payDate, ps: 1.52, cur: 'USD' }],
+        },
+      },
+    ];
+
+    const { unmount } = render(<DividendBarChart positions={positions as never} privacy={false} height={184} />);
+    expect(screen.getAllByText('$0.38').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText('$0')).not.toBeInTheDocument();
+    const peakBarBtn = screen.getByTitle(`${payDate.slice(0, 7)}: $0.38`);
+    expect(peakBarBtn.innerHTML).toContain('height: 100%');
+    unmount();
+  });
+
+  it('displays resolved symbol and gracefully falls back to description when symbol is empty in received dividends', async () => {
+    const divSpy = vi.spyOn(api, 'ledgerDividends').mockResolvedValue({
+      received_total: 0.02,
+      projected_annual: 0,
+      projected_45d: 0,
+      portfolio_yield: 0,
+      received: [
+        {
+          tx_id: 'schwab:135940144831',
+          broker: 'schwab',
+          account_id: 'acct-1',
+          account_label: '…E7D8',
+          symbol: 'TXN',
+          date: '2026-11-10',
+          net_amount: 0.01,
+          description: 'TEXAS INSTRS INC',
+        },
+        {
+          tx_id: 'schwab:unknown-1',
+          broker: 'schwab',
+          account_id: 'acct-1',
+          account_label: '…E7D8',
+          symbol: '',
+          date: '2026-11-08',
+          net_amount: 0.01,
+          description: 'MYSTERY CO INC',
+        },
+      ],
+      upcoming_45d: [],
+      monthly: [],
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <MemoryRouter initialEntries={['/ledger?tab=dividends']}>
+              <Routes>
+                <Route path="/ledger" element={<LedgerPage isDemo={false} />} />
+              </Routes>
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findAllByText('TXN')).not.toHaveLength(0);
+    expect(await screen.findAllByText('MYSTERY CO INC')).not.toHaveLength(0);
+    expect(divSpy).toHaveBeenCalled();
+
+    unmount();
     vi.restoreAllMocks();
   });
 });

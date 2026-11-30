@@ -484,3 +484,45 @@ func TestQueryEquityCurve1DWindowIs24Hours(t *testing.T) {
 		t.Fatalf("unexpected 1d timestamps: %+v", rows1d)
 	}
 }
+
+func TestGetFundamentalsLitePreservesRecentDivHistory(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC()
+	recentEx := now.AddDate(0, -2, 0).Format("2006-01-02")
+	recentPay := now.AddDate(0, -1, 0).Format("2006-01-02")
+	oldEx := now.AddDate(-3, 0, 0).Format("2006-01-02")
+	oldPay := now.AddDate(-3, 0, 10).Format("2006-01-02")
+
+	err = st.UpsertFundamentals(ctx, []domain.FundamentalData{{
+		Symbol:   "AVGO",
+		Sector:   "Technology",
+		DivPsTTM: 2.6,
+		DivCount: 64,
+		DivHistory: []domain.DividendRecord{
+			{ExDate: recentEx, PayDate: recentPay, PerShare: 0.65, Currency: "USD"},
+			{ExDate: oldEx, PayDate: oldPay, PerShare: 0.46, Currency: "USD"},
+		},
+		UpdatedAt: now.Format(time.RFC3339),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lite, err := st.GetFundamentalsLite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	avgo, ok := lite["AVGO"]
+	if !ok {
+		t.Fatalf("expected AVGO in GetFundamentalsLite, got %+v", lite)
+	}
+	if len(avgo.DivHistory) != 1 || avgo.DivHistory[0].PayDate != recentPay {
+		t.Fatalf("expected only recent 18m div_history preserved in lite mode, got %+v", avgo.DivHistory)
+	}
+}

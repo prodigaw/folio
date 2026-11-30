@@ -143,6 +143,13 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 	if assetType == "" {
 		assetType = "EQUITY"
 	}
+	if sym == "" {
+		if topSym := strings.ToUpper(strField(raw, "symbol")); topSym != "" && topSym != "CURRENCY_USD" {
+			if validSym, err := domain.ValidateSymbol(topSym); err == nil {
+				sym = validSym
+			}
+		}
+	}
 
 	normType := rawType
 	subTag := rawType + "/" + subType

@@ -864,61 +864,80 @@ export const LedgerPage: React.FC<{
                               </tr>
                             </thead>
                             <tbody>
-                              {received.map((d) => (
-                                <tr key={d.tx_id}>
-                                  <td className="num font-medium">{d.date}</td>
-                                  <td>
-                                    <button
-                                      type="button"
-                                      onClick={() => navigate(`/research/${encodeURIComponent(d.symbol)}`)}
-                                      className="num font-bold cursor-pointer hover:underline"
+                              {received.map((d) => {
+                                const sym = d.symbol.trim();
+                                return (
+                                  <tr key={d.tx_id}>
+                                    <td className="num font-medium">{d.date}</td>
+                                    <td>
+                                      {sym ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => navigate(`/research/${encodeURIComponent(sym)}`)}
+                                          title={d.description || sym}
+                                          className="num font-bold cursor-pointer hover:underline"
+                                        >
+                                          {sym}
+                                        </button>
+                                      ) : (
+                                        <span
+                                          className="text-xs font-medium"
+                                          style={{ color: 'var(--text-secondary)' }}
+                                          title={d.description || undefined}
+                                        >
+                                          {d.description || '—'}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                      {d.account_label}
+                                    </td>
+                                    <td
+                                      className="num text-right font-semibold"
+                                      style={{ color: directionColor(d.net_amount) }}
                                     >
-                                      {d.symbol}
-                                    </button>
-                                  </td>
-                                  <td className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                                    {d.account_label}
-                                  </td>
-                                  <td
-                                    className="num text-right font-semibold"
-                                    style={{ color: directionColor(d.net_amount) }}
-                                  >
-                                    {fmtMoney(d.net_amount, privacy, true)}
-                                  </td>
-                                </tr>
-                              ))}
+                                      {fmtMoney(d.net_amount, privacy, true)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
 
                         <div className="md:hidden space-y-2">
-                          {received.map((d) => (
-                            <div
-                              key={d.tx_id}
-                              onClick={() => navigate(`/research/${encodeURIComponent(d.symbol)}`)}
-                              className="rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--surface)',
-                                boxShadow: 'inset 0 0 0 1px var(--border)',
-                              }}
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <TickerChip symbol={d.symbol} />
-                                <div className="min-w-0">
-                                  <div className="num text-[14px] font-bold">{d.symbol}</div>
-                                  <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                                    {d.date} · {d.account_label}
+                          {received.map((d) => {
+                            const sym = d.symbol.trim();
+                            return (
+                              <div
+                                key={d.tx_id}
+                                onClick={sym ? () => navigate(`/research/${encodeURIComponent(sym)}`) : undefined}
+                                className={`rounded-xl p-3 flex items-center justify-between gap-2 ${sym ? 'cursor-pointer' : ''}`}
+                                style={{
+                                  backgroundColor: 'var(--surface)',
+                                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                                }}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  {sym && <TickerChip symbol={sym} />}
+                                  <div className="min-w-0">
+                                    <div className="num text-[14px] font-bold truncate">
+                                      {sym || d.description || '现金股息'}
+                                    </div>
+                                    <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                                      {d.date} · {d.account_label}
+                                    </div>
                                   </div>
                                 </div>
+                                <div
+                                  className="num text-[15px] font-semibold shrink-0"
+                                  style={{ color: directionColor(d.net_amount) }}
+                                >
+                                  {fmtMoney(d.net_amount, privacy, true)}
+                                </div>
                               </div>
-                              <div
-                                className="num text-[15px] font-semibold shrink-0"
-                                style={{ color: directionColor(d.net_amount) }}
-                              >
-                                {fmtMoney(d.net_amount, privacy, true)}
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </>
                     )}

@@ -149,8 +149,8 @@ func (e *Engine) PortfolioSummary(ctx context.Context) (domain.PortfolioSummary,
 	return e.portfolioSummary(ctx, false)
 }
 
-// PortfolioSummaryLite skips heavy fundamentals blobs (div_history, etf_holdings, splits, buybacks)
-// for ultra-fast slim polling while preserving all prices, weights, cash, accounts, and HIFO hints.
+// PortfolioSummaryLite skips heavy fundamentals blobs (full div_history, etf_holdings, splits, buybacks)
+// while preserving recent dividend history (18m) for cashflow charts, prices, weights, cash, accounts, and HIFO hints.
 func (e *Engine) PortfolioSummaryLite(ctx context.Context) (domain.PortfolioSummary, error) {
 	return e.portfolioSummary(ctx, true)
 }

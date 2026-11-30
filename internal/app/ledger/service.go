@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"folio/internal/app/demo"
@@ -16,10 +17,12 @@ import (
 )
 
 type Service struct {
-	cfgMgr   *config.Manager
-	store    *sqlite.Store
-	clock    *domain.MarketClock
-	registry *broker.Registry
+	cfgMgr     *config.Manager
+	store      *sqlite.Store
+	clock      *domain.MarketClock
+	registry   *broker.Registry
+	backfillMu sync.Mutex
+	backfilled bool
 }
 
 func NewService(cfgMgr *config.Manager, store *sqlite.Store, clock *domain.MarketClock, reg *broker.Registry) *Service {
@@ -70,6 +73,7 @@ func (s *Service) SyncTransactions(ctx context.Context, days int) map[string]any
 					txs[i].AccountLabel = a.AccountNumberMasked
 				}
 			}
+			s.resolveTransactionsSlice(ctx, txs, true, false)
 			if err := s.store.UpsertBrokerTransactions(ctx, txs); err != nil {
 				errs = append(errs, err.Error())
 				continue
@@ -77,6 +81,10 @@ func (s *Service) SyncTransactions(ctx context.Context, days int) map[string]any
 			synced += len(txs)
 		}
 	}
+	s.backfillEmptySymbols(ctx, true)
+	s.backfillMu.Lock()
+	s.backfilled = true
+	s.backfillMu.Unlock()
 
 	return map[string]any{
 		"ok":     len(errs) == 0,
@@ -112,7 +120,13 @@ func (s *Service) loadTransactions(ctx context.Context, filter sqlite.Transactio
 		sort.Slice(out, func(i, j int) bool { return out[i].TxTime > out[j].TxTime })
 		return out, nil
 	}
-	return s.store.ListBrokerTransactions(ctx, filter)
+	s.ensureEmptySymbolsBackfilled(ctx)
+	txs, err := s.store.ListBrokerTransactions(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	s.resolveTransactionsSlice(ctx, txs, false, true)
+	return txs, nil
 }
 
 func (s *Service) EffectiveMethod(requested string) string {

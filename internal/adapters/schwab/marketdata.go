@@ -501,6 +501,57 @@ func (c *Client) GetInstrumentFundamentals(ctx context.Context, symbol string) (
 	return payload.Instruments[0].Fundamental, nil
 }
 
+// SearchInstrumentsByDesc queries Schwab /marketdata/v1/instruments with projection=desc-search
+// to resolve company names (e.g. from DIVIDEND_OR_INTEREST descriptions) into US equity/ETF tickers.
+func (c *Client) SearchInstrumentsByDesc(ctx context.Context, query string) ([]domain.SearchResult, error) {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return nil, nil
+	}
+	q := url.Values{
+		"symbol":     {trimmed},
+		"projection": {"desc-search"},
+	}
+	b, _, err := c.doJSON(ctx, http.MethodGet, "/marketdata/v1/instruments", q, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Instruments []struct {
+			Symbol      string `json:"symbol"`
+			Description string `json:"description"`
+			AssetType   string `json:"assetType"`
+			Exchange    string `json:"exchange"`
+		} `json:"instruments"`
+	}
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]domain.SearchResult, 0, len(payload.Instruments))
+	for _, inst := range payload.Instruments {
+		at := strings.ToUpper(strings.TrimSpace(inst.AssetType))
+		if at == "OPTION" || at == "CURRENCY" || at == "CASH_EQUIVALENT" {
+			continue
+		}
+		sym, vErr := domain.ValidateSymbol(inst.Symbol)
+		if vErr != nil {
+			continue
+		}
+		normAT := "EQUITY"
+		if at == "ETF" || at == "COLLECTIVE_INVESTMENT" || strings.Contains(strings.ToUpper(inst.Description), "ETF") {
+			normAT = "ETF"
+		}
+		out = append(out, domain.SearchResult{
+			Symbol:    sym,
+			Name:      strings.TrimSpace(inst.Description),
+			AssetType: normAT,
+			Exchange:  strings.TrimSpace(inst.Exchange),
+			Source:    "schwab",
+		})
+	}
+	return out, nil
+}
+
 // GetMarketMovers fetches S&P 500 market breadth movers from Schwab /marketdata/v1/movers/{index}.
 func (c *Client) GetMarketMovers(ctx context.Context, index, direction string) ([]map[string]any, error) {
 	if index == "" {

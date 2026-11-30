@@ -148,3 +148,31 @@ func TestFetchTransactionsPreservesExactActivityAndOrderIDs(t *testing.T) {
 		t.Fatalf("expected order_id 1008805952530, got %q", txs[0].OrderID)
 	}
 }
+
+func TestSearchInstrumentsByDesc(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/marketdata/v1/instruments" ||
+			r.URL.Query().Get("projection") != "desc-search" ||
+			r.URL.Query().Get("symbol") != "TEXAS INSTRUMENTS" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"instruments": [
+				{"symbol": "TXN", "description": "TEXAS INSTRUMENTS INC", "assetType": "EQUITY", "exchange": "NASDAQ"},
+				{"symbol": "TXN_OPT", "description": "Option", "assetType": "OPTION", "exchange": "OPRA"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	cli := newTestSchwabClient(t, srv.URL)
+	hits, err := cli.SearchInstrumentsByDesc(context.Background(), "TEXAS INSTRUMENTS")
+	if err != nil {
+		t.Fatalf("SearchInstrumentsByDesc failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Symbol != "TXN" {
+		t.Fatalf("expected single equity hit TXN, got %+v", hits)
+	}
+}
