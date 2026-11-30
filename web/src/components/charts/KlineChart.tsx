@@ -25,10 +25,14 @@ import {
 } from 'lucide-react';
 import type { AlertRule, KlineBar, SymbolExecutionsResponse, TradeOrder } from '../../types/api';
 import {
+  KLINE_BAR_SPACE_MAX,
+  KLINE_BAR_SPACE_MIN,
+  clampKlineBarSpace,
   usePreferences,
   type KlineCompareSymbol,
   type KlineRange,
   type KlineScaleType,
+  type KlineZoomScaleMap,
   type SubIndicator,
 } from '../../context/PreferencesContext';
 import { subscribeLiveQuote } from '../../hooks/useLiveStream';
@@ -242,6 +246,73 @@ export function resolveDefaultVisibleBars(range: KlineRange, isMobile: boolean):
   }
 }
 
+export interface ChartViewportPlan {
+  barSpace: number;
+  rightPadPx: number;
+  usedSavedZoom: boolean;
+  shouldRequestFullHistory: boolean;
+}
+
+/**
+ * Resolves the target barSpace for initial render or timeframe/symbol switch.
+ * When `rememberZoom` is enabled and a saved barSpace exists for the active timeframe
+ * (e.g., daily / weekly / intraday), restores that zoom level directly while guarding
+ * against tiny squished short-history tickers and requesting Stage-2 history when needed.
+ */
+export function resolveChartViewportPlan(params: {
+  period: KlineRange;
+  barCount: number;
+  plotWidth: number;
+  isMobile: boolean;
+  rememberZoom: boolean;
+  savedBarSpace?: number | null;
+  hasMoreHistory?: boolean;
+}): ChartViewportPlan {
+  const {
+    period,
+    barCount,
+    plotWidth,
+    isMobile,
+    rememberZoom,
+    savedBarSpace,
+    hasMoreHistory = false,
+  } = params;
+  const rightPadPx = isMobile ? 30 : 48;
+  const usableW = Math.max(120, plotWidth - rightPadPx);
+  const fitAllBarSpace = Math.max(
+    KLINE_BAR_SPACE_MIN,
+    Math.min(36, usableW / Math.max(12, barCount))
+  );
+
+  const validSaved = rememberZoom ? clampKlineBarSpace(savedBarSpace) : null;
+  if (validSaved !== null) {
+    const estVisibleBars = usableW / validSaved;
+    const shouldRequestFullHistory = Boolean(
+      hasMoreHistory && barCount > 0 && estVisibleBars >= Math.max(0, barCount - 24)
+    );
+    const barSpace =
+      !hasMoreHistory && barCount > 0 && barCount * validSaved < usableW * 0.35
+        ? Math.max(validSaved, fitAllBarSpace)
+        : validSaved;
+    return {
+      barSpace,
+      rightPadPx,
+      usedSavedZoom: true,
+      shouldRequestFullHistory,
+    };
+  }
+
+  const defBars = resolveDefaultVisibleBars(period, isMobile);
+  const count = defBars === null ? barCount : Math.min(barCount, defBars);
+  const barSpace = Math.max(0.08, Math.min(36, usableW / Math.max(12, count)));
+  return {
+    barSpace,
+    rightPadPx,
+    usedSavedZoom: false,
+    shouldRequestFullHistory: false,
+  };
+}
+
 function colorWithAlpha(rawColor: string, alpha: number): string {
   const c = rawColor.trim();
   if (c.startsWith('#')) {
@@ -385,6 +456,11 @@ export const KlineChart: React.FC<{
     klineStyle,
     klineCompare,
     setKlineCompare,
+    klineRememberZoom,
+    klineZoomScales,
+    setKlineZoomScale,
+    clearKlineZoomScale,
+    klineZoomResetSeq,
     klineParams,
     subInd,
     subInd2,
@@ -400,6 +476,16 @@ export const KlineChart: React.FC<{
   klineRangeRef.current = klineRange;
   const timezoneRef = useRef<string>(resolvedTimezone);
   timezoneRef.current = resolvedTimezone;
+  const klineRememberZoomRef = useRef<boolean>(klineRememberZoom);
+  klineRememberZoomRef.current = klineRememberZoom;
+  const klineZoomScalesRef = useRef<KlineZoomScaleMap>(klineZoomScales);
+  klineZoomScalesRef.current = klineZoomScales;
+  const setKlineZoomScaleRef = useRef(setKlineZoomScale);
+  setKlineZoomScaleRef.current = setKlineZoomScale;
+  const liveZoomByRangeRef = useRef<KlineZoomScaleMap>({ ...klineZoomScales });
+  const zoomSaveTimerRef = useRef<number | null>(null);
+  const pendingZoomSaveRef = useRef<{ range: KlineRange; barSpace: number } | null>(null);
+  const lastZoomResetSeqRef = useRef<number>(klineZoomResetSeq);
   const lastViewportKeyRef = useRef<string>('');
   const lastDataSigRef = useRef<string>('');
   const lastFirstTsRef = useRef<number>(0);
@@ -503,30 +589,86 @@ export const KlineChart: React.FC<{
     : 368;
   const totalChartHeight = baseMainHeight + volPaneH + subPaneH + subPane2H;
 
-  // Apply comfortable default visible bar count per timeframe (moomoo/TradingView style)
-  const applyDefaultViewport = useCallback(
-    (chart: Chart | null, seriesBars: KlineBar[], period: KlineRange) => {
+  const commitZoomScale = useCallback((range: KlineRange, barSpace: number) => {
+    if (!klineRememberZoomRef.current) return;
+    const clamped = clampKlineBarSpace(barSpace);
+    if (clamped === null) return;
+    if (zoomSaveTimerRef.current !== null) {
+      window.clearTimeout(zoomSaveTimerRef.current);
+      zoomSaveTimerRef.current = null;
+    }
+    pendingZoomSaveRef.current = null;
+    liveZoomByRangeRef.current = { ...liveZoomByRangeRef.current, [range]: clamped };
+    setKlineZoomScaleRef.current(range, clamped);
+  }, []);
+
+  const flushPendingZoomSave = useCallback(() => {
+    if (zoomSaveTimerRef.current !== null) {
+      window.clearTimeout(zoomSaveTimerRef.current);
+      zoomSaveTimerRef.current = null;
+    }
+    const pending = pendingZoomSaveRef.current;
+    pendingZoomSaveRef.current = null;
+    if (pending && klineRememberZoomRef.current) {
+      setKlineZoomScaleRef.current(pending.range, pending.barSpace);
+    }
+  }, []);
+
+  const scheduleZoomPersist = useCallback((range: KlineRange, barSpace: number) => {
+    if (!klineRememberZoomRef.current) return;
+    const clamped = clampKlineBarSpace(barSpace);
+    if (clamped === null) return;
+    liveZoomByRangeRef.current = { ...liveZoomByRangeRef.current, [range]: clamped };
+    pendingZoomSaveRef.current = { range, barSpace: clamped };
+    if (zoomSaveTimerRef.current !== null) {
+      window.clearTimeout(zoomSaveTimerRef.current);
+    }
+    zoomSaveTimerRef.current = window.setTimeout(() => {
+      zoomSaveTimerRef.current = null;
+      const pending = pendingZoomSaveRef.current;
+      pendingZoomSaveRef.current = null;
+      if (pending && klineRememberZoomRef.current) {
+        setKlineZoomScaleRef.current(pending.range, pending.barSpace);
+      }
+    }, 180);
+  }, []);
+
+  // Apply saved per-timeframe zoom scale (when enabled) or comfortable default visible bar count
+  const applyViewport = useCallback(
+    (chart: Chart | null, seriesBars: KlineBar[], period: KlineRange, forceDefault = false) => {
       if (!chart || seriesBars.length === 0) return;
       const size = chart.getSize(CANDLE_PANE_ID, 'main');
       const plotW = Math.max(240, size?.width || containerRef.current?.clientWidth || 720);
       const mobile = typeof window !== 'undefined' && window.innerWidth <= 640;
-      const rightPadPx = mobile ? 30 : 48;
+      const savedBarSpace = forceDefault
+        ? null
+        : liveZoomByRangeRef.current[period] ?? klineZoomScalesRef.current[period] ?? null;
 
-      const defBars = resolveDefaultVisibleBars(period, mobile);
-      const count = defBars === null ? seriesBars.length : Math.min(seriesBars.length, defBars);
-      const targetBarSpace = Math.max(0.08, Math.min(36, (plotW - rightPadPx) / Math.max(12, count)));
-      chart.setOffsetRightDistance(rightPadPx);
-      chart.setBarSpace(targetBarSpace);
+      const plan = resolveChartViewportPlan({
+        period,
+        barCount: seriesBars.length,
+        plotWidth: plotW,
+        isMobile: mobile,
+        rememberZoom: klineRememberZoomRef.current,
+        savedBarSpace,
+        hasMoreHistory: hasMoreHistoryRef.current,
+      });
+
+      chart.setBarSpace(plan.barSpace);
+      chart.setOffsetRightDistance(plan.rightPadPx);
       chart.scrollToRealTime(0);
       setScrolledAway(false);
+      if (plan.shouldRequestFullHistory) {
+        onRequestFullHistoryRef.current?.();
+      }
     },
     []
   );
 
   // Quick range zoom (1M / 3M / 6M / YTD / 1Y / 5Y / 全景)
   const applyQuickZoom = useCallback(
-    (chart: Chart, seriesBars: KlineBar[], days: number | 'ytd' | 'all', animateMs = 160) => {
-      if (seriesBars.length === 0) return;
+    (chart: Chart, seriesBars: KlineBar[], days: number | 'ytd' | 'all', animateMs = 160): number | null => {
+      if (seriesBars.length === 0) return null;
       const size = chart.getSize(CANDLE_PANE_ID, 'main');
       const plotW = Math.max(240, size?.width || containerRef.current?.clientWidth || 720);
       const rightPadPx = isMobileViewport ? 28 : 44;
@@ -545,10 +687,11 @@ export const KlineChart: React.FC<{
         count = Math.max(10, seriesBars.length - startIdx);
       }
       const targetBarSpace = Math.max(0.06, Math.min(36, (plotW - rightPadPx) / Math.max(8, count)));
-      chart.setOffsetRightDistance(rightPadPx);
       chart.setBarSpace(targetBarSpace);
+      chart.setOffsetRightDistance(rightPadPx);
       chart.scrollToRealTime(animateMs);
       setScrolledAway(false);
+      return targetBarSpace;
     },
     [isMobileViewport]
   );
@@ -556,13 +699,17 @@ export const KlineChart: React.FC<{
   const handleQuickZoom = (days: number | 'ytd' | 'all') => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
-    if (hasMoreHistory && (days === 'all' || (typeof days === 'number' && days > 365))) {
+    const needsBackfill = hasMoreHistory && (days === 'all' || (typeof days === 'number' && days > 365));
+    if (needsBackfill) {
       pendingZoomRef.current = days;
       onRequestFullHistory?.();
     } else {
       pendingZoomRef.current = null;
     }
-    applyQuickZoom(chart, bars, days, 160);
+    const targetBarSpace = applyQuickZoom(chart, bars, days, 160);
+    if (targetBarSpace !== null && klineRememberZoomRef.current) {
+      commitZoomScale(klineRangeRef.current, targetBarSpace);
+    }
   };
 
   // Helper: deterministic Folio "Nova" palette directly from React theme + updown state
@@ -930,7 +1077,7 @@ export const KlineChart: React.FC<{
       timezone: resolvedTimezone,
       styles: buildStyles(),
       layout: {
-        barSpaceLimit: { min: 0.05, max: 40 },
+        barSpaceLimit: { min: KLINE_BAR_SPACE_MIN, max: KLINE_BAR_SPACE_MAX },
       },
     });
     if (!chart) return;
@@ -987,8 +1134,22 @@ export const KlineChart: React.FC<{
       }
     };
 
+    // Persist user zoom scale per timeframe (wheel / trackpad / pinch / x-axis drag / hotkey)
+    const onZoom = () => {
+      if (!klineRememberZoomRef.current) return;
+      try {
+        const barSpace = chart.getBarSpace().bar;
+        if (!Number.isFinite(barSpace) || barSpace <= 0) return;
+        scheduleZoomPersist(klineRangeRef.current, barSpace);
+      } catch {
+        // ignore if chart disposing
+      }
+    };
+
     chart.subscribeAction('onCrosshairChange', onCrosshair);
     chart.subscribeAction('onVisibleRangeChange', onRangeChange);
+    chart.subscribeAction('onZoom', onZoom);
+    window.addEventListener('pagehide', flushPendingZoomSave);
 
     // ResizeObserver for sidebar collapse, window resize, workspace card span change, orientation change
     let roRaf: number | null = null;
@@ -1130,8 +1291,11 @@ export const KlineChart: React.FC<{
     el.addEventListener('touchcancel', onTouchEndOrCancelCapture, { capture: true, passive: true });
 
     return () => {
+      flushPendingZoomSave();
+      window.removeEventListener('pagehide', flushPendingZoomSave);
       chart.unsubscribeAction('onCrosshairChange', onCrosshair);
       chart.unsubscribeAction('onVisibleRangeChange', onRangeChange);
+      chart.unsubscribeAction('onZoom', onZoom);
       if (ro) ro.disconnect();
       if (roRaf !== null) window.cancelAnimationFrame(roRaf);
       el.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
@@ -1152,9 +1316,36 @@ export const KlineChart: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bars.length > 0]);
 
+  // 1b. Cancel pending zoom save if user disables remember-zoom, and snap back to default on explicit reset
+  useEffect(() => {
+    if (!klineRememberZoom) {
+      if (zoomSaveTimerRef.current !== null) {
+        window.clearTimeout(zoomSaveTimerRef.current);
+        zoomSaveTimerRef.current = null;
+      }
+      pendingZoomSaveRef.current = null;
+    }
+  }, [klineRememberZoom]);
+
+  useEffect(() => {
+    if (klineZoomResetSeq === lastZoomResetSeqRef.current) return;
+    lastZoomResetSeqRef.current = klineZoomResetSeq;
+    if (zoomSaveTimerRef.current !== null) {
+      window.clearTimeout(zoomSaveTimerRef.current);
+      zoomSaveTimerRef.current = null;
+    }
+    pendingZoomSaveRef.current = null;
+    liveZoomByRangeRef.current = { ...klineZoomScales };
+    const chart = chartRef.current;
+    if (chart && barsRef.current.length > 0 && klineZoomScales[klineRange] === undefined) {
+      applyViewport(chart, bars, klineRange, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [klineZoomResetSeq]);
+
   // 2. Sync symbol, period, and bars into live KLineChart:
   //    - Incremental update via subscribeBar callback when only the tail bar(s) changed (zero flicker / zero resetData!)
-  //    - Full resetData + comfortable default viewport only on symbol/period switch or history shape change.
+  //    - Full resetData + saved/default viewport on symbol/period switch or history backfill.
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || bars.length === 0) return;
@@ -1162,10 +1353,21 @@ export const KlineChart: React.FC<{
     const lastBar = bars[bars.length - 1];
     const dataSig = `${bars.length}:${bars[0].t}:${lastBar.t}:${lastBar.c}:${lastBar.v ?? 0}`;
     if (viewportKey === lastViewportKeyRef.current && dataSig === lastDataSigRef.current) {
+      if (pendingZoomRef.current !== null && !hasMoreHistory) {
+        const pz = pendingZoomRef.current;
+        pendingZoomRef.current = null;
+        const targetBarSpace = applyQuickZoom(chart, bars, pz, 0);
+        if (targetBarSpace !== null && klineRememberZoomRef.current) {
+          commitZoomScale(klineRange, targetBarSpace);
+        }
+      }
       return;
     }
 
     const viewportChanged = viewportKey !== lastViewportKeyRef.current;
+    if (viewportChanged) {
+      flushPendingZoomSave();
+    }
     const prevFirstT = lastFirstTsRef.current;
     const prevLen = lastBarLenRef.current;
     const canIncrementalUpdate =
@@ -1218,12 +1420,15 @@ export const KlineChart: React.FC<{
     chart.resetData();
     if (viewportChanged) {
       pendingZoomRef.current = null;
-      applyDefaultViewport(chart, bars, klineRange);
+      applyViewport(chart, bars, klineRange);
     } else if (isHistoryBackfill) {
       const pendingZoom = pendingZoomRef.current;
       if (pendingZoom !== null) {
         pendingZoomRef.current = null;
-        applyQuickZoom(chart, bars, pendingZoom, 0);
+        const targetBarSpace = applyQuickZoom(chart, bars, pendingZoom, 0);
+        if (targetBarSpace !== null && klineRememberZoomRef.current) {
+          commitZoomScale(klineRange, targetBarSpace);
+        }
       } else {
         if (preservedBarSpace > 0) {
           chart.setBarSpace(preservedBarSpace);
@@ -1237,7 +1442,7 @@ export const KlineChart: React.FC<{
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, klineRange, extendedHours, klineData]);
+  }, [symbol, klineRange, extendedHours, klineData, hasMoreHistory]);
 
   // 2b. Direct SSE real-time tick streaming into the forming last candle (zero React re-renders)
   useEffect(() => {
@@ -2559,6 +2764,18 @@ export const KlineChart: React.FC<{
                   {win.label}
                 </button>
               ))}
+              {klineRememberZoom && clampKlineBarSpace(klineZoomScales[klineRange]) !== null && (
+                <button
+                  type="button"
+                  data-testid="kline-reset-zoom-btn"
+                  onClick={() => clearKlineZoomScale(klineRange)}
+                  title="恢复当前周期默认缩放比例"
+                  className="press ml-auto h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)]"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  默认缩放
+                </button>
+              )}
             </div>
           )}
         </div>

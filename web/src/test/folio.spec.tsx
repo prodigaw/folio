@@ -19,6 +19,7 @@ import {
   DEFAULT_KLINE_TIMEZONE,
   fmtBarTimestamp,
   KlineChart,
+  resolveChartViewportPlan,
   resolveDefaultVisibleBars,
   resolveTimezoneLabel,
 } from '../components/charts/KlineChart';
@@ -285,6 +286,8 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     // Switch to 样式与参数 tab and verify scale/style/compare/parameter controls exist cleanly separated
     fireEvent.click(screen.getByRole('radio', { name: '样式与参数' }));
     expect(screen.getByText('Y 轴坐标')).toBeInTheDocument();
+    expect(screen.getByText('自动保留上次缩放比例')).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: '自动保留上次缩放比例' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByText('指标周期参数')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: '指标与标注' }));
 
@@ -319,6 +322,114 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
     expect(resolveDefaultVisibleBars('year', false)).toBeNull();
     expect(resolveDefaultVisibleBars('5m', false)).toBe(96);
     expect(resolveDefaultVisibleBars('60m', false)).toBe(96);
+  });
+
+  it('resolves saved per-timeframe zoom scale when enabled, requests Stage-2 history when needed, and guards short tickers', () => {
+    const restored = resolveChartViewportPlan({
+      period: 'day',
+      barCount: 360,
+      plotWidth: 720,
+      isMobile: false,
+      rememberZoom: true,
+      savedBarSpace: 3.2,
+      hasMoreHistory: true,
+    });
+    expect(restored.usedSavedZoom).toBe(true);
+    expect(restored.barSpace).toBe(3.2);
+    expect(restored.shouldRequestFullHistory).toBe(false);
+
+    // Wide zoomed-out daily scale (e.g. 5Y) should request Stage-2 full history immediately
+    const wideDay = resolveChartViewportPlan({
+      period: 'day',
+      barCount: 360,
+      plotWidth: 720,
+      isMobile: false,
+      rememberZoom: true,
+      savedBarSpace: 0.7,
+      hasMoreHistory: true,
+    });
+    expect(wideDay.usedSavedZoom).toBe(true);
+    expect(wideDay.barSpace).toBe(0.7);
+    expect(wideDay.shouldRequestFullHistory).toBe(true);
+
+    // Tiny barSpace from a 40-year 全景 stock expands cleanly on a 30-bar IPO without mutating saved state
+    const shortIpo = resolveChartViewportPlan({
+      period: 'day',
+      barCount: 30,
+      plotWidth: 720,
+      isMobile: false,
+      rememberZoom: true,
+      savedBarSpace: 0.1,
+      hasMoreHistory: false,
+    });
+    expect(shortIpo.usedSavedZoom).toBe(true);
+    expect(shortIpo.barSpace).toBeCloseTo((720 - 48) / 30, 3);
+
+    // When rememberZoom is disabled, always falls back to default visible bars
+    const disabled = resolveChartViewportPlan({
+      period: 'day',
+      barCount: 360,
+      plotWidth: 720,
+      isMobile: false,
+      rememberZoom: false,
+      savedBarSpace: 3.2,
+      hasMoreHistory: true,
+    });
+    expect(disabled.usedSavedZoom).toBe(false);
+    expect(disabled.barSpace).toBeCloseTo((720 - 48) / 120, 3);
+  });
+
+  it('exposes automatic chart zoom memory toggle and reset action in SettingsPage preferences tab', async () => {
+    localStorage.clear();
+    localStorage.setItem('folio.klineZoomScales.v1', JSON.stringify({ day: 3.5 }));
+    vi.spyOn(api, 'settings').mockResolvedValue({
+      readonly: true,
+      values: {} as never,
+      defaults: {} as never,
+      overrides: {},
+      limits: {},
+      options: {
+        quotes_provider: [],
+        cost_basis_method: [],
+        manage_mode: [],
+        prune_scope: [],
+        display_timezone: [],
+        moomoo_groups: [],
+      },
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <MemoryRouter initialEntries={['/settings']}>
+              <SettingsPage
+                isDemo={true}
+                sseConnected={false}
+                onSync={async () => {}}
+                onExportCsv={() => {}}
+                onOpenImportCsv={() => {}}
+                onLogout={() => {}}
+              />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    const toggle = screen.getByRole('switch', { name: '自动保留上次图表缩放比例' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(localStorage.getItem('folio.klineRememberZoom')).toBe('0');
+
+    const resetBtn = screen.getByRole('button', { name: /重置缩放/ });
+    fireEvent.click(resetBtn);
+    expect(localStorage.getItem('folio.klineZoomScales.v1')).toBeNull();
+
+    unmount();
+    vi.restoreAllMocks();
   });
 
   it('formats K-line timestamps consistently in Beijing Time (Asia/Shanghai) by default', () => {

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CostBasisMethod, CurveRange } from '../types/api';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -21,6 +21,17 @@ export type KlineScaleType = 'normal' | 'logarithm' | 'percentage';
 export type KlineCandleStyle = 'candle_solid' | 'candle_up_stroke' | 'ohlc' | 'area';
 export type KlineCompareSymbol = '' | 'SPY' | 'QQQ';
 export type BenchmarkSymbol = '' | 'SPY' | 'QQQ';
+export type KlineZoomScaleMap = Partial<Record<KlineRange, number>>;
+
+export const KLINE_BAR_SPACE_MIN = 0.05;
+export const KLINE_BAR_SPACE_MAX = 40;
+
+export function clampKlineBarSpace(val: unknown): number | null {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const clamped = Math.max(KLINE_BAR_SPACE_MIN, Math.min(KLINE_BAR_SPACE_MAX, n));
+  return Math.round(clamped * 1000) / 1000;
+}
 
 export interface KlineIndicatorParams {
   ma: [number, number, number, number, number, number];
@@ -244,6 +255,15 @@ interface PreferencesContextValue {
   klineCompare: KlineCompareSymbol;
   setKlineCompare: (c: KlineCompareSymbol) => void;
 
+  klineRememberZoom: boolean;
+  setKlineRememberZoom: (v: boolean) => void;
+
+  klineZoomScales: KlineZoomScaleMap;
+  setKlineZoomScale: (range: KlineRange, barSpace: number) => void;
+  clearKlineZoomScale: (range: KlineRange) => void;
+  resetKlineZoomScales: () => void;
+  klineZoomResetSeq: number;
+
   klineParams: KlineIndicatorParams;
   updateKlineParams: (patch: Partial<KlineIndicatorParams>) => void;
   resetKlineParams: () => void;
@@ -301,6 +321,8 @@ function writeLS(key: string, val: string) {
 
 const KLINE_SETTINGS_LS_KEY = 'folio.klineSettings.v1';
 const KLINE_PARAMS_LS_KEY = 'folio.klineParams.v1';
+const KLINE_REMEMBER_ZOOM_LS_KEY = 'folio.klineRememberZoom';
+const KLINE_ZOOM_SCALES_LS_KEY = 'folio.klineZoomScales.v1';
 
 const ALL_KLINE_RANGES: KlineRange[] = [
   'intraday',
@@ -315,6 +337,23 @@ const ALL_KLINE_RANGES: KlineRange[] = [
   'quarter',
   'year',
 ];
+
+function readKlineZoomScales(): KlineZoomScaleMap {
+  try {
+    const raw = localStorage.getItem(KLINE_ZOOM_SCALES_LS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: KlineZoomScaleMap = {};
+    for (const r of ALL_KLINE_RANGES) {
+      const v = clampKlineBarSpace(parsed[r]);
+      if (v !== null) out[r] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
   const n = Math.round(Number(val));
@@ -453,6 +492,13 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const saved = readLS<KlineCompareSymbol>('folio.klineCompare', '');
     return (['', 'SPY', 'QQQ'] as KlineCompareSymbol[]).includes(saved) ? saved : '';
   });
+  const [klineRememberZoom, setKlineRememberZoomState] = useState<boolean>(
+    () => readLS<string>(KLINE_REMEMBER_ZOOM_LS_KEY, '1') !== '0'
+  );
+  const [klineZoomScales, setKlineZoomScalesState] = useState<KlineZoomScaleMap>(() => readKlineZoomScales());
+  const klineZoomScalesRef = useRef<KlineZoomScaleMap>(klineZoomScales);
+  klineZoomScalesRef.current = klineZoomScales;
+  const [klineZoomResetSeq, setKlineZoomResetSeq] = useState<number>(0);
   const [klineParams, setKlineParamsState] = useState<KlineIndicatorParams>(() => readKlineParams());
   const [subInd, setSubIndState] = useState<SubIndicator>(() => {
     const saved = readLS<SubIndicator>('folio.subInd', 'macd');
@@ -521,6 +567,50 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setKlineScale = useCallback((s: KlineScaleType) => { setKlineScaleState(s); writeLS('folio.klineScale', s); }, []);
   const setKlineStyle = useCallback((s: KlineCandleStyle) => { setKlineStyleState(s); writeLS('folio.klineStyle', s); }, []);
   const setKlineCompare = useCallback((c: KlineCompareSymbol) => { setKlineCompareState(c); writeLS('folio.klineCompare', c); }, []);
+  const setKlineRememberZoom = useCallback((v: boolean) => {
+    setKlineRememberZoomState(v);
+    writeLS(KLINE_REMEMBER_ZOOM_LS_KEY, v ? '1' : '0');
+  }, []);
+  const setKlineZoomScale = useCallback((range: KlineRange, barSpace: number) => {
+    if (!ALL_KLINE_RANGES.includes(range)) return;
+    const clamped = clampKlineBarSpace(barSpace);
+    if (clamped === null) return;
+    const cur = klineZoomScalesRef.current;
+    if (cur[range] === clamped) return;
+    const next = { ...cur, [range]: clamped };
+    klineZoomScalesRef.current = next;
+    writeLS(KLINE_ZOOM_SCALES_LS_KEY, JSON.stringify(next));
+    setKlineZoomScalesState(next);
+  }, []);
+  const clearKlineZoomScale = useCallback((range: KlineRange) => {
+    const cur = klineZoomScalesRef.current;
+    if (cur[range] !== undefined) {
+      const next = { ...cur };
+      delete next[range];
+      klineZoomScalesRef.current = next;
+      if (Object.keys(next).length === 0) {
+        try {
+          localStorage.removeItem(KLINE_ZOOM_SCALES_LS_KEY);
+        } catch {
+          // ignore storage errors
+        }
+      } else {
+        writeLS(KLINE_ZOOM_SCALES_LS_KEY, JSON.stringify(next));
+      }
+      setKlineZoomScalesState(next);
+    }
+    setKlineZoomResetSeq((n) => n + 1);
+  }, []);
+  const resetKlineZoomScales = useCallback(() => {
+    klineZoomScalesRef.current = {};
+    try {
+      localStorage.removeItem(KLINE_ZOOM_SCALES_LS_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setKlineZoomScalesState({});
+    setKlineZoomResetSeq((n) => n + 1);
+  }, []);
   const updateKlineParams = useCallback((patch: Partial<KlineIndicatorParams>) => {
     setKlineParamsState((prev) => {
       const next = { ...prev, ...patch };
@@ -556,8 +646,19 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setKlineScale('normal');
     setKlineStyle('candle_solid');
     setKlineCompare('');
+    setKlineRememberZoom(true);
+    resetKlineZoomScales();
     resetKlineParams();
-  }, [setSubInd, setSubInd2, setKlineScale, setKlineStyle, setKlineCompare, resetKlineParams]);
+  }, [
+    setSubInd,
+    setSubInd2,
+    setKlineScale,
+    setKlineStyle,
+    setKlineCompare,
+    setKlineRememberZoom,
+    resetKlineZoomScales,
+    resetKlineParams,
+  ]);
   const applyKlinePreset = useCallback((preset: KlineIndicatorPreset) => {
     const p = KLINE_INDICATOR_PRESETS[preset];
     if (!p) return;
@@ -614,6 +715,8 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       klineScale, setKlineScale,
       klineStyle, setKlineStyle,
       klineCompare, setKlineCompare,
+      klineRememberZoom, setKlineRememberZoom,
+      klineZoomScales, setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales, klineZoomResetSeq,
       klineParams, updateKlineParams, resetKlineParams,
       subInd, setSubInd,
       subInd2, setSubInd2,
@@ -633,7 +736,10 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       benchmark, setBenchmark, klineRange, setKlineRange,
       klineExtendedHours, setKlineExtendedHours,
       klineScale, setKlineScale, klineStyle, setKlineStyle,
-      klineCompare, setKlineCompare, klineParams, updateKlineParams, resetKlineParams,
+      klineCompare, setKlineCompare,
+      klineRememberZoom, setKlineRememberZoom,
+      klineZoomScales, setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales, klineZoomResetSeq,
+      klineParams, updateKlineParams, resetKlineParams,
       subInd, setSubInd, subInd2, setSubInd2, showBoll, setShowBoll,
       klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope, sidebarCollapsed, setSidebarCollapsed,

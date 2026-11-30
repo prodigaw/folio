@@ -107,6 +107,10 @@ export const SettingsPage: React.FC<{
     setRefreshSec,
     klineRange,
     setKlineRange,
+    klineRememberZoom,
+    setKlineRememberZoom,
+    klineZoomScales,
+    resetKlineZoomScales,
     subInd,
     setSubInd,
     klineSettings,
@@ -490,6 +494,27 @@ export const SettingsPage: React.FC<{
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     管理全部指标与成本线 ({countActiveKlineIndicators(klineSettings, subInd)})
                   </Button>
+                </div>
+              </SettingRow>
+              <SettingRow
+                icon={<Maximize2 className="h-4 w-4" />}
+                tone="accent"
+                label="自动保留上次图表缩放比例"
+                desc="按周期（如日线、周线、分时）自动记忆上次缩放比例，切换标的和刷新后自动还原"
+                inlineControl
+              >
+                <div className="flex items-center gap-2.5">
+                  {Object.keys(klineZoomScales).length > 0 && (
+                    <Button variant="ghost" size="xs" onClick={resetKlineZoomScales}>
+                      <RotateCcw className="h-3 w-3" />
+                      重置缩放 ({Object.keys(klineZoomScales).length})
+                    </Button>
+                  )}
+                  <Switch
+                    checked={klineRememberZoom}
+                    onChange={setKlineRememberZoom}
+                    label="自动保留上次图表缩放比例"
+                  />
                 </div>
               </SettingRow>
               <ChartIndicatorModal open={indicatorModalOpen} onClose={() => setIndicatorModalOpen(false)} />

@@ -147,6 +147,10 @@ export const ChartIndicatorModal: React.FC<{
     setKlineStyle,
     klineCompare,
     setKlineCompare,
+    klineRememberZoom,
+    setKlineRememberZoom,
+    klineZoomScales,
+    resetKlineZoomScales,
     klineParams,
     updateKlineParams,
     resetKlineParams,
@@ -161,6 +165,7 @@ export const ChartIndicatorModal: React.FC<{
   } = usePreferences();
 
   const [tab, setTab] = useState<ModalTab>('indicators');
+  const savedZoomCount = Object.keys(klineZoomScales).length;
 
   const resolvedExtendedHours = extendedHours ?? klineExtendedHours;
   const handleToggleExtendedHours = () => {
@@ -700,6 +705,37 @@ export const ChartIndicatorModal: React.FC<{
                   onChange={(v) => updateKlineSettings({ sessionBands: v })}
                   label="盘前盘后夜盘时段色带"
                 />
+              </div>
+
+              <div
+                className="flex items-center justify-between gap-2 pt-2.5"
+                style={{ borderTop: '1px solid var(--border)' }}
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    自动保留上次缩放比例
+                  </div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    按周期（日线、周线、分时等）记住上次缩放比例，切换标的和刷新后自动还原
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {savedZoomCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetKlineZoomScales}
+                      className="text-[11px] font-medium cursor-pointer hover:underline"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      重置缩放 ({savedZoomCount})
+                    </button>
+                  )}
+                  <Switch
+                    checked={klineRememberZoom}
+                    onChange={setKlineRememberZoom}
+                    label="自动保留上次缩放比例"
+                  />
+                </div>
               </div>
             </section>
 
