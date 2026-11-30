@@ -540,3 +540,102 @@ func TestBenchmarkBarsAvoidsSameDayDailyLookAheadAndParsesMoomooNumericTimeKey(t
 		}
 	}
 }
+
+func TestRecordLiveBenchmarkETFIntradaySkipsStaleRegularCloseDuringOvernight(t *testing.T) {
+	schwabCalls := 0
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		schwabCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"SPY": map[string]any{"quote": map[string]any{"lastPrice": 728.32, "closePrice": 728.32}},
+			"QQQ": map[string]any{"quote": map[string]any{"lastPrice": 650.99, "closePrice": 650.99}},
+		})
+	}))
+	defer schwabSrv.Close()
+
+	moomooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "snapshot") {
+			// Exact production failure mode: QQQ has live overnight_price, while SPY transiently returns
+			// overnight_price=0 and Friday's regular close last_price=728.32.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ret_code": 0,
+				"data": map[string]any{
+					"snapshot_list": []map[string]any{
+						{"code": "US.SPY", "last_price": 728.32, "after_price": 731.27, "overnight_price": 0, "pre_price": 0},
+						{"code": "US.QQQ", "last_price": 650.99, "after_price": 650.55, "overnight_price": 656.17, "pre_price": 0},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ret_code": 0, "data": map[string]any{}})
+	}))
+	defer moomooSrv.Close()
+
+	dir := t.TempDir()
+	pemPath := writeTempEd25519Key(t, dir)
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfg.Moomoo.Enabled = true
+	cfg.Moomoo.BaseURL = moomooSrv.URL
+	cfg.Moomoo.AppKeyID = "test-app-key"
+	cfg.Moomoo.AppKeyPEM = pemPath
+
+	cfgMgr := config.NewManager(cfg, false)
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
+		AccessToken: "tok", RefreshToken: "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(3 * 24 * time.Hour).Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), moomoo.NewRestClient(cfgMgr), sc, nil)
+	svc.recordLiveBenchmarkETFIntraday(context.Background(), "overnight")
+
+	if schwabCalls != 0 {
+		t.Fatalf("expected Schwab NOT to be called during overnight session, got %d calls", schwabCalls)
+	}
+	spyBars, err := store.QueryBenchmarkBarsSinceTS(context.Background(), "SPY", "intraday", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spyBars) != 0 {
+		t.Fatalf("expected SPY with missing overnight_price NOT to persist stale regular close 728.32, got %+v", spyBars)
+	}
+	qqqBars, err := store.QueryBenchmarkBarsSinceTS(context.Background(), "QQQ", "intraday", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(qqqBars) != 1 || qqqBars[0].Close != 656.17 {
+		t.Fatalf("expected QQQ overnight_price=656.17 to persist, got %+v", qqqBars)
+	}
+
+	// Pre-market with pre_price=0 must also skip persisting stale last_price
+	svc.benchRecordedAt = time.Time{}
+	svc.recordLiveBenchmarkETFIntraday(context.Background(), "pre")
+	spyBarsPre, _ := store.QueryBenchmarkBarsSinceTS(context.Background(), "SPY", "intraday", 0)
+	if len(spyBarsPre) != 0 {
+		t.Fatalf("expected SPY with missing pre_price NOT to persist stale regular close, got %+v", spyBarsPre)
+	}
+
+	// Stored quote matching must reject COALESCE-carried stale night_price when source lacks 夜盘
+	p732 := domain.D(732.0)
+	p728 := domain.D(728.32)
+	if quoteMatchesStrictSession(domain.Quote{LastPrice: &p728, NightPrice: &p732, Session: "overnight", Source: "moomoo"}, "overnight") {
+		t.Fatalf("expected stored overnight quote with fallback source=moomoo to be rejected")
+	}
+	if !quoteMatchesStrictSession(domain.Quote{LastPrice: &p732, NightPrice: &p732, Session: "overnight", Source: "moomoo·夜盘"}, "overnight") {
+		t.Fatalf("expected stored overnight quote with source=moomoo·夜盘 to be accepted")
+	}
+}

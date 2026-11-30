@@ -73,7 +73,7 @@ type Service struct {
 	pulseCache      []PulseItem
 	pulseAt         time.Time
 	benchLiveQuotes map[string]domain.Quote
-	benchLiveAt     time.Time
+	benchRecordedAt time.Time
 	authKlineCache  map[string]klineEntry
 	demoKlineCache  map[string]klineEntry
 	klineSF         singleflight.Group
@@ -505,12 +505,69 @@ func (s *Service) GetPulse(ctx context.Context) []PulseItem {
 	return nil
 }
 
+// pickStrictSessionPrice selects ONLY a true active-session trade price without falling back
+// to a stale regular-session LastPrice during extended or overnight sessions.
+// Used for benchmark intraday sampling so a transient missing NightPrice/PrePrice/PostPrice
+// (or Schwab fallback during overnight) never injects Friday's/yesterday's regular close
+// into the intraday timeline and causes a fake V-shaped cliff.
+func pickStrictSessionPrice(q domain.Quote, session string) (*decimal.Decimal, string, bool) {
+	prefix := "moomoo"
+	if q.Source == "schwab" {
+		prefix = "schwab"
+	}
+	switch session {
+	case "pre":
+		if q.PrePrice != nil && q.PrePrice.GreaterThan(domain.Zero) {
+			return q.PrePrice, prefix + "·盘前", true
+		}
+		return nil, "", false
+	case "post":
+		if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+			return q.PostPrice, prefix + "·盘后", true
+		}
+		return nil, "", false
+	case "overnight":
+		if q.NightPrice != nil && q.NightPrice.GreaterThan(domain.Zero) {
+			return q.NightPrice, prefix + "·夜盘", true
+		}
+		return nil, "", false
+	case "regular", "":
+		if q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+			return q.LastPrice, prefix, true
+		}
+		return nil, "", false
+	default:
+		return nil, "", false
+	}
+}
+
+func quoteMatchesStrictSession(q domain.Quote, session string) bool {
+	if q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
+		return false
+	}
+	if q.Session != session {
+		return false
+	}
+	switch session {
+	case "overnight":
+		return strings.Contains(q.Source, "夜盘")
+	case "pre":
+		return strings.Contains(q.Source, "盘前")
+	case "post":
+		return strings.Contains(q.Source, "盘后")
+	case "regular":
+		return q.Source == "moomoo" || q.Source == "schwab" || q.Source == "schwab-wss"
+	default:
+		return false
+	}
+}
+
 // recordLiveBenchmarkETFIntraday samples live SPY & QQQ session prices (including overnight NightPrice,
 // pre-market PrePrice, regular LastPrice, and after-hours PostPrice) at most once every 2 minutes
 // and stores 5-minute intraday buckets in SQLite benchmark_bars.
 func (s *Service) recordLiveBenchmarkETFIntraday(ctx context.Context, session string) {
 	s.mu.RLock()
-	tooFresh := !s.benchLiveAt.IsZero() && time.Since(s.benchLiveAt) < 2*time.Minute
+	tooFresh := !s.benchRecordedAt.IsZero() && time.Since(s.benchRecordedAt) < 2*time.Minute
 	s.mu.RUnlock()
 	if tooFresh {
 		return
@@ -542,46 +599,56 @@ func (s *Service) recordLiveBenchmarkETFIntraday(ctx context.Context, session st
 		})
 	}
 	if len(bars) > 0 && s.store != nil {
-		_ = s.store.UpsertBenchmarkBars(ctx, bars)
+		if err := s.store.UpsertBenchmarkBars(ctx, bars); err == nil {
+			s.mu.Lock()
+			s.benchRecordedAt = time.Now()
+			s.mu.Unlock()
+		}
 	}
 }
 
 func (s *Service) fetchLiveBenchmarkETFQuotes(ctx context.Context, session string) map[string]domain.Quote {
 	out := map[string]domain.Quote{}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
 	// 1) Moomoo snapshot first (supports overnight NightPrice + PrePrice + PostPrice + LastPrice)
 	if s.moomooCli != nil && s.moomooCli.Enabled() {
 		if snap, err := s.moomooCli.Snapshot(ctx, []string{"US.SPY", "US.QQQ"}); err == nil {
 			for _, sym := range []string{"SPY", "QQQ"} {
-				if q, ok := snap["US."+sym]; ok && q.LastPrice != nil {
-					picked, srcLabel := PickSessionPrice(q, session)
-					if picked != nil && picked.GreaterThan(domain.Zero) {
+				if q, ok := snap["US."+sym]; ok {
+					picked, srcLabel, valid := pickStrictSessionPrice(q, session)
+					if valid && picked != nil && picked.GreaterThan(domain.Zero) {
 						q.Symbol = sym
 						q.LastPrice = picked
 						q.Session = session
 						q.Source = srcLabel
+						q.AsOf = nowISO
 						out[sym] = q
 					}
 				}
 			}
 		}
 	}
-	// 2) Schwab fallback for any missing ETF
+	// 2) Schwab fallback for any missing ETF (skip during overnight — Schwab has no 24h overnight feed,
+	//    and falling back to Friday/previous regular LastPrice would inject a stale price cliff)
 	var missing []string
-	for _, sym := range []string{"SPY", "QQQ"} {
-		if _, ok := out[sym]; !ok {
-			missing = append(missing, sym)
+	if session != "overnight" {
+		for _, sym := range []string{"SPY", "QQQ"} {
+			if _, ok := out[sym]; !ok {
+				missing = append(missing, sym)
+			}
 		}
 	}
 	if len(missing) > 0 && s.schwabCli != nil && s.schwabCli.Enabled() {
 		if sq, err := s.schwabCli.GetMarketQuotes(ctx, missing); err == nil {
 			for _, sym := range missing {
-				if q, ok := sq[sym]; ok && q.LastPrice != nil {
-					picked, srcLabel := PickSessionPrice(q, session)
-					if picked != nil && picked.GreaterThan(domain.Zero) {
+				if q, ok := sq[sym]; ok {
+					picked, srcLabel, valid := pickStrictSessionPrice(q, session)
+					if valid && picked != nil && picked.GreaterThan(domain.Zero) {
 						q.Symbol = sym
 						q.LastPrice = picked
 						q.Session = session
 						q.Source = srcLabel
+						q.AsOf = nowISO
 						out[sym] = q
 					}
 				}
@@ -593,7 +660,6 @@ func (s *Service) fetchLiveBenchmarkETFQuotes(ctx context.Context, session strin
 		for k, v := range out {
 			s.benchLiveQuotes[k] = v
 		}
-		s.benchLiveAt = time.Now()
 		s.mu.Unlock()
 	}
 	return out
@@ -604,16 +670,24 @@ func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, 
 	if u == "" {
 		return 0, 0, false
 	}
+	sess := "regular"
+	if s.clock != nil {
+		sess = s.clock.EffectiveSession(time.Now())
+	}
+	if sess != "pre" && sess != "regular" && sess != "post" && sess != "overnight" {
+		return 0, 0, false
+	}
 	s.mu.RLock()
 	cachedQ, hasCached := s.benchLiveQuotes[u]
-	fresh := !s.benchLiveAt.IsZero() && time.Since(s.benchLiveAt) < 45*time.Second
 	s.mu.RUnlock()
-	if hasCached && fresh && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
-		return domain.Float64(*cachedQ.LastPrice, 4), time.Now().UTC().Unix(), true
+	if hasCached && cachedQ.Session == sess && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
+		if t, tErr := time.Parse(time.RFC3339, cachedQ.AsOf); tErr == nil && time.Since(t) < 45*time.Second {
+			return domain.Float64(*cachedQ.LastPrice, 4), t.UTC().Unix(), true
+		}
 	}
-	// Check stored quotes first if user holds SPY/QQQ and it was updated within 3 minutes
+	// Check stored quotes first if user holds SPY/QQQ and it was updated within 3 minutes for the SAME active session
 	if s.store != nil {
-		if q, ok, err := s.store.GetQuote(ctx, u); err == nil && ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+		if q, ok, err := s.store.GetQuote(ctx, u); err == nil && ok && quoteMatchesStrictSession(q, sess) {
 			if t, tErr := time.Parse(time.RFC3339, q.AsOf); tErr == nil && time.Since(t) < 3*time.Minute {
 				return domain.Float64(*q.LastPrice, 4), t.UTC().Unix(), true
 			}
@@ -622,18 +696,16 @@ func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, 
 	if s.cfgMgr.IsMock() {
 		return 0, 0, false
 	}
-	sess := "regular"
-	if s.clock != nil {
-		sess = s.clock.EffectiveSession(time.Now())
-	}
 	fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	fetched := s.fetchLiveBenchmarkETFQuotes(fetchCtx, sess)
 	if q, ok := fetched[u]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
 		return domain.Float64(*q.LastPrice, 4), time.Now().UTC().Unix(), true
 	}
-	if hasCached && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
-		return domain.Float64(*cachedQ.LastPrice, 4), time.Now().UTC().Unix(), true
+	if hasCached && cachedQ.Session == sess && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
+		if t, tErr := time.Parse(time.RFC3339, cachedQ.AsOf); tErr == nil && time.Since(t) < 5*time.Minute {
+			return domain.Float64(*cachedQ.LastPrice, 4), t.UTC().Unix(), true
+		}
 	}
 	return 0, 0, false
 }
