@@ -732,7 +732,9 @@ func (s *Service) BenchmarkBarsForRange(ctx context.Context, symbol, rangeKey st
 	}
 
 	if isIntraday {
-		sinceTS := rows[0].Timestamp - 24*3600
+		// Look back 4 days so Monday/post-holiday mornings retain Friday's persisted intraday close
+		// even if upstream extended-hours 5m K-lines temporarily fail.
+		sinceTS := rows[0].Timestamp - 4*24*3600
 		if sinceTS < 0 {
 			sinceTS = 0
 		}
@@ -834,24 +836,36 @@ func (s *Service) BenchmarkBarsForRange(ctx context.Context, symbol, rangeKey st
 		}
 	}
 
-	// Daily ranges (1m / 3m / 6m / ytd / 1y) or fallback if intraday unavailable
+	// Daily ranges (1m / 3m / 6m / ytd / 1y) or fallback if intraday unavailable.
+	// Query 5 days before rows[0].Day so display-timezone snapshots (e.g. Asia/Shanghai 08:00 BJ = prior US day)
+	// and weekend/holiday starts always have the preceding US trading day close available.
 	var dailyBars []domain.BenchmarkBar
 	if s.store != nil {
-		dailyBars, _ = s.store.QueryBenchmarkBars(ctx, sym, "daily", rows[0].Day)
+		sinceDay := rows[0].Day
+		if len(sinceDay) >= 10 {
+			if parsed, pErr := time.Parse("2006-01-02", sinceDay[:10]); pErr == nil {
+				sinceDay = parsed.AddDate(0, 0, -5).Format("2006-01-02")
+			}
+		}
+		dailyBars, _ = s.store.QueryBenchmarkBars(ctx, sym, "daily", sinceDay)
 		if len(dailyBars) < 2 {
 			dailyBars, _ = s.store.QueryBenchmarkBars(ctx, sym, "daily", "")
 		}
 	}
-	// During regular/post session, append or update today's live daily benchmark bar if missing
+	// During any active session (pre/regular/post/overnight), append or update the live daily benchmark bar
+	// so daily ranges (1m/6m/ytd) stay synchronized with live portfolio NAV rather than lagging at Friday close.
 	if s.clock != nil && len(dailyBars) > 0 {
 		now := time.Now()
 		sess := s.clock.EffectiveSession(now)
-		if sess == "regular" || sess == "post" {
+		if sess == "pre" || sess == "regular" || sess == "post" || sess == "overnight" {
 			nowET := s.clock.InET(now)
-			todayET := nowET.Format("2006-01-02")
+			liveDay := nowET.Format("2006-01-02")
+			if sess == "overnight" && nowET.Hour() >= 20 {
+				liveDay = nowET.AddDate(0, 0, 1).Format("2006-01-02")
+			}
 			lastIdx := len(dailyBars) - 1
-			if livePrice, _, ok := s.liveBenchmarkPrice(ctx, sym); ok && livePrice > 0 {
-				if dailyBars[lastIdx].BarDate == todayET {
+			if livePrice, liveTS, ok := s.liveBenchmarkPrice(ctx, sym); ok && livePrice > 0 {
+				if dailyBars[lastIdx].BarDate == liveDay {
 					dailyBars[lastIdx].Close = livePrice
 					if livePrice > dailyBars[lastIdx].High {
 						dailyBars[lastIdx].High = livePrice
@@ -859,13 +873,16 @@ func (s *Service) BenchmarkBarsForRange(ctx context.Context, symbol, rangeKey st
 					if dailyBars[lastIdx].Low <= 0 || livePrice < dailyBars[lastIdx].Low {
 						dailyBars[lastIdx].Low = livePrice
 					}
-				} else if dailyBars[lastIdx].BarDate < todayET {
-					openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, nowET.Location())
+				} else if dailyBars[lastIdx].BarDate < liveDay {
+					barTS := liveTS
+					if barTS <= 0 {
+						barTS = now.UTC().Unix()
+					}
 					dailyBars = append(dailyBars, domain.BenchmarkBar{
 						Symbol:      sym,
 						Granularity: "daily",
-						BarDate:     todayET,
-						Timestamp:   openET.Unix(),
+						BarDate:     liveDay,
+						Timestamp:   barTS,
 						Open:        livePrice,
 						High:        livePrice,
 						Low:         livePrice,

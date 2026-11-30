@@ -731,9 +731,9 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 		}
 	}
 
-	findClose := func(day string, ts int64) (float64, bool) {
-		if len(day) >= 10 {
-			if c, ok := barByDay[day[:10]]; ok {
+	findClose := func(usDay string) (float64, bool) {
+		if len(usDay) >= 10 {
+			if c, ok := barByDay[usDay[:10]]; ok {
 				return c, true
 			}
 		}
@@ -742,7 +742,7 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 			if b.Close <= 0 {
 				continue
 			}
-			if b.BarDate <= day || (ts > 0 && b.Timestamp <= ts) {
+			if b.BarDate <= usDay {
 				best = b.Close
 			} else {
 				break
@@ -754,7 +754,7 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 		return sortedBars[0].Close, sortedBars[0].Close > 0
 	}
 
-	baseBench, ok := findClose(series[0].Day, series[0].Timestamp)
+	baseBench, ok := findClose(snapshotUSTradingDay(series[0]))
 	if !ok || baseBench <= 0 {
 		return nil, nil
 	}
@@ -783,7 +783,7 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 			bc = baseBench + (singleDayEndBench-baseBench)*ratio
 		} else {
 			var found bool
-			bc, found = findClose(s.Day, s.Timestamp)
+			bc, found = findClose(snapshotUSTradingDay(s))
 			if !found {
 				bc = baseBench
 			}
@@ -798,6 +798,28 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 	}
 	lastBench := pts[len(pts)-1].BenchmarkPct
 	return pts, &lastBench
+}
+
+// snapshotUSTradingDay maps an equity snapshot to its corresponding US Eastern trading date
+// so display-timezone daily snapshots (e.g. Asia/Shanghai 08:00 BJ = previous US day 19:00 ET)
+// align with the exact US market close already reflected in the portfolio instead of looking ahead 1 day.
+// Overnight snapshots (20:00–23:59 ET) map to the next calendar trading date to match live overnight benchmark bars.
+func snapshotUSTradingDay(s EquitySnapshot) string {
+	if s.Timestamp > 0 {
+		etLoc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			etLoc = time.FixedZone("America/New_York", -5*3600)
+		}
+		tET := time.Unix(s.Timestamp, 0).In(etLoc)
+		if tET.Hour() >= 20 {
+			return tET.AddDate(0, 0, 1).Format("2006-01-02")
+		}
+		return tET.Format("2006-01-02")
+	}
+	if len(s.Day) >= 10 {
+		return s.Day[:10]
+	}
+	return s.Day
 }
 
 func collapseDaily(rows []EquitySnapshot) []EquitySnapshot {

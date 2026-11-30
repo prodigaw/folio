@@ -191,3 +191,39 @@ func TestComputeEquityMetricsIntradayBenchmarkAcrossMidnight(t *testing.T) {
 		t.Fatalf("expected BenchmarkReturnPct=2.0, got %+v", metrics.BenchmarkReturnPct)
 	}
 }
+
+func TestComputeEquityMetricsDailyBenchmarkUsesUSTradingDayAndOvernight(t *testing.T) {
+	bj := time.FixedZone("CST", 8*3600)
+	rows := []domain.EquitySnapshot{
+		// 2026-11-17 08:00 BJ = 2026-11-16 19:00 ET -> must anchor to 2026-11-16 US close (739.95), NOT look ahead to 2026-11-17!
+		{Granularity: "daily", Day: "2026-11-17", Timestamp: time.Date(2026, 11, 17, 8, 0, 0, 0, bj).Unix(), Total: 100.0},
+		// 2026-11-21 08:00 BJ = 2026-11-20 19:00 ET -> must align to 2026-11-20 US close (689.81)
+		{Granularity: "daily", Day: "2026-11-21", Timestamp: time.Date(2026, 11, 21, 8, 0, 0, 0, bj).Unix(), Total: 95.0},
+		// 2026-11-29 23:59 BJ = 2026-11-29 10:59 ET (Sunday) -> must stay at 2026-11-27 US close (728.32), NOT peek at Monday overnight!
+		{Granularity: "daily", Day: "2026-11-29", Timestamp: time.Date(2026, 11, 29, 23, 59, 0, 0, bj).Unix(), Total: 102.0},
+		// 2026-11-30 12:00 BJ = 2026-11-29 23:00 ET (Monday overnight) -> must align to 2026-11-30 live overnight bar (733.28)
+		{Granularity: "daily", Day: "2026-11-30", Timestamp: time.Date(2026, 11, 30, 12, 0, 0, 0, bj).Unix(), Total: 103.0},
+	}
+	benchBars := []domain.BenchmarkBar{
+		{Symbol: "SPY", Granularity: "daily", BarDate: "2026-11-16", Timestamp: time.Date(2026, 11, 16, 6, 0, 0, 0, time.UTC).Unix(), Close: 739.95},
+		{Symbol: "SPY", Granularity: "daily", BarDate: "2026-11-17", Timestamp: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC).Unix(), Close: 732.44},
+		{Symbol: "SPY", Granularity: "daily", BarDate: "2026-11-20", Timestamp: time.Date(2026, 11, 20, 6, 0, 0, 0, time.UTC).Unix(), Close: 689.81},
+		{Symbol: "SPY", Granularity: "daily", BarDate: "2026-11-27", Timestamp: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC).Unix(), Close: 728.32},
+		{Symbol: "SPY", Granularity: "daily", BarDate: "2026-11-30", Timestamp: time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC).Unix(), Close: 733.28},
+	}
+	metrics := domain.ComputeEquityMetricsWithBenchmark("1m", rows, "SPY", benchBars)
+	if metrics == nil || len(metrics.BenchmarkSeries) != 4 {
+		t.Fatalf("expected 4 benchmark points, got %+v", metrics)
+	}
+	// Expected relative to 739.95:
+	// [0] 739.95 -> 0.00%
+	// [1] 689.81 -> -6.78%
+	// [2] 728.32 -> -1.57%
+	// [3] 733.28 -> -0.90%
+	want := []float64{0, -6.78, -1.57, -0.9}
+	for i, w := range want {
+		if got := metrics.BenchmarkSeries[i].BenchmarkPct; got != w {
+			t.Fatalf("point[%d] (%s) benchmark_pct=%.2f want %.2f (full=%+v)", i, metrics.BenchmarkSeries[i].Day, got, w, metrics.BenchmarkSeries)
+		}
+	}
+}
