@@ -14,6 +14,18 @@ export const loadRadarPage = () => import('../pages/RadarPage');
 export const loadLabPage = () => import('../pages/LabPage');
 export const loadSettingsPage = () => import('../pages/SettingsPage');
 export const loadLoginPage = () => import('../pages/LoginPage');
+export const loadKlineChartsEngine = () => import('klinecharts');
+
+export function isConstrainedNetwork(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (navigator as unknown as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (!conn) return false;
+  return Boolean(conn.saveData || conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g');
+}
+
+export function prefetchKlineChartsChunk(): void {
+  runOnce('klinecharts', loadKlineChartsEngine);
+}
 
 const prefetched = new Set<string>();
 const hoverTimers = new Map<string, number>();
@@ -64,6 +76,7 @@ export function prefetchRoute(path: string): void {
     runOnce('portfolio', loadPortfolioPage);
   } else if (p.startsWith('/research') || p.startsWith('/s/')) {
     runOnce('research', loadResearchPage);
+    runOnce('klinecharts', loadKlineChartsEngine);
   } else if (p.startsWith('/ledger')) {
     runOnce('ledger', loadLedgerPage);
   } else if (p.startsWith('/radar') || p.startsWith('/insight')) {
@@ -186,6 +199,32 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
 export function prefetchRouteWithData(path: string, ctx?: RoutePrefetchContext | null): void {
   prefetchRoute(path);
   prefetchRouteData(path, ctx);
+}
+
+/**
+ * Prefetches ResearchPage + klinecharts engine + K-lines + overview for a specific ticker
+ * (used on stock row touchstart / hover intent so K-line opens almost instantaneously).
+ */
+export function prefetchSymbolResearch(symbol: string, ctx?: RoutePrefetchContext | null): void {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean) return;
+  prefetchRouteWithData(`/research/${encodeURIComponent(clean)}`, ctx);
+}
+
+export function scheduleSymbolHoverPrefetch(
+  symbol: string,
+  ctx?: RoutePrefetchContext | null,
+  delayMs = 90
+): void {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean) return;
+  scheduleHoverPrefetch(`/research/${encodeURIComponent(clean)}`, ctx, delayMs);
+}
+
+export function cancelSymbolHoverPrefetch(symbol: string): void {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean) return;
+  cancelHoverPrefetch(`/research/${encodeURIComponent(clean)}`);
 }
 
 /**

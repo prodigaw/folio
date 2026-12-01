@@ -27,7 +27,9 @@ import {
 } from '../hooks/useAppQueries';
 import { ACTIVE_ORDER_STATUSES, type StateResponse } from '../types/api';
 import { fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { isConstrainedNetwork } from '../utils/routePrefetch';
 import { safeExternalUrl } from '../utils/url';
+import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
@@ -69,6 +71,7 @@ export const ResearchPage: React.FC<{
   const heldSymSet = useMemo(() => new Set(positions.map((p) => p.symbol.toUpperCase())), [positions]);
   const symbol = (params.symbol || positions[0]?.symbol || 'NVDA').toUpperCase();
   const heldPos = positions.find((p) => p.symbol === symbol);
+  const { prefetchNow } = useSymbolPrefetch(Boolean(state?.portfolio || symbol), canTrade);
 
   const rawTabParam = searchParams.get('tab') as ResearchSection | null;
   const activeSection: ResearchSection =
@@ -149,18 +152,19 @@ export const ResearchPage: React.FC<{
   const stage1BarCount = stage1KlinesData?.bars?.length ?? 0;
   const stage1MayHaveMore = stage1Num > 0 && stage1BarCount >= stage1Num;
 
-  // Automatically backfill full historical depth once Stage 1 paints and browser is idle.
+  // Automatically backfill full historical depth once Stage 1 paints and browser is idle
+  // (skipped automatically on metered/save-data connections; still triggers immediately on left-pan or 5Y/全景 zoom).
   useEffect(() => {
-    if (!klineEnabled || !stage1MayHaveMore || fullHistoryRequested) return;
+    if (!klineEnabled || !stage1MayHaveMore || fullHistoryRequested || isConstrainedNetwork()) return;
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(() => setFullHistoryKey(klineWindowKey), { timeout: 1500 });
+      const id = w.requestIdleCallback(() => setFullHistoryKey(klineWindowKey), { timeout: 2400 });
       return () => w.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(() => setFullHistoryKey(klineWindowKey), 650);
+    const timer = window.setTimeout(() => setFullHistoryKey(klineWindowKey), 1500);
     return () => window.clearTimeout(timer);
   }, [klineEnabled, stage1MayHaveMore, fullHistoryRequested, klineWindowKey]);
 
@@ -211,7 +215,7 @@ export const ResearchPage: React.FC<{
     !isETF &&
       (activeSection === 'fundamentals' ||
         editMode ||
-        (activeSection === 'market' && klineSettings.events))
+        (activeSection === 'market' && klineSettings.events && Boolean(klinesData)))
   );
 
   const symbolActiveOrders = useMemo(
@@ -1083,6 +1087,7 @@ export const ResearchPage: React.FC<{
             jumpInput={jumpInput}
             onJumpInputChange={setJumpInput}
             onSelectSymbol={handleSelectSymbol}
+            onPrefetchSymbol={prefetchNow}
             onOpenTrade={onOpenTrade}
             newsCount={newsData?.items?.length}
             openLotCount={execData?.open_lots?.length}

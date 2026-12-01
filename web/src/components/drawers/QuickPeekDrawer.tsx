@@ -16,6 +16,7 @@ import type { TradeDraft } from './OrderTicketDrawer';
 import { Badge, Button, DeltaPill, IconButton, SegmentedControl, Skeleton, StatTile } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
 import { MiniSparklineChart } from '../charts/MiniSparklineChart';
+import { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
 
 type PeekTab = 'book' | 'lots' | 'news';
 
@@ -32,6 +33,7 @@ export const QuickPeekDrawer: React.FC<{
   const sym = symbol ? symbol.toUpperCase() : '';
   const [tab, setTab] = useState<PeekTab>('book');
   const [miniMode, setMiniMode] = useState<'5m' | 'day'>('day');
+  const { getPrefetchHandlers } = useSymbolPrefetch(open, canTrade);
 
   useEffect(() => {
     if (open) setTab('book');
@@ -98,6 +100,7 @@ export const QuickPeekDrawer: React.FC<{
         >
           <button
             type="button"
+            {...getPrefetchHandlers(sym)}
             onClick={() => {
               onClose();
               navigate(`/research/${encodeURIComponent(sym)}`);
@@ -531,6 +534,7 @@ export const QuickPeekDrawer: React.FC<{
             variant="secondary"
             size="md"
             className="flex-1"
+            {...getPrefetchHandlers(sym)}
             onClick={() => {
               onClose();
               navigate(`/research/${encodeURIComponent(sym)}`);

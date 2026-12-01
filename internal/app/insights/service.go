@@ -21,6 +21,7 @@ import (
 	"folio/internal/security"
 	"folio/internal/storage/sqlite"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -129,6 +130,7 @@ type Service struct {
 	detailCache    map[string]detailCacheEntry
 	liveQuoteCache map[string]liveQuoteEntry
 	searchCache    map[string]searchCacheEntry
+	researchSF     singleflight.Group
 }
 
 func NewService(cfgMgr *config.Manager, store *sqlite.Store, clock *domain.MarketClock, mm *moomoo.RestClient, sc *schwab.Client) *Service {

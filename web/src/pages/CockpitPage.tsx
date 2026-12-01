@@ -34,6 +34,7 @@ import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import { Badge, Button, Card, DeltaPill, PageHeaderCard, StatTile } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
+import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 
 type CockpitTab = 'overview' | 'holdings' | 'accounts' | 'activity';
 const COCKPIT_TABS: CockpitTab[] = ['overview', 'holdings', 'accounts', 'activity'];
@@ -58,6 +59,7 @@ export const CockpitPage: React.FC<{
   const { privacy, accountScope, curveRange, setCurveRange, benchmark, setBenchmark, ledgerMethod } = usePreferences();
   const { layout, editMode } = useWorkspaceLayout();
   const [mobileMetric, setMobileMetric] = useState<MobileHoldingMetric>('day_pct');
+  const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
 
   const cycleMobileMetric = () => {
     setMobileMetric((prev) => {
@@ -193,6 +195,33 @@ export const CockpitPage: React.FC<{
   const totalBP = margins.reduce((s, m) => s + m.buying_power, 0);
   const cashRatioPct = scoped.total > 0 ? (scoped.cash / scoped.total) * 100 : 0;
   const activeKpis = layout.features.cockpitKpis.filter((k) => k.enabled);
+
+  const liveSummary = useMemo(
+    () => ({
+      total: scoped.total,
+      mv: scoped.mv,
+      cash: scoped.cash,
+      cost: scoped.cost,
+      dayChg: scoped.dayChg,
+      dayPct: scoped.dayPct,
+      unPl: scoped.unPl,
+      unPct: scoped.unPct,
+      accountScope,
+      cashByAccount: portfolio?.cash_detail?.by_account,
+    }),
+    [
+      scoped.total,
+      scoped.mv,
+      scoped.cash,
+      scoped.cost,
+      scoped.dayChg,
+      scoped.dayPct,
+      scoped.unPl,
+      scoped.unPct,
+      accountScope,
+      portfolio?.cash_detail?.by_account,
+    ]
+  );
 
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
@@ -495,18 +524,7 @@ export const CockpitPage: React.FC<{
               compactHero={compactHero}
               showSubChart={showSubChart}
               showAttribution={showAttribution}
-              liveSummary={{
-                total: scoped.total,
-                mv: scoped.mv,
-                cash: scoped.cash,
-                cost: scoped.cost,
-                dayChg: scoped.dayChg,
-                dayPct: scoped.dayPct,
-                unPl: scoped.unPl,
-                unPct: scoped.unPct,
-                accountScope,
-                cashByAccount: portfolio?.cash_detail?.by_account,
-              }}
+              liveSummary={liveSummary}
             />
           </Card>
           </div>
@@ -644,6 +662,7 @@ export const CockpitPage: React.FC<{
                   <li key={`${c.symbol}-${c.date}-${idx}`}>
                     <button
                       type="button"
+                      {...getPrefetchHandlers(c.symbol)}
                       onClick={() => onQuickPeek(c.symbol)}
                       className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 min-h-[44px] py-2.5 cursor-pointer text-left"
                       style={{
@@ -729,6 +748,7 @@ export const CockpitPage: React.FC<{
                       <button
                         key={p.symbol}
                         type="button"
+                        {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
                         className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 min-h-[42px] py-2 cursor-pointer"
                         style={{
@@ -776,6 +796,7 @@ export const CockpitPage: React.FC<{
                       <button
                         key={p.symbol}
                         type="button"
+                        {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
                         className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 min-h-[42px] py-2 cursor-pointer"
                         style={{
@@ -951,6 +972,7 @@ export const CockpitPage: React.FC<{
                     <button
                       key={p.symbol}
                       type="button"
+                      {...getPrefetchHandlers(p.symbol)}
                       onClick={() => onQuickPeek(p.symbol)}
                       className="press row-hover w-full flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left cursor-pointer"
                       style={{
@@ -1012,6 +1034,7 @@ export const CockpitPage: React.FC<{
                       {topList.map((p) => (
                         <tr
                           key={p.symbol}
+                          {...getPrefetchHandlers(p.symbol)}
                           onClick={() => onQuickPeek(p.symbol)}
                           className="cursor-pointer"
                         >
@@ -1232,18 +1255,7 @@ export const CockpitPage: React.FC<{
                   onBenchmarkChange={setBenchmark}
                   privacy={privacy}
                   loading={curveLoading}
-                  liveSummary={{
-                    total: scoped.total,
-                    mv: scoped.mv,
-                    cash: scoped.cash,
-                    cost: scoped.cost,
-                    dayChg: scoped.dayChg,
-                    dayPct: scoped.dayPct,
-                    unPl: scoped.unPl,
-                    unPct: scoped.unPct,
-                    accountScope,
-                    cashByAccount: portfolio?.cash_detail?.by_account,
-                  }}
+                  liveSummary={liveSummary}
                 />
               </div>
 
@@ -1357,6 +1369,7 @@ export const CockpitPage: React.FC<{
                       return (
                         <div
                           key={p.symbol}
+                          {...getPrefetchHandlers(p.symbol)}
                           onClick={() => onQuickPeek(p.symbol)}
                           role="button"
                           tabIndex={0}

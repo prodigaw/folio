@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { AggregatedPosition } from '../../types/api';
 import { fmtCompactMoney, fmtMoney } from '../../utils/format';
 
-export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; privacy: boolean; height?: number }> = ({
+export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; privacy: boolean; height?: number }> = React.memo(({
   positions,
   privacy,
   height,
@@ -165,4 +165,4 @@ export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; priva
       </div>
     </div>
   );
-};
+});

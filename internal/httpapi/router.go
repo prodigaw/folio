@@ -82,6 +82,9 @@ type Server struct {
 	spaMetaSize int64
 	spaETag     string
 	spaLinks    []string
+	spaRaw      []byte
+	spaBr       []byte
+	spaGz       []byte
 }
 
 func NewServer(
@@ -488,24 +491,42 @@ var (
 	spaStylesheetRe    = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="(/assets/[^"]+)"`)
 )
 
-func (s *Server) getSPAIndexMeta(indexFile string) (etag string, links []string, ok bool) {
+type spaIndexSnapshot struct {
+	etag    string
+	links   []string
+	raw     []byte
+	br      []byte
+	gz      []byte
+	modTime time.Time
+}
+
+func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) {
 	info, err := os.Stat(indexFile)
 	if err != nil || info.IsDir() {
-		return "", nil, false
+		return spaIndexSnapshot{}, false
 	}
 	s.spaMetaMu.RLock()
-	if s.spaMetaPath == indexFile && s.spaMetaMod.Equal(info.ModTime()) && s.spaMetaSize == info.Size() {
-		e := s.spaETag
-		l := append([]string(nil), s.spaLinks...)
+	if s.spaMetaPath == indexFile && s.spaMetaMod.Equal(info.ModTime()) && s.spaMetaSize == info.Size() && len(s.spaRaw) > 0 {
+		snap := spaIndexSnapshot{
+			etag:    s.spaETag,
+			links:   append([]string(nil), s.spaLinks...),
+			raw:     s.spaRaw,
+			br:      s.spaBr,
+			gz:      s.spaGz,
+			modTime: s.spaMetaMod,
+		}
 		s.spaMetaMu.RUnlock()
-		return e, l, true
+		return snap, true
 	}
 	s.spaMetaMu.RUnlock()
 
 	raw, err := os.ReadFile(indexFile)
 	if err != nil {
-		return "", nil, false
+		return spaIndexSnapshot{}, false
 	}
+	brBytes, _ := os.ReadFile(indexFile + ".br")
+	gzBytes, _ := os.ReadFile(indexFile + ".gz")
+
 	sum := sha256.Sum256(raw)
 	e := `W/"` + hex.EncodeToString(sum[:8]) + `"`
 	html := string(raw)
@@ -534,8 +555,98 @@ func (s *Server) getSPAIndexMeta(indexFile string) (etag string, links []string,
 	s.spaMetaSize = info.Size()
 	s.spaETag = e
 	s.spaLinks = append([]string(nil), outLinks...)
+	s.spaRaw = raw
+	s.spaBr = brBytes
+	s.spaGz = gzBytes
 	s.spaMetaMu.Unlock()
-	return e, outLinks, true
+
+	return spaIndexSnapshot{
+		etag:    e,
+		links:   outLinks,
+		raw:     raw,
+		br:      brBytes,
+		gz:      gzBytes,
+		modTime: info.ModTime(),
+	}, true
+}
+
+func headerContainsVary(h http.Header, token string) bool {
+	for _, v := range h.Values("Vary") {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func ensureVaryAcceptEncoding(w http.ResponseWriter) {
+	if !headerContainsVary(w.Header(), "Accept-Encoding") {
+		w.Header().Add("Vary", "Accept-Encoding")
+	}
+}
+
+func acceptsEncoding(r *http.Request, enc string) bool {
+	if r == nil {
+		return false
+	}
+	ae := strings.ToLower(r.Header.Get("Accept-Encoding"))
+	for _, part := range strings.Split(ae, ",") {
+		name := strings.TrimSpace(strings.Split(part, ";")[0])
+		if name == enc {
+			return true
+		}
+	}
+	return false
+}
+
+func staticContentTypeForFile(pathStr string) string {
+	ext := strings.ToLower(filepath.Ext(pathStr))
+	switch ext {
+	case ".webmanifest":
+		return "application/manifest+json; charset=utf-8"
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".html":
+		return "text/html; charset=utf-8"
+	default:
+		return mime.TypeByExtension(ext)
+	}
+}
+
+func servePrecompressedStaticFile(w http.ResponseWriter, r *http.Request, cand string) {
+	if r.Header.Get("Range") == "" {
+		if acceptsEncoding(r, "br") {
+			if info, err := os.Stat(cand + ".br"); err == nil && !info.IsDir() && info.Size() > 0 {
+				if ct := staticContentTypeForFile(cand); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.Header().Set("Content-Encoding", "br")
+				ensureVaryAcceptEncoding(w)
+				http.ServeFile(w, r, cand+".br")
+				return
+			}
+		}
+		if acceptsEncoding(r, "gzip") {
+			if info, err := os.Stat(cand + ".gz"); err == nil && !info.IsDir() && info.Size() > 0 {
+				if ct := staticContentTypeForFile(cand); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.Header().Set("Content-Encoding", "gzip")
+				ensureVaryAcceptEncoding(w)
+				http.ServeFile(w, r, cand+".gz")
+				return
+			}
+		}
+	}
+	http.ServeFile(w, r, cand)
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
@@ -560,7 +671,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		if w.Header().Get("Cache-Control") == "" && !strings.HasSuffix(lowerCand, ".html") {
 			w.Header().Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
 		}
-		http.ServeFile(w, r, cand)
+		servePrecompressedStaticFile(w, r, cand)
 		return
 	}
 
@@ -571,23 +682,45 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	}
 
 	indexFile := filepath.Join(distDir, "index.html")
-	etag, links, ok := s.getSPAIndexMeta(indexFile)
+	snap, ok := s.getSPAIndexSnapshot(indexFile)
 	if !ok {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:system-ui;padding:48px"><h2>Folio 前端尚未构建</h2><p>请在 <code>web/</code> 目录执行 <code>npm run build</code>，或启动 Vite 开发服务器。</p></body></html>`))
 		return
 	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-	if etag != "" {
-		w.Header().Set("ETag", etag)
+	if snap.etag != "" {
+		w.Header().Set("ETag", snap.etag)
 	}
-	for _, l := range links {
+	for _, l := range snap.links {
 		w.Header().Add("Link", l)
 	}
-	if etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag) {
+	if snap.etag != "" && etagMatches(r.Header.Get("If-None-Match"), snap.etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	http.ServeFile(w, r, indexFile)
+	if len(snap.br) > 0 && acceptsEncoding(r, "br") {
+		w.Header().Set("Content-Encoding", "br")
+		ensureVaryAcceptEncoding(w)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(snap.br)
+		}
+		return
+	}
+	if len(snap.gz) > 0 && acceptsEncoding(r, "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		ensureVaryAcceptEncoding(w)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(snap.gz)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(snap.raw)
+	}
 }

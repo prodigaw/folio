@@ -29,7 +29,7 @@ export const TickerBadge: React.FC<{
   isEtf?: boolean;
   size?: TickerBadgeSize;
   className?: string;
-}> = ({ symbol, isEtf = false, size = 'md', className = '' }) => {
+}> = React.memo(({ symbol, isEtf = false, size = 'md', className = '' }) => {
   const sym = symbol.trim().toUpperCase();
   const [failed, setFailed] = useState<boolean>(() => !sym || failedLogoCache.has(sym));
   const [loaded, setLoaded] = useState<boolean>(() => Boolean(sym && loadedLogoCache.has(sym)));
@@ -75,6 +75,7 @@ export const TickerBadge: React.FC<{
           alt={sym}
           loading="lazy"
           decoding="async"
+          fetchPriority="low"
           onLoad={() => {
             loadedLogoCache.add(sym);
             setLoaded(true);
@@ -91,4 +92,4 @@ export const TickerBadge: React.FC<{
       )}
     </span>
   );
-};
+});

@@ -304,7 +304,7 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 		return
 	}
 	g.wroteHeader = true
-	if code == http.StatusNoContent || code == http.StatusNotModified || (code >= 100 && code < 200) {
+	if code == http.StatusNoContent || code == http.StatusNotModified || (code >= 100 && code < 200) || g.Header().Get("Content-Encoding") != "" {
 		g.skipGzip = true
 		g.ResponseWriter.WriteHeader(code)
 		return

@@ -193,7 +193,7 @@ export const EquityCurveChart: React.FC<{
   showSubChart?: boolean;
   showAttribution?: boolean;
   mobileStream?: boolean;
-}> = ({
+}> = React.memo(({
   rows,
   metrics,
   range,
@@ -1939,4 +1939,4 @@ export const EquityCurveChart: React.FC<{
       )}
     </div>
   );
-};
+});

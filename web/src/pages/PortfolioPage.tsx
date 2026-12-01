@@ -44,6 +44,7 @@ import {
   StatTile,
 } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
+import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 
 type PortfolioTab = 'holdings' | 'xray' | 'dividends' | 'orders';
 const PORTFOLIO_TABS: PortfolioTab[] = ['holdings', 'xray', 'dividends', 'orders'];
@@ -161,6 +162,7 @@ export const PortfolioPage: React.FC<{
   const { privacy, accountScope, toast, confirm } = usePreferences();
   const { editMode } = useWorkspaceLayout();
   const invalidate = useInvalidatePortfolio();
+  const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
 
   const rawTab = searchParams.get('tab') as PortfolioTab | null;
   const tab: PortfolioTab = rawTab && PORTFOLIO_TABS.includes(rawTab) ? rawTab : 'holdings';
@@ -1230,6 +1232,7 @@ export const PortfolioPage: React.FC<{
                         return (
                           <React.Fragment key={p.symbol}>
                             <tr
+                              {...getPrefetchHandlers(p.symbol)}
                               onClick={() => onQuickPeek(p.symbol)}
                               className="cursor-pointer"
                             >

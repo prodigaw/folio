@@ -83,6 +83,7 @@ func (s *Server) handleSaveWorkspaceLayout(w http.ResponseWriter, r *http.Reques
 		WriteError(w, http.StatusInternalServerError, "layout_save_error", "保存工作台布局失败")
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{"saved": true, "updated_at": upd})
 }
 

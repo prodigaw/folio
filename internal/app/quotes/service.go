@@ -1044,15 +1044,33 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 
 	cacheKey := fmt.Sprintf("%s:%d:%d:%v:%s", sym, ktype, num, extended, endStr)
 	fullCacheKey := fmt.Sprintf("%s:%d:0:%v:%s", sym, ktype, extended, endStr)
+	offMarket := false
+	if s.clock != nil {
+		sess := s.clock.EffectiveSession(time.Now())
+		offMarket = sess == "closed" || sess == "holiday"
+	}
 	ttl := 15 * time.Second
+	staleWindow := 3 * time.Minute
 	if isLongHorizonKType(ktype) {
 		ttl = 60 * time.Second
+		staleWindow = 15 * time.Minute
+	}
+	if offMarket {
+		if isLongHorizonKType(ktype) {
+			ttl = 5 * time.Minute
+			staleWindow = 30 * time.Minute
+		} else {
+			ttl = 2 * time.Minute
+			staleWindow = 10 * time.Minute
+		}
 	}
 	if isDemo {
 		ttl *= 3
+		staleWindow *= 2
 	}
 	if endStr != "" && endStr < s.clock.NowET().Format("2006-01-02") {
 		ttl = 10 * time.Minute
+		staleWindow = 60 * time.Minute
 	}
 
 	s.mu.RLock()
@@ -1060,21 +1078,41 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 	if isDemo {
 		cache = s.demoKlineCache
 	}
-	if hit, ok := cache[cacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
-		barsCopy := append([]domain.KlineBar(nil), hit.bars...)
-		s.mu.RUnlock()
-		return barsCopy, hit.source, nil
+	var staleBars []domain.KlineBar
+	var staleSource string
+	if hit, ok := cache[cacheKey]; ok {
+		age := time.Since(hit.fetchedAt)
+		if age < ttl {
+			barsCopy := append([]domain.KlineBar(nil), hit.bars...)
+			s.mu.RUnlock()
+			return barsCopy, hit.source, nil
+		}
+		if age < staleWindow && len(hit.bars) > 0 {
+			staleBars = append([]domain.KlineBar(nil), hit.bars...)
+			staleSource = hit.source
+		}
 	}
 	// If requesting a recent slice (num > 0) and full history (num=0) is already warm, slice in O(1).
 	if num > 0 {
-		if fullHit, ok := cache[fullCacheKey]; ok && time.Since(fullHit.fetchedAt) < ttl {
-			sliced := fullHit.bars
-			if len(sliced) > num {
-				sliced = sliced[len(sliced)-num:]
+		if fullHit, ok := cache[fullCacheKey]; ok {
+			age := time.Since(fullHit.fetchedAt)
+			if age < ttl {
+				sliced := fullHit.bars
+				if len(sliced) > num {
+					sliced = sliced[len(sliced)-num:]
+				}
+				barsCopy := append([]domain.KlineBar(nil), sliced...)
+				s.mu.RUnlock()
+				return barsCopy, fullHit.source, nil
 			}
-			barsCopy := append([]domain.KlineBar(nil), sliced...)
-			s.mu.RUnlock()
-			return barsCopy, fullHit.source, nil
+			if len(staleBars) == 0 && age < staleWindow && len(fullHit.bars) > 0 {
+				sliced := fullHit.bars
+				if len(sliced) > num {
+					sliced = sliced[len(sliced)-num:]
+				}
+				staleBars = append([]domain.KlineBar(nil), sliced...)
+				staleSource = fullHit.source
+			}
 		}
 	}
 	s.mu.RUnlock()
@@ -1090,7 +1128,8 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		bars   []domain.KlineBar
 		source string
 	}
-	v, sfErr, _ := s.klineSF.Do(sfKey, func() (any, error) {
+
+	runFetch := func(callCtx context.Context) (any, error) {
 		s.mu.RLock()
 		c := s.authKlineCache
 		if isDemo {
@@ -1103,7 +1142,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		}
 		s.mu.RUnlock()
 
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(callCtx), 25*time.Second)
 		defer cancel()
 
 		cfg := s.cfgMgr.Current()
@@ -1116,6 +1155,20 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				persistedDaily = cachedBars
 				persistedSrc = cSrc
 			}
+		}
+
+		// Launch Moomoo overnight bar fetch CONCURRENTLY with Schwab pricehistory when extended intraday is requested.
+		var ovBarsCh chan []domain.KlineBar
+		if endStr == "" && isIntradayKType(ktype) && extended && s.moomooCli != nil && s.moomooCli.Enabled() {
+			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+			mmNum := num
+			if mmNum <= 0 || mmNum > 370 {
+				mmNum = 370
+			}
+			ovBarsCh = make(chan []domain.KlineBar, 1)
+			go func() {
+				ovBarsCh <- s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum)
+			}()
 		}
 
 		// 1) Schwab Market Data pricehistory (PRIMARY: supports complete IPO-to-date history)
@@ -1155,7 +1208,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				// Supplement live intraday candles from moomoo:
 				// (a) When Schwab lags behind today's active session (pre/regular/post), merge moomoo pre/regular/post bars.
 				// (b) When extended hours are enabled, Schwab omits US overnight (20:00-04:00 ET) candles, so merge
-				//     moomoo cur-kline extended_time=2 overnight bars to render continuous 24h intraday K-lines.
+				//     moomoo cur-kline extended_time=2 overnight bars (fetched concurrently above).
 				if endStr == "" && isIntradayKType(ktype) && s.moomooCli != nil && s.moomooCli.Enabled() {
 					code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 					mmNum := num
@@ -1179,11 +1232,12 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 							}
 						}
 					}
-					if extended {
-						if ovBars := s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum); len(ovBars) > 0 {
+					if ovBarsCh != nil {
+						if ovBars := <-ovBarsCh; len(ovBars) > 0 {
 							bars = mergeKlineBars(bars, ovBars)
 							src = "schwab+moomoo"
 						}
+						ovBarsCh = nil
 					}
 				}
 				if endStr == "" && isLongHorizonKType(ktype) {
@@ -1237,7 +1291,14 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				}
 			}
 			if endStr == "" && isIntradayKType(ktype) && extended {
-				if ovBars := s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum); len(ovBars) > 0 {
+				var ovBars []domain.KlineBar
+				if ovBarsCh != nil {
+					ovBars = <-ovBarsCh
+					ovBarsCh = nil
+				} else {
+					ovBars = s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum)
+				}
+				if len(ovBars) > 0 {
 					bars = mergeKlineBars(bars, ovBars)
 					err = nil
 				}
@@ -1284,12 +1345,89 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "demo"}, nil
 		}
 		return nil, fmt.Errorf("当前未启用嘉信或 moomoo 行情通道，无法获取历史 K 线")
+	}
+
+	// Stale-While-Revalidate: return warm stale RAM bars immediately (<1ms) while refreshing asynchronously
+	// via singleflight so repeat K-line opens never block on upstream Schwab/Moomoo round trips.
+	if len(staleBars) > 0 {
+		if endStr == "" && isLongHorizonKType(ktype) {
+			staleBars = s.enrichLivePeriodBar(ctx, sym, ktype, staleBars)
+		}
+		go func() {
+			_, _, _ = s.klineSF.Do(sfKey, func() (any, error) {
+				return runFetch(context.Background())
+			})
+		}()
+		return staleBars, staleSource, nil
+	}
+
+	v, sfErr, _ := s.klineSF.Do(sfKey, func() (any, error) {
+		return runFetch(ctx)
 	})
 	if sfErr != nil {
 		return nil, "", sfErr
 	}
 	res := v.(sfRes)
 	return append([]domain.KlineBar(nil), res.bars...), res.source, nil
+}
+
+// WarmHeldKlines proactively populates RAM & SQLite K-line caches for top held symbols
+// (daily full history + extended intraday 1m) with bounded concurrency so opening any held stock's
+// chart responds immediately from RAM.
+func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
+	if s == nil || s.cfgMgr == nil || s.cfgMgr.IsMock() {
+		return 0
+	}
+	uniq := uniqueUpper(symbols)
+	if len(uniq) == 0 {
+		return 0
+	}
+	const maxWarmSymbols = 10
+	if len(uniq) > maxWarmSymbols {
+		uniq = uniq[:maxWarmSymbols]
+	}
+
+	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	warmed := 0
+
+	for _, sym := range uniq {
+		if ctx.Err() != nil {
+			break
+		}
+		sym := sym
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			itemCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+			defer cancel()
+
+			okAny := false
+			if bars, _, err := s.Klines(itemCtx, sym, 2, 0, false, false); err == nil && len(bars) > 0 {
+				okAny = true
+			}
+			if itemCtx.Err() == nil {
+				if bars, _, err := s.Klines(itemCtx, sym, 1, 0, true, false); err == nil && len(bars) > 0 {
+					okAny = true
+				}
+			}
+			if okAny {
+				mu.Lock()
+				warmed++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return warmed
 }
 
 // hasSplitAdjustmentDivergence detects when overlapping historical bars differ materially

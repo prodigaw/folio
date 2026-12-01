@@ -94,10 +94,11 @@ export const ResearchHeroHeader: React.FC<{
   jumpInput: string;
   onJumpInputChange: (val: string) => void;
   onSelectSymbol: (sym: string) => void;
+  onPrefetchSymbol?: (sym: string) => void;
   onOpenTrade: (draft?: TradeDraft) => void;
   newsCount?: number;
   openLotCount?: number;
-}> = ({
+}> = React.memo(({
   symbol,
   isETF,
   positions,
@@ -116,6 +117,7 @@ export const ResearchHeroHeader: React.FC<{
   jumpInput,
   onJumpInputChange,
   onSelectSymbol,
+  onPrefetchSymbol,
   onOpenTrade,
   newsCount,
   openLotCount,
@@ -693,6 +695,8 @@ export const ResearchHeroHeader: React.FC<{
                   key={sym}
                   type="button"
                   data-symbol={sym}
+                  onMouseEnter={!active && onPrefetchSymbol ? () => onPrefetchSymbol(sym) : undefined}
+                  onTouchStart={!active && onPrefetchSymbol ? () => onPrefetchSymbol(sym) : undefined}
                   onClick={() => onSelectSymbol(sym)}
                   style={
                     active
@@ -1049,4 +1053,4 @@ export const ResearchHeroHeader: React.FC<{
       </div>
     </div>
   );
-};
+});

@@ -11,7 +11,7 @@ interface TileData {
   weight: number;
 }
 
-export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height?: number }> = ({ positions, height }) => {
+export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height?: number }> = React.memo(({ positions, height }) => {
   const navigate = useNavigate();
   const { resolvedTheme } = usePreferences();
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -206,4 +206,4 @@ export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height
       </div>
     </div>
   );
-};
+});

@@ -22,7 +22,7 @@ const MODE_OPTIONS: Array<{ value: DonutMode; label: string }> = [
   { value: 'account', label: '账户' },
 ];
 
-export const AllocationDonut: React.FC<{ portfolio: PortfolioSummary; privacy: boolean }> = ({
+export const AllocationDonut: React.FC<{ portfolio: PortfolioSummary; privacy: boolean }> = React.memo(({
   portfolio,
   privacy,
 }) => {
@@ -215,4 +215,4 @@ export const AllocationDonut: React.FC<{ portfolio: PortfolioSummary; privacy: b
       </div>
     </div>
   );
-};
+});

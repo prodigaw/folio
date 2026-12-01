@@ -115,6 +115,28 @@ const DRAWING_TOOLS: Array<{ id: string; label: string; isMeasure?: boolean }> =
 
 export const DEFAULT_KLINE_TIMEZONE = 'Asia/Shanghai';
 
+const tzDateTimeFmtCache = new Map<string, Intl.DateTimeFormat>();
+
+function getTzDateTimeFormatter(tz: string): Intl.DateTimeFormat {
+  let fmt = tzDateTimeFmtCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    if (tzDateTimeFmtCache.size > 16) {
+      tzDateTimeFmtCache.clear();
+    }
+    tzDateTimeFmtCache.set(tz, fmt);
+  }
+  return fmt;
+}
+
 export function resolveTimezoneLabel(timezone: string): string {
   const tz = timezone.trim();
   if (!tz || tz === 'Asia/Shanghai' || tz === 'Asia/Hong_Kong' || tz === 'Asia/Chongqing') {
@@ -144,21 +166,20 @@ export function fmtBarTimestamp(
 ): string {
   const tz = timezone?.trim() || DEFAULT_KLINE_TIMEZONE;
   try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: tz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(new Date(tsMs));
-    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-    const y = get('year');
-    const m = get('month');
-    const day = get('day');
-    const hh = get('hour') === '24' ? '00' : get('hour');
-    const mm = get('minute');
+    const parts = getTzDateTimeFormatter(tz).formatToParts(new Date(tsMs));
+    let y = '';
+    let m = '';
+    let day = '';
+    let hh = '';
+    let mm = '';
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p.type === 'year') y = p.value;
+      else if (p.type === 'month') m = p.value;
+      else if (p.type === 'day') day = p.value;
+      else if (p.type === 'hour') hh = p.value === '24' ? '00' : p.value;
+      else if (p.type === 'minute') mm = p.value;
+    }
     if (range === 'year') return `${y}年`;
     if (range === 'quarter') return `${y} Q${Math.floor((Number(m) - 1) / 3) + 1}`;
     if (range === 'month') return `${y}-${m}`;
@@ -417,7 +438,7 @@ export const KlineChart: React.FC<{
   onRequestFullHistory?: () => void;
   mainHeight?: number;
   timezone?: string;
-}> = ({
+}> = React.memo(({
   title,
   subtitle,
   symbol = '',
@@ -492,6 +513,7 @@ export const KlineChart: React.FC<{
   const pendingZoomRef = useRef<number | 'ytd' | 'all' | null>(null);
   const selectedDrawingIdRef = useRef<string | null>(null);
   const pendingDrawIdRef = useRef<string | null>(null);
+  const styleEffectInitializedRef = useRef<boolean>(false);
 
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
   const [drawBarOpen, setDrawBarOpen] = useState(false);
@@ -1060,23 +1082,29 @@ export const KlineChart: React.FC<{
     []
   );
 
-  // 1. Initialize KLineChart v10 instance + ResizeObserver + smooth mobile pinch gesture + crosshair/range hooks
+  // 1. Initialize KLineChart v10 instance ONCE on mount (never dispose/re-init across symbol or timeframe switches!)
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || bars.length === 0) return;
+    if (!el) return;
 
     ensureKLineExtensionsRegistered();
 
-    const chart = init(el, {
-      locale: 'zh-CN',
-      timezone: resolvedTimezone,
-      styles: buildStyles(),
-      layout: {
-        barSpaceLimit: { min: KLINE_BAR_SPACE_MIN, max: KLINE_BAR_SPACE_MAX },
-      },
-    });
+    let chart: Chart | null = null;
+    try {
+      chart = init(el, {
+        locale: 'zh-CN',
+        timezone: resolvedTimezone,
+        styles: buildStyles(),
+        layout: {
+          barSpaceLimit: { min: KLINE_BAR_SPACE_MIN, max: KLINE_BAR_SPACE_MAX },
+        },
+      });
+    } catch {
+      return;
+    }
     if (!chart) return;
     chartRef.current = chart;
+    styleEffectInitializedRef.current = false;
 
     chart.setDataLoader({
       getBars: ({ type, callback }) => {
@@ -1305,11 +1333,12 @@ export const KlineChart: React.FC<{
       lastDataSigRef.current = '';
       lastFirstTsRef.current = 0;
       lastBarLenRef.current = 0;
+      styleEffectInitializedRef.current = false;
       chartRef.current = null;
       dispose(el);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bars.length > 0]);
+  }, []);
 
   // 1b. Cancel pending zoom save if user disables remember-zoom, and snap back to default on explicit reset
   useEffect(() => {
@@ -1555,29 +1584,45 @@ export const KlineChart: React.FC<{
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFullscreen, minuteMenuOpen, persistCurrentDrawings, symbol]);
 
-  // Trigger resize when toggling fullscreen
+  // Trigger lightweight pane height update & resize when toggling fullscreen or viewport height changes
+  // (avoids tearing down and recalculating MA/EMA/BOLL/VOL/MACD indicators on resize)
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
+    if (klineSettings.volume) {
+      chart.setPaneOptions({ id: VOL_PANE_ID, height: volPaneH, minHeight: 54, dragEnabled: true });
+    }
+    if (subInd !== 'none') {
+      chart.setPaneOptions({ id: SUB_PANE_ID, height: subPaneH, minHeight: 70, dragEnabled: true });
+    }
+    if (effectiveSubInd2 !== 'none') {
+      chart.setPaneOptions({ id: SUB_PANE_2_ID, height: subPane2H, minHeight: 68, dragEnabled: true });
+    }
     const raf = window.requestAnimationFrame(() => chart.resize());
     return () => window.cancelAnimationFrame(raf);
-  }, [isFullscreen, totalChartHeight]);
+  }, [isFullscreen, totalChartHeight, volPaneH, subPaneH, subPane2H, klineSettings.volume, subInd, effectiveSubInd2]);
 
   // 3. Sync theme, updown semantic colors, timezone, candle style, static Y-axis width, and Y-axis scale (linear/log/%)
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.setTimezone(resolvedTimezone);
-    chart.setStyles(buildStyles());
+    const isInitialPass = !styleEffectInitializedRef.current;
+    styleEffectInitializedRef.current = true;
+    if (!isInitialPass) {
+      chart.setTimezone(resolvedTimezone);
+      chart.setStyles(buildStyles());
+    }
     // Apply Y-axis scale type on candle pane (normal | logarithm | percentage)
-    const chartWithAxis = chart as Chart & {
-      overrideYAxis?: (yAxis: { paneId?: string; name?: string }) => void;
-    };
-    if (typeof chartWithAxis.overrideYAxis === 'function') {
-      try {
-        chartWithAxis.overrideYAxis({ paneId: CANDLE_PANE_ID, name: effectiveScale });
-      } catch {
-        // ignore if unsupported in mocked test environment
+    if (!isInitialPass || effectiveScale !== 'normal') {
+      const chartWithAxis = chart as Chart & {
+        overrideYAxis?: (yAxis: { paneId?: string; name?: string }) => void;
+      };
+      if (typeof chartWithAxis.overrideYAxis === 'function') {
+        try {
+          chartWithAxis.overrideYAxis({ paneId: CANDLE_PANE_ID, name: effectiveScale });
+        } catch {
+          // ignore if unsupported in mocked test environment
+        }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1832,7 +1877,6 @@ export const KlineChart: React.FC<{
     compareBars,
     resolvedTheme,
     updown,
-    totalChartHeight,
     bars.length > 0,
   ]);
 
@@ -2632,167 +2676,170 @@ export const KlineChart: React.FC<{
         </div>
       )}
 
-      {/* Main Multi-Pane KLineChart Frame */}
-      {loading && bars.length === 0 ? (
-        <div
-          className="h-[340px] sm:h-[440px] animate-pulse rounded-2xl"
-          style={{ backgroundColor: 'var(--surface-subtle)' }}
-        />
-      ) : bars.length === 0 ? (
-        <div
-          className="flex h-[260px] sm:h-[320px] items-center justify-center rounded-2xl px-4 text-center text-[13px]"
-          style={{
-            backgroundColor: 'var(--surface-subtle)',
-            color: 'var(--text-muted)',
-            boxShadow: 'inset 0 0 0 1px var(--border)',
-          }}
-        >
-          当前通道暂无历史 K 线数据（需启用嘉信 Schwab / moomoo 行情通道或在演示模式下查看）
-        </div>
-      ) : (
-        <div
-          className="rounded-xl overflow-hidden flex flex-col"
-          style={{
-            backgroundColor:
-              resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.015)' : 'rgba(15, 23, 42, 0.015)',
-            boxShadow: 'inset 0 0 0 1px var(--border)',
-          }}
-        >
-          {/* Desktop Permanent Compact OHLC / Delta / Amplitude Strip (tracks crosshair without covering candles) */}
-          {stripOhlc && (
-            <div
-              data-testid="kline-ohlc-strip"
-              className="hidden sm:flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1 text-[11px] num"
-              style={{
-                borderBottom: '1px solid var(--border)',
-                backgroundColor: 'var(--surface-subtle)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <span style={{ color: 'var(--text-muted)' }}>
-                {fmtBarTimestamp(stripOhlc.ts, klineRange, resolvedTimezone)}
-              </span>
+      {/* Main Multi-Pane KLineChart Frame — canvas container stays mounted across symbol/timeframe switches */}
+      <div
+        className="rounded-xl overflow-hidden flex flex-col"
+        style={{
+          backgroundColor:
+            resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.015)' : 'rgba(15, 23, 42, 0.015)',
+          boxShadow: 'inset 0 0 0 1px var(--border)',
+        }}
+      >
+        {/* Desktop Permanent Compact OHLC / Delta / Amplitude Strip (tracks crosshair without covering candles) */}
+        {stripOhlc && (
+          <div
+            data-testid="kline-ohlc-strip"
+            className="hidden sm:flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1 text-[11px] num"
+            style={{
+              borderBottom: '1px solid var(--border)',
+              backgroundColor: 'var(--surface-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span style={{ color: 'var(--text-muted)' }}>
+              {fmtBarTimestamp(stripOhlc.ts, klineRange, resolvedTimezone)}
+            </span>
+            <span>
+              开 <strong style={{ color: 'var(--text)' }}>{fmtPrice(stripOhlc.open)}</strong>
+            </span>
+            <span>
+              高 <strong style={{ color: 'var(--market-up)' }}>{fmtPrice(stripOhlc.high)}</strong>
+            </span>
+            <span>
+              低 <strong style={{ color: 'var(--market-down)' }}>{fmtPrice(stripOhlc.low)}</strong>
+            </span>
+            <span>
+              收{' '}
+              <strong style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+                {fmtPrice(stripOhlc.close)}
+              </strong>
+            </span>
+            <span style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+              {stripDelta >= 0 ? '+' : ''}
+              {stripDelta.toFixed(2)} ({stripPct >= 0 ? '+' : ''}
+              {stripPct.toFixed(2)}%)
+            </span>
+            <span>
+              振幅 <strong style={{ color: 'var(--text)' }}>{stripAmp.toFixed(2)}%</strong>
+            </span>
+            {stripOhlc.volume > 0 && (
               <span>
-                开 <strong style={{ color: 'var(--text)' }}>{fmtPrice(stripOhlc.open)}</strong>
-              </span>
-              <span>
-                高 <strong style={{ color: 'var(--market-up)' }}>{fmtPrice(stripOhlc.high)}</strong>
-              </span>
-              <span>
-                低 <strong style={{ color: 'var(--market-down)' }}>{fmtPrice(stripOhlc.low)}</strong>
-              </span>
-              <span>
-                收{' '}
-                <strong style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
-                  {fmtPrice(stripOhlc.close)}
+                量{' '}
+                <strong style={{ color: 'var(--text)' }}>
+                  {fmtCompactMoney(stripOhlc.volume, false).replace(/^\$/, '')}
                 </strong>
               </span>
-              <span style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
-                {stripDelta >= 0 ? '+' : ''}
-                {stripDelta.toFixed(2)} ({stripPct >= 0 ? '+' : ''}
-                {stripPct.toFixed(2)}%)
-              </span>
-              <span>
-                振幅 <strong style={{ color: 'var(--text)' }}>{stripAmp.toFixed(2)}%</strong>
-              </span>
-              {stripOhlc.volume > 0 && (
-                <span>
-                  量{' '}
-                  <strong style={{ color: 'var(--text)' }}>
-                    {fmtCompactMoney(stripOhlc.volume, false).replace(/^\$/, '')}
-                  </strong>
-                </span>
-              )}
-            </div>
-          )}
+            )}
+          </div>
+        )}
 
-          {/* Main Multi-Pane KLineChart Canvas */}
-          <div className="relative w-full">
-            <div
-              ref={containerRef}
-              className="w-full"
-              style={{ height: `${totalChartHeight}px` }}
-            />
-            {/* Jump Back to Real-time Floating Pill (only shown when panned left into history) */}
-            {scrolledAway && (
-              <button
-                type="button"
-                data-testid="kline-jump-latest-btn"
-                onClick={() => {
-                  chartRef.current?.scrollToRealTime(220);
-                  setScrolledAway(false);
-                }}
-                className="press absolute bottom-8 right-16 z-20 inline-flex items-center gap-1 h-7 rounded-full px-3 text-[11px] font-semibold cursor-pointer shadow-md anim-fade"
+        {/* Main Multi-Pane KLineChart Canvas */}
+        <div className="relative w-full">
+          <div
+            ref={containerRef}
+            className={`w-full transition-opacity duration-150 ${bars.length === 0 ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+            style={{ height: `${totalChartHeight}px` }}
+          />
+          {bars.length === 0 && (
+            loading ? (
+              <div
+                data-testid="kline-loading-skeleton"
+                className="absolute inset-0 animate-pulse"
+                style={{ backgroundColor: 'var(--surface-subtle)' }}
+              />
+            ) : (
+              <div
+                className="absolute inset-0 flex items-center justify-center px-4 text-center text-[13px]"
                 style={{
-                  backgroundColor: 'var(--surface-raised)',
-                  color: 'var(--accent)',
-                  boxShadow: '0 4px 14px rgba(0,0,0,0.22), inset 0 0 0 1px var(--border-strong)',
+                  backgroundColor: 'var(--surface-subtle)',
+                  color: 'var(--text-muted)',
                 }}
               >
-                <span>回到最新</span>
-                <ArrowRight className="h-3 w-3" />
+                当前通道暂无历史 K 线数据（需启用嘉信 Schwab / moomoo 行情通道或在演示模式下查看）
+              </div>
+            )
+          )}
+          {/* Jump Back to Real-time Floating Pill (only shown when panned left into history) */}
+          {scrolledAway && bars.length > 0 && (
+            <button
+              type="button"
+              data-testid="kline-jump-latest-btn"
+              onClick={() => {
+                chartRef.current?.scrollToRealTime(220);
+                setScrolledAway(false);
+              }}
+              className="press absolute bottom-8 right-16 z-20 inline-flex items-center gap-1 h-7 rounded-full px-3 text-[11px] font-semibold cursor-pointer shadow-md anim-fade"
+              style={{
+                backgroundColor: 'var(--surface-raised)',
+                color: 'var(--accent)',
+                boxShadow: '0 4px 14px rgba(0,0,0,0.22), inset 0 0 0 1px var(--border-strong)',
+              }}
+            >
+              <span>回到最新</span>
+              <ArrowRight className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+
+        {/* Desktop-only Compact Quick Time-Horizon Zoom Bar (sub-pane & timezone live inside Indicator Manager modal) */}
+        {!isIntraday && bars.length > 0 && (
+          <div
+            data-testid="kline-quick-zoom-strip"
+            className="hidden lg:flex items-center gap-1 px-2.5 py-1 text-[11px] num"
+            style={{
+              backgroundColor: 'var(--surface-subtle)',
+              borderTop: '1px solid var(--border)',
+            }}
+          >
+            <span className="font-semibold pr-1 shrink-0" style={{ color: 'var(--text-muted)' }}>
+              视野
+            </span>
+            {QUICK_ZOOM_WINDOWS.map((win) => (
+              <button
+                key={win.id}
+                type="button"
+                onClick={() => handleQuickZoom(win.days)}
+                className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {win.label}
+              </button>
+            ))}
+            {klineRememberZoom && clampKlineBarSpace(klineZoomScales[klineRange]) !== null && (
+              <button
+                type="button"
+                data-testid="kline-reset-zoom-btn"
+                onClick={() => clearKlineZoomScale(klineRange)}
+                title="恢复当前周期默认缩放比例"
+                className="press ml-auto h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)]"
+                style={{ color: 'var(--accent)' }}
+              >
+                默认缩放
               </button>
             )}
           </div>
-
-          {/* Desktop-only Compact Quick Time-Horizon Zoom Bar (sub-pane & timezone live inside Indicator Manager modal) */}
-          {!isIntraday && (
-            <div
-              data-testid="kline-quick-zoom-strip"
-              className="hidden lg:flex items-center gap-1 px-2.5 py-1 text-[11px] num"
-              style={{
-                backgroundColor: 'var(--surface-subtle)',
-                borderTop: '1px solid var(--border)',
-              }}
-            >
-              <span className="font-semibold pr-1 shrink-0" style={{ color: 'var(--text-muted)' }}>
-                视野
-              </span>
-              {QUICK_ZOOM_WINDOWS.map((win) => (
-                <button
-                  key={win.id}
-                  type="button"
-                  onClick={() => handleQuickZoom(win.days)}
-                  className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {win.label}
-                </button>
-              ))}
-              {klineRememberZoom && clampKlineBarSpace(klineZoomScales[klineRange]) !== null && (
-                <button
-                  type="button"
-                  data-testid="kline-reset-zoom-btn"
-                  onClick={() => clearKlineZoomScale(klineRange)}
-                  title="恢复当前周期默认缩放比例"
-                  className="press ml-auto h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)]"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  默认缩放
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Dedicated Chart Indicator, Scale, Compare, Sub-Pane, Timezone & Cost Line Manager Modal */}
-      <ChartIndicatorModal
-        open={indicatorModalOpen}
-        onClose={() => setIndicatorModalOpen(false)}
-        prevClose={prevClose}
-        avgCost={avgCost}
-        hifoNextCost={hifoNextCost}
-        analystTargetAvg={analystTargetAvg}
-        executionsCount={executions?.length ?? 0}
-        activeOrdersCount={activeOrders?.length ?? 0}
-        priceAlertsCount={priceAlerts?.length ?? 0}
-        eventsCount={corporateEvents?.length ?? 0}
-        extendedHours={extendedHours}
-        onToggleExtendedHours={onToggleExtendedHours}
-        timezoneLabel={resolveTimezoneLabel(resolvedTimezone)}
-        degradedSourceHint={degradedSourceHint}
-      />
+      {indicatorModalOpen && (
+        <ChartIndicatorModal
+          open={indicatorModalOpen}
+          onClose={() => setIndicatorModalOpen(false)}
+          prevClose={prevClose}
+          avgCost={avgCost}
+          hifoNextCost={hifoNextCost}
+          analystTargetAvg={analystTargetAvg}
+          executionsCount={executions?.length ?? 0}
+          activeOrdersCount={activeOrders?.length ?? 0}
+          priceAlertsCount={priceAlerts?.length ?? 0}
+          eventsCount={corporateEvents?.length ?? 0}
+          extendedHours={extendedHours}
+          onToggleExtendedHours={onToggleExtendedHours}
+          timezoneLabel={resolveTimezoneLabel(resolvedTimezone)}
+          degradedSourceHint={degradedSourceHint}
+        />
+      )}
     </div>
   );
-};
+});

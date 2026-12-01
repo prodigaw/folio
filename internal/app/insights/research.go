@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"folio/internal/adapters/moomoo"
@@ -14,6 +15,7 @@ import (
 	"folio/internal/app/demo"
 	"folio/internal/domain"
 	"folio/internal/security"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -52,28 +54,54 @@ func (s *Service) ResearchFinancials(ctx context.Context, symbol string, force, 
 			"source":            "live",
 			"updated_at":        time.Now().UTC().Format(time.RFC3339),
 		}
+		var mu sync.Mutex
+		var g errgroup.Group
 		if s.schwabCli != nil && s.schwabCli.Enabled() {
-			if sf, err := s.schwabCli.GetInstrumentFundamentals(ctx, sym); err == nil && len(sf) > 0 {
-				ratios := map[string]any{}
-				mergeSchwabFundamentals(ratios, sf)
-				out["ratios"] = ratios
-			}
+			g.Go(func() error {
+				if sf, err := s.schwabCli.GetInstrumentFundamentals(ctx, sym); err == nil && len(sf) > 0 {
+					ratios := map[string]any{}
+					mergeSchwabFundamentals(ratios, sf)
+					mu.Lock()
+					out["ratios"] = ratios
+					mu.Unlock()
+				}
+				return nil
+			})
 		}
-		if s.moomooCli == nil || !s.moomooCli.Enabled() {
-			return out
+		if s.moomooCli != nil && s.moomooCli.Enabled() {
+			g.Go(func() error {
+				if est, err := s.moomooCli.FinancialEstimates(ctx, code); err == nil {
+					norm := normalizeEstimates(est)
+					cur := cleanStr(est["currency"])
+					mu.Lock()
+					if cur != "" {
+						out["currency"] = cur
+					}
+					out["estimates"] = norm
+					mu.Unlock()
+				}
+				return nil
+			})
+			g.Go(func() error {
+				if rb, err := s.moomooCli.RevenueBreakdown(ctx, code); err == nil {
+					norm := normalizeRevenueBreakdown(rb)
+					mu.Lock()
+					out["revenue_breakdown"] = norm
+					mu.Unlock()
+				}
+				return nil
+			})
+			g.Go(func() error {
+				if st, err := s.moomooCli.FinancialStatements(ctx, code, 1); err == nil {
+					norm := normalizeStatements(st)
+					mu.Lock()
+					out["statements"] = norm
+					mu.Unlock()
+				}
+				return nil
+			})
 		}
-		if est, err := s.moomooCli.FinancialEstimates(ctx, code); err == nil {
-			if cur := cleanStr(est["currency"]); cur != "" {
-				out["currency"] = cur
-			}
-			out["estimates"] = normalizeEstimates(est)
-		}
-		if rb, err := s.moomooCli.RevenueBreakdown(ctx, code); err == nil {
-			out["revenue_breakdown"] = normalizeRevenueBreakdown(rb)
-		}
-		if st, err := s.moomooCli.FinancialStatements(ctx, code, 1); err == nil {
-			out["statements"] = normalizeStatements(st)
-		}
+		_ = g.Wait()
 		return out
 	}), nil
 }
@@ -103,31 +131,70 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 		if s.moomooCli == nil || !s.moomooCli.Enabled() {
 			return out
 		}
-		if fl, err := s.moomooCli.CapitalFlowHistory(ctx, code); err == nil {
-			out["history_flow"] = normalizeHistoryFlow(fl)
-		}
-		var rawOv, rawIh, rawCh map[string]any
-		if ov, err := s.moomooCli.ShareholdersOverview(ctx, code); err == nil {
-			rawOv = ov
-		}
-		if ih, err := s.moomooCli.InstitutionalHolders(ctx, code); err == nil {
-			rawIh = ih
-		}
-		if ch, err := s.moomooCli.HoldingChanges(ctx, code); err == nil {
-			rawCh = ch
-		}
+		var (
+			mu    sync.Mutex
+			rawOv map[string]any
+			rawIh map[string]any
+			rawCh map[string]any
+		)
+		var g errgroup.Group
+		g.Go(func() error {
+			if fl, err := s.moomooCli.CapitalFlowHistory(ctx, code); err == nil {
+				norm := normalizeHistoryFlow(fl)
+				mu.Lock()
+				out["history_flow"] = norm
+				mu.Unlock()
+			}
+			return nil
+		})
+		g.Go(func() error {
+			if ov, err := s.moomooCli.ShareholdersOverview(ctx, code); err == nil {
+				mu.Lock()
+				rawOv = ov
+				mu.Unlock()
+			}
+			return nil
+		})
+		g.Go(func() error {
+			if ih, err := s.moomooCli.InstitutionalHolders(ctx, code); err == nil {
+				mu.Lock()
+				rawIh = ih
+				mu.Unlock()
+			}
+			return nil
+		})
+		g.Go(func() error {
+			if ch, err := s.moomooCli.HoldingChanges(ctx, code); err == nil {
+				mu.Lock()
+				rawCh = ch
+				mu.Unlock()
+			}
+			return nil
+		})
+		g.Go(func() error {
+			if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
+				norm := normalizeInsiders(it)
+				mu.Lock()
+				out["insiders"] = norm
+				mu.Unlock()
+			}
+			return nil
+		})
+		g.Go(func() error {
+			if ak, err := s.moomooCli.ArkDynamic(ctx, code); err == nil && len(ak) > 0 {
+				if cleanStr(ak["dynamic_type"]) != "NO_DYNAMIC" || domain.Float64(domain.D(ak["net_shares"]), 0) != 0 {
+					mu.Lock()
+					out["ark"] = ak
+					mu.Unlock()
+				}
+			}
+			return nil
+		})
+		_ = g.Wait()
+
 		out["overview"] = normalizeShareholdersOverview(rawOv, rawIh)
 		out["changes"] = normalizeHoldingChanges(rawCh, rawIh)
 		out["institutions"] = normalizeInstitutions(rawIh, rawOv, rawCh)
-
-		if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
-			out["insiders"] = normalizeInsiders(it)
-		}
-		if ak, err := s.moomooCli.ArkDynamic(ctx, code); err == nil && len(ak) > 0 {
-			if cleanStr(ak["dynamic_type"]) != "NO_DYNAMIC" || domain.Float64(domain.D(ak["net_shares"]), 0) != 0 {
-				out["ark"] = ak
-			}
-		}
 		return out
 	}), nil
 }
@@ -154,20 +221,40 @@ func (s *Service) ResearchSignals(ctx context.Context, symbol string, force, isD
 		if s.moomooCli == nil || !s.moomooCli.Enabled() {
 			return out
 		}
-		if sh, err := s.moomooCli.KlineShape(ctx, code); err == nil && len(sh) > 0 {
-			out["shape"] = normalizeKlineShape(sh)
-		}
-		if bt, err := s.moomooCli.IndicatorBacktest(ctx, code, 1); err == nil && len(bt) > 0 {
-			if cleanStr(bt["indicator"]) == "" {
-				bt["indicator"] = "MACD 趋势信号"
+		var mu sync.Mutex
+		var g errgroup.Group
+		g.Go(func() error {
+			if sh, err := s.moomooCli.KlineShape(ctx, code); err == nil && len(sh) > 0 {
+				norm := normalizeKlineShape(sh)
+				mu.Lock()
+				out["shape"] = norm
+				mu.Unlock()
 			}
-			out["backtest"] = bt
-		}
-		if ic, err := s.moomooCli.IndustrialChain(ctx); err == nil {
-			if rows, ok := ic["items"].([]any); ok {
-				out["chains"] = normalizeIndustrialChains(rows)
+			return nil
+		})
+		g.Go(func() error {
+			if bt, err := s.moomooCli.IndicatorBacktest(ctx, code, 1); err == nil && len(bt) > 0 {
+				if cleanStr(bt["indicator"]) == "" {
+					bt["indicator"] = "MACD 趋势信号"
+				}
+				mu.Lock()
+				out["backtest"] = bt
+				mu.Unlock()
 			}
-		}
+			return nil
+		})
+		g.Go(func() error {
+			if ic, err := s.moomooCli.IndustrialChain(ctx); err == nil {
+				if rows, ok := ic["items"].([]any); ok {
+					norm := normalizeIndustrialChains(rows)
+					mu.Lock()
+					out["chains"] = norm
+					mu.Unlock()
+				}
+			}
+			return nil
+		})
+		_ = g.Wait()
 		return out
 	}), nil
 }
@@ -245,23 +332,36 @@ func (s *Service) ResearchNews(ctx context.Context, symbol string, force, isDemo
 			"updated_at":  time.Now().UTC().Format(time.RFC3339),
 		}, nil
 	}
-	news := s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func() map[string]any {
-		cfg := s.cfgMgr.Current()
-		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-		items := []map[string]any{}
-		if s.moomooCli != nil && s.moomooCli.Enabled() {
-			if raw, err := s.moomooCli.NewsBySecurity(ctx, code, 20); err == nil {
-				items = normalizeNewsItems(sym, raw["items"])
+	var (
+		news    map[string]any
+		filings []sec.Filing
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		news = s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func() map[string]any {
+			cfg := s.cfgMgr.Current()
+			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+			items := []map[string]any{}
+			if s.moomooCli != nil && s.moomooCli.Enabled() {
+				if raw, err := s.moomooCli.NewsBySecurity(ctx, code, 20); err == nil {
+					items = normalizeNewsItems(sym, raw["items"])
+				}
 			}
-		}
-		return map[string]any{
-			"symbol":     sym,
-			"items":      items,
-			"source":     "live",
-			"updated_at": time.Now().UTC().Format(time.RFC3339),
-		}
-	})
-	filings := s.ResearchSECFilings(ctx, sym, force, false)
+			return map[string]any{
+				"symbol":     sym,
+				"items":      items,
+				"source":     "live",
+				"updated_at": time.Now().UTC().Format(time.RFC3339),
+			}
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		filings = s.ResearchSECFilings(ctx, sym, force, false)
+	}()
+	wg.Wait()
 	out := make(map[string]any, len(news)+1)
 	for k, v := range news {
 		out[k] = v
@@ -329,9 +429,24 @@ func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl t
 			}
 		}
 	}
-	res := build()
-	_ = s.store.SaveResearchCache(ctx, sym, section, res, ttl)
-	return res
+	sfKey := fmt.Sprintf("%s:%s:%v", sym, section, force)
+	v, _, _ := s.researchSF.Do(sfKey, func() (any, error) {
+		if !force {
+			if raw, _, expired, ok := s.store.LoadResearchCache(ctx, sym, section); ok && !expired {
+				var cached map[string]any
+				if json.Unmarshal(raw, &cached) == nil {
+					return cached, nil
+				}
+			}
+		}
+		res := build()
+		_ = s.store.SaveResearchCache(ctx, sym, section, res, ttl)
+		return res, nil
+	})
+	if res, ok := v.(map[string]any); ok {
+		return res
+	}
+	return build()
 }
 
 func mergeSchwabFundamentals(dst, sf map[string]any) {

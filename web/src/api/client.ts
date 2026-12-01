@@ -162,6 +162,17 @@ declare global {
       cb: string;
       p: Promise<ApiEnvelope<BootstrapResponse> | null>;
     };
+    __FOLIO_KLINE_PREFETCH__?: {
+      sym: string;
+      kt: number;
+      ext: boolean;
+      num: number;
+      p: Promise<ApiEnvelope<KlineResponse> | null>;
+    };
+    __FOLIO_OVERVIEW_PREFETCH__?: {
+      sym: string;
+      p: Promise<ApiEnvelope<SymbolDetailResponse> | null>;
+    };
   }
 }
 
@@ -232,7 +243,22 @@ export const api = {
     if (benchmark) q.set('benchmark', benchmark);
     return request<EquityCurveResponse>(`/api/v1/equity-curve?${q.toString()}`);
   },
-  klines: (symbol: string, ktype: number, num = 0, extended = false, endDate = '') => {
+  klines: async (symbol: string, ktype: number, num = 0, extended = false, endDate = ''): Promise<KlineResponse> => {
+    const normSym = symbol.trim().toUpperCase();
+    if (!endDate && typeof window !== 'undefined' && window.__FOLIO_KLINE_PREFETCH__) {
+      const pre = window.__FOLIO_KLINE_PREFETCH__;
+      if (pre.sym === normSym && pre.kt === ktype && pre.ext === extended && pre.num === num) {
+        delete window.__FOLIO_KLINE_PREFETCH__;
+        try {
+          const env = await pre.p;
+          if (env && env.ok && env.data) {
+            return env.data;
+          }
+        } catch {
+          // Fall through to normal request
+        }
+      }
+    }
     const q = new URLSearchParams({
       symbol,
       ktype: String(ktype),
@@ -285,10 +311,29 @@ export const api = {
     request<Record<string, unknown>>(`/api/v1/ledger/sync?days=${days}`, { method: 'POST', timeoutMs: 90_000 }),
 
   // Equity / ETF Research Workbench (Zero Options)
-  researchOverview: (symbol: string, refresh = false) =>
-    request<SymbolDetailResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/overview?refresh=${refresh ? 1 : 0}`, {
-      timeoutMs: 40_000,
-    }),
+  researchOverview: async (symbol: string, refresh = false): Promise<SymbolDetailResponse> => {
+    const normSym = symbol.trim().toUpperCase();
+    if (!refresh && typeof window !== 'undefined' && window.__FOLIO_OVERVIEW_PREFETCH__) {
+      const pre = window.__FOLIO_OVERVIEW_PREFETCH__;
+      if (pre.sym === normSym) {
+        delete window.__FOLIO_OVERVIEW_PREFETCH__;
+        try {
+          const env = await pre.p;
+          if (env && env.ok && env.data) {
+            return env.data;
+          }
+        } catch {
+          // Fall through to normal request
+        }
+      }
+    }
+    return request<SymbolDetailResponse>(
+      `/api/v1/research/${encodeURIComponent(symbol)}/overview?refresh=${refresh ? 1 : 0}`,
+      {
+        timeoutMs: 40_000,
+      }
+    );
+  },
   researchFinancials: (symbol: string, refresh = false) =>
     request<ResearchFinancialsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/financials?refresh=${refresh ? 1 : 0}`, {
       timeoutMs: 40_000,

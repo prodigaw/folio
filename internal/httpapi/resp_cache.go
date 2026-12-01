@@ -171,6 +171,61 @@ func (s *Server) writeCachedEndpoint(
 	writeCachedJSONResponse(w, r, etag, raw)
 }
 
+// writeServerCachedNoStoreEndpoint accelerates heavy endpoints (such as /api/v1/bootstrap and
+// /api/v1/state) by caching pre-marshaled JSON envelopes strictly in server RAM while preserving
+// `Cache-Control: no-store` on the wire so auth/session payloads are never written to browser or
+// proxy HTTP caches.
+func (s *Server) writeServerCachedNoStoreEndpoint(
+	w http.ResponseWriter,
+	cacheKey string,
+	ttl time.Duration,
+	isOwner bool,
+	computeFn func() (any, error),
+	onErr func(error),
+) {
+	var ver int64
+	if isOwner && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	if ttl > 0 && s.respCache != nil {
+		if hit, ok := s.respCache.Get(cacheKey, ver); ok {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(hit.raw)
+			return
+		}
+	}
+
+	data, err := computeFn()
+	if err != nil {
+		if onErr != nil {
+			onErr(err)
+		}
+		return
+	}
+	raw, marshalErr := json.Marshal(Envelope{
+		OK:   true,
+		Data: data,
+	})
+	if marshalErr != nil {
+		WriteOK(w, http.StatusOK, data)
+		return
+	}
+	if ttl > 0 && s.respCache != nil {
+		s.respCache.Set(cacheKey, respCacheEntry{
+			raw:       raw,
+			version:   ver,
+			expiresAt: time.Now().Add(ttl),
+			isOwner:   isOwner,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
 func (s *Server) invalidateOwnerRespCache() {
 	if s != nil && s.respCache != nil {
 		s.respCache.InvalidateOwner()

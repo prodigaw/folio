@@ -693,6 +693,17 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 				})
 				return
 			}
+			if extMode == "0" || extMode == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ret_code": 0,
+					"data": map[string]any{
+						"kline_list": []map[string]any{
+							{"time_key": friReg.UnixMilli(), "open_price": 149.0, "high_price": 150.0, "low_price": 148.5, "close_price": 149.5, "volume": 100000},
+						},
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ret_code": 0,
 				"data": map[string]any{

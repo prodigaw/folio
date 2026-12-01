@@ -1,21 +1,42 @@
 // Folio Workstation v4 · High-Performance Hybrid Service Worker
 // - Immutable content-hashed /assets/*: Bypass SW interception so native HTTP immutable cache
 //   serves modulepreload & ES chunks directly without cross-world preload mismatch warnings.
-// - Navigation / HTML shell: Stale-While-Revalidate for instant 0ms repeat-visit shell paint,
-//   revalidating in background and notifying tabs when a newer release hash is deployed.
-// - Static brand icons: Cache-First with background refresh.
-// - /api/* and /static/download/*: Never intercepted (live data & SSE always direct).
+// - Navigation / HTML shell (including Android WebView /me/): Stale-While-Revalidate for instant
+//   0ms repeat-visit shell paint, revalidating in background and notifying tabs on new deploys.
+// - Ticker raster logos (/api/v1/logo/*): Bounded Cache-First (max 180 entries) so stock icons
+//   render at 0ms across Web, PWA WebAPK, and Android WebView cold starts.
+// - Static brand icons & manifest: Cache-First / SWR with background refresh.
+// - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.12';
-const ICON_PATHS = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png']);
+const SHELL_CACHE = 'folio-shell-v4.13';
+const LOGO_CACHE = 'folio-logos-v1';
+const LOGO_CACHE_MAX = 180;
+const ICON_PATHS = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']);
 const ENTRY_SCRIPT_RE = /\/assets\/index-[^"'\s>]+\.js/;
 
-self.addEventListener('install', () => {
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) =>
+        Promise.allSettled([
+          fetch('/', { cache: 'no-cache' }).then((res) => {
+            const ct = (res.headers.get('content-type') || '').toLowerCase();
+            if (res.status === 200 && res.type === 'basic' && ct.includes('text/html')) {
+              return cache.put('/index.html', res.clone());
+            }
+          }),
+          cache.add('/icon.svg'),
+          cache.add('/icon-192.png'),
+        ])
+      )
+      .catch(() => {})
+  );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
-  const valid = new Set([SHELL_CACHE]);
+  const valid = new Set([SHELL_CACHE, LOGO_CACHE]);
   event.waitUntil(
     caches
       .keys()
@@ -24,9 +45,28 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+async function pruneLogoCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= LOGO_CACHE_MAX) return;
+    const excess = keys.length - LOGO_CACHE_MAX;
+    for (let i = 0; i < excess; i++) {
+      await cache.delete(keys[i]);
+    }
+  } catch {
+    // ignore cache pruning errors
+  }
+}
+
 async function revalidateShell(req, previousHtml) {
   try {
-    const netRes = await fetch(req, { cache: 'no-cache' });
+    // Normalize legacy /me/ or deep SPA routes to root shell fetch so redirects never break caching
+    const reqUrl = new URL(req.url);
+    const fetchTarget =
+      reqUrl.pathname === '/me' || reqUrl.pathname === '/m' || reqUrl.pathname === '/m/'
+        ? '/'
+        : req;
+    const netRes = await fetch(fetchTarget, { cache: 'no-cache' });
     const ct = (netRes.headers.get('content-type') || '').toLowerCase();
     if (!netRes || netRes.status !== 200 || netRes.type !== 'basic' || !ct.includes('text/html')) {
       return netRes;
@@ -59,8 +99,32 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept API calls, MCP endpoints, SSE streams, APK downloads, or immutable hashed assets
-  // (server sends Cache-Control: public, max-age=31536000, immutable for /assets/*)
+  // Bounded Cache-First for public same-origin stock raster logos (/api/v1/logo/*)
+  if (url.pathname.startsWith('/api/v1/logo/')) {
+    const cacheKey = url.pathname + url.search;
+    event.respondWith(
+      caches.open(LOGO_CACHE).then(async (cache) => {
+        const hit = await cache.match(cacheKey);
+        if (hit) {
+          return hit;
+        }
+        try {
+          const netRes = await fetch(req);
+          const ct = (netRes.headers.get('content-type') || '').toLowerCase();
+          if (netRes && netRes.status === 200 && netRes.type === 'basic' && ct.startsWith('image/')) {
+            event.waitUntil(cache.put(cacheKey, netRes.clone()).then(() => pruneLogoCache(cache)));
+          }
+          return netRes;
+        } catch {
+          return new Response('', { status: 504 });
+        }
+      })
+    );
+    return;
+  }
+
+  // Never intercept live API calls, MCP endpoints, SSE streams, APK downloads, or immutable hashed assets
+  // (server sends Cache-Control: public, max-age=31536000, immutable for /assets/* with Brotli/Gzip)
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/assets/') ||
@@ -71,7 +135,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-First for lightweight PWA brand icons
+  // Cache-First with background refresh for lightweight PWA brand icons & manifest
   if (ICON_PATHS.has(url.pathname)) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
@@ -95,7 +159,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Page navigations: Stale-While-Revalidate for instant shell startup + offline fallback
+  // Page navigations: Stale-While-Revalidate for instant 0ms shell startup + offline fallback
   if (req.mode !== 'navigate') {
     return;
   }

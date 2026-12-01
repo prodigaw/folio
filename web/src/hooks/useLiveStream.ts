@@ -173,6 +173,26 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
     const stateKey = ['state', isDemo ? 'demo' : 'live'];
     let es: EventSource | null = null;
     let lastSessionCheckAt = 0;
+    const pendingTicks = new Map<string, QuoteUpdate>();
+    let tickFlushTimer: number | null = null;
+
+    const flushPendingTicks = () => {
+      if (tickFlushTimer !== null) {
+        window.clearTimeout(tickFlushTimer);
+        tickFlushTimer = null;
+      }
+      if (pendingTicks.size === 0) return;
+      const batch = Array.from(pendingTicks.values());
+      pendingTicks.clear();
+      qc.setQueryData<StateResponse>(stateKey, (old) => applyLiveQuotesToState(old, batch));
+    };
+
+    const enqueueStateTick = (u: QuoteUpdate) => {
+      pendingTicks.set(u.symbol.trim().toUpperCase(), u);
+      if (tickFlushTimer === null) {
+        tickFlushTimer = window.setTimeout(flushPendingTicks, 120);
+      }
+    };
 
     const onPulse = (e: MessageEvent) => {
       try {
@@ -198,8 +218,10 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
           last_price: parsed.data.last_price,
           source: 'schwab-wss',
         };
+        // Immediate zero-re-render tick forwarding to active KlineChart canvas
         emitLiveQuoteTicks([tickUpdate]);
-        qc.setQueryData<StateResponse>(stateKey, (old) => applyLiveQuotesToState(old, [tickUpdate]));
+        // Coalesce high-frequency ticks into a 120ms micro-batch before updating React Query state
+        enqueueStateTick(tickUpdate);
       } catch {
         // ignore malformed tick
       }
@@ -210,7 +232,13 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
         const parsed = JSON.parse(e.data) as { data?: QuoteUpdate[] };
         if (!Array.isArray(parsed.data) || parsed.data.length === 0) return;
         emitLiveQuoteTicks(parsed.data);
-        qc.setQueryData<StateResponse>(stateKey, (old) => applyLiveQuotesToState(old, parsed.data!));
+        if (tickFlushTimer !== null) {
+          window.clearTimeout(tickFlushTimer);
+          tickFlushTimer = null;
+        }
+        const merged = [...Array.from(pendingTicks.values()), ...parsed.data];
+        pendingTicks.clear();
+        qc.setQueryData<StateResponse>(stateKey, (old) => applyLiveQuotesToState(old, merged));
       } catch {
         // ignore malformed batch
       }
@@ -240,6 +268,11 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
     };
 
     const closeStream = () => {
+      if (tickFlushTimer !== null) {
+        window.clearTimeout(tickFlushTimer);
+        tickFlushTimer = null;
+      }
+      pendingTicks.clear();
       if (!es) return;
       es.removeEventListener('pulse', onPulse);
       es.removeEventListener('quote_tick', onQuoteTick);

@@ -206,6 +206,13 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 		s.spawn(ctx, "db_housekeeping", 5*time.Minute, s.runHousekeeping, func() time.Duration {
 			return 6 * time.Hour
 		})
+
+		s.spawn(ctx, "kline_warmup", 8*time.Second, s.runKlineWarmup, func() time.Duration {
+			if s.clock.IsActiveHours(time.Now()) {
+				return 4 * time.Minute
+			}
+			return 20 * time.Minute
+		})
 	}()
 }
 
@@ -433,6 +440,24 @@ func (s *Scheduler) runAlertsEval(ctx context.Context) error {
 	margins, _ := s.store.ListMarginSnapshots(ctx)
 	_, err = s.alertSvc.Evaluate(ctx, pf, qMap, margins)
 	return err
+}
+
+func (s *Scheduler) runKlineWarmup(ctx context.Context) error {
+	if s.quoteSvc == nil || s.engine == nil || s.cfgMgr.IsMock() {
+		return nil
+	}
+	pf, err := s.engine.PortfolioSummaryLite(ctx)
+	if err != nil || len(pf.Positions) == 0 {
+		return err
+	}
+	syms := make([]string, 0, len(pf.Positions))
+	for _, p := range pf.Positions {
+		if p.Symbol != "" {
+			syms = append(syms, p.Symbol)
+		}
+	}
+	s.quoteSvc.WarmHeldKlines(ctx, syms)
+	return nil
 }
 
 func (s *Scheduler) runHousekeeping(ctx context.Context) error {

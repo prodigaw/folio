@@ -105,49 +105,55 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		curveBench = "SPY"
 	}
 
-	var (
-		wg            sync.WaitGroup
-		statePayload  map[string]any
-		stateErr      error
-		layoutPayload map[string]any
-		curvePayload  map[string]any
-	)
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		statePayload, stateErr = s.buildStatePayload(ctx, id, slim)
-	}()
-	go func() {
-		defer wg.Done()
-		lp, err := s.buildWorkspaceLayoutPayload(ctx, id)
-		if err == nil {
-			layoutPayload = lp
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if cp, err := s.buildEquityCurvePayload(ctx, id, curveRange, 0, curveBench); err == nil {
-			curvePayload = cp
-		}
-	}()
-	wg.Wait()
+	ttl := 5 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 30 * time.Second
+	}
+	cacheKey := fmt.Sprintf("bootstrap:%s:%s:%v:%s:%s", id.Mode, id.Username, slim, curveRange, curveBench)
+	s.writeServerCachedNoStoreEndpoint(w, cacheKey, ttl, !id.IsDemo, func() (any, error) {
+		var (
+			wg            sync.WaitGroup
+			statePayload  map[string]any
+			stateErr      error
+			layoutPayload map[string]any
+			curvePayload  map[string]any
+		)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			statePayload, stateErr = s.buildStatePayload(ctx, id, slim)
+		}()
+		go func() {
+			defer wg.Done()
+			lp, err := s.buildWorkspaceLayoutPayload(ctx, id)
+			if err == nil {
+				layoutPayload = lp
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if cp, err := s.buildEquityCurvePayload(ctx, id, curveRange, 0, curveBench); err == nil {
+				curvePayload = cp
+			}
+		}()
+		wg.Wait()
 
-	if stateErr != nil {
-		slog.Error("bootstrap portfolio summary error", "err", stateErr)
-		WriteOK(w, http.StatusOK, map[string]any{
+		if stateErr != nil {
+			slog.Error("bootstrap portfolio summary error", "err", stateErr)
+			return map[string]any{
+				"session":          sessionPayload,
+				"state":            nil,
+				"workspace_layout": layoutPayload,
+				"equity_curve":     curvePayload,
+			}, nil
+		}
+		return map[string]any{
 			"session":          sessionPayload,
-			"state":            nil,
+			"state":            statePayload,
 			"workspace_layout": layoutPayload,
 			"equity_curve":     curvePayload,
-		})
-		return
-	}
-	WriteOK(w, http.StatusOK, map[string]any{
-		"session":          sessionPayload,
-		"state":            statePayload,
-		"workspace_layout": layoutPayload,
-		"equity_curve":     curvePayload,
-	})
+		}, nil
+	}, nil)
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
@@ -290,6 +296,7 @@ func (s *Server) handleAuthMFAEnable(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, err, "启用 MFA 失败")
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, res)
 }
 
@@ -328,6 +335,7 @@ func (s *Server) handleAuthMFADisable(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, err, "关闭 MFA 失败")
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{"enabled": false})
 }
 
@@ -431,13 +439,17 @@ func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim b
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	slim := r.URL.Query().Get("slim") == "1"
-	payload, err := s.buildStatePayload(r.Context(), id, slim)
-	if err != nil {
+	ttl := 5 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 25 * time.Second
+	}
+	cacheKey := fmt.Sprintf("state:%s:%v", id.Mode, slim)
+	s.writeServerCachedNoStoreEndpoint(w, cacheKey, ttl, !id.IsDemo, func() (any, error) {
+		return s.buildStatePayload(r.Context(), id, slim)
+	}, func(err error) {
 		slog.Error("portfolio summary error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "portfolio_error", "加载资产组合失败，请稍后重试")
-		return
-	}
-	WriteOK(w, http.StatusOK, payload)
+	})
 }
 
 func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, rangeKey string, days int, bench string) (map[string]any, error) {
@@ -461,8 +473,9 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 		return nil, err
 	}
 
-	// Anchor tail of the curve with the live PortfolioSummary (Total = MarketValue + Cash)
-	if pf, pfErr := s.engine.PortfolioSummary(ctx); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
+	// Anchor tail of the curve with the live PortfolioSummaryLite (Total = MarketValue + Cash)
+	// Lite skips heavy multi-decade fundamentals JSON blobs while preserving exact NAV totals & coverage.
+	if pf, pfErr := s.engine.PortfolioSummaryLite(ctx); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
 		minCov := s.cfgMgr.Current().Sync.MinSnapshotCoverage
 		if pf.Count == 0 || pf.CoverageRatio >= minCov {
 			tzName := s.cfgMgr.Current().App.DisplayTimezone
@@ -567,8 +580,10 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 	bench := normalizeCurveBenchmark(r.URL.Query().Get("benchmark"))
 
 	ttl := 30 * time.Second
-	if id.IsDemo || s.isOffMarketNow() {
+	if id.IsDemo {
 		ttl = 120 * time.Second
+	} else if s.isOffMarketNow() {
+		ttl = 5 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("curve:%s:%s:%d:%s", id.Mode, rangeKey, days, bench)
 	s.writeCachedEndpoint(w, r, cacheKey, "curve:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
@@ -622,8 +637,10 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	if ktype == 2 || ktype == 3 || ktype == 4 || ktype == 5 || ktype == 11 {
 		ttl = 60 * time.Second
 	}
-	if id.IsDemo || s.isOffMarketNow() {
+	if id.IsDemo {
 		ttl = 120 * time.Second
+	} else if s.isOffMarketNow() {
+		ttl = 5 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("klines:%s:%s:%d:%d:%v:%s:%s", id.Mode, strings.ToUpper(sym), ktype, num, extended, startDate, endDate)
 	s.writeCachedEndpoint(w, r, cacheKey, "klines:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
@@ -741,8 +758,10 @@ func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 30 * time.Second
-	if id.IsDemo || s.isOffMarketNow() {
+	if id.IsDemo {
 		ttl = 120 * time.Second
+	} else if s.isOffMarketNow() {
+		ttl = 5 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("movers:%s", id.Mode)
 	s.writeCachedEndpoint(w, r, cacheKey, "movers:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type BootstrapResponse } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
+import { clearCachedKlines, readCachedKlines, writeCachedKlines } from '../utils/klineCache';
 import {
   ACTIVE_ORDER_STATUSES,
   type CostBasisMethod,
@@ -14,7 +15,7 @@ const LEGACY_LOCAL_SNAPSHOT_KEY = 'folio.snapshot.v4';
 const DEMO_SESSION_SNAPSHOT_KEY = 'folio.demo.snapshot.v4';
 const OWNER_SESSION_SNAPSHOT_KEY = 'folio.owner.snapshot.v4';
 const DEMO_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
-const OWNER_SNAPSHOT_TTL_MS = 3 * 60 * 1000;
+const OWNER_SNAPSHOT_TTL_MS = 10 * 60 * 1000;
 
 interface StoredSessionSnapshot {
   savedAt: number;
@@ -105,6 +106,7 @@ function writeCachedState(
 }
 
 export function clearCachedState() {
+  clearCachedKlines();
   try {
     localStorage.removeItem(LEGACY_LOCAL_SNAPSHOT_KEY);
     sessionStorage.removeItem(DEMO_SESSION_SNAPSHOT_KEY);
@@ -241,12 +243,12 @@ export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled =
   return useQuery({
     queryKey: ['equity-curve', range, benchmark],
     enabled,
-    placeholderData: () => {
+    placeholderData: (previousData) => {
       const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
       if (snap?.equityCurve && snap.equityCurve.range === range && snap.equityCurve.benchmark === benchmark) {
         return snap.equityCurve.data;
       }
-      return undefined;
+      return previousData;
     },
     queryFn: () => api.equityCurve(range, benchmark),
     staleTime: 60_000,
@@ -289,7 +291,10 @@ export function useKlinesQuery(
   endDate = '',
   sseConnected = false
 ) {
+  const qc = useQueryClient();
   const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
+  const session = qc.getQueryData<SessionInfo>(['session']);
+  const isDemo = Boolean(session?.is_demo);
   // When SSE live stream is active, last-bar ticks stream incrementally without full-history reloads;
   // relax background reconciliation interval to reduce bandwidth and server load.
   const pollMs = sseConnected
@@ -302,7 +307,17 @@ export function useKlinesQuery(
   return useQuery({
     queryKey: ['klines', symbol.toUpperCase(), ktype, extended ? 'ext' : 'reg', num > 0 ? num : 'all', endDate || 'latest'],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.klines(symbol, ktype, num, extended, endDate),
+    placeholderData: () => {
+      if (endDate || !symbol) return undefined;
+      return readCachedKlines(symbol, ktype, extended, isDemo, num);
+    },
+    queryFn: async () => {
+      const res = await api.klines(symbol, ktype, num, extended, endDate);
+      if (!endDate && res?.bars?.length) {
+        writeCachedKlines(res, extended, isDemo);
+      }
+      return res;
+    },
     staleTime: isLongHorizon ? 60_000 : 15_000,
     refetchInterval: !endDate ? pollMs : false,
     refetchIntervalInBackground: false,

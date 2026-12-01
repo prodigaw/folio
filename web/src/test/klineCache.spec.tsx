@@ -1,0 +1,161 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render } from '@testing-library/react';
+import {
+  clearCachedKlines,
+  readCachedKlines,
+  resetKlineCacheForTest,
+  writeCachedKlines,
+} from '../utils/klineCache';
+import { api } from '../api/client';
+import type { KlineBar, KlineResponse } from '../types/api';
+
+const mockInit = vi.fn();
+const mockDispose = vi.fn();
+
+vi.mock('klinecharts', () => {
+  const createChartMock = () => ({
+    setDataLoader: vi.fn(),
+    subscribeAction: vi.fn(),
+    unsubscribeAction: vi.fn(),
+    setScrollEnabled: vi.fn(),
+    setSymbol: vi.fn(),
+    setPeriod: vi.fn(),
+    resetData: vi.fn(),
+    setBarSpace: vi.fn(),
+    setOffsetRightDistance: vi.fn(),
+    scrollToRealTime: vi.fn(),
+    scrollToDataIndex: vi.fn(),
+    getBarSpace: () => ({ bar: 8 }),
+    getVisibleRange: () => ({ from: 0, to: 100 }),
+    getSize: () => ({ width: 800, height: 360 }),
+    setTimezone: vi.fn(),
+    setStyles: vi.fn(),
+    overrideYAxis: vi.fn(),
+    removeIndicator: vi.fn(),
+    createIndicator: vi.fn(),
+    setPaneOptions: vi.fn(),
+    resize: vi.fn(),
+    removeOverlay: vi.fn(),
+    createOverlay: vi.fn(),
+    overrideOverlay: vi.fn(),
+    getOverlays: () => [],
+    zoomAtCoordinate: vi.fn(),
+  });
+  return {
+    init: (...args: unknown[]) => {
+      mockInit(...args);
+      return createChartMock();
+    },
+    dispose: (...args: unknown[]) => mockDispose(...args),
+    registerIndicator: vi.fn(),
+    registerOverlay: vi.fn(),
+  };
+});
+
+import { KlineChart } from '../components/charts/KlineChart';
+import { PreferencesProvider } from '../context/PreferencesContext';
+
+function makeBars(count: number, start = 1700000000): KlineBar[] {
+  return Array.from({ length: count }, (_, i) => ({
+    t: start + i * 86400,
+    o: 100 + i * 0.5,
+    h: 101 + i * 0.5,
+    l: 99 + i * 0.5,
+    c: 100.5 + i * 0.5,
+    v: 100000 + i * 100,
+  }));
+}
+
+describe('Client K-line SWR cache & HTML prefetch consumption', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetKlineCacheForTest();
+    delete window.__FOLIO_KLINE_PREFETCH__;
+    delete window.__FOLIO_OVERVIEW_PREFETCH__;
+    mockInit.mockClear();
+    mockDispose.mockClear();
+  });
+
+  it('persists bounded OHLCV slices, isolates demo vs live, and enforces LRU cap', () => {
+    const bigBars = makeBars(500);
+    const liveRes: KlineResponse = { symbol: 'NVDA', ktype: 2, source: 'schwab', bars: bigBars };
+    writeCachedKlines(liveRes, false, false);
+
+    // Must cap persisted slice to 360 recent bars and isolate demo from live
+    const hitLive = readCachedKlines('nvda', 2, false, false);
+    expect(hitLive?.bars.length).toBe(360);
+    expect(hitLive?.bars[0].t).toBe(bigBars[140].t);
+    expect(readCachedKlines('NVDA', 2, false, true)).toBeUndefined();
+
+    // Slicing to smaller num returns tail cleanly
+    const sliced = readCachedKlines('NVDA', 2, false, false, 60);
+    expect(sliced?.bars.length).toBe(60);
+    expect(sliced?.bars[59].t).toBe(bigBars[499].t);
+
+    // LRU cap: write 20 distinct symbols -> keeps at most 16 most recent
+    for (let i = 0; i < 20; i++) {
+      writeCachedKlines({ symbol: `SYM${i}`, ktype: 2, source: 'schwab', bars: makeBars(30) }, false, false);
+    }
+    expect(readCachedKlines('SYM0', 2, false, false)).toBeUndefined();
+    expect(readCachedKlines('SYM19', 2, false, false)?.bars.length).toBe(30);
+
+    clearCachedKlines();
+    expect(readCachedKlines('SYM19', 2, false, false)).toBeUndefined();
+  });
+
+  it('consumes inline HTML __FOLIO_KLINE_PREFETCH__ without duplicate network fetch', async () => {
+    const preBars = makeBars(12);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    window.__FOLIO_KLINE_PREFETCH__ = {
+      sym: 'NVDA',
+      kt: 2,
+      ext: false,
+      num: 360,
+      p: Promise.resolve({
+        ok: true,
+        data: { symbol: 'NVDA', ktype: 2, source: 'schwab', bars: preBars },
+      }),
+    };
+
+    const res = await api.klines('nvda', 2, 360, false, '');
+    expect(res.symbol).toBe('NVDA');
+    expect(res.bars.length).toBe(12);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(window.__FOLIO_KLINE_PREFETCH__).toBeUndefined();
+    fetchSpy.mockRestore();
+  });
+
+  it('keeps KLineChart instance alive across transient empty bars during symbol switch', () => {
+    const barsA = makeBars(60);
+    const barsB = makeBars(60, 1705000000);
+
+    const { rerender, unmount } = render(
+      <PreferencesProvider>
+        <KlineChart symbol="NVDA" bars={barsA} />
+      </PreferencesProvider>
+    );
+    expect(mockInit).toHaveBeenCalledTimes(1);
+    expect(mockDispose).toHaveBeenCalledTimes(0);
+
+    // Transient loading state while switching to AAPL (bars = [])
+    rerender(
+      <PreferencesProvider>
+        <KlineChart symbol="AAPL" bars={[]} loading={true} />
+      </PreferencesProvider>
+    );
+    expect(mockInit).toHaveBeenCalledTimes(1);
+    expect(mockDispose).toHaveBeenCalledTimes(0);
+
+    // AAPL bars arrive -> reuses exact same live chart instance!
+    rerender(
+      <PreferencesProvider>
+        <KlineChart symbol="AAPL" bars={barsB} loading={false} />
+      </PreferencesProvider>
+    );
+    expect(mockInit).toHaveBeenCalledTimes(1);
+    expect(mockDispose).toHaveBeenCalledTimes(0);
+
+    unmount();
+    expect(mockDispose).toHaveBeenCalledTimes(1);
+  });
+});

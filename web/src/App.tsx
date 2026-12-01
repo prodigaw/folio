@@ -19,6 +19,7 @@ import type { TradeDraft } from './components/drawers/OrderTicketDrawer';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import {
+  isConstrainedNetwork,
   loadCockpitPage,
   loadLabPage,
   loadLedgerPage,
@@ -27,7 +28,9 @@ import {
   loadRadarPage,
   loadResearchPage,
   loadSettingsPage,
+  prefetchKlineChartsChunk,
   prefetchRoute,
+  prefetchSymbolResearch,
 } from './utils/routePrefetch';
 import { safeDecodeURIComponent } from './utils/url';
 
@@ -72,7 +75,16 @@ export const App: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { toast, confirm } = usePreferences();
+  const {
+    toast,
+    confirm,
+    accountScope,
+    curveRange,
+    benchmark,
+    ledgerMethod,
+    klineRange,
+    klineExtendedHours,
+  } = usePreferences();
   const { syncSessionMode, editMode, catalogPage, featureManagerOpen, editingWidget } = useWorkspaceLayout();
   const invalidate = useInvalidatePortfolio();
   const prevModeRef = useRef<string | null>(null);
@@ -106,13 +118,29 @@ export const App: React.FC = () => {
     prefetchRoute(location.pathname);
   }, [location.pathname]);
 
-  // Idle-time background prefetch of high-frequency sibling tabs for instant navigation.
+  // Idle-time background prefetch of high-frequency sibling tabs + K-line chart engine for instant navigation.
   useEffect(() => {
-    if (!canLoadPortfolio || !state) return;
+    if (!canLoadPortfolio || !state || isConstrainedNetwork()) return;
     const warmSiblings = () => {
       prefetchRoute('/portfolio');
       prefetchRoute('/research');
+      prefetchKlineChartsChunk();
       prefetchRoute('/ledger');
+      const topSym = state.portfolio?.positions?.[0]?.symbol;
+      if (topSym && !location.pathname.startsWith('/research')) {
+        prefetchSymbolResearch(topSym, {
+          qc,
+          enabled: true,
+          accountScope,
+          curveRange,
+          benchmark,
+          ledgerMethod,
+          klineRange,
+          klineExtendedHours,
+          canTrade: !Boolean(session?.is_demo || state.is_demo) && Boolean(state.status?.trading?.can_trade),
+          defaultSymbol: topSym,
+        });
+      }
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -122,9 +150,21 @@ export const App: React.FC = () => {
       const id = w.requestIdleCallback(warmSiblings, { timeout: 3000 });
       return () => w.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(warmSiblings, 2000);
+    const timer = window.setTimeout(warmSiblings, 1800);
     return () => window.clearTimeout(timer);
-  }, [canLoadPortfolio, state]);
+  }, [
+    canLoadPortfolio,
+    state,
+    location.pathname,
+    qc,
+    accountScope,
+    curveRange,
+    benchmark,
+    ledgerMethod,
+    klineRange,
+    klineExtendedHours,
+    session?.is_demo,
+  ]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);

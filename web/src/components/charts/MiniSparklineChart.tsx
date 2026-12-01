@@ -7,6 +7,27 @@ import { fmtPct, fmtPrice } from '../../utils/format';
  * Renders recent 5m intraday or daily trend with optional avg-cost dashed reference line
  * and hover/touch inspection without spawning a full KLineChart canvas instance.
  */
+const sparkDayFmt =
+  typeof Intl !== 'undefined'
+    ? new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        month: '2-digit',
+        day: '2-digit',
+      })
+    : null;
+
+const sparkIntraFmt =
+  typeof Intl !== 'undefined'
+    ? new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      })
+    : null;
+
 export const MiniSparklineChart: React.FC<{
   bars: KlineBar[];
   loading?: boolean;
@@ -14,7 +35,7 @@ export const MiniSparklineChart: React.FC<{
   onModeChange: (m: '5m' | 'day') => void;
   avgCost?: number | null;
   privacy?: boolean;
-}> = ({ bars, loading, mode, onModeChange, avgCost, privacy = false }) => {
+}> = React.memo(({ bars, loading, mode, onModeChange, avgCost, privacy = false }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const series = useMemo(() => {
@@ -74,12 +95,8 @@ export const MiniSparklineChart: React.FC<{
 
   const fmtHoverTime = (tsSec: number) => {
     try {
-      return new Intl.DateTimeFormat('zh-CN', {
-        timeZone: 'Asia/Shanghai',
-        month: '2-digit',
-        day: '2-digit',
-        ...(mode === '5m' ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : {}),
-      }).format(new Date(tsSec * 1000));
+      const fmt = mode === '5m' ? sparkIntraFmt : sparkDayFmt;
+      return fmt ? fmt.format(new Date(tsSec * 1000)) : '';
     } catch {
       return '';
     }
@@ -197,4 +214,4 @@ export const MiniSparklineChart: React.FC<{
       )}
     </div>
   );
-};
+});
