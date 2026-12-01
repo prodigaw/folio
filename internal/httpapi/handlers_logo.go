@@ -77,7 +77,7 @@ func newLogoProxy() *logoProxy {
 		client:      client,
 		sources:     append([]string(nil), defaultLogoSources...),
 		fetchSem:    make(chan struct{}, 4),
-		missLimiter: security.NewRequestRateLimiter(30, time.Minute, 1024),
+		missLimiter: security.NewRequestRateLimiter(120, time.Minute, 1024),
 		misses:      map[string]time.Time{},
 		inflight:    map[string]*logoInflightCall{},
 	}
@@ -346,38 +346,38 @@ func (lp *logoProxy) fetchUpstream(ctx context.Context, sym string) ([]byte, str
 	return nil, "", "", false
 }
 
-func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool, clientIP string) ([]byte, string, bool) {
+func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool, clientIP string) ([]byte, string, bool, bool) {
 	cacheDir := s.logoCacheDir()
 	if data, ct, ok := readCachedLogo(cacheDir, sym); ok {
-		return data, ct, true
+		return data, ct, true, false
 	}
 	if !allowUpstream {
-		return nil, "", false
+		return nil, "", false, false
 	}
 
 	lp := s.logos
 	if lp == nil {
-		return nil, "", false
+		return nil, "", false, false
 	}
 
 	lp.mu.Lock()
 	if missAt, ok := lp.misses[sym]; ok && time.Since(missAt) < logoMissTTL {
 		lp.mu.Unlock()
-		return nil, "", false
+		return nil, "", false, false
 	}
 	if call, waiting := lp.inflight[sym]; waiting {
 		lp.mu.Unlock()
 		select {
 		case <-call.done:
-			return call.data, call.ct, call.ok
+			return call.data, call.ct, call.ok, false
 		case <-ctx.Done():
-			return nil, "", false
+			return nil, "", false, false
 		}
 	}
 	if lp.missLimiter != nil {
 		if allowed, _ := lp.missLimiter.AllowAndRecord(clientIP); !allowed {
 			lp.mu.Unlock()
-			return nil, "", false
+			return nil, "", false, true
 		}
 	}
 	call := &logoInflightCall{done: make(chan struct{})}
@@ -443,7 +443,7 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 	close(call.done)
 	lp.mu.Unlock()
 
-	return data, ct, ok
+	return data, ct, ok, false
 }
 
 func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
@@ -461,7 +461,13 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 	if s.authSvc != nil {
 		ip = s.authSvc.ClientIP(r)
 	}
-	data, ct, found := s.resolveLogo(r.Context(), sym, allowUpstream, ip)
+	data, ct, found, rateLimited := s.resolveLogo(r.Context(), sym, allowUpstream, ip)
+	if rateLimited {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Retry-After", "10")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
 	if !found || len(data) == 0 {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.WriteHeader(http.StatusNotFound)

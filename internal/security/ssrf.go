@@ -33,7 +33,9 @@ func init() {
 		"::/96",           // IPv4-compatible IPv6
 		"::/128",          // Unspecified
 		"::1/128",         // Loopback
-		"::ffff:0:0/96",   // IPv4-mapped IPv6 (checked via To4 too)
+		// Note: Do NOT add "::ffff:0:0/96" here — Go's net.ParseCIDR normalizes it to 0.0.0.0/0,
+		// which would block every IPv4 address! IPv4-mapped IPv6 addresses are unwrapped via ip.To4()
+		// in IsBlockedSSRFIP and checked against all IPv4 rules.
 		"64:ff9b::/96",    // NAT64
 		"64:ff9b:1::/48",  // NAT64 local-use
 		"100::/64",        // Discard-Only

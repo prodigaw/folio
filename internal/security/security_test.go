@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,6 +145,18 @@ func TestSSRFProtectionAndURLSanitization(t *testing.T) {
 	}
 	if _, err := security.ValidateSafeExternalURL("https://hooks.example.com/folio/alert"); err != nil {
 		t.Fatalf("expected public webhook URL to pass, got %v", err)
+	}
+
+	// Regression: public IPv4/IPv6 must NEVER be blocked by IsBlockedSSRFIP (e.g. ::ffff:0:0/96 -> 0.0.0.0/0 bug)
+	for _, pub := range []string{"1.1.1.1", "8.8.8.8", "3.216.97.121", "104.26.14.243", "185.199.108.133", "::ffff:8.8.8.8", "2606:4700::681a:ef3"} {
+		if security.IsBlockedSSRFIP(net.ParseIP(pub)) {
+			t.Fatalf("expected public IP %q to be allowed, but was blocked", pub)
+		}
+	}
+	for _, priv := range []string{"127.0.0.1", "10.0.0.1", "100.64.0.1", "169.254.169.254", "172.16.0.1", "192.168.1.1", "::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:10.0.0.5", "fe80::1", "fc00::1"} {
+		if !security.IsBlockedSSRFIP(net.ParseIP(priv)) {
+			t.Fatalf("expected private/internal IP %q to be blocked", priv)
+		}
 	}
 
 	if got := security.SanitizePublicURL("javascript:alert(1)"); got != "" {

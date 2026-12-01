@@ -1549,7 +1549,7 @@ describe('ResearchPage tabbed stock view', () => {
     );
     const stream = screen.getByTestId('mobile-cockpit-stream');
     expect(stream).toBeInTheDocument();
-    expect(stream.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
+    expect(stream.querySelector('img[src="/api/v1/logo/NVDA?v=3"]')).not.toBeNull();
     const cycleBtn = screen.getByText('涨跌幅 ⇅');
     fireEvent.click(cycleBtn);
     expect(screen.getByText('今日盈亏 ⇅')).toBeInTheDocument();
@@ -1584,7 +1584,7 @@ describe('ResearchPage tabbed stock view', () => {
       expect(stickyCell.className).not.toContain('z-10');
     }
     expect(matrix).toBeInTheDocument();
-    expect(matrix.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
+    expect(matrix.querySelector('img[src="/api/v1/logo/NVDA?v=3"]')).not.toBeNull();
     fireEvent.click(screen.getByRole('radio', { name: 'HIFO成本' }));
     expect(screen.getByText('HIFO批')).toBeInTheDocument();
     const nvdaRow = matrix.querySelector('.row-hover');
@@ -1613,7 +1613,7 @@ describe('ResearchPage tabbed stock view', () => {
     );
     const researchHeader = screen.getByTestId('mobile-research-header');
     expect(researchHeader).toBeInTheDocument();
-    expect(researchHeader.querySelector('img[src="/api/v1/logo/NVDA?v=2"]')).not.toBeNull();
+    expect(researchHeader.querySelector('img[src="/api/v1/logo/NVDA?v=3"]')).not.toBeNull();
     expect(screen.getByTestId('mobile-research-tradebar')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '买入 NVDA' })).toBeInTheDocument();
     c3.unmount();
@@ -1910,7 +1910,7 @@ describe('ResearchPage tabbed stock view', () => {
     resetTickerLogoCacheForTest();
     const { rerender, unmount } = render(<TickerBadge symbol="PDD" />);
     const img = screen.getByRole('img', { name: 'PDD' });
-    expect(img).toHaveAttribute('src', '/api/v1/logo/PDD?v=2');
+    expect(img).toHaveAttribute('src', '/api/v1/logo/PDD?v=3');
     expect(screen.getByText('PDD')).toBeInTheDocument();
 
     fireEvent.load(img);
@@ -1918,7 +1918,7 @@ describe('ResearchPage tabbed stock view', () => {
 
     rerender(<TickerBadge symbol="ZZZZ" />);
     const missImg = screen.getByRole('img', { name: 'ZZZZ' });
-    expect(missImg).toHaveAttribute('src', '/api/v1/logo/ZZZZ?v=2');
+    expect(missImg).toHaveAttribute('src', '/api/v1/logo/ZZZZ?v=3');
     fireEvent.error(missImg);
     expect(screen.queryByRole('img', { name: 'ZZZZ' })).not.toBeInTheDocument();
     expect(screen.getByText('ZZZZ')).toBeInTheDocument();
