@@ -1,6 +1,15 @@
+param(
+    [int]$Port = 0
+)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$port = 18787
+if ($Port -le 0) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $Port = $listener.LocalEndpoint.Port
+    $listener.Stop()
+}
+$port = $Port
 $base = "http://127.0.0.1:$port"
 
 Push-Location $root
@@ -70,6 +79,7 @@ try {
 
         # Verify all read API v4 endpoints
         $endpoints = @(
+            "/api/v1/bootstrap?slim=1&curve_range=1m&curve_benchmark=SPY",
             "/api/v1/auth/session",
             "/api/v1/auth/mfa/status",
             "/api/v1/state",
@@ -104,6 +114,8 @@ try {
             "/api/v1/lab/stress-test",
             "/api/v1/lab/briefing",
             "/api/v1/settings",
+            "/api/v1/schwab/status",
+            "/api/v1/ibkr/status",
             "/api/v1/trade/status",
             "/api/v1/trade/accounts",
             "/api/v1/trade/orders?days=14"
@@ -113,6 +125,12 @@ try {
             if (-not $res.ok) { throw "Endpoint $ep returned ok=false" }
         }
         Write-Host "    All $($endpoints.Count) API v4 endpoints returned ok=true"
+
+        $boot = Invoke-RestMethod -Uri "$base/api/v1/bootstrap?slim=1&curve_range=1m&curve_benchmark=SPY"
+        if (-not $boot.ok -or $null -eq $boot.data.session -or $null -eq $boot.data.state -or $null -eq $boot.data.equity_curve) {
+            throw "Bootstrap payload missing expected session/state/equity_curve sections"
+        }
+        Write-Host "    Coalesced bootstrap payload (session + state + 1m equity_curve) OK"
 
         # Verify Benchmark Pulse uses index scale (.NDX, no SPY/QQQ ETFs)
         $pulse = Invoke-RestMethod -Uri "$base/api/v1/benchmarks/pulse"
@@ -146,7 +164,7 @@ try {
         }
         Write-Host "    1m SPY benchmark equity-curve OK: return=$($c1m.data.metrics.total_return_pct)%, alpha=$($c1m.data.metrics.alpha_pct)%"
 
-        # Verify 1w curve uses 30m points and returns populated rows
+        # Verify 1w curve uses 1h buckets and returns populated rows
         $c1w = Invoke-RestMethod -Uri "$base/api/v1/equity-curve?range=1w"
         if (-not $c1w.ok -or $c1w.data.rows.Count -lt 2) {
             throw "1w equity curve missing expected rows"

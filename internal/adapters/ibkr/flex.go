@@ -64,26 +64,26 @@ type flexStatement struct {
 }
 
 type flexTrade struct {
-	AccountID          string `xml:"accountId,attr"`
-	AssetCategory      string `xml:"assetCategory,attr"`
-	Symbol             string `xml:"symbol,attr"`
-	Description        string `xml:"description,attr"`
-	Currency           string `xml:"currency,attr"`
-	BuySell            string `xml:"buySell,attr"`
-	Quantity           string `xml:"quantity,attr"`
-	TradePrice         string `xml:"tradePrice,attr"`
-	Proceeds           string `xml:"proceeds,attr"`
-	NetCash            string `xml:"netCash,attr"`
-	IBCommission       string `xml:"ibCommission,attr"`
-	Taxes              string `xml:"taxes,attr"`
-	TradeDate          string `xml:"tradeDate,attr"`
-	SettleDateTarget   string `xml:"settleDateTarget,attr"`
-	DateTime           string `xml:"dateTime,attr"`
-	TradeID            string `xml:"tradeID,attr"`
-	IBExecID           string `xml:"ibExecID,attr"`
-	IBOrderID          string `xml:"ibOrderID,attr"`
-	TransactionType    string `xml:"transactionType,attr"`
-	LevelOfDetail      string `xml:"levelOfDetail,attr"`
+	AccountID        string `xml:"accountId,attr"`
+	AssetCategory    string `xml:"assetCategory,attr"`
+	Symbol           string `xml:"symbol,attr"`
+	Description      string `xml:"description,attr"`
+	Currency         string `xml:"currency,attr"`
+	BuySell          string `xml:"buySell,attr"`
+	Quantity         string `xml:"quantity,attr"`
+	TradePrice       string `xml:"tradePrice,attr"`
+	Proceeds         string `xml:"proceeds,attr"`
+	NetCash          string `xml:"netCash,attr"`
+	IBCommission     string `xml:"ibCommission,attr"`
+	Taxes            string `xml:"taxes,attr"`
+	TradeDate        string `xml:"tradeDate,attr"`
+	SettleDateTarget string `xml:"settleDateTarget,attr"`
+	DateTime         string `xml:"dateTime,attr"`
+	TradeID          string `xml:"tradeID,attr"`
+	IBExecID         string `xml:"ibExecID,attr"`
+	IBOrderID        string `xml:"ibOrderID,attr"`
+	TransactionType  string `xml:"transactionType,attr"`
+	LevelOfDetail    string `xml:"levelOfDetail,attr"`
 }
 
 type flexCashTransaction struct {

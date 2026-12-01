@@ -4,7 +4,7 @@
 
 > **核心定位与架构不变量**
 > - **纯美股正股 + 碎股**：聚焦美股与美股 ETF，零期权行情/委托、零非美标的、零新浪行情、零 `/api/v1/unusual`（`/lab` 仅保留纯离线 Black-Scholes 备兑期权覆盖测算）。
-> - **单二进制轻量化自托管**：Go 1.26 单体服务 + 内嵌时区与 SQLite WAL（26 张关系表），零 CGO、零外部数据库/缓存依赖。
+> - **单二进制轻量化自托管**：Go 1.26 单体服务 + 内嵌时区与 SQLite WAL（27 张关系表），零 CGO、零外部数据库/缓存依赖。
 > - **语义色彩严格解耦**：行情涨跌色（`--market-up` / `--market-down`，支持红涨绿跌与绿涨红跌切换）与系统状态色（`--status-success` / `--status-danger` / `--status-warning` / `--status-info`）完全隔离。
 
 ---
@@ -27,8 +27,8 @@
 | 层级 | 技术选型 | 核心职责 |
 | :--- | :--- | :--- |
 | **后端服务与 CLI** | **Go 1.26** (`net/http`, `shopspring/decimal`, `gorilla/websocket`, `golang.org/x/crypto`, `golang.org/x/sync`, `gopkg.in/yaml.v3`) | 单静态二进制（内嵌 `time/tzdata` 与 SQLite Schema）、多券商同步调度、风控委托、SSE 广播、只读 MCP 端点 |
-| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`** | 26 张规范化物理表（Schema v4）、4 路只读连接池 + 串行 `BEGIN IMMEDIATE` 写连接、券商/账户物理隔离 |
-| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Nova 日夜双主题工作台、12 列可拖拽网格、K 线交互看盘、移动端高密矩阵与 Hybrid Service Worker |
+| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`** | 27 张规范化物理表（Schema v5）、4 路只读连接池 + 串行 `BEGIN IMMEDIATE` 写连接、券商/账户物理隔离 |
+| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Nova 日夜双主题工作台（默认浅色）、内联 `/api/v1/bootstrap` 预取、ETag 304 与 Brotli/GZip 预压缩、12 列可拖拽网格与 Hybrid SW v4.12 |
 | **安全与鉴权** | Argon2id / AES-256-GCM / RFC 6238 TOTP MFA / SSRF 防护 / Origin CSRF / 分级限流 | 单用户强认证、密钥加密落盘、可吊销会话表、防源站 IP 伪造与匿名只读演示模式 |
 
 ```mermaid
@@ -44,7 +44,7 @@ flowchart LR
     QT["Quotes Coalescer (3s) & Insights"]
     LD["HIFO / FIFO / AVG Ledger & Lab"]
     TR["Guarded Trading Engine"]
-    DB[("SQLite WAL<br/>26 Tables · Schema v4")]
+    DB[("SQLite WAL<br/>27 Tables · Schema v5")]
     API["HTTP API · SSE · Logo Proxy · POST /mcp"]
   end
 
@@ -66,9 +66,9 @@ flowchart LR
 ## 核心功能与工作台视图
 
 ### 1. 多券商统一账本与保证金快照
-- **Charles Schwab**：原生对接 Trader API v1 & Market Data API（AES-256-GCM 加密持久化单次 `refresh_token`、64 位大整数订单/流水 ID 精确保真、60 天分段交易流水同步、保证金健康快照）与 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时推送；同时支持嘉信导出 CSV 导入模式。
-- **Interactive Brokers (IBKR)**：支持 **官方远程 MCP（OAuth 2.1 + 自动续期保活，免本地网关）** 与 **本地 Client Portal Web API Gateway** 双模式；支持多币种过滤（默认 `USD`）、碎股持仓同步与按金额下单（`cashQty`）。
-- **moomoo OpenAPI REST**：采用 Ed25519 签名接入美股深度投研数据（财报超预期、营收拆分、主力筹码/Form 4/ARK、形态信号、十档盘口）与自选股分组镜像同步。
+- **Charles Schwab**：原生对接 Trader API v1 & Market Data API（AES-256-GCM 加密持久化单次 `refresh_token`、Web OAuth 2.0 设置页重授权与保活、64 位大整数订单/流水 ID 精确保真、60 天分段交易流水同步、缺失分红代码自动识别补全、保证金健康快照）与 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时推送；同时支持嘉信导出 CSV 导入模式。
+- **Interactive Brokers (IBKR)**：支持 **官方远程 MCP（OAuth 2.1 + 自动续期保活，免本地网关）**、**本地 Client Portal Web API Gateway** 与 **IBKR Flex Query 历史账单（可选）** 三通道协同；支持多币种过滤（默认 `USD`）、碎股持仓同步、按金额下单（`cashQty`）及全量历史成交/股息/预扣税/拆股回补。
+- **moomoo OpenAPI REST & SEC EDGAR**：采用 Ed25519 签名接入美股深度投研数据（财报超预期、营收拆分、主力筹码/Form 4/ARK、形态信号、十档盘口）与自选股分组镜像同步，并零 Key 直连美国证监会 **SEC EDGAR** 官方接口展示 10-K / 10-Q / 8-K / Form 4 原始公告。
 
 ### 2. HIFO 税务批次与分红现金流
 - 默认采用 **HIFO（最高成本优先）** 税务批次匹配引擎，支持与 **FIFO / AVG** 实时切换对照，并在卖出预检时展示拟扣减批次与预计已实现盈亏。
@@ -77,7 +77,7 @@ flowchart LR
 ### 3. 实时行情链路、净值归因与非持仓投研
 - 行情采用 `moomoo OpenAPI REST -> Schwab Market Data API` 容灾链，配合 3 秒异步批量写库合并器（`Coalescer`）与 `/api/v1/stream` SSE 推送（`pulse`、`quote_tick`、`order_update`、`alert_triggered`、`sync_complete`）。
 - 非持仓个股与 ETF 支持按需实时行情与基本面补全（按交易时段自适应 TTL、自动替换过期快照价、自动识别 ETF 并加载十大重仓、搜索即时附带实时报价与涨跌幅）。
-- 多粒度净值曲线（1D 保持 10 分钟分辨率、1W 采用 30 分钟聚合，含 `<80%` 报价覆盖率防毛刺护盾），支持 `SPY` / `QQQ` 基准 Alpha 对照与 `1D / 1W / 1M / 6M / YTD` 区间归因。
+- 多粒度净值曲线（1D 保持滚动 24 小时 10 分钟分辨率、1W 采用 1 小时聚合，含休市平线连续延展与 `<80%` 报价覆盖率防毛刺护盾），支持 `TWR` / `MWR (XIRR)` / `Sharpe` / `Sortino` 风险调整收益指标、活跃交易时段 `SPY` / `QQQ` 基准对齐、Alpha 对照与 `1D / 1W / 1M / 6M / YTD` 区间归因。
 
 ### 4. 按券商粒度约束的多层风控委托
 - 默认关闭交易（`trading.enabled: false`），支持 `mock` / `disabled` / `unavailable` / `dry_run` / `live` 五种运行模式。
@@ -90,11 +90,11 @@ flowchart LR
 | :--- | :--- | :--- |
 | `/cockpit` | **资产驾驶舱** | 总净值与分券商汇总、大盘脉冲条（`$SPX` / `.NDX` / `$VIX`）、净值曲线与基准对比、12 列可拖拽自定义看板 |
 | `/portfolio` | **持仓组合矩阵** | 持仓分布热力图、高密多维持仓矩阵（移动端首列冻结 + 横滑自定义列序）、ETF X-Ray 行业与底层穿透 |
-| `/research/:symbol` | **个股与 ETF 投研** | KLineChart v10（日/周/月/季/年/5分、ATR/VWAP、均价/HIFO 成本线、目标价、成交锚点与画线）、财报/筹码/十档盘口/新闻 |
+| `/research/:symbol` | **个股与 ETF 投研** | KLineChart v10（分时/1m/5m/15m/30m/60m/日/周/月/季/年、SQLite 日线增量缓存、moomoo 夜盘融合与盘前盘后默认分时、SSE 实时 Tick 推演、分周期缩放自动记忆、ATR/VWAP、均价/HIFO 成本线、目标价、成交锚点与画线）、财报/筹码/十档盘口/新闻与 SEC EDGAR 公告（10-K/10-Q/8-K/Form 4） |
 | `/ledger` | **账本与分红** | 标准化跨券商成交/股息/出入金/融资利息流水、HIFO/FIFO/AVG 税务批次明细、分红现金流日历 |
 | `/radar` | **市场雷达** | 中英/拼音容错搜索、美股自选与异动榜、财报与宏观事件日历 |
 | `/lab` | **策略与风控实验室** | HIFO 税损收割与 IRS §1091 30 天洗售扫描、总资产口径跨券商再平衡、危机压测与蒙特卡洛、多通道告警规则、诊断简报、离线 Black-Scholes 备兑测算 |
-| `/settings` | **系统设置** | 券商 OAuth 授权与保活、CSV 导入导出、TOTP 双因素认证绑定、行涨跌色/主题偏好与系统遥测 |
+| `/settings` | **系统设置** | Schwab & IBKR 双券商 Web OAuth 授权与保活、CSV 导入导出、TOTP 双因素认证绑定、行涨跌色/主题偏好与系统遥测 |
 | `/login` | **身份认证** | 管理员口令登录 + TOTP 验证码/恢复码二次验证 |
 
 ### 6. 安全边界与访客演示模式
@@ -182,7 +182,7 @@ cp config.example.yaml config.yaml
 | :--- | :--- |
 | **基础运行** | `APP_HOST`、`APP_PORT`、`APP_DATA_DIR`、`APP_DISPLAY_TIMEZONE`、`LEDGER_COST_BASIS_METHOD` |
 | **Schwab** | `SCHWAB_MODE`、`SCHWAB_CLIENT_ID`、`SCHWAB_CLIENT_SECRET`、`SCHWAB_REDIRECT_URI`、`SCHWAB_PROXY` |
-| **IBKR** | `IBKR_ENABLED`、`IBKR_MODE`、`IBKR_BASE_URL`、`IBKR_MCP_URL`、`IBKR_OAUTH_REDIRECT_URI`、`IBKR_OAUTH_SCOPE`、`IBKR_KEEPALIVE_SECONDS`、`IBKR_ACCOUNT_IDS`、`IBKR_VERIFY_SSL`、`IBKR_FRACTIONAL_ENABLED`、`IBKR_AUTO_CONFIRM_WARNINGS` |
+| **IBKR** | `IBKR_ENABLED`、`IBKR_MODE`、`IBKR_BASE_URL`、`IBKR_MCP_URL`、`IBKR_OAUTH_REDIRECT_URI`、`IBKR_OAUTH_SCOPE`、`IBKR_KEEPALIVE_SECONDS`、`IBKR_ACCOUNT_IDS`、`IBKR_VERIFY_SSL`、`IBKR_FRACTIONAL_ENABLED`、`IBKR_AUTO_CONFIRM_WARNINGS`、`IBKR_FLEX_TOKEN`、`IBKR_FLEX_QUERY_ID` |
 | **moomoo** | `MOOMOO_ENABLED`、`MOOMOO_APPKEY_ID`、`MOOMOO_APPKEY_PEM`、`MOOMOO_GROUP` |
 | **交易与安全** | `TRADING_ENABLED`、`TRADING_DRY_RUN`、`TRADING_MAX_ORDER_NOTIONAL`、`WEB_AUTH_USER`、`WEB_AUTH_PASSWORD_HASH`、`WEB_AUTH_TTL_DAYS`、`WEB_STATIC_DIST_DIR`、`MCP_ENABLED`、`MCP_READONLY_TOKEN` |
 
@@ -193,11 +193,14 @@ cp config.example.yaml config.yaml
 Folio 内置遵循 **MCP Streamable HTTP (`2025-03-26`) JSON-RPC 2.0** 规范的只读服务端点（`POST /mcp`），供外部 AI 助手安全读取实时组合与投研摘要：
 
 - **开启方式**：仅可通过 `config.yaml`（`mcp.enabled: true` + `mcp.readonly_token`）或环境变量（`MCP_ENABLED` / `MCP_READONLY_TOKEN`）启用，使用常量时间比对 `Authorization: Bearer <token>` 鉴权并独立限流。
-- **暴露的只读工具**：
+- **暴露的只读工具（7 项）**：
   - `get_today_asset_summary`：今日实时总资产、现金、市值、当日盈亏、未实现盈亏、美股交易时段与分账户汇总
   - `get_holdings`：当前美股与 ETF 持仓明细（含碎股、权重、成本、浮盈亏、分券商分布，支持按 `symbol` / `sort_by` / `limit` 过滤）
   - `get_daily_briefing`：今日组合结构化诊断简报与风险提示
   - `get_portfolio_xray`：GICS 行业分布、资产类型拆解与集中度 X-Ray 指标
+  - `get_symbol_research`：个股/ETF 实时行情、带确定性三态校验（`ok` / `not_meaningful`）的估值指标、分析师目标价、SEC EDGAR 官方原始公告与当前持仓概览
+  - `get_tax_lots_and_wash_sale`：HIFO / FIFO / AVG 未平仓税务批次、税损收割候选与 IRS §1091 30 天洗售风险扫描
+  - `get_dividends_and_ledger`：已到账现金分红、未来 45 天除息预测、税后净股息率估算与近期跨券商标准化流水
 
 最小调用示例（`tools/list`）：
 
@@ -269,14 +272,14 @@ python scripts/deploy.py rollback-prev  # 回滚至上一可用版本
 .
 ├── cmd/folio/                # Go 服务与 CLI 入口
 ├── internal/
-│   ├── adapters/             # 外部券商与行情适配层（schwab / ibkr / moomoo）
+│   ├── adapters/             # 外部券商与行情适配层（schwab / ibkr / moomoo / sec）
 │   ├── app/                  # 应用服务编排（alerts / auth / demo / insights / lab / ledger / metrics / quotes / scheduler / stream / sync / trading）
 │   ├── broker/               # 多券商统一抽象与注册表
 │   ├── config/               # 配置加载、环境变量覆盖与运行时热更新设置
 │   ├── domain/               # 核心领域模型、HIFO 税务批次、绩效归因、策略实验室、X-Ray、模糊检索
 │   ├── httpapi/              # REST API、SSE 网关、Logo 缓存代理、只读 MCP 端点、安全中间件与集成测试
 │   ├── security/             # Argon2id、TOTP MFA、AES-256-GCM、CSRF、SSRF 防护、分级限流
-│   └── storage/sqlite/       # 26 表 Schema v4（读写连接分离 + WAL）与仓储实现
+│   └── storage/sqlite/       # 27 表 Schema v5（读写连接分离 + WAL）与仓储实现
 ├── web/                      # React 19 + TypeScript + Vite 6 + Tailwind v4 + KLineChart v10 前端 SPA（含 Hybrid SW）
 ├── scripts/                  # 本地构建（build.ps1）、实时端到端验收（verify-live.ps1）与原子生产部署（deploy.py）
 ├── docs/                     # 架构设计（ARCHITECTURE.md）、演进记录（PROGRESS.md）与旧版归档（archive/）

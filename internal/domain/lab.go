@@ -505,10 +505,6 @@ func FilterMarginsByAccount(margins []MarginSnapshot, account string) []MarginSn
 	return out
 }
 
-func ComputeRebalance(pf PortfolioSummary, req RebalanceRequest) RebalancePlan {
-	return ComputeRebalanceWithPrices(pf, nil, nil, req)
-}
-
 func ComputeRebalanceWithLots(pf PortfolioSummary, openLots []OpenTaxLot, req RebalanceRequest) RebalancePlan {
 	return ComputeRebalanceWithPrices(pf, openLots, nil, req)
 }

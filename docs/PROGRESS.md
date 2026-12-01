@@ -1,6 +1,6 @@
 # Folio Workstation v4 · 版本演进与发布验收记录
 
-> 最后更新时间：2026-11-27  
+> 最后更新时间：2026-12-01  
 > 工程目录：项目根目录（v3 旧版 Python + Vue 逆向分析基线已归档至 [`docs/archive/rebuild-analysis/`](archive/rebuild-analysis/README.md)）
 
 ## 1. Workstation v4 演进里程碑总览
@@ -15,6 +15,10 @@
 | **非持仓实时投研、实验室精修与全面工程整理**<br>`2026-11-26` | 非持仓个股/ETF 按需实时行情与基本面补全（过期快照自动刷新、Schwab 百万市值归一化、`.NDX` 指数脉冲、搜索即时报价）；策略实验室强化参数校验、总资产口径再平衡、洗售术语统一与期权覆盖完整指标；移动端仅驾驶舱保留顶栏、`/theme-init.js` 反闪屏联动 Android 状态栏、退出登录二次确认、`X-Robots-Tag`/`robots.txt`/缺失资源 `404 no-store` 加固；清理遗留 `lightweight-charts` 依赖与废弃 `indicators.ts`，全仓 `gofmt`、补齐 `.gitattributes`、同步 `deploy.py`/`verify-live.ps1` 与工程文档 | 已上线 | `go vet` / `go test` / `typecheck` / `vitest` 27/27 / `verify-live.ps1` 全绿并原子上线 |
 | **交易票据对齐、演示审计修复与 1W 曲线优化**<br>`2026-11-27` | K 线指标弹窗移除周期项并持久化盘前盘后开关；对齐 IBKR MCP 委托协议、状态码与亚美元下单体验；全量修复演示模式在 Lab / 多券商 HIFO / 隐私脱敏 / 布局 / SW v4.9 / `/.well-known/security.txt` 的审计项；净值曲线 `1W` 升级为 30 分钟粒度（`1D` 保持 10 分钟） | 已上线 | 前后端单测与线上健康检查全绿 |
 | **TOTP 双因素认证与全面工程整理**<br>`2026-11-27` | 上线 RFC 6238 TOTP MFA + 8 枚一次性恢复码（`auth_mfa` 表，SQLite 升至 **Schema v4 / 26 表**）及 Cloudflare/Caddy 安全头加固；清理 `totp.go` 格式、废弃 `SafeNext` 与 3 处遗留 CSS 规则，同步 `deploy.py`/`verify-live.ps1`/CLI 帮助与全仓工程文档并重编本地可执行文件 | 已上线 | 全量门禁、`verify-live.ps1` 与原子部署验收全绿 |
+| **安全审计修复与 K 线引擎重构（Schema v5）**<br>`2026-11-27 ~ 11-28` | 全栈安全、交易、税务批次、券商与 SPA 审计加固（`c768868`）；重构 K 线引擎并新增 `kline_daily_cache` 表（**Schema v5 / 27 表**）、SSE 实时 K 线增量流、NYSE 半日市 13:00 ET 收盘与夜盘时段带、精简双 Tab 指标弹窗与可横向滚动自选快捷条 | 已上线 | 前后端单测与线上健康检查全绿 |
+| **Schwab Web OAuth、浅色默认主题与全栈性能优化**<br>`2026-11-28` | 设置页新增 Schwab Web OAuth 2.0 重授权、实时令牌状态与保活（`8393940`）；首次访问默认启用日间浅色主题（`ecbae4f`）；修复基准前视偏差/周末平线与休市平线连续延展（`6d31877`、`988fcad`）；上线 `/api/v1/bootstrap` 内联预取、ETag 304、HTTP `Link` 预加载、Brotli/GZip 预压缩、服务端响应缓存、两段式 K 线、悬停数据预加载与 Hybrid SW v4.12 更新横幅（`02da507`、`aa518b8`） | 已上线 | 全量单测、`tsc`、`vite build` 与线上验收通过 |
+| **净值/基准对齐、夜盘 K 线、分红修复与 IBKR Flex / SEC EDGAR / MCP v4.1 升级**<br>`2026-11-29 ~ 12-01` | 1D 净值设为滚动 24h、1W 调整为 1h 粒度并严格对齐活跃交易时段与日线美股交易日基准（`58a176e`、`a4814e7`、`1fedce0`）；融合 moomoo 夜盘分时并默认开启盘前盘后分时、支持分周期缩放比例自动记忆（`94c4c82`、`29b4093`）；修复 Schwab 缺失分红代码解析与 12 月现金流图表（`3179774`）、移除误拦 IPv4 的 `::ffff:0:0/96` SSRF CIDR 并刷新 Logo 缓存键（`9f96261`）；新增 **IBKR Flex Query 历史账单（`flex.go`）**、**SEC EDGAR 原始公告（`edgar.go`）**、**7 项只读 MCP 工具（`4.1.0`）**、**MWR (XIRR) / Sharpe / Sortino 风险收益指标**与命令面板终端快捷语法（`0956feb`） | 已上线 | 前后端全量单测、`tsc` 与 `vite build` 通过 |
+| **全面工程规范化整理与发布**<br>`2026-12-01` | 全仓 `gofmt` 格式化（含 `flex.go`）、清理 3 个零调用 Go 函数（`UpdateAuthMFALastStep`、`ComputeRebalance`、`MCPTokenStatus`）与废弃前端资源（`theme-init.js`、4 个零引用 CSS 变量及过时主题注释）；SQLite 元数据升至 **Schema v5 / 27 表**；同步 `verify-live.ps1`（动态端口分配 + `bootstrap`/券商状态校验）及 `README.md` / `ARCHITECTURE.md` / `PROGRESS.md` 文档并重编 `folio.exe` | 已上线 | `gofmt`、`go mod tidy`、全量前后端门禁、`verify-live.ps1` 与原子部署全绿 |
 
 ---
 

@@ -162,14 +162,6 @@ func (s *Store) UpsertAuthMFA(ctx context.Context, rec AuthMFARecord) error {
 	})
 }
 
-func (s *Store) UpdateAuthMFALastStep(ctx context.Context, username string, step int64) error {
-	nowISO := time.Now().UTC().Format(time.RFC3339)
-	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE auth_mfa SET last_used_step = ?, updated_at = ? WHERE LOWER(username) = LOWER(?)`, step, nowISO, strings.TrimSpace(username))
-		return err
-	})
-}
-
 // ConsumeAuthMFAStep atomically claims a TOTP step if and only if step > last_used_step (replay protection).
 func (s *Store) ConsumeAuthMFAStep(ctx context.Context, username string, step int64) (bool, error) {
 	nowISO := time.Now().UTC().Format(time.RFC3339)

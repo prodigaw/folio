@@ -69,12 +69,12 @@ type Server struct {
 	schwabOAuthMu     sync.Mutex
 	schwabOAuthStates map[string]schwabOAuthPending
 	sseMu             sync.Mutex
-	sseByIP       map[string]int
-	demoSSEByIP   map[string]int
-	demoSSEAll    int
-	bgCtx         context.Context
-	bgCancel      context.CancelFunc
-	bgWG          sync.WaitGroup
+	sseByIP           map[string]int
+	demoSSEByIP       map[string]int
+	demoSSEAll        int
+	bgCtx             context.Context
+	bgCancel          context.CancelFunc
+	bgWG              sync.WaitGroup
 
 	spaMetaMu   sync.RWMutex
 	spaMetaPath string

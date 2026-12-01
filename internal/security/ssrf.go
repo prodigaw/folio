@@ -36,16 +36,16 @@ func init() {
 		// Note: Do NOT add "::ffff:0:0/96" here — Go's net.ParseCIDR normalizes it to 0.0.0.0/0,
 		// which would block every IPv4 address! IPv4-mapped IPv6 addresses are unwrapped via ip.To4()
 		// in IsBlockedSSRFIP and checked against all IPv4 rules.
-		"64:ff9b::/96",    // NAT64
-		"64:ff9b:1::/48",  // NAT64 local-use
-		"100::/64",        // Discard-Only
-		"2001::/32",       // Teredo
-		"2001:db8::/32",   // Documentation
-		"2002::/16",       // 6to4
-		"fc00::/7",        // Unique Local Address
-		"fe80::/10",       // Link-Local
-		"fec0::/10",       // Deprecated Site-Local
-		"ff00::/8",        // Multicast
+		"64:ff9b::/96",   // NAT64
+		"64:ff9b:1::/48", // NAT64 local-use
+		"100::/64",       // Discard-Only
+		"2001::/32",      // Teredo
+		"2001:db8::/32",  // Documentation
+		"2002::/16",      // 6to4
+		"fc00::/7",       // Unique Local Address
+		"fe80::/10",      // Link-Local
+		"fec0::/10",      // Deprecated Site-Local
+		"ff00::/8",       // Multicast
 	}
 	for _, raw := range cidrs {
 		if _, cidr, err := net.ParseCIDR(raw); err == nil {

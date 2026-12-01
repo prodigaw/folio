@@ -1,5 +1,5 @@
--- Folio Workstation Normalized Relational Schema (v4)
--- 26 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, multi-channel alerts, and TOTP MFA.
+-- Folio Workstation Normalized Relational Schema (v5)
+-- 27 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, multi-channel alerts, TOTP MFA, and persistent daily K-line cache.
 
 PRAGMA foreign_keys = ON;
 
@@ -375,7 +375,7 @@ CREATE TABLE IF NOT EXISTS auth_mfa (
     updated_at TEXT NOT NULL
 );
 
--- Persistent Daily K-Line Cache (incremental fetch & offline resilience)
+-- v5 Table: Persistent Daily K-Line Cache (incremental fetch & offline resilience)
 
 CREATE TABLE IF NOT EXISTS kline_daily_cache (
     symbol TEXT NOT NULL,

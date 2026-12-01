@@ -18,9 +18,9 @@ type stubBrokerWithDesc struct {
 	descCalled []string
 }
 
-func (s *stubBrokerWithDesc) ID() string                         { return "schwab" }
-func (s *stubBrokerWithDesc) Label() string                      { return "Charles Schwab" }
-func (s *stubBrokerWithDesc) Enabled() bool                      { return true }
+func (s *stubBrokerWithDesc) ID() string    { return "schwab" }
+func (s *stubBrokerWithDesc) Label() string { return "Charles Schwab" }
+func (s *stubBrokerWithDesc) Enabled() bool { return true }
 func (s *stubBrokerWithDesc) Capabilities() domain.BrokerCapabilities {
 	return domain.BrokerCapabilitiesFor("schwab")
 }

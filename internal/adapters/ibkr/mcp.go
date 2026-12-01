@@ -184,11 +184,6 @@ func (c *Client) DeleteMCPTokens(ctx context.Context) error {
 	return c.store.DeleteBrokerToken(ctx, ibkrBrokerTokenKey)
 }
 
-func (c *Client) MCPTokenStatus(ctx context.Context) map[string]any {
-	ts, _ := c.LoadMCPTokens(ctx)
-	return ts.Status()
-}
-
 // StartMCPOAuth performs OAuth 2.1 Dynamic Client Registration (DCR) and returns a PKCE S256 authorization URL.
 func (c *Client) StartMCPOAuth(ctx context.Context, redirectURI string) (StartOAuthResult, error) {
 	return c.StartMCPOAuthWithSession(ctx, redirectURI, "")
