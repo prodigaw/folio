@@ -66,8 +66,8 @@ flowchart LR
 ## 核心功能与工作台视图
 
 ### 1. 多券商统一账本与保证金快照
-- **Charles Schwab**：原生对接 Trader API v1 & Market Data API（AES-256-GCM 加密持久化单次 `refresh_token`、Web OAuth 2.0 设置页重授权与保活、64 位大整数订单/流水 ID 精确保真、60 天分段交易流水同步、缺失分红代码自动识别补全、保证金健康快照）与 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时推送；同时支持嘉信导出 CSV 导入模式。
-- **Interactive Brokers (IBKR)**：支持 **官方远程 MCP（OAuth 2.1 + 自动续期保活，免本地网关）**、**本地 Client Portal Web API Gateway** 与 **IBKR Flex Query 历史账单（可选）** 三通道协同；支持多币种过滤（默认 `USD`）、碎股持仓同步、按金额下单（`cashQty`）及全量历史成交/股息/预扣税/拆股回补。
+- **Charles Schwab & 通用 CSV 导入**：原生对接 Trader API v1 & Market Data API（AES-256-GCM 加密持久化单次 `refresh_token`、Web OAuth 2.0 设置页重授权与保活、64 位大整数订单/流水 ID 精确保真、60 天分段交易流水同步、缺失分红代码自动识别补全、保证金健康快照）与 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时推送；同时支持嘉信导出 CSV 与**任意美股券商通用 CSV 交互列映射导入**（自动表头探测 + 预览校验 + 标准模板下载）。
+- **Interactive Brokers (IBKR)**：支持 **官方远程 MCP（OAuth 2.1 + 自动续期保活，免本地网关）**、**本地 Client Portal Web API Gateway** 与 **IBKR Flex Query 历史账单（支持 Web 设置页 AES-256-GCM 加密绑定、在线连通性测试与一键清除）** 三通道协同；支持多币种过滤（默认 `USD`）、碎股持仓同步、按金额下单（`cashQty`）及全量历史成交/股息/预扣税/拆股回补。
 - **moomoo OpenAPI REST & SEC EDGAR**：采用 Ed25519 签名接入美股深度投研数据（财报超预期、营收拆分、主力筹码/Form 4/ARK、形态信号、十档盘口）与自选股分组镜像同步，并零 Key 直连美国证监会 **SEC EDGAR** 官方接口展示 10-K / 10-Q / 8-K / Form 4 原始公告。
 
 ### 2. HIFO 税务批次与分红现金流
@@ -89,12 +89,12 @@ flowchart LR
 | 路由 | 模块 | 核心能力 |
 | :--- | :--- | :--- |
 | `/cockpit` | **资产驾驶舱** | 总净值与分券商汇总、大盘脉冲条（`$SPX` / `.NDX` / `$VIX`）、净值曲线与基准对比、12 列可拖拽自定义看板 |
-| `/portfolio` | **持仓组合矩阵** | 持仓分布热力图、高密多维持仓矩阵（移动端首列冻结 + 横滑自定义列序）、ETF X-Ray 行业与底层穿透 |
+| `/portfolio` | **持仓组合矩阵** | 持仓分布热力图、高密多维持仓矩阵（移动端首列冻结 + 横滑自定义列序）、ETF X-Ray 行业与底层穿透、**0–100 组合健康度体检**与 **ETF 费率透视/低费替代建议** |
 | `/research/:symbol` | **个股与 ETF 投研** | KLineChart v10（分时/1m/5m/15m/30m/60m/日/周/月/季/年、SQLite 日线增量缓存、moomoo 夜盘融合与盘前盘后默认分时、SSE 实时 Tick 推演、分周期缩放自动记忆、ATR/VWAP、均价/HIFO 成本线、目标价、成交锚点与画线）、财报/筹码/十档盘口/新闻与 SEC EDGAR 公告（10-K/10-Q/8-K/Form 4） |
 | `/ledger` | **账本与分红** | 标准化跨券商成交/股息/出入金/融资利息流水、HIFO/FIFO/AVG 税务批次明细、分红现金流日历 |
 | `/radar` | **市场雷达** | 中英/拼音容错搜索、美股自选与异动榜、财报与宏观事件日历 |
 | `/lab` | **策略与风控实验室** | HIFO 税损收割与 IRS §1091 30 天洗售扫描、总资产口径跨券商再平衡、危机压测与蒙特卡洛、多通道告警规则、诊断简报、离线 Black-Scholes 备兑测算 |
-| `/settings` | **系统设置** | Schwab & IBKR 双券商 Web OAuth 授权与保活、CSV 导入导出、TOTP 双因素认证绑定、行涨跌色/主题偏好与系统遥测 |
+| `/settings` | **系统设置** | Schwab & IBKR 双券商 Web OAuth 授权与保活、**IBKR Flex Query 网页端加密绑定与测试**、通用多券商 CSV 交互列映射导入与导出、TOTP 双因素认证绑定、行涨跌色/主题偏好与系统遥测 |
 | `/login` | **身份认证** | 管理员口令登录 + TOTP 验证码/恢复码二次验证 |
 
 ### 6. 安全边界与访客演示模式
@@ -193,11 +193,12 @@ cp config.example.yaml config.yaml
 Folio 内置遵循 **MCP Streamable HTTP (`2025-03-26`) JSON-RPC 2.0** 规范的只读服务端点（`POST /mcp`），供外部 AI 助手安全读取实时组合与投研摘要：
 
 - **开启方式**：仅可通过 `config.yaml`（`mcp.enabled: true` + `mcp.readonly_token`）或环境变量（`MCP_ENABLED` / `MCP_READONLY_TOKEN`）启用，使用常量时间比对 `Authorization: Bearer <token>` 鉴权并独立限流。
-- **暴露的只读工具（7 项）**：
-  - `get_today_asset_summary`：今日实时总资产、现金、市值、当日盈亏、未实现盈亏、美股交易时段与分账户汇总
-  - `get_holdings`：当前美股与 ETF 持仓明细（含碎股、权重、成本、浮盈亏、分券商分布，支持按 `symbol` / `sort_by` / `limit` 过滤）
+- **暴露的只读工具（8 项，`serverInfo` `4.2.0`）**：
+  - `get_full_portfolio_snapshot`：单次调用返回**全量不截断**组合快照（全部美股与 ETF 持仓、分券商批次/基本面/ETF 费率/可选 HIFO 税务批次、现金与保证金账户、0–100 健康度体检、ETF 费率汇总、X-Ray 穿透敞口与 TWR/MWR/Sharpe 绩效归因）
+  - `get_today_asset_summary`：今日实时总资产、现金、市值、当日盈亏、未实现盈亏、美股交易时段、健康评分、ETF 费率估算、分账户汇总及完整紧凑持仓列表
+  - `get_holdings`：当前全部美股与 ETF 持仓明细（含碎股、权重、成本、浮盈亏、基本面、ETF 费率、分券商分布与可选 HIFO 批次，支持按 `symbol` / `broker` / `sort_by` / `limit` 过滤）
   - `get_daily_briefing`：今日组合结构化诊断简报与风险提示
-  - `get_portfolio_xray`：GICS 行业分布、资产类型拆解与集中度 X-Ray 指标
+  - `get_portfolio_xray`：GICS 行业分布、ETF 底层穿透、费率汇总、健康度体检与集中度 X-Ray 指标
   - `get_symbol_research`：个股/ETF 实时行情、带确定性三态校验（`ok` / `not_meaningful`）的估值指标、分析师目标价、SEC EDGAR 官方原始公告与当前持仓概览
   - `get_tax_lots_and_wash_sale`：HIFO / FIFO / AVG 未平仓税务批次、税损收割候选与 IRS §1091 30 天洗售风险扫描
   - `get_dividends_and_ledger`：已到账现金分红、未来 45 天除息预测、税后净股息率估算与近期跨券商标准化流水

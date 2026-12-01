@@ -176,10 +176,6 @@ func (c *RestClient) ArkDynamic(ctx context.Context, code string) (map[string]an
 	return c.GetData(ctx, "/api/v1.0/quote/"+url.PathEscape(code)+"/ark-stock-dynamic", nil)
 }
 
-func (c *RestClient) CapitalFlowIntraday(ctx context.Context, code string) (map[string]any, error) {
-	return c.GetData(ctx, "/api/v1.0/quote/"+url.PathEscape(code)+"/capital-flow", nil)
-}
-
 func (c *RestClient) CapitalFlowHistory(ctx context.Context, code string) (map[string]any, error) {
 	return c.GetData(ctx, "/api/v1.0/quote/"+url.PathEscape(code)+"/capital-flow/history", url.Values{
 		"period_type": {"DAY"},
@@ -193,16 +189,6 @@ func (c *RestClient) NewsBySecurity(ctx context.Context, code string, limit int)
 	return c.GetData(ctx, "/api/v1.0/news/by-security", url.Values{
 		"code":  {code},
 		"limit": {strconv.Itoa(limit)},
-	})
-}
-
-func (c *RestClient) NewsSearch(ctx context.Context, keyword string, limit int) (map[string]any, error) {
-	if limit <= 0 || limit > 30 {
-		limit = 10
-	}
-	return c.GetData(ctx, "/api/v1.0/news/search", url.Values{
-		"keyword": {keyword},
-		"limit":   {strconv.Itoa(limit)},
 	})
 }
 

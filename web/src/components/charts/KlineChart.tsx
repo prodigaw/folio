@@ -74,11 +74,6 @@ export interface KlineCorporateEvent {
   label: string;
 }
 
-export interface KlineDateRange {
-  start: string;
-  end: string;
-}
-
 const KLINE_PERIOD_BUTTONS: Array<{ value: KlineRange; label: string }> = [
   { value: 'intraday', label: '分时' },
   { value: 'day', label: '日' },

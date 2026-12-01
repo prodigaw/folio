@@ -237,15 +237,6 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
   });
 }
 
-export function usePulseQuery(enabled = true) {
-  return useQuery({
-    queryKey: ['pulse'],
-    enabled,
-    queryFn: () => api.pulse(),
-    staleTime: 30_000,
-  });
-}
-
 export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled = true) {
   return useQuery({
     queryKey: ['equity-curve', range, benchmark],

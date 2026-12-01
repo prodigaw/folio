@@ -475,7 +475,7 @@ export const MfaSecurityCard: React.FC<{
                         autoComplete="one-time-code"
                         value={actionCode}
                         onChange={(e) => setActionCode(e.target.value)}
-                        placeholder={actionMode === 'regen' ? '输入 6 位动态码' : '输入 6 位动态码或 XXXX-XXXX'}
+                        placeholder={actionMode === 'regen' ? '输入 6 位动态码' : '输入 6 位动态码或 XXXX-XXXX-XXXX'}
                         className="field mono font-semibold tracking-wider"
                       />
                     </label>

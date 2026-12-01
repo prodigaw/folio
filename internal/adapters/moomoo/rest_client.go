@@ -679,18 +679,6 @@ func (c *RestClient) GetData(ctx context.Context, path string, params url.Values
 	return dataMap(p), nil
 }
 
-func (c *RestClient) PostData(ctx context.Context, path string, body any) (map[string]any, error) {
-	if err := c.acquireResearchSlot(ctx); err != nil {
-		return nil, err
-	}
-	defer c.releaseResearchSlot()
-	p, err := c.RequestJSON(ctx, http.MethodPost, path, nil, body)
-	if err != nil {
-		return nil, err
-	}
-	return dataMap(p), nil
-}
-
 func (c *RestClient) acquireResearchSlot(ctx context.Context) error {
 	select {
 	case c.resSem <- struct{}{}:

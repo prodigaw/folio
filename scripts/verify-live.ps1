@@ -178,12 +178,34 @@ try {
         }
         Write-Host "    Movers 4-session payload OK"
 
-        # Verify CSV export
+        # Verify CSV export & generic CSV template / column-mapping preview
         $csv = Invoke-WebRequest -Uri "$base/api/v1/export.csv" -UseBasicParsing
         if ($csv.Content -notmatch 'NVDA' -or $csv.Content -notmatch 'CASH') {
             throw "CSV export missing expected rows"
         }
-        Write-Host "    CSV export OK ($($csv.RawContentLength) bytes)"
+        $tpl = Invoke-WebRequest -Uri "$base/api/v1/import/template" -UseBasicParsing
+        if ($tpl.StatusCode -ne 200 -or $tpl.Content -notmatch 'Symbol') {
+            throw "CSV import template check failed"
+        }
+        $prevCsvBody = @{
+            text = "Ticker,Qty,Avg Price,Market Value`nNVDA,10,120.5,1400`nVOO,5,480,2600"
+        } | ConvertTo-Json
+        $prevCsv = Invoke-RestMethod -Method Post -Uri "$base/api/v1/import/csv/preview" -ContentType "application/json" -Body $prevCsvBody
+        if (-not $prevCsv.ok -or $prevCsv.data.total_rows -ne 2 -or $null -eq $prevCsv.data.suggested_mapping.symbol) {
+            throw "Generic CSV column-mapping preview check failed"
+        }
+        Write-Host "    CSV export ($($csv.RawContentLength) bytes), template & column-mapping preview OK"
+
+        # Verify X-Ray health score & ETF fee summary + IBKR Flex metadata
+        $xray = Invoke-RestMethod -Uri "$base/api/v1/xray"
+        if (-not $xray.ok -or $null -eq $xray.data.health_check -or $null -eq $xray.data.fee_summary) {
+            throw "X-Ray payload missing health_check or fee_summary"
+        }
+        $ibkrSt = Invoke-RestMethod -Uri "$base/api/v1/ibkr/status"
+        if (-not $ibkrSt.ok -or $null -eq $ibkrSt.data.flex) {
+            throw "IBKR status missing flex metadata"
+        }
+        Write-Host "    X-Ray health ($($xray.data.health_check.score)/100 $($xray.data.health_check.grade)) + ETF fee summary + IBKR Flex status OK"
 
         # Verify Multi-Broker Capabilities: Schwab whole-share vs IBKR fractional LIMIT
         $accts = Invoke-RestMethod -Uri "$base/api/v1/trade/accounts"

@@ -207,7 +207,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
               {mfaChallenge
                 ? useRecovery
-                  ? '输入任意一枚未使用的 8 位一次性恢复码（XXXX-XXXX）以完成身份核验'
+                  ? '输入任意一枚未使用的一次性恢复码（XXXX-XXXX-XXXX）以完成身份核验'
                   : '打开身份验证器 App，输入当前 6 位动态验证码以解锁真实账本'
                 : '输入管理员凭据以解锁真实持仓账本、实时同步与委托通道'}
             </p>
@@ -251,7 +251,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
                     autoFocus
                     maxLength={16}
                     required
-                    placeholder={useRecovery ? 'XXXX-XXXX' : '000000'}
+                    placeholder={useRecovery ? 'XXXX-XXXX-XXXX' : '000000'}
                     value={mfaCode}
                     onChange={(e) => setMfaCode(e.target.value)}
                     className="field h-11 pl-10 pr-3.5 text-sm mono tracking-widest font-semibold"

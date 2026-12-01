@@ -18,13 +18,13 @@
 ## 2. 后端核心分层与模块职责
 
 1. **多券商统一抽象与适配层 (`internal/broker`, `internal/adapters/*`)**
-   - **`schwab.Client` & `schwab.Streamer`**：对接 Charles Schwab Trader API v1 与 Market Data API（AES-256-GCM 持久化单次 `refresh_token`、Web OAuth 2.0 设置页重授权与保活 `/api/v1/schwab/*`、账户净值与保证金健康快照、60 天分段交易流水、缺失分红代码自动识别补全 `symbol_resolver.go`、行情/K 线/`SPX` 异动广度）及 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时流；同时兼容嘉信导出 CSV 模式。官方交易通道严格限定整股（`FractionalShares: false, DollarOrders: false`），并兼容存量碎股与 DRIP 流水展示。
-   - **`ibkr.Client`**：支持 **官方远程 MCP（OAuth 2.1 + 自动续期保活，免本地网关，支持多币种碎股持仓同步与 MCP 整股委托协议）**、**本地 Client Portal Web API Gateway** 与 **IBKR Flex Query (`flex.go`)** 三通道协同；Gateway 模式原生支持**美股碎股**（最高 4 位小数）与**按金额下单**（`cashQty`），Flex Query 可补全长周期历史成交、股息、预扣税与 HIFO 批次对账，设置页内置 OAuth 授权连接、保活与断连管理。
+   - **`schwab.Client`、`schwab.Streamer` & 通用 CSV 映射 (`csv_mapper.go`)**：对接 Charles Schwab Trader API v1 与 Market Data API（AES-256-GCM 持久化单次 `refresh_token`、Web OAuth 2.0 设置页重授权与保活 `/api/v1/schwab/*`、账户净值与保证金健康快照、60 天分段交易流水、缺失分红代码自动识别补全 `symbol_resolver.go`、行情/K 线/`SPX` 异动广度）及 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时流；同时兼容嘉信导出 CSV 与**任意美股券商通用 CSV 交互列映射导入**（`/api/v1/import/csv/preview`、`/api/v1/import/template`）。官方交易通道严格限定整股（`FractionalShares: false, DollarOrders: false`），并兼容存量碎股与 DRIP 流水展示。
+   - **`ibkr.Client`**：支持 **官方远程 MCP（OAuth 2.1 + 自动续期保活，免本地网关，支持多币种碎股持仓同步与 MCP 整股委托协议）**、**本地 Client Portal Web API Gateway** 与 **IBKR Flex Query (`flex.go`)** 三通道协同；Gateway 模式原生支持**美股碎股**（最高 4 位小数）与**按金额下单**（`cashQty`），Flex Query 支持通过设置页（`/api/v1/ibkr/flex*`）AES-256-GCM 加密绑定、在线连通性测试与一键清除，补全长周期历史成交、股息、预扣税与 HIFO 批次对账。
    - **`moomoo.RestClient`**：基于 Ed25519 签名的官方 OpenAPI REST 客户端，提供美股深度投研（财报超预期、营收拆分、主力筹码/Form 4/ARK、形态信号、十档盘口）与自选分组镜像同步。
    - **`sec.Client` (`internal/adapters/sec/edgar.go`)**：零 Key 对接美国证监会 SEC EDGAR 官方接口，按 6 小时缓存拉取美股 `10-K`/`10-Q`/`8-K`/`Form 4` 原始公告并整合至投研新闻与只读 MCP。
 2. **领域核心 (`internal/domain`)**
    - **税务批次引擎 (`lots.go`)**：分账户隔离的 **HIFO（最高成本优先，默认）** / FIFO / AVG 批次计算与售前扣减预演 (`PreviewHIFOSell`)。
-   - **净值归因与实验室 (`analytics.go`, `lab.go`, `xray.go`, `search.go`)**：`TWR` 时间加权收益率、`MWR (XIRR)` 资金加权收益率、`Sharpe` / `Sortino` 风险调整收益指标、`SPY`/`QQQ` Alpha 对比、ETF X-Ray 底层穿透、HIFO 税损收割与 IRS §1091 30 天洗售（Wash Sale）扫描、总资产口径跨券商目标权重再平衡、历史危机压测与蒙特卡洛模拟、Black-Scholes 期权覆盖收益/希腊字母测算、中英/拼音/容错模糊检索。
+   - **净值归因与实验室 (`analytics.go`, `lab.go`, `xray.go`, `search.go`)**：`TWR` 时间加权收益率、`MWR (XIRR)` 资金加权收益率、`Sharpe` / `Sortino` 风险调整收益指标、`SPY`/`QQQ` Alpha 对比、ETF X-Ray 底层穿透、**ETF 费率汇总与低费替代建议 (`XRayFeeSummary`)**、**0–100 组合健康度体检 (`PortfolioHealthCheck`)**、HIFO 税损收割与 IRS §1091 30 天洗售（Wash Sale）扫描、总资产口径跨券商目标权重再平衡、历史危机压测与蒙特卡洛模拟、Black-Scholes 期权覆盖收益/希腊字母测算、中英/拼音/容错模糊检索。
 3. **应用服务编排 (`internal/app/*`)**
    - **`quotes` + `Coalescer` + `stream.Hub`**：`moomoo -> schwab` 行情容灾链；大盘脉冲条支持 `$SPX` / `.NDX`（Schwab `$NDX` + moomoo `US..NDX` 补充）/ `$VIX`；WSS 高频 Tick 经 3 秒 `Coalescer` 合并批量落库并失效内存快照；SSE 网关按 Owner / Demo 角色隔离广播 `pulse`、`quote_tick`、`order_update`、`alert_triggered`、`sync_complete`，并与前端 `KlineChart` 联动实现零重渲染实时 K 线增量更新。
    - **`insights` & `analytics`**：面向持仓与非持仓标的的统一投研与归因服务，提供按时段自适应 TTL 的实时报价缓存与批量补全、自动淘汰过期快照价、基于 `kline_daily_cache` 的增量日线缓存、moomoo 夜盘分时融合、NYSE 半日市与夜盘区间处理、非持仓标的按需拉取分红/拆合股/ETF 十大重仓与基础资料回退、Schwab 百万美元口径市值归一化、搜索结果实时报价补全，以及 `1D`（滚动 24h / 10m）/ `1W`（1h）休市平线连续延展与活跃交易时段基准对齐。
@@ -34,7 +34,7 @@
    - **外到内安全中间件链**：`Recovery -> Metrics -> SecurityHeaders (CSP/HSTS/COOP/CORP/X-Frame/X-Robots-Tag) -> CORS -> Pooled GZip (SSE & 图片显式旁路) -> CacheHeaders -> CSRF Origin -> IdentityResolver -> DemoRateLimit`（支持受信任代理后的 Cloudflare `CF-Connecting-IP` 校验以防源站直连伪造 IP）。
    - **静态资源、加速缓存、认证与安全端点**：内置 **RFC 6238 TOTP 双因素认证**（`internal/security/totp.go`、`/api/v1/auth/mfa/*`、防重放步长与 8 枚一次性恢复码）；提供 `GET /api/v1/bootstrap` 首屏聚合端点（单 RTT 并行组装 `session`/`state`/`workspace_layout`/`equity_curve`）与 `resp_cache.go` 服务端短 TTL 响应缓存；SPA 入口支持强/弱 `ETag` 304 协商缓存与 HTTP `Link` preload/modulepreload 预加载头；提供 `/.well-known/security.txt`、`/robots.txt` 与全局 `X-Robots-Tag: noindex, nofollow` 防索引；缺失静态资源（`/assets/*` 及常见静态后缀）严格返回 `404` + `Cache-Control: no-store`（绝不回退为 `200` SPA HTML）；`/static/download/` 对 `latest.json` 与 `folio-latest.apk` 强制 `no-cache, no-store, must-revalidate` 绕过 CDN 缓存。
    - **同源股票 Logo 代理 (`/api/v1/logo/{symbol}`)**：`singleflight` 并发去重 + 本地 `data/logos/` 30 天磁盘缓存 + ETag 协商缓存，并对上游纯白透明单色 PNG 自动重着色以保障浅色底板清晰可见。
-   - **只读远程 MCP 服务端 (`POST /mcp`)**：遵循 MCP Streamable HTTP (`2025-03-26`) JSON-RPC 2.0 规范（`serverInfo` `4.1.0`），使用独立常量时间比对 Bearer Token 与限流器，向外部 AI 助手暴露 `get_today_asset_summary`、`get_holdings`、`get_daily_briefing`、`get_portfolio_xray`、`get_symbol_research`、`get_tax_lots_and_wash_sale`、`get_dividends_and_ledger` 七个纯只读工具。
+   - **只读远程 MCP 服务端 (`POST /mcp`)**：遵循 MCP Streamable HTTP (`2025-03-26`) JSON-RPC 2.0 规范（`serverInfo` `4.2.0`），使用独立常量时间比对 Bearer Token 与限流器，向外部 AI 助手暴露 `get_full_portfolio_snapshot`、`get_today_asset_summary`、`get_holdings`、`get_daily_briefing`、`get_portfolio_xray`、`get_symbol_research`、`get_tax_lots_and_wash_sale`、`get_dividends_and_ledger` 八个纯只读工具。
 
 ---
 

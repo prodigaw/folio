@@ -45,13 +45,19 @@ def main() -> None:
 
     host, port = sys.argv[1], int(sys.argv[2])
     s = socket.create_connection((PROXY_HOST, PROXY_PORT), timeout=25)
+    try:
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
     s.sendall(b"\x05\x01\x00")
     if recv_exact(s, 2) != b"\x05\x00":
+        s.close()
         raise RuntimeError("SOCKS5 greeting rejected")
     raw = host.encode("utf-8")
     s.sendall(b"\x05\x01\x00\x03" + bytes([len(raw)]) + raw + struct.pack(">H", port))
     head = recv_exact(s, 4)
     if head[1] != 0:
+        s.close()
         raise RuntimeError(f"SOCKS5 connect error: {head[1]}")
     atyp = head[3]
     if atyp == 1:
@@ -76,6 +82,11 @@ def main() -> None:
                 view = view[written:]
     except Exception:
         pass
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

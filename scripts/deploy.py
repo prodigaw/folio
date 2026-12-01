@@ -10,10 +10,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 
@@ -51,20 +53,83 @@ SOCKS_HELPER = (ROOT / "scripts" / "socks5_dial.py").as_posix()
 PYTHON_POSIX = Path(sys.executable).as_posix()
 
 _PICKED: str | None = None
+_CHANNEL_LABELS = {"none": "direct", "socks5": "SOCKS5 proxy", "jp": "JP jump host"}
+
+
+def _kill_proc_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _run_killable(
+    cmd: list[str],
+    *,
+    timeout: int,
+    stdin_bytes: bytes | None = None,
+) -> subprocess.CompletedProcess:
+    """Run a command with guaranteed Windows process-tree teardown on timeout.
+
+    Standard subprocess.run(..., timeout=...) on Windows only terminates the top-level
+    process (e.g. scp.exe/ssh.exe), leaving child ProxyCommand processes holding pipe
+    handles open and causing communicate() to hang indefinitely past the timeout.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        out_b, err_b = proc.communicate(input=stdin_bytes, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _kill_proc_tree(proc)
+        try:
+            out_b, err_b = proc.communicate(timeout=5)
+        except Exception:
+            out_b, err_b = b"", b""
+        raise subprocess.TimeoutExpired(
+            cmd,
+            timeout,
+            output=out_b.decode("utf-8", errors="replace"),
+            stderr=err_b.decode("utf-8", errors="replace"),
+        ) from exc
+    return subprocess.CompletedProcess(
+        cmd,
+        proc.returncode,
+        out_b.decode("utf-8", errors="replace"),
+        err_b.decode("utf-8", errors="replace"),
+    )
 
 
 def _jp_proxy_cmd() -> str:
     jp_key_posix = Path(JP_KEY).as_posix()
-    return f"ssh -i {jp_key_posix} -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new {JP_USER}@{JP_HOST} -W %h:%p"
+    return (
+        f"ssh -i {jp_key_posix} -o BatchMode=yes -o ConnectTimeout=15 "
+        f"-o ServerAliveInterval=15 -o ServerAliveCountMax=4 "
+        f"-o StrictHostKeyChecking=accept-new {JP_USER}@{JP_HOST} -W %h:%p"
+    )
 
 
 def _base_ssh(proxy: str) -> list[str]:
     cmd = [
         "ssh", "-i", KEY, "-p", PORT,
+        "-o", "BatchMode=yes",
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", "ConnectTimeout=15",
         "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=6",
+        "-o", "ServerAliveCountMax=4",
     ]
     if proxy == "socks5":
         cmd += ["-o", f"ProxyCommand={PYTHON_POSIX} {SOCKS_HELPER} %h %p"]
@@ -73,47 +138,194 @@ def _base_ssh(proxy: str) -> list[str]:
     return cmd
 
 
-def _base_scp(proxy: str) -> list[str]:
-    cmd = ["scp", "-i", KEY, "-P", PORT, "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20"]
-    if proxy == "socks5":
-        cmd += ["-o", f"ProxyCommand={PYTHON_POSIX} {SOCKS_HELPER} %h %p"]
-    elif proxy == "jp":
-        cmd += ["-o", f"ProxyCommand={_jp_proxy_cmd()}"]
-    return cmd
+def _probe_channel(mode: str) -> tuple[bool, bool, str]:
+    """Return (reachable, is_hairpin, src_ip) for the given SSH channel."""
+    try:
+        r = _run_killable(
+            _base_ssh(mode) + [f"{USER}@{HOST}", "echo ok; echo CONN=$SSH_CONNECTION"],
+            timeout=15,
+        )
+        if r.returncode != 0 or "ok" not in r.stdout:
+            return False, False, ""
+        src_ip = ""
+        for line in r.stdout.splitlines():
+            if line.startswith("CONN="):
+                parts = line[5:].strip().split()
+                if parts:
+                    src_ip = parts[0]
+                break
+        is_hairpin = bool(src_ip and src_ip == HOST)
+        return True, is_hairpin, src_ip
+    except Exception:
+        return False, False, ""
 
 
 def pick_channel(force: str = "auto") -> str:
     global _PICKED
-    if _PICKED:
+    if _PICKED and force == "auto":
         return _PICKED
-    order = ["none", "socks5", "jp"] if force == "auto" else [force]
-    labels = {"none": "direct", "socks5": "SOCKS5 proxy", "jp": "JP jump host"}
-    for mode in order:
-        try:
-            r = subprocess.run(_base_ssh(mode) + [f"{USER}@{HOST}", "echo ok"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
-            if r.returncode == 0 and "ok" in r.stdout:
-                _PICKED = mode
-                print(f"[INFO] SSH channel: {labels.get(mode, mode)}")
-                return mode
-        except Exception:
-            pass
-    raise SystemExit("[FAIL] Cannot connect to VPS via direct, SOCKS5 proxy, or JP jump host")
+    if force != "auto":
+        ok, is_hairpin, src_ip = _probe_channel(force)
+        if ok:
+            _PICKED = force
+            extra = f" (WARN: self-hairpin {src_ip} -> {HOST})" if is_hairpin else ""
+            print(f"[INFO] SSH channel: {_CHANNEL_LABELS.get(force, force)}{extra}", flush=True)
+            return force
+        raise SystemExit(f"[FAIL] Cannot connect to VPS via forced channel '{force}'")
+
+    hairpin_fallback: str | None = None
+    # Prefer direct when NOT hairpinned through HK VPS itself; otherwise automatically use JP jump host
+    # to avoid Clash TUN / HK proxy self-hairpin loops that throttle bulk uploads to ~15 KB/s.
+    for mode in ("none", "jp", "socks5"):
+        ok, is_hairpin, src_ip = _probe_channel(mode)
+        if not ok:
+            continue
+        if not is_hairpin:
+            _PICKED = mode
+            print(f"[INFO] SSH channel: {_CHANNEL_LABELS.get(mode, mode)} (peer={src_ip or 'ok'})", flush=True)
+            return mode
+        if hairpin_fallback is None:
+            hairpin_fallback = mode
+        print(
+            f"[WARN] Channel '{_CHANNEL_LABELS.get(mode, mode)}' hairpins through HK VPS itself "
+            f"({src_ip} -> {HOST}), which severely throttles uploads; checking cleaner route...",
+            flush=True,
+        )
+
+    if hairpin_fallback is not None:
+        _PICKED = hairpin_fallback
+        print(
+            f"[WARN] Falling back to hairpinned channel: {_CHANNEL_LABELS.get(hairpin_fallback, hairpin_fallback)}",
+            flush=True,
+        )
+        return hairpin_fallback
+    raise SystemExit("[FAIL] Cannot connect to VPS via direct, JP jump host, or SOCKS5 proxy")
 
 
 def ssh(cmd: str, *, proxy: str, check: bool = True, timeout: int = 180) -> subprocess.CompletedProcess:
-    r = subprocess.run(
-        _base_ssh(proxy) + [f"{USER}@{HOST}", cmd],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-    )
+    try:
+        r = _run_killable(_base_ssh(proxy) + [f"{USER}@{HOST}", cmd], timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Remote command timed out after {timeout}s:\nSTDOUT:\n{exc.output}\nSTDERR:\n{exc.stderr}") from exc
     if check and r.returncode != 0:
         raise RuntimeError(f"Remote command failed (rc={r.returncode}):\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
     return r
 
 
-def scp(local: Path, remote: str, *, proxy: str) -> None:
-    r = subprocess.run(_base_scp(proxy) + [str(local), f"{USER}@{HOST}:{remote}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-    if r.returncode != 0:
-        raise RuntimeError(f"SCP upload failed:\n{r.stdout}\n{r.stderr}")
+def _stream_upload_once(local: Path, remote: str, *, proxy: str, expected_sha256: str, total_size: int) -> None:
+    """Upload file by streaming into remote `cat` over SSH with live progress, stall watchdog, and SHA-256 check.
+
+    Avoids Windows OpenSSH 9.5p2 SFTP/scp hang bugs and detects slow/stalled routes early.
+    """
+    remote_tmp = f"{remote}.part"
+    remote_cmd = (
+        f"rm -f {remote_tmp} {remote} && "
+        f"cat > {remote_tmp} && "
+        f"mv -f {remote_tmp} {remote} && "
+        f"sha256sum {remote} | awk '{{print $1}}'"
+    )
+    proc = subprocess.Popen(
+        _base_ssh(proxy) + [f"{USER}@{HOST}", remote_cmd],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+    state = {"sent": 0, "last_progress": time.monotonic(), "write_err": None, "done": False}
+    t0 = time.monotonic()
+
+    def _writer() -> None:
+        try:
+            with open(local, "rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    proc.stdin.write(chunk)
+                    proc.stdin.flush()
+                    state["sent"] += len(chunk)
+                    state["last_progress"] = time.monotonic()
+            proc.stdin.close()
+        except Exception as exc:
+            state["write_err"] = exc
+        finally:
+            state["done"] = True
+
+    wt = threading.Thread(target=_writer, daemon=True)
+    wt.start()
+
+    last_log = t0
+    stall_limit = 30.0
+    max_total = 240.0
+    while proc.poll() is None:
+        now = time.monotonic()
+        elapsed = now - t0
+        sent = state["sent"]
+        if now - last_log >= 4.0 and sent > 0:
+            kb_s = (sent / 1024.0) / max(elapsed, 0.1)
+            pct = min(100.0, sent * 100.0 / max(total_size, 1))
+            print(
+                f"[INFO] Uploading via {_CHANNEL_LABELS.get(proxy, proxy)}: "
+                f"{sent // 1024}/{total_size // 1024} KB ({pct:.0f}%, {kb_s:.0f} KB/s)",
+                flush=True,
+            )
+            last_log = now
+        # Abort early if stalled > 30s or average speed after 20s is still < 25 KB/s (hairpin throttle)
+        if not state["done"] and (now - state["last_progress"]) > stall_limit:
+            _kill_proc_tree(proc)
+            raise RuntimeError(f"Upload stalled for >{int(stall_limit)}s at {sent // 1024} KB")
+        if elapsed > 20.0 and sent < total_size and ((sent / 1024.0) / elapsed) < 25.0:
+            _kill_proc_tree(proc)
+            raise RuntimeError(f"Upload severely throttled ({(sent / 1024.0) / elapsed:.1f} KB/s)")
+        if elapsed > max_total:
+            _kill_proc_tree(proc)
+            raise RuntimeError(f"Upload exceeded max timeout ({int(max_total)}s)")
+        time.sleep(0.25)
+
+    wt.join(timeout=5)
+    out_b, err_b = proc.communicate(timeout=10)
+    out = out_b.decode("utf-8", errors="replace").strip()
+    err = err_b.decode("utf-8", errors="replace").strip()
+    if proc.returncode != 0:
+        raise RuntimeError(f"SSH stream upload failed (rc={proc.returncode}): {err or out}")
+    got_sha = out.splitlines()[-1].strip() if out else ""
+    if got_sha != expected_sha256:
+        raise RuntimeError(f"SHA-256 mismatch after upload: local={expected_sha256[:12]} remote={got_sha[:12]}")
+    elapsed = max(time.monotonic() - t0, 0.1)
+    print(
+        f"[ OK ] Uploaded {local.name} ({total_size // 1024} KB) in {elapsed:.1f}s "
+        f"({(total_size / 1024.0) / elapsed:.0f} KB/s, sha256={got_sha[:12]}...)",
+        flush=True,
+    )
+
+
+def scp(local: Path, remote: str, *, proxy: str, allow_fallback: bool = True) -> str:
+    """Upload release bundle with SHA-256 verification, stall protection, and automatic channel failover.
+
+    Returns the channel actually used for the successful upload.
+    """
+    total_size = local.stat().st_size
+    expected_sha256 = hashlib.sha256(local.read_bytes()).hexdigest()
+    candidates = [proxy]
+    if allow_fallback:
+        for alt in ("jp", "none", "socks5"):
+            if alt not in candidates:
+                candidates.append(alt)
+
+    errors: list[str] = []
+    for cand in candidates:
+        try:
+            _stream_upload_once(local, remote, proxy=cand, expected_sha256=expected_sha256, total_size=total_size)
+            return cand
+        except Exception as exc:
+            errors.append(f"{cand}: {exc}")
+            print(f"[WARN] Upload via {_CHANNEL_LABELS.get(cand, cand)} failed: {exc}", flush=True)
+            try:
+                ssh(f"rm -f {remote} {remote}.part", proxy=cand, check=False, timeout=15)
+            except Exception:
+                pass
+    raise RuntimeError("All upload channels failed:\n  " + "\n  ".join(errors))
 
 
 def cmd_inspect(args) -> int:
@@ -217,8 +429,8 @@ def cmd_deploy(args) -> int:
 
     # 3. Upload bundle and perform atomic upgrade with SQLite hot backup & automatic rollback
     remote_tgz = f"/tmp/folio-v4-{tag}.tgz"
-    scp(bundle, remote_tgz, proxy=proxy)
-    print(f"[ OK ] Uploaded bundle to {remote_tgz}")
+    proxy = scp(bundle, remote_tgz, proxy=proxy, allow_fallback=(args.proxy == "auto"))
+    print(f"[ OK ] Uploaded bundle to {remote_tgz}", flush=True)
 
     setup_script = f"""
 set -euo pipefail
@@ -229,10 +441,11 @@ sudo chown -R $(id -un):$(id -gn) {REMOTE_DIR}
 PREV_RELEASE="$(readlink -f {REMOTE_DIR}/current 2>/dev/null || true)"
 echo "PREV_RELEASE=${{PREV_RELEASE:-none}}"
 
-# 1. Unpack new release cleanly into immutable version directory
+# 1. Unpack new release cleanly into immutable version directory & prune stale /tmp bundles
 tar xzf {remote_tgz} -C {REMOTE_DIR}/releases/{tag}
 chmod +x {REMOTE_DIR}/releases/{tag}/folio
-rm -f {remote_tgz}
+rm -f {remote_tgz} {remote_tgz}.part
+find /tmp -maxdepth 1 -name 'folio-v4-*.tgz*' -mmin +30 -delete 2>/dev/null || true
 
 # 2a. Hot-backup existing live folio.db BEFORE atomic release upgrade
 if [ -f {REMOTE_DIR}/data/folio.db ]; then
@@ -470,18 +683,18 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
 
     # Verify external public HTTPS URL via Cloudflare + Caddy!
     base_url = PUBLIC_URL.rstrip("/")
-    print(f"[INFO] Verifying public HTTPS endpoint {base_url} ...")
+    print(f"[INFO] Verifying public HTTPS endpoint {base_url} ...", flush=True)
     pub_cmd = (
-        "echo PUB_COCKPIT=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/cockpit); "
-        "echo PUB_SEC_TXT=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/.well-known/security.txt); "
-        "echo PUB_HEALTH=$(curl -s __PUB__/api/v1/health); "
-        "echo PUB_SESSION=$(curl -s __PUB__/api/v1/auth/session); "
-        "echo PUB_UNUSUAL=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/api/v1/unusual); "
-        "echo PUB_BENCH=$(curl -s __PUB__/api/v1/benchmarks/pulse | head -c 160); "
-        "echo PUB_TAXLOTS=$(curl -s '__PUB__/api/v1/ledger/tax-lots?method=hifo' | head -c 160); "
-        "echo PUB_RESEARCH=$(curl -s __PUB__/api/v1/research/NVDA/overview | head -c 160); "
-        "echo PUB_RADAR=$(curl -s __PUB__/api/v1/radar/feed | head -c 160); "
-        "echo PUB_DOWNLOAD=$(curl -s -o /dev/null -w '%{http_code}' __PUB__/static/download/latest.json); "
+        "echo PUB_COCKPIT=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/cockpit); "
+        "echo PUB_SEC_TXT=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/.well-known/security.txt); "
+        "echo PUB_HEALTH=$(curl -s --max-time 15 __PUB__/api/v1/health); "
+        "echo PUB_SESSION=$(curl -s --max-time 15 __PUB__/api/v1/auth/session); "
+        "echo PUB_UNUSUAL=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/api/v1/unusual); "
+        "echo PUB_BENCH=$(curl -s --max-time 15 __PUB__/api/v1/benchmarks/pulse | head -c 160); "
+        "echo PUB_TAXLOTS=$(curl -s --max-time 15 '__PUB__/api/v1/ledger/tax-lots?method=hifo' | head -c 160); "
+        "echo PUB_RESEARCH=$(curl -s --max-time 15 __PUB__/api/v1/research/NVDA/overview | head -c 160); "
+        "echo PUB_RADAR=$(curl -s --max-time 15 __PUB__/api/v1/radar/feed | head -c 160); "
+        "echo PUB_DOWNLOAD=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/static/download/latest.json); "
         "echo '--- PUB_SSE_RAW ---'; "
         "curl -sNi --max-time 4 __PUB__/api/v1/stream 2>/dev/null | head -n 25 || true"
     ).replace("__PUB__", base_url)
@@ -489,6 +702,7 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
         pub_cmd,
         proxy=proxy,
         check=False,
+        timeout=90,
     )
     print(pub.stdout.strip())
     return 0
