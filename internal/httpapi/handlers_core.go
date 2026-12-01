@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"folio/internal/adapters/schwab"
 	"folio/internal/app/auth"
 	"folio/internal/app/demo"
 	"folio/internal/app/quotes"
@@ -812,16 +813,45 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleImportCSVPreview(w http.ResponseWriter, r *http.Request) {
+	const maxCSVBytes = 3 * 1024 * 1024
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := DecodeJSON(r, maxCSVBytes+64*1024, &body); err != nil {
+		status := http.StatusBadRequest
+		if err == ErrBodyTooLarge {
+			status = http.StatusRequestEntityTooLarge
+		}
+		WriteError(w, status, "preview_error", err.Error())
+		return
+	}
+	prev, err := schwab.PreviewGenericCSV(body.Text)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "csv_preview_error", err.Error())
+		return
+	}
+	WriteOK(w, http.StatusOK, prev)
+}
+
 func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 	const maxCSVBytes = 3 * 1024 * 1024 // 3 MB limit
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	filename := strings.TrimSpace(r.URL.Query().Get("name"))
 	var csvText string
+	var mode string
+	var brokerLabel string
+	var accountLabel string
+	var colMapping map[string]int
 
 	if strings.Contains(ct, "application/json") {
 		var body struct {
-			Text string `json:"text"`
-			Name string `json:"name"`
+			Text          string         `json:"text"`
+			Name          string         `json:"name"`
+			Mode          string         `json:"mode"`
+			BrokerLabel   string         `json:"broker_label"`
+			AccountLabel  string         `json:"account_label"`
+			ColumnMapping map[string]int `json:"column_mapping"`
 		}
 		if err := DecodeJSON(r, maxCSVBytes+64*1024, &body); err != nil {
 			status := http.StatusBadRequest
@@ -835,6 +865,10 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 		if body.Name != "" {
 			filename = body.Name
 		}
+		mode = strings.ToLower(strings.TrimSpace(body.Mode))
+		brokerLabel = strings.TrimSpace(body.BrokerLabel)
+		accountLabel = strings.TrimSpace(body.AccountLabel)
+		colMapping = body.ColumnMapping
 	} else {
 		defer r.Body.Close()
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxCSVBytes+1))
@@ -868,7 +902,15 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 	if filename == "" {
 		filename = "pasted.csv"
 	}
-	res, err := s.engine.ImportCSV(r.Context(), csvText, filename)
+	var (
+		res map[string]any
+		err error
+	)
+	if mode == "generic" || len(colMapping) > 0 || (brokerLabel != "" && !strings.EqualFold(brokerLabel, "schwab")) {
+		res, err = s.engine.ImportMappedCSV(r.Context(), csvText, filename, brokerLabel, accountLabel, colMapping)
+	} else {
+		res, err = s.engine.ImportCSV(r.Context(), csvText, filename)
+	}
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "csv_parse_error", err.Error())
 		return

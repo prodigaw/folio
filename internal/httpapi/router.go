@@ -299,6 +299,7 @@ func (s *Server) Handler() http.Handler {
 	// Sync & CSV Import
 	mux.HandleFunc("POST /api/v1/sync", requireOwner(s.handleSync))
 	mux.HandleFunc("POST /api/v1/import/csv", requireOwner(s.handleImportCSV))
+	mux.HandleFunc("POST /api/v1/import/csv/preview", requireOwner(s.handleImportCSVPreview))
 	mux.HandleFunc("GET /api/v1/import/template", requireOwner(s.handleImportTemplate))
 
 	// Charles Schwab OAuth 2.0 Re-Authorization & Keepalive
@@ -314,6 +315,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/ibkr/oauth/callback", requireOwner(s.handleIBKROAuthCallback))
 	mux.HandleFunc("POST /api/v1/ibkr/oauth/disconnect", requireOwner(s.handleIBKROAuthDisconnect))
 	mux.HandleFunc("POST /api/v1/ibkr/keepalive", requireOwner(s.handleIBKRKeepalive))
+	mux.HandleFunc("POST /api/v1/ibkr/flex", requireOwner(s.handleIBKRFlexSave))
+	mux.HandleFunc("POST /api/v1/ibkr/flex/test", requireOwner(s.handleIBKRFlexTest))
+	mux.HandleFunc("DELETE /api/v1/ibkr/flex", requireOwner(s.handleIBKRFlexDelete))
 
 	// Guarded Multi-Broker US Spot/Fractional Trading
 	mux.HandleFunc("GET /api/v1/trade/status", requireOwner(s.handleTradeStatus))

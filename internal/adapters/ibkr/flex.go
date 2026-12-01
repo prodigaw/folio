@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -15,9 +16,19 @@ import (
 	"time"
 
 	"folio/internal/domain"
+	"folio/internal/storage/sqlite"
 )
 
-const defaultFlexBaseURL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
+const (
+	defaultFlexBaseURL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
+	ibkrFlexTokenKey   = "ibkr_flex"
+)
+
+type flexStoredCredentials struct {
+	Token     string `json:"token"`
+	QueryID   string `json:"query_id"`
+	UpdatedAt string `json:"updated_at"`
+}
 
 // transientFlexErrorCodes matches IBKR Flex Web Service retryable status codes
 // (statement still generating, rate-limited, or temporarily unavailable).
@@ -114,18 +125,150 @@ type flexCorporateAction struct {
 	ActionID      string `xml:"actionID,attr"`
 }
 
-// FlexConfigured reports whether IBKR Flex Web Service token & query ID are set.
-func (c *Client) FlexConfigured() bool {
+func (c *Client) resolveFlexCredentials(ctx context.Context) (token, queryID, source, updatedAt string) {
+	if c.store != nil && c.keys != nil {
+		if row, ok, err := c.store.LoadBrokerToken(ctx, ibkrFlexTokenKey); err == nil && ok && len(row.EncryptedBlob) > 0 {
+			if plain, decErr := c.keys.Decrypt(row.EncryptedBlob); decErr == nil {
+				var creds flexStoredCredentials
+				if json.Unmarshal(plain, &creds) == nil {
+					t := strings.TrimSpace(creds.Token)
+					q := strings.TrimSpace(creds.QueryID)
+					if t != "" && q != "" {
+						upd := strings.TrimSpace(creds.UpdatedAt)
+						if upd == "" {
+							upd = row.UpdatedAt
+						}
+						return t, q, "web", upd
+					}
+				}
+			}
+		}
+	}
 	ic := c.cfgMgr.Current().IBKR
-	return strings.TrimSpace(ic.FlexToken) != "" && strings.TrimSpace(ic.FlexQueryID) != ""
+	t := strings.TrimSpace(ic.FlexToken)
+	q := strings.TrimSpace(ic.FlexQueryID)
+	if t != "" && q != "" {
+		return t, q, "config", ""
+	}
+	return "", "", "", ""
+}
+
+// SaveFlexCredentials encrypts (AES-256-GCM) and persists IBKR Flex credentials in SQLite broker_tokens.
+// If token is empty but a web-saved token already exists, it preserves the existing token while updating queryID.
+func (c *Client) SaveFlexCredentials(ctx context.Context, token, queryID string) error {
+	if c.store == nil || c.keys == nil {
+		return fmt.Errorf("加密令牌存储未初始化")
+	}
+	t := strings.TrimSpace(token)
+	q := strings.TrimSpace(queryID)
+	if q == "" {
+		return fmt.Errorf("请填写 IBKR Flex Query ID")
+	}
+	if t == "" {
+		existingTok, _, _, _ := c.resolveFlexCredentials(ctx)
+		t = existingTok
+	}
+	if t == "" {
+		return fmt.Errorf("请填写 IBKR Flex Token")
+	}
+	payload := flexStoredCredentials{
+		Token:     t,
+		QueryID:   q,
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	enc, err := c.keys.Encrypt(raw)
+	if err != nil {
+		return fmt.Errorf("加密 Flex 凭证失败: %w", err)
+	}
+	return c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
+		Broker:        ibkrFlexTokenKey,
+		EncryptedBlob: enc,
+	})
+}
+
+// ClearFlexCredentials removes web-configured IBKR Flex credentials from encrypted SQLite storage.
+func (c *Client) ClearFlexCredentials(ctx context.Context) error {
+	if c.store == nil {
+		return nil
+	}
+	return c.store.DeleteBrokerToken(ctx, ibkrFlexTokenKey)
+}
+
+// FlexStatus returns safe UI metadata for IBKR Flex configuration (never returns the raw token).
+func (c *Client) FlexStatus(ctx context.Context) map[string]any {
+	tok, qid, src, upd := c.resolveFlexCredentials(ctx)
+	masked := ""
+	if len(tok) >= 4 {
+		masked = "••••" + tok[len(tok)-4:]
+	} else if tok != "" {
+		masked = "••••"
+	}
+	return map[string]any{
+		"configured":   tok != "" && qid != "",
+		"source":       src,
+		"query_id":     qid,
+		"token_masked": masked,
+		"updated_at":   upd,
+	}
+}
+
+// TestFlexCredentials verifies connectivity and returns normalized transaction counts without mutating DB state.
+func (c *Client) TestFlexCredentials(ctx context.Context, token, queryID string) (map[string]any, error) {
+	t := strings.TrimSpace(token)
+	q := strings.TrimSpace(queryID)
+	if t == "" || q == "" {
+		savedTok, savedQ, _, _ := c.resolveFlexCredentials(ctx)
+		if t == "" {
+			t = savedTok
+		}
+		if q == "" {
+			q = savedQ
+		}
+	}
+	if t == "" || q == "" {
+		return nil, fmt.Errorf("请填写 Flex Token 和 Flex Query ID")
+	}
+	txs, err := c.fetchFlexTransactionsFromBase(ctx, defaultFlexBaseURL, t, q, "", 400*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	trades, divs, splits, other := 0, 0, 0, 0
+	for _, tx := range txs {
+		switch tx.TxType {
+		case "TRADE":
+			trades++
+		case "DIVIDEND":
+			divs++
+		case "SPLIT":
+			splits++
+		default:
+			other++
+		}
+	}
+	return map[string]any{
+		"ok":        true,
+		"total":     len(txs),
+		"trades":    trades,
+		"dividends": divs,
+		"splits":    splits,
+		"other":     other,
+	}, nil
+}
+
+// FlexConfigured reports whether IBKR Flex Web Service token & query ID are set (via Web DB or config/env).
+func (c *Client) FlexConfigured() bool {
+	tok, qid, _, _ := c.resolveFlexCredentials(context.Background())
+	return tok != "" && qid != ""
 }
 
 // FetchFlexTransactions pulls full historical US equity/ETF trades, cash dividends,
 // withholding taxes, deposits/withdrawals, interest, and stock splits from IBKR Flex Web Service.
 func (c *Client) FetchFlexTransactions(ctx context.Context, accountID string) ([]domain.BrokerTransaction, error) {
-	ic := c.cfgMgr.Current().IBKR
-	token := strings.TrimSpace(ic.FlexToken)
-	queryID := strings.TrimSpace(ic.FlexQueryID)
+	token, queryID, _, _ := c.resolveFlexCredentials(ctx)
 	if token == "" || queryID == "" {
 		return nil, nil
 	}

@@ -274,3 +274,39 @@ func TestEquityMetricsSharpeSortinoAndMWR(t *testing.T) {
 		t.Fatalf("expected nil Sharpe/Sortino on flat series, got sharpe=%v sortino=%v", mf.SharpeRatio, mf.SortinoRatio)
 	}
 }
+
+func TestXRayFeeSummaryAndHealthCheck(t *testing.T) {
+	mvSpy := 10000.0
+	mvQqq := 10000.0
+	mvAapl := 5000.0
+	pf := domain.PortfolioSummary{
+		TotalAssets:   28000,
+		MarketValue:   25000,
+		Cash:          3000,
+		CoverageRatio: 1.0,
+		Positions: []domain.AggregatedPosition{
+			{Symbol: "SPY", AssetType: "ETF", Description: "SPDR S&P 500 ETF", Quantity: 20, MarketValue: &mvSpy, Account: "Schwab"},
+			{Symbol: "QQQ", AssetType: "ETF", Description: "Invesco QQQ Trust", Quantity: 20, MarketValue: &mvQqq, Account: "IBKR"},
+			{Symbol: "AAPL", AssetType: "EQUITY", Description: "Apple Inc", Quantity: 25, MarketValue: &mvAapl, Account: "Schwab"},
+		},
+	}
+	funds := map[string]domain.FundamentalData{
+		"SPY":  {Symbol: "SPY", Holdings: []domain.ETFHolding{{Code: "AAPL", Name: "Apple", Pct: 35}, {Code: "MSFT", Name: "Microsoft", Pct: 30}}},
+		"QQQ":  {Symbol: "QQQ", Holdings: []domain.ETFHolding{{Code: "NVDA", Name: "NVIDIA", Pct: 40}, {Code: "MSFT", Name: "Microsoft", Pct: 30}}},
+		"AAPL": {Symbol: "AAPL", Sector: "Technology"},
+	}
+	rep := domain.ComputeXRay(pf, funds, "")
+	if rep.FeeSummary == nil {
+		t.Fatal("expected non-nil FeeSummary")
+	}
+	// SPY 10k * 0.0945% = $9.45; QQQ 10k * 0.20% = $20.00 -> total $29.45
+	if rep.FeeSummary.EstAnnualFeeUSD != 29.45 {
+		t.Fatalf("expected EstAnnualFeeUSD=29.45, got %.2f", rep.FeeSummary.EstAnnualFeeUSD)
+	}
+	if len(rep.FeeSummary.OptimizationTips) < 2 {
+		t.Fatalf("expected SPY & QQQ lower-fee tips, got %+v", rep.FeeSummary.OptimizationTips)
+	}
+	if rep.HealthCheck == nil || rep.HealthCheck.Score <= 0 || rep.HealthCheck.Score > 100 || len(rep.HealthCheck.Checks) != 5 {
+		t.Fatalf("unexpected HealthCheck: %+v", rep.HealthCheck)
+	}
+}

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"folio/internal/config"
+	"folio/internal/security"
+	"folio/internal/storage/sqlite"
 )
 
 const sampleFlexXML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -114,5 +116,47 @@ func TestFetchFlexTransactionsWithTransientRetry(t *testing.T) {
 	}
 	if len(txs) != 7 {
 		t.Fatalf("expected 7 transactions, got %d", len(txs))
+	}
+}
+
+func TestSaveLoadAndClearEncryptedFlexCredentials(t *testing.T) {
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := config.Default()
+	cfg.IBKR.Enabled = true
+	cli := NewClient(config.NewManager(cfg, false))
+	cli.AttachTokenStore(store, security.NewEphemeralKeyRing())
+
+	ctx := context.Background()
+	if cli.FlexConfigured() {
+		t.Fatal("expected FlexConfigured=false initially")
+	}
+	if err := cli.SaveFlexCredentials(ctx, "secret-flex-token-9876", "998877"); err != nil {
+		t.Fatalf("SaveFlexCredentials failed: %v", err)
+	}
+	if !cli.FlexConfigured() {
+		t.Fatal("expected FlexConfigured=true after save")
+	}
+	st := cli.FlexStatus(ctx)
+	if st["source"] != "web" || st["query_id"] != "998877" || st["token_masked"] != "••••9876" {
+		t.Fatalf("unexpected FlexStatus: %+v", st)
+	}
+	// Updating queryID with blank token should preserve existing token
+	if err := cli.SaveFlexCredentials(ctx, "", "112233"); err != nil {
+		t.Fatalf("SaveFlexCredentials update queryID failed: %v", err)
+	}
+	st2 := cli.FlexStatus(ctx)
+	if st2["query_id"] != "112233" || st2["token_masked"] != "••••9876" {
+		t.Fatalf("expected preserved token on queryID update, got %+v", st2)
+	}
+	if err := cli.ClearFlexCredentials(ctx); err != nil {
+		t.Fatalf("ClearFlexCredentials failed: %v", err)
+	}
+	if cli.FlexConfigured() {
+		t.Fatal("expected FlexConfigured=false after clear")
 	}
 }

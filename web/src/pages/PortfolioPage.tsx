@@ -1562,6 +1562,174 @@ export const PortfolioPage: React.FC<{
                   </div>
                 )}
 
+                {xrayData && (xrayData.health_check || xrayData.fee_summary) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                    {xrayData.health_check && (
+                      <div
+                        className="lg:col-span-7 rounded-2xl p-4 space-y-3"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-[13px] font-semibold">组合健康度体检评分</div>
+                            <p className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                              {xrayData.health_check.summary}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className="num text-[22px] font-bold tracking-tight"
+                              style={{
+                                color:
+                                  xrayData.health_check.score >= 80
+                                    ? 'var(--status-success)'
+                                    : xrayData.health_check.score >= 65
+                                      ? 'var(--status-warning)'
+                                      : 'var(--status-danger)',
+                              }}
+                            >
+                              {xrayData.health_check.score}
+                            </span>
+                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              / 100
+                            </span>
+                            <Badge
+                              tone={
+                                xrayData.health_check.score >= 80
+                                  ? 'success'
+                                  : xrayData.health_check.score >= 65
+                                    ? 'warning'
+                                    : 'danger'
+                              }
+                            >
+                              {xrayData.health_check.grade}
+                            </Badge>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          {xrayData.health_check.checks.map((ck) => {
+                            const tone =
+                              ck.status === 'good' ? 'success' : ck.status === 'warn' ? 'warning' : 'danger';
+                            return (
+                              <div
+                                key={ck.key}
+                                className="rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
+                                style={{ backgroundColor: 'var(--surface)' }}
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <Badge tone={tone} dot>
+                                      {ck.title}
+                                    </Badge>
+                                    <span className="num font-semibold" style={{ color: 'var(--text)' }}>
+                                      {ck.value_text}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11.5px] mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                    {ck.advice}
+                                  </div>
+                                </div>
+                                <span
+                                  className="num text-[11.5px] font-semibold shrink-0 self-end sm:self-center"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  {ck.score}/{ck.max_score}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {xrayData.fee_summary && (
+                      <div
+                        className="lg:col-span-5 rounded-2xl p-4 space-y-3 flex flex-col justify-between"
+                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <div className="text-[13px] font-semibold">ETF 隐性管理费透视</div>
+                              <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                按当前美股 ETF 持仓市值加权估算
+                              </div>
+                            </div>
+                            <Badge
+                              tone={
+                                xrayData.fee_summary.weighted_etf_expense_pct <= 0.15
+                                  ? 'success'
+                                  : xrayData.fee_summary.weighted_etf_expense_pct <= 0.35
+                                    ? 'warning'
+                                    : 'danger'
+                              }
+                            >
+                              {xrayData.fee_summary.weighted_etf_expense_pct.toFixed(2)}% / 年
+                            </Badge>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--surface)' }}>
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                预估年管理费
+                              </div>
+                              <div className="num text-[17px] font-semibold mt-0.5">
+                                {fmtMoney(xrayData.fee_summary.est_annual_fee_usd, privacy)}
+                              </div>
+                            </div>
+                            <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--surface)' }}>
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                组合综合费率
+                              </div>
+                              <div className="num text-[17px] font-semibold mt-0.5">
+                                {xrayData.fee_summary.portfolio_weighted_fee_pct.toFixed(3)}%
+                              </div>
+                            </div>
+                          </div>
+
+                          {(xrayData.funds ?? []).filter((f) => f.expense_ratio_pct != null).length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                单只 ETF 费率明细
+                              </div>
+                              {(xrayData.funds ?? [])
+                                .filter((f) => f.expense_ratio_pct != null)
+                                .slice(0, 6)
+                                .map((f) => (
+                                  <div
+                                    key={f.symbol}
+                                    className="flex items-center justify-between gap-2 text-xs rounded-lg px-2.5 py-1.5"
+                                    style={{ backgroundColor: 'var(--surface)' }}
+                                  >
+                                    <span className="num font-semibold">{f.symbol}</span>
+                                    <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                                      {f.expense_ratio_pct!.toFixed(2)}% · 约 {fmtMoney(f.annual_fee_usd ?? 0, privacy)}/年
+                                    </span>
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {(xrayData.fee_summary.optimization_tips ?? []).length > 0 && (
+                          <div
+                            className="rounded-xl p-3 space-y-1 text-[11.5px]"
+                            style={{ backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }}
+                          >
+                            <div className="font-semibold">低费率替代建议</div>
+                            {xrayData.fee_summary.optimization_tips!.map((tip, i) => (
+                              <div key={i} className="leading-relaxed">
+                                · {tip}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {stocks.length === 0 ? (
                   <EmptyState title="暂无底层股票穿透数据" />
                 ) : (

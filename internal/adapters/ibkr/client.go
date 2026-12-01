@@ -90,6 +90,7 @@ func (c *Client) Status(ctx context.Context) map[string]any {
 	if mode == "" {
 		mode = "mcp"
 	}
+	flexStat := c.FlexStatus(ctx)
 	out := map[string]any{
 		"broker":            "ibkr",
 		"label":             "Interactive Brokers",
@@ -99,7 +100,8 @@ func (c *Client) Status(ctx context.Context) map[string]any {
 		"base_url":          ic.BaseURL,
 		"keepalive_seconds": ic.KeepaliveSeconds,
 		"currencies":        ic.Currencies,
-		"flex_configured":   c.FlexConfigured(),
+		"flex_configured":   flexStat["configured"],
+		"flex":              flexStat,
 		"capabilities":      c.Capabilities(),
 	}
 	if !ic.Enabled {

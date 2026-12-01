@@ -435,7 +435,43 @@ export interface XRayReport {
     holdings_count: number;
     top_holdings: ETFHolding[];
     style?: string;
+    expense_ratio_pct?: number | null;
+    annual_fee_usd?: number;
+    lower_fee_alt?: string;
   }>;
+  fee_summary?: {
+    etf_market_value: number;
+    known_fee_etf_value: number;
+    weighted_etf_expense_pct: number;
+    portfolio_weighted_fee_pct: number;
+    est_annual_fee_usd: number;
+    highest_fee_etf?: string;
+    highest_fee_pct?: number;
+    optimization_tips?: string[];
+  };
+  health_check?: {
+    score: number;
+    grade: 'A+' | 'A' | 'B' | 'C' | 'D' | string;
+    summary: string;
+    checks: Array<{
+      key: string;
+      title: string;
+      status: 'good' | 'warn' | 'alert';
+      score: number;
+      max_score: number;
+      value_text: string;
+      advice: string;
+    }>;
+  };
+}
+
+export interface CSVPreviewResponse {
+  header_row_index: number;
+  headers: string[];
+  sample_rows: string[][];
+  total_rows: number;
+  suggested_mapping: Record<string, number>;
+  detected_preset: 'schwab' | 'generic';
 }
 
 export interface CalendarResponse {

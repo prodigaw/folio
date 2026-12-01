@@ -325,12 +325,38 @@ export const api = {
 
   sync: (what: 'full' | 'positions' | 'quotes' | 'watchlist' | 'transactions' | 'benchmarks' = 'full') =>
     request<Record<string, unknown>>('/api/v1/sync', { method: 'POST', body: { what }, timeoutMs: 120_000 }),
-  importCsv: (text: string, name: string) =>
-    request<{ imported: number; saw_cash: boolean; warnings: string[] }>('/api/v1/import/csv', {
+  previewCsv: (text: string) =>
+    request<{
+      header_row_index: number;
+      headers: string[];
+      sample_rows: string[][];
+      total_rows: number;
+      suggested_mapping: Record<string, number>;
+      detected_preset: 'schwab' | 'generic';
+    }>('/api/v1/import/csv/preview', {
       method: 'POST',
-      body: { text, name },
-      timeoutMs: 120_000,
+      body: { text },
+      timeoutMs: 30_000,
     }),
+
+  importCsv: (
+    text: string,
+    name: string,
+    opts?: {
+      mode?: 'schwab' | 'generic';
+      broker_label?: string;
+      account_label?: string;
+      column_mapping?: Record<string, number>;
+    }
+  ) =>
+    request<{ imported: number; saw_cash: boolean; warnings: string[]; broker?: string; account_label?: string }>(
+      '/api/v1/import/csv',
+      {
+        method: 'POST',
+        body: { text, name, ...(opts ?? {}) },
+        timeoutMs: 120_000,
+      }
+    ),
 
   schwabStatus: () => request<Record<string, unknown>>('/api/v1/schwab/status'),
   schwabOAuthStart: () =>
@@ -365,6 +391,25 @@ export const api = {
   ibkrKeepalive: () =>
     request<{ ok: boolean; token?: Record<string, unknown>; status: Record<string, unknown> }>('/api/v1/ibkr/keepalive', {
       method: 'POST',
+    }),
+  ibkrFlexSave: (flex_token: string, flex_query_id: string, sync_now = true) =>
+    request<{ saved: boolean; flex: Record<string, unknown>; status: Record<string, unknown> }>('/api/v1/ibkr/flex', {
+      method: 'POST',
+      body: { flex_token, flex_query_id, sync_now },
+      timeoutMs: 30_000,
+    }),
+  ibkrFlexTest: (flex_token: string, flex_query_id: string) =>
+    request<{ ok: boolean; total: number; trades: number; dividends: number; splits: number; other: number }>(
+      '/api/v1/ibkr/flex/test',
+      {
+        method: 'POST',
+        body: { flex_token, flex_query_id },
+        timeoutMs: 45_000,
+      }
+    ),
+  ibkrFlexDelete: () =>
+    request<{ deleted: boolean; flex: Record<string, unknown>; status: Record<string, unknown> }>('/api/v1/ibkr/flex', {
+      method: 'DELETE',
     }),
 
   tradeStatus: () => request<TradingStatus>('/api/v1/trade/status'),

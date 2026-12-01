@@ -138,6 +138,10 @@ export const SettingsPage: React.FC<{
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState('');
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
+  const [flexQueryId, setFlexQueryId] = useState('');
+  const [flexToken, setFlexToken] = useState('');
+  const [flexOpen, setFlexOpen] = useState(false);
+  const [flexTestMsg, setFlexTestMsg] = useState('');
   const [schwabOAuth, setSchwabOAuth] = useState<{
     auth_url: string;
     state: string;
@@ -984,6 +988,165 @@ export const SettingsPage: React.FC<{
                           </div>
                         </div>
                       )}
+
+                      {!isDemo && ibkrEnabled && (() => {
+                        const flexInfo = (ibkr?.flex as Record<string, unknown> | undefined) || {};
+                        const flexConfigured = Boolean(ibkr?.flex_configured || flexInfo.configured);
+                        const flexSource = String(flexInfo.source || '');
+                        const savedQueryId = String(flexInfo.query_id || '');
+                        const tokenMasked = String(flexInfo.token_masked || '');
+                        return (
+                          <div
+                            className="mt-2 pt-3 space-y-2.5"
+                            style={{ borderTop: '1px solid var(--border)' }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-semibold">IBKR 历史账单（Flex Query）</span>
+                                <Badge tone={flexConfigured ? 'success' : 'neutral'} dot>
+                                  {flexConfigured
+                                    ? flexSource === 'web'
+                                      ? '已网页加密绑定'
+                                      : '已配置文件启用'
+                                    : '未绑定（可选）'}
+                                </Badge>
+                                {savedQueryId && (
+                                  <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    Query ID: {savedQueryId} {tokenMasked ? `· Token ${tokenMasked}` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  if (!flexOpen && !flexQueryId && savedQueryId) {
+                                    setFlexQueryId(savedQueryId);
+                                  }
+                                  setFlexOpen((v) => !v);
+                                }}
+                              >
+                                {flexOpen ? '收起配置' : flexConfigured ? '修改 / 测试' : '一键绑定'}
+                              </Button>
+                            </div>
+                            <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                              绑定后自动补全 IBKR 历史成交、股息、预扣税与拆股记录（AES-256-GCM 加密存库，免登服务器改配置）。
+                            </p>
+
+                            {flexOpen && (
+                              <div
+                                className="rounded-xl p-3.5 space-y-3"
+                                style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                              >
+                                <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                  获取步骤：登录盈透网页后台 → <strong>绩效与报告 → Flex Queries</strong> → 启用 <em>Flex Web Service</em> 复制 Token，并新建 Activity Flex Query（勾选 Trades / Cash Transactions / Corporate Actions）复制 Query ID。
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  <div className="space-y-1">
+                                    <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                      Flex Query ID
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={flexQueryId}
+                                      onChange={(e) => setFlexQueryId(e.target.value)}
+                                      placeholder={savedQueryId || '例如：1024888'}
+                                      className="num w-full h-9 rounded-xl px-3 text-xs outline-none"
+                                      style={{
+                                        backgroundColor: 'var(--surface-inset)',
+                                        border: '1px solid var(--border)',
+                                        color: 'var(--text)',
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                      Flex Web Service Token
+                                    </label>
+                                    <input
+                                      type="password"
+                                      value={flexToken}
+                                      onChange={(e) => setFlexToken(e.target.value)}
+                                      placeholder={tokenMasked ? `已保存 ${tokenMasked}（留空保持不变）` : '粘贴盈透 Flex Token'}
+                                      className="num w-full h-9 rounded-xl px-3 text-xs outline-none"
+                                      style={{
+                                        backgroundColor: 'var(--surface-inset)',
+                                        border: '1px solid var(--border)',
+                                        color: 'var(--text)',
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                                {flexTestMsg && (
+                                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--status-info)' }}>
+                                    {flexTestMsg}
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={busyAction !== ''}
+                                    onClick={() =>
+                                      runDataOp('ibkr-flex-test', async () => {
+                                        setFlexTestMsg('');
+                                        const res = await api.ibkrFlexTest(flexToken.trim(), flexQueryId.trim());
+                                        const msg = `连接成功：共拉取 ${res.total} 条记录（成交 ${res.trades} · 股息/税 ${res.dividends} · 拆股 ${res.splits}）`;
+                                        setFlexTestMsg(msg);
+                                        toast(msg, 'success');
+                                      })
+                                    }
+                                  >
+                                    测试连接
+                                  </Button>
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
+                                    disabled={busyAction !== ''}
+                                    onClick={() =>
+                                      runDataOp('ibkr-flex-save', async () => {
+                                        setFlexTestMsg('');
+                                        await api.ibkrFlexSave(flexToken.trim(), flexQueryId.trim(), true);
+                                        setFlexToken('');
+                                        invalidate();
+                                        toast('IBKR Flex 凭证已加密保存，并已触发历史账单同步', 'success');
+                                      })
+                                    }
+                                  >
+                                    加密保存并同步
+                                  </Button>
+                                  {flexConfigured && flexSource === 'web' && (
+                                    <Button
+                                      variant="secondary"
+                                      size="sm"
+                                      disabled={busyAction !== ''}
+                                      onClick={async () => {
+                                        const ok = await confirm({
+                                          title: '清除 IBKR Flex 绑定',
+                                          message: '确认删除网页端加密保存的 IBKR Flex Query 凭证？已同步入库的历史流水不会丢失。',
+                                          confirmLabel: '确认清除',
+                                          danger: true,
+                                        });
+                                        if (!ok) return;
+                                        await runDataOp('ibkr-flex-delete', async () => {
+                                          await api.ibkrFlexDelete();
+                                          setFlexQueryId('');
+                                          setFlexToken('');
+                                          setFlexTestMsg('');
+                                          invalidate();
+                                          toast('已清除 IBKR Flex 绑定', 'info');
+                                        });
+                                      }}
+                                    >
+                                      解绑
+                                    </Button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })()}
@@ -1302,11 +1465,9 @@ export const SettingsPage: React.FC<{
                   >
                     刷新基本面
                   </Button>
-                  {state?.status?.mode === 'csv' && (
-                    <Button variant="soft" size="md" onClick={onOpenImportCsv}>
-                      <Upload className="h-4 w-4" /> 导入嘉信 CSV
-                    </Button>
-                  )}
+                  <Button variant="soft" size="md" onClick={onOpenImportCsv}>
+                    <Upload className="h-4 w-4" /> 导入券商 CSV
+                  </Button>
                   <Button
                     variant="secondary"
                     size="md"

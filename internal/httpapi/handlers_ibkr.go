@@ -137,6 +137,87 @@ func (s *Server) handleIBKRKeepalive(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleIBKRFlexSave(w http.ResponseWriter, r *http.Request) {
+	if s.ibkrCli == nil {
+		WriteError(w, http.StatusServiceUnavailable, "ibkr_unavailable", "IBKR 适配器未初始化")
+		return
+	}
+	var body struct {
+		FlexToken   string `json:"flex_token"`
+		FlexQueryID string `json:"flex_query_id"`
+		SyncNow     bool   `json:"sync_now"`
+	}
+	if err := DecodeJSON(r, 8192, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if err := s.ibkrCli.SaveFlexCredentials(r.Context(), body.FlexToken, body.FlexQueryID); err != nil {
+		WriteError(w, http.StatusBadRequest, "ibkr_flex_save_error", err.Error())
+		return
+	}
+	if s.store != nil {
+		s.store.AddSystemEvent(r.Context(), "info", "auth", "已加密保存 IBKR Flex Query 历史账单配置", map[string]any{
+			"broker":   "ibkr",
+			"query_id": strings.TrimSpace(body.FlexQueryID),
+		})
+	}
+	if body.SyncNow && s.ledgerSvc != nil {
+		s.goBackground("ibkr-flex-sync", func(bgCtx context.Context) {
+			ctx, cancel := context.WithTimeout(bgCtx, 45*time.Second)
+			defer cancel()
+			_ = s.ledgerSvc.SyncTransactions(ctx, 365)
+			if s.engine != nil {
+				s.engine.InvalidateCache()
+			}
+			s.invalidateOwnerRespCache()
+		})
+	}
+	s.invalidateOwnerRespCache()
+	WriteOK(w, http.StatusOK, map[string]any{
+		"saved":  true,
+		"flex":   s.ibkrCli.FlexStatus(r.Context()),
+		"status": s.ibkrCli.Status(r.Context()),
+	})
+}
+
+func (s *Server) handleIBKRFlexTest(w http.ResponseWriter, r *http.Request) {
+	if s.ibkrCli == nil {
+		WriteError(w, http.StatusServiceUnavailable, "ibkr_unavailable", "IBKR 适配器未初始化")
+		return
+	}
+	var body struct {
+		FlexToken   string `json:"flex_token"`
+		FlexQueryID string `json:"flex_query_id"`
+	}
+	_ = DecodeJSON(r, 8192, &body)
+	res, err := s.ibkrCli.TestFlexCredentials(r.Context(), body.FlexToken, body.FlexQueryID)
+	if err != nil {
+		WriteError(w, http.StatusBadGateway, "ibkr_flex_test_error", err.Error())
+		return
+	}
+	WriteOK(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIBKRFlexDelete(w http.ResponseWriter, r *http.Request) {
+	if s.ibkrCli == nil {
+		WriteError(w, http.StatusServiceUnavailable, "ibkr_unavailable", "IBKR 适配器未初始化")
+		return
+	}
+	if err := s.ibkrCli.ClearFlexCredentials(r.Context()); err != nil {
+		WriteError(w, http.StatusInternalServerError, "ibkr_flex_delete_error", err.Error())
+		return
+	}
+	if s.store != nil {
+		s.store.AddSystemEvent(r.Context(), "info", "auth", "已清除网页端保存的 IBKR Flex Query 凭证", map[string]any{"broker": "ibkr"})
+	}
+	s.invalidateOwnerRespCache()
+	WriteOK(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"flex":    s.ibkrCli.FlexStatus(r.Context()),
+		"status":  s.ibkrCli.Status(r.Context()),
+	})
+}
+
 func isValidCallbackHost(raw string) bool {
 	if raw == "" || strings.ContainsAny(raw, " \t\r\n/@\\?#,") {
 		return false

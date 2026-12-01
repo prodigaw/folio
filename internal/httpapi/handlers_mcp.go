@@ -241,9 +241,9 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 				},
 				"serverInfo": map[string]any{
 					"name":    "folio-workstation",
-					"version": "4.1.0",
+					"version": "4.2.0",
 				},
-				"instructions": "Read-only US equity & ETF portfolio MCP server for Folio Workstation. Available tools: get_today_asset_summary (assets & daily P&L), get_holdings (positions & fractional lots), get_daily_briefing (structured risk diagnostics), get_portfolio_xray (ETF penetration & GICS concentration), get_symbol_research (quote, fundamentals with deterministic status, analyst targets, and SEC EDGAR filings), get_tax_lots_and_wash_sale (HIFO/FIFO/AVG open lots, tax-loss harvesting, and IRS 30-day wash-sale scan), and get_dividends_and_ledger (received/upcoming dividends, tax estimates, and recent broker transactions).",
+				"instructions": "Read-only US equity & ETF portfolio MCP server for Folio Workstation. IMPORTANT: Use get_full_portfolio_snapshot for a complete single-call view of ALL holdings (with per-broker lots, fundamentals, ETF fees, and quotes), cash/margin accounts, 0-100 health check, X-Ray exposures, and TWR/MWR/Sharpe performance. Other specialized tools: get_today_asset_summary (today's assets, P&L, and full compact holdings list), get_holdings (filterable/sortable complete holdings with optional HIFO tax lots), get_daily_briefing, get_portfolio_xray (ETF look-through, fee summary & health check), get_symbol_research (live quote, fundamentals, SEC EDGAR filings), get_tax_lots_and_wash_sale (HIFO/FIFO/AVG tax lots & IRS 30-day wash-sale scan), and get_dividends_and_ledger (dividends & transactions).",
 			},
 		}, true
 
@@ -328,8 +328,23 @@ func mcpReadOnlyTools() []mcpToolDef {
 	}
 	return []mcpToolDef{
 		{
+			Name:        "get_full_portfolio_snapshot",
+			Description: "Get the complete, untruncated portfolio snapshot in one call: ALL US equity & ETF holdings (including fractional shares, per-broker lots, cost basis, unrealized P&L, fundamentals, sector, dividend yield, ETF expense ratio, and HIFO cost), all accounts & margin snapshots, 0-100 portfolio health check, ETF fee summary, X-Ray top look-through exposures, and TWR/MWR/Sharpe performance attribution.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"include_tax_lots": map[string]any{
+						"type":        "boolean",
+						"description": "When true, also attaches open HIFO tax lots per symbol (default: false).",
+					},
+				},
+				"additionalProperties": false,
+			},
+			Annotations: ro,
+		},
+		{
 			Name:        "get_today_asset_summary",
-			Description: "Get today's real-time portfolio asset status: total assets, cash, market value, today's P&L (USD and %), total unrealized P&L, US market session status, per-account breakdown, and top daily gainers/losers.",
+			Description: "Get today's real-time portfolio asset status: total assets, cash, market value, today's P&L (USD and %), total unrealized P&L, US market session status, per-account & margin breakdown, health score, ETF fee estimate, 1M performance metrics, top daily gainers/losers, AND the full list of all current holdings.",
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
@@ -339,13 +354,17 @@ func mcpReadOnlyTools() []mcpToolDef {
 		},
 		{
 			Name:        "get_holdings",
-			Description: "List current US equity and ETF holdings (including fractional shares) with last price, cost basis, today's change, unrealized P&L, portfolio weight, and per-broker account breakdown.",
+			Description: "List ALL current US equity and ETF holdings (including fractional shares, never truncated by default) with last price, cost basis, today's change, unrealized P&L, portfolio weight, sector, beta, PE, dividend yield, ETF expense ratio, per-broker account breakdown, and optional open HIFO tax lots.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"symbol": map[string]any{
 						"type":        "string",
 						"description": "Optional ticker symbol filter (e.g. AAPL, NVDA, VOO).",
+					},
+					"broker": map[string]any{
+						"type":        "string",
+						"description": "Optional broker filter (e.g. schwab, ibkr, csv_manual).",
 					},
 					"sort_by": map[string]any{
 						"type":        "string",
@@ -355,8 +374,12 @@ func mcpReadOnlyTools() []mcpToolDef {
 					"limit": map[string]any{
 						"type":        "integer",
 						"minimum":     1,
-						"maximum":     200,
-						"description": "Optional max number of holdings to return.",
+						"maximum":     500,
+						"description": "Optional max number of holdings to return (default: all holdings, up to 500).",
+					},
+					"include_tax_lots": map[string]any{
+						"type":        "boolean",
+						"description": "When true, attaches open HIFO tax lots for each holding (default: false).",
 					},
 				},
 				"additionalProperties": false,
@@ -464,21 +487,31 @@ func mcpReadOnlyTools() []mcpToolDef {
 
 func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.RawMessage) (any, error) {
 	switch name {
-	case "get_today_asset_summary":
-		return s.mcpTodayAssetSummary(ctx)
-	case "get_holdings":
+	case "get_full_portfolio_snapshot":
 		var args struct {
-			Symbol string `json:"symbol"`
-			SortBy string `json:"sort_by"`
-			Limit  int    `json:"limit"`
+			IncludeTaxLots bool `json:"include_tax_lots"`
 		}
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
 		}
-		if args.Limit <= 0 || args.Limit > 200 {
-			args.Limit = 200
+		return s.mcpFullPortfolioSnapshot(ctx, args.IncludeTaxLots)
+	case "get_today_asset_summary":
+		return s.mcpTodayAssetSummary(ctx)
+	case "get_holdings":
+		var args struct {
+			Symbol         string `json:"symbol"`
+			Broker         string `json:"broker"`
+			SortBy         string `json:"sort_by"`
+			Limit          int    `json:"limit"`
+			IncludeTaxLots bool   `json:"include_tax_lots"`
 		}
-		return s.mcpHoldings(ctx, args.Symbol, args.SortBy, args.Limit)
+		if len(bytes.TrimSpace(rawArgs)) > 0 {
+			_ = json.Unmarshal(rawArgs, &args)
+		}
+		if args.Limit <= 0 || args.Limit > 500 {
+			args.Limit = 500
+		}
+		return s.mcpHoldings(ctx, args.Symbol, args.Broker, args.SortBy, args.Limit, args.IncludeTaxLots)
 	case "get_daily_briefing":
 		return s.labSvc.Briefing(ctx, false, "", false)
 	case "get_portfolio_xray":
@@ -528,11 +561,352 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 	}
 }
 
+type mcpHoldingRow struct {
+	Symbol            string               `json:"symbol"`
+	Name              string               `json:"name,omitempty"`
+	CNName            string               `json:"cn_name,omitempty"`
+	AssetType         string               `json:"asset_type"`
+	Sector            string               `json:"sector,omitempty"`
+	Industry          string               `json:"industry,omitempty"`
+	Brokers           []string             `json:"brokers,omitempty"`
+	Accounts          []string             `json:"accounts,omitempty"`
+	Quantity          float64              `json:"quantity"`
+	QuantityText      string               `json:"quantity_text"`
+	AvgCost           float64              `json:"avg_cost"`
+	CostBasis         float64              `json:"cost_basis"`
+	LastPrice         *float64             `json:"last_price,omitempty"`
+	PrevClose         *float64             `json:"prev_close,omitempty"`
+	MarketValue       *float64             `json:"market_value,omitempty"`
+	DayChange         *float64             `json:"day_change,omitempty"`
+	DayChangePct      *float64             `json:"day_change_pct,omitempty"`
+	UnrealizedPL      *float64             `json:"unrealized_pl,omitempty"`
+	UnrealizedPct     *float64             `json:"unrealized_pct,omitempty"`
+	WeightPct         *float64             `json:"weight_pct,omitempty"`
+	Beta              *float64             `json:"beta,omitempty"`
+	PE                *float64             `json:"pe,omitempty"`
+	DividendYieldPct  *float64             `json:"dividend_yield_pct,omitempty"`
+	AnnualDividendEst *float64             `json:"annual_dividend_est,omitempty"`
+	NextExDate        string               `json:"next_ex_date,omitempty"`
+	ExpenseRatioPct   *float64             `json:"expense_ratio_pct,omitempty"`
+	EstAnnualFeeUSD   float64              `json:"est_annual_fee_usd,omitempty"`
+	HifoNextCost      *float64             `json:"hifo_next_cost,omitempty"`
+	QuoteSource       string               `json:"quote_source,omitempty"`
+	QuoteAsOf         string               `json:"quote_as_of,omitempty"`
+	Lots              []domain.PositionLot `json:"lots,omitempty"`
+	OpenTaxLots       []domain.OpenTaxLot  `json:"open_tax_lots,omitempty"`
+}
+
+func (s *Server) buildEnrichedMCPHoldings(
+	ctx context.Context,
+	pf domain.PortfolioSummary,
+	funds map[string]domain.FundamentalData,
+	symbolFilter string,
+	brokerFilter string,
+	sortBy string,
+	includeTaxLots bool,
+) []mcpHoldingRow {
+	sym := strings.ToUpper(strings.TrimSpace(symbolFilter))
+	brk := strings.ToLower(strings.TrimSpace(brokerFilter))
+
+	lotsBySym := map[string][]domain.OpenTaxLot{}
+	if includeTaxLots && s.ledgerSvc != nil {
+		if openLots, err := s.ledgerSvc.OpenLots(ctx, sym, "", "hifo", false); err == nil {
+			for _, lot := range openLots {
+				lot.AccountID = ""
+				u := strings.ToUpper(lot.Symbol)
+				lotsBySym[u] = append(lotsBySym[u], lot)
+			}
+		}
+	}
+
+	rows := make([]mcpHoldingRow, 0, len(pf.Positions))
+	for _, p := range pf.Positions {
+		if sym != "" && !strings.EqualFold(p.Symbol, sym) {
+			continue
+		}
+		if brk != "" {
+			matchedBroker := false
+			for _, b := range p.Brokers {
+				if strings.EqualFold(b, brk) {
+					matchedBroker = true
+					break
+				}
+			}
+			if !matchedBroker {
+				continue
+			}
+		}
+		name := p.Description
+		if name == "" {
+			name = p.CNName
+		}
+		var sanitizedLots []domain.PositionLot
+		if len(p.Lots) > 0 {
+			sanitizedLots = make([]domain.PositionLot, len(p.Lots))
+			for idx, lot := range p.Lots {
+				lot.AccountID = ""
+				sanitizedLots[idx] = lot
+			}
+		}
+
+		f := funds[strings.ToUpper(p.Symbol)]
+		sector := f.Sector
+		if sector == "" {
+			sector = domain.ToGICS(f.Industry)
+		}
+		var betaPtr, pePtr, divyPtr, annDivPtr, erPtr *float64
+		if p.Fund != nil {
+			if rawBeta := domain.Float64(domain.D(p.Fund["beta"]), 2); rawBeta != 0 {
+				v := rawBeta
+				betaPtr = &v
+			}
+			if rawPE := domain.Float64(domain.D(p.Fund["pe"]), 2); rawPE > 0 && rawPE < 10000 {
+				v := rawPE
+				pePtr = &v
+			}
+			if rawDivy := domain.Float64(domain.D(p.Fund["divy"]), 2); rawDivy > 0 {
+				v := rawDivy
+				divyPtr = &v
+			}
+		}
+		if p.DividendYield != nil && *p.DividendYield > 0 && divyPtr == nil {
+			v := math.Round(*p.DividendYield*100) / 100
+			divyPtr = &v
+		}
+		if p.AnnualDividend > 0 {
+			v := math.Round(p.AnnualDividend*100) / 100
+			annDivPtr = &v
+		} else if f.DivPsTTM > 0 && p.Quantity > 0 {
+			v := math.Round((f.DivPsTTM*p.Quantity)*100) / 100
+			annDivPtr = &v
+		} else if divyPtr != nil && p.MarketValue != nil && *p.MarketValue > 0 {
+			v := math.Round((*p.MarketValue*(*divyPtr/100.0))*100) / 100
+			annDivPtr = &v
+		}
+
+		estFee := 0.0
+		at := strings.ToUpper(p.AssetType)
+		if at == "ETF" || at == "MUTUAL_FUND" || at == "COLLECTIVE_INVESTMENT" || len(f.Holdings) > 0 {
+			if er, ok := domain.ETFExpenseRatioPct(p.Symbol, f); ok {
+				v := math.Round(er*10000) / 10000
+				erPtr = &v
+				if p.MarketValue != nil && *p.MarketValue > 0 {
+					estFee = math.Round((*p.MarketValue*(er/100.0))*100) / 100
+				}
+			}
+		}
+
+		accts := make([]string, 0, len(sanitizedLots))
+		acctSeen := map[string]bool{}
+		for _, lot := range sanitizedLots {
+			if lot.Account != "" && !acctSeen[lot.Account] {
+				acctSeen[lot.Account] = true
+				accts = append(accts, lot.Account)
+			}
+		}
+		if len(accts) == 0 && p.Account != "" {
+			accts = append(accts, p.Account)
+		}
+
+		rows = append(rows, mcpHoldingRow{
+			Symbol:            p.Symbol,
+			Name:              name,
+			CNName:            p.CNName,
+			AssetType:         p.AssetType,
+			Sector:            sector,
+			Industry:          f.Industry,
+			Brokers:           p.Brokers,
+			Accounts:          accts,
+			Quantity:          p.Quantity,
+			QuantityText:      p.QuantityText,
+			AvgCost:           p.AvgCost,
+			CostBasis:         p.CostBasis,
+			LastPrice:         p.LastPrice,
+			PrevClose:         p.PrevClose,
+			MarketValue:       p.MarketValue,
+			DayChange:         p.DayChange,
+			DayChangePct:      p.DayChangePct,
+			UnrealizedPL:      p.UnrealizedPL,
+			UnrealizedPct:     p.UnrealizedPct,
+			WeightPct:         p.Weight,
+			Beta:              betaPtr,
+			PE:                pePtr,
+			DividendYieldPct:  divyPtr,
+			AnnualDividendEst: annDivPtr,
+			NextExDate:        f.NextEx,
+			ExpenseRatioPct:   erPtr,
+			EstAnnualFeeUSD:   estFee,
+			HifoNextCost:      p.HifoNextCost,
+			QuoteSource:       p.QuoteSource,
+			QuoteAsOf:         p.QuoteAsOf,
+			Lots:              sanitizedLots,
+			OpenTaxLots:       lotsBySym[strings.ToUpper(p.Symbol)],
+		})
+	}
+
+	ptrVal := func(v *float64) float64 {
+		if v == nil {
+			return -1e18
+		}
+		return *v
+	}
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "day_change":
+		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].DayChange) > ptrVal(rows[j].DayChange) })
+	case "day_change_pct":
+		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].DayChangePct) > ptrVal(rows[j].DayChangePct) })
+	case "unrealized_pl":
+		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].UnrealizedPL) > ptrVal(rows[j].UnrealizedPL) })
+	case "market_value":
+		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].MarketValue) > ptrVal(rows[j].MarketValue) })
+	default:
+		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].WeightPct) > ptrVal(rows[j].WeightPct) })
+	}
+	return rows
+}
+
+func (s *Server) sanitizeMCPMargins(ctx context.Context) []map[string]any {
+	if s.store == nil {
+		return []map[string]any{}
+	}
+	snaps, err := s.store.ListMarginSnapshots(ctx)
+	if err != nil || len(snaps) == 0 {
+		return []map[string]any{}
+	}
+	out := make([]map[string]any, 0, len(snaps))
+	for _, m := range snaps {
+		out = append(out, map[string]any{
+			"broker":           m.Broker,
+			"account_label":    m.AccountLabel,
+			"account_type":     m.AccountType,
+			"equity":           m.Equity,
+			"cash_balance":     m.CashBalance,
+			"buying_power":     m.BuyingPower,
+			"margin_balance":   m.MarginBalance,
+			"maintenance_req":  m.MaintenanceReq,
+			"cushion_pct":      m.CushionPct,
+			"margin_usage_pct": m.MarginUsagePct,
+			"is_in_call":       m.IsInCall,
+			"updated_at":       m.UpdatedAt,
+		})
+	}
+	return out
+}
+
+func (s *Server) mcpPerformanceSummary(ctx context.Context, rangeKey string) map[string]any {
+	if s.store == nil {
+		return nil
+	}
+	rows, err := s.store.QueryEquityCurve(ctx, rangeKey, 30)
+	if err != nil || len(rows) < 2 {
+		return nil
+	}
+	m := domain.ComputeEquityMetrics(rangeKey, rows)
+	if m == nil {
+		return nil
+	}
+	return map[string]any{
+		"range":                 m.Range,
+		"start_total":           m.StartTotal,
+		"end_total":             m.EndTotal,
+		"total_return_amt":      m.TotalReturnAmt,
+		"total_return_pct":      m.TotalReturnPct,
+		"twr_pct":               m.TWRPct,
+		"mwr_pct":               m.MWRPct,
+		"max_drawdown_pct":      m.MaxDrawdownPct,
+		"current_drawdown_pct":  m.CurrentDrawdownPct,
+		"annualized_volatility": m.AnnualizedVolatility,
+		"sharpe_ratio":          m.SharpeRatio,
+		"sortino_ratio":         m.SortinoRatio,
+		"win_rate_pct":          m.WinRatePct,
+	}
+}
+
+func (s *Server) mcpFullPortfolioSnapshot(ctx context.Context, includeTaxLots bool) (map[string]any, error) {
+	pf, err := s.engine.PortfolioSummary(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load portfolio summary: %w", err)
+	}
+	funds, _ := s.store.GetFundamentals(ctx)
+	xray := domain.ComputeXRay(pf, funds, "")
+	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", includeTaxLots)
+
+	now := time.Now()
+	cfg := s.cfgMgr.Current()
+	displayTime := now.UTC().Format(time.RFC3339)
+	if loc, err := time.LoadLocation(cfg.App.DisplayTimezone); err == nil {
+		displayTime = now.In(loc).Format(time.RFC3339)
+	}
+	session := s.clock.EffectiveSession(now)
+
+	safeAccounts := make([]map[string]any, 0, len(pf.AccountDetails))
+	for _, a := range pf.AccountDetails {
+		safeAccounts = append(safeAccounts, map[string]any{
+			"broker":            a.Broker,
+			"broker_label":      a.BrokerLabel,
+			"account_label":     a.AccountLabel,
+			"display_name":      a.DisplayName,
+			"cash":              a.Cash,
+			"buying_power":      a.BuyingPower,
+			"liquidation_value": a.LiquidationValue,
+			"capabilities":      a.Capabilities,
+		})
+	}
+
+	topStocks := xray.Stocks
+	if len(topStocks) > 15 {
+		topStocks = topStocks[:15]
+	}
+
+	return map[string]any{
+		"as_of":                displayTime,
+		"as_of_utc":            now.UTC().Format(time.RFC3339),
+		"display_timezone":     cfg.App.DisplayTimezone,
+		"market_session":       session,
+		"market_session_label": domain.SessionLabel(session),
+		"summary": map[string]any{
+			"currency":             "USD",
+			"total_assets":         pf.TotalAssets,
+			"market_value":         pf.MarketValue,
+			"cash":                 pf.Cash,
+			"cash_by_account":      pf.CashDetail.ByAccount,
+			"cost_basis":           pf.CostBasis,
+			"day_change":           pf.DayChange,
+			"day_change_pct":       pf.DayChangePct,
+			"unrealized_pl":        pf.UnrealizedPL,
+			"unrealized_pct":       pf.UnrealizedPct,
+			"positions_count":      pf.Count,
+			"priced_count":         pf.PricedCount,
+			"coverage_ratio":       pf.CoverageRatio,
+			"top5_concentration":   pf.Top5Concentration,
+			"portfolio_beta":       pf.PortfolioBeta,
+			"annual_dividend_est":  pf.AnnualDividend,
+			"monthly_dividend_est": pf.MonthlyDividend,
+			"portfolio_yield_pct":  pf.PortfolioYield,
+		},
+		"accounts":           safeAccounts,
+		"margins":            s.sanitizeMCPMargins(ctx),
+		"holdings_count":     len(allHoldings),
+		"truncated":          false,
+		"holdings":           allHoldings,
+		"health_check":       xray.HealthCheck,
+		"fee_summary":        xray.FeeSummary,
+		"performance_1m":     s.mcpPerformanceSummary(ctx, "1m"),
+		"performance_ytd":    s.mcpPerformanceSummary(ctx, "ytd"),
+		"xray_sectors":       xray.Sectors,
+		"xray_top_exposures": topStocks,
+		"xray_overlap_count": xray.OverlapCount,
+	}, nil
+}
+
 func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, error) {
 	pf, err := s.engine.PortfolioSummary(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load portfolio summary: %w", err)
 	}
+	funds, _ := s.store.GetFundamentals(ctx)
+	xray := domain.ComputeXRay(pf, funds, "")
+	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", false)
 
 	now := time.Now()
 	cfg := s.cfgMgr.Current()
@@ -609,7 +983,7 @@ func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, erro
 		})
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"as_of":                displayTime,
 		"as_of_utc":            now.UTC().Format(time.RFC3339),
 		"display_timezone":     cfg.App.DisplayTimezone,
@@ -634,115 +1008,52 @@ func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, erro
 		"monthly_dividend_est": pf.MonthlyDividend,
 		"portfolio_yield_pct":  pf.PortfolioYield,
 		"accounts":             safeAccounts,
+		"margins":              s.sanitizeMCPMargins(ctx),
+		"performance_1m":       s.mcpPerformanceSummary(ctx, "1m"),
 		"top_gainers_today":    topGainers,
 		"top_losers_today":     topLosers,
-	}, nil
+		"holdings_count":       len(allHoldings),
+		"holdings":             allHoldings,
+	}
+	if xray.HealthCheck != nil {
+		out["health_score"] = xray.HealthCheck.Score
+		out["health_grade"] = xray.HealthCheck.Grade
+	}
+	if xray.FeeSummary != nil {
+		out["est_annual_etf_fee_usd"] = xray.FeeSummary.EstAnnualFeeUSD
+		out["weighted_etf_expense_pct"] = xray.FeeSummary.WeightedETFExpensePct
+	}
+	return out, nil
 }
 
-func (s *Server) mcpHoldings(ctx context.Context, symbolFilter string, sortBy string, limit int) (map[string]any, error) {
+func (s *Server) mcpHoldings(ctx context.Context, symbolFilter string, brokerFilter string, sortBy string, limit int, includeTaxLots bool) (map[string]any, error) {
 	pf, err := s.engine.PortfolioSummary(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load holdings: %w", err)
 	}
+	funds, _ := s.store.GetFundamentals(ctx)
+	rows := s.buildEnrichedMCPHoldings(ctx, pf, funds, symbolFilter, brokerFilter, sortBy, includeTaxLots)
+	totalMatched := len(rows)
 
-	sym := strings.ToUpper(strings.TrimSpace(symbolFilter))
-	type holdingRow struct {
-		Symbol        string               `json:"symbol"`
-		Name          string               `json:"name,omitempty"`
-		AssetType     string               `json:"asset_type"`
-		Brokers       []string             `json:"brokers,omitempty"`
-		Quantity      float64              `json:"quantity"`
-		QuantityText  string               `json:"quantity_text"`
-		AvgCost       float64              `json:"avg_cost"`
-		CostBasis     float64              `json:"cost_basis"`
-		LastPrice     *float64             `json:"last_price,omitempty"`
-		PrevClose     *float64             `json:"prev_close,omitempty"`
-		MarketValue   *float64             `json:"market_value,omitempty"`
-		DayChange     *float64             `json:"day_change,omitempty"`
-		DayChangePct  *float64             `json:"day_change_pct,omitempty"`
-		UnrealizedPL  *float64             `json:"unrealized_pl,omitempty"`
-		UnrealizedPct *float64             `json:"unrealized_pct,omitempty"`
-		WeightPct     *float64             `json:"weight_pct,omitempty"`
-		HifoNextCost  *float64             `json:"hifo_next_cost,omitempty"`
-		QuoteSource   string               `json:"quote_source,omitempty"`
-		QuoteAsOf     string               `json:"quote_as_of,omitempty"`
-		Lots          []domain.PositionLot `json:"lots,omitempty"`
+	if limit <= 0 || limit > 500 {
+		limit = 500
 	}
-
-	rows := make([]holdingRow, 0, len(pf.Positions))
-	for _, p := range pf.Positions {
-		if sym != "" && !strings.EqualFold(p.Symbol, sym) {
-			continue
-		}
-		name := p.CNName
-		if name == "" {
-			name = p.Description
-		}
-		var sanitizedLots []domain.PositionLot
-		if len(p.Lots) > 0 {
-			sanitizedLots = make([]domain.PositionLot, len(p.Lots))
-			for idx, lot := range p.Lots {
-				lot.AccountID = ""
-				sanitizedLots[idx] = lot
-			}
-		}
-		rows = append(rows, holdingRow{
-			Symbol:        p.Symbol,
-			Name:          name,
-			AssetType:     p.AssetType,
-			Brokers:       p.Brokers,
-			Quantity:      p.Quantity,
-			QuantityText:  p.QuantityText,
-			AvgCost:       p.AvgCost,
-			CostBasis:     p.CostBasis,
-			LastPrice:     p.LastPrice,
-			PrevClose:     p.PrevClose,
-			MarketValue:   p.MarketValue,
-			DayChange:     p.DayChange,
-			DayChangePct:  p.DayChangePct,
-			UnrealizedPL:  p.UnrealizedPL,
-			UnrealizedPct: p.UnrealizedPct,
-			WeightPct:     p.Weight,
-			HifoNextCost:  p.HifoNextCost,
-			QuoteSource:   p.QuoteSource,
-			QuoteAsOf:     p.QuoteAsOf,
-			Lots:          sanitizedLots,
-		})
-	}
-
-	ptrVal := func(v *float64) float64 {
-		if v == nil {
-			return -1e18
-		}
-		return *v
-	}
-	switch strings.ToLower(strings.TrimSpace(sortBy)) {
-	case "day_change":
-		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].DayChange) > ptrVal(rows[j].DayChange) })
-	case "day_change_pct":
-		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].DayChangePct) > ptrVal(rows[j].DayChangePct) })
-	case "unrealized_pl":
-		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].UnrealizedPL) > ptrVal(rows[j].UnrealizedPL) })
-	case "market_value":
-		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].MarketValue) > ptrVal(rows[j].MarketValue) })
-	default:
-		sort.Slice(rows, func(i, j int) bool { return ptrVal(rows[i].WeightPct) > ptrVal(rows[j].WeightPct) })
-	}
-
-	if limit <= 0 || limit > 200 {
-		limit = 200
-	}
+	truncated := false
 	if limit < len(rows) {
 		rows = rows[:limit]
+		truncated = true
 	}
 
 	return map[string]any{
-		"count":        len(rows),
-		"total_assets": pf.TotalAssets,
-		"market_value": pf.MarketValue,
-		"cash":         pf.Cash,
-		"day_change":   pf.DayChange,
-		"holdings":     rows,
+		"total_holdings_count": pf.Count,
+		"matched_count":        totalMatched,
+		"count":                len(rows),
+		"truncated":            truncated,
+		"total_assets":         pf.TotalAssets,
+		"market_value":         pf.MarketValue,
+		"cash":                 pf.Cash,
+		"day_change":           pf.DayChange,
+		"holdings":             rows,
 	}, nil
 }
 

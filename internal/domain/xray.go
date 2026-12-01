@@ -37,30 +37,63 @@ type XRaySector struct {
 }
 
 type XRayFundSummary struct {
-	Symbol        string       `json:"symbol"`
-	Description   string       `json:"description"`
-	MarketValue   float64      `json:"market_value"`
-	WeightPct     float64      `json:"weight_pct"`
-	Penetrated    bool         `json:"penetrated"`
-	CoveragePct   float64      `json:"coverage_pct"`
-	HoldingsCount int          `json:"holdings_count"`
-	TopHoldings   []ETFHolding `json:"top_holdings"`
-	Style         string       `json:"style,omitempty"`
+	Symbol          string       `json:"symbol"`
+	Description     string       `json:"description"`
+	MarketValue     float64      `json:"market_value"`
+	WeightPct       float64      `json:"weight_pct"`
+	Penetrated      bool         `json:"penetrated"`
+	CoveragePct     float64      `json:"coverage_pct"`
+	HoldingsCount   int          `json:"holdings_count"`
+	TopHoldings     []ETFHolding `json:"top_holdings"`
+	Style           string       `json:"style,omitempty"`
+	ExpenseRatioPct *float64     `json:"expense_ratio_pct,omitempty"`
+	AnnualFeeUSD    float64      `json:"annual_fee_usd,omitempty"`
+	LowerFeeAlt     string       `json:"lower_fee_alt,omitempty"`
+}
+
+type XRayFeeSummary struct {
+	ETFMarketValue          float64  `json:"etf_market_value"`
+	KnownFeeETFValue        float64  `json:"known_fee_etf_value"`
+	WeightedETFExpensePct   float64  `json:"weighted_etf_expense_pct"`
+	PortfolioWeightedFeePct float64  `json:"portfolio_weighted_fee_pct"`
+	EstAnnualFeeUSD         float64  `json:"est_annual_fee_usd"`
+	HighestFeeETF           string   `json:"highest_fee_etf,omitempty"`
+	HighestFeePct           float64  `json:"highest_fee_pct,omitempty"`
+	OptimizationTips        []string `json:"optimization_tips,omitempty"`
+}
+
+type HealthCheckItem struct {
+	Key       string `json:"key"`
+	Title     string `json:"title"`
+	Status    string `json:"status"` // good | warn | alert
+	Score     int    `json:"score"`
+	MaxScore  int    `json:"max_score"`
+	ValueText string `json:"value_text"`
+	Advice    string `json:"advice"`
+}
+
+type PortfolioHealthCheck struct {
+	Score   int               `json:"score"`
+	Grade   string            `json:"grade"` // A+ | A | B | C | D
+	Summary string            `json:"summary"`
+	Checks  []HealthCheckItem `json:"checks"`
 }
 
 type XRayReport struct {
-	AccountFilter   string            `json:"account_filter"`
-	Accounts        []string          `json:"accounts"`
-	TotalValue      float64           `json:"total_value"`
-	DirectValue     float64           `json:"direct_value"`
-	IndirectValue   float64           `json:"indirect_value"`
-	ResidualValue   float64           `json:"residual_value"`
-	PenetratedCount int               `json:"penetrated_count"`
-	Unpenetrated    []string          `json:"unpenetrated"`
-	OverlapCount    int               `json:"overlap_count"`
-	Stocks          []XRayStock       `json:"stocks"`
-	Sectors         []XRaySector      `json:"sectors"`
-	Funds           []XRayFundSummary `json:"funds"`
+	AccountFilter   string                `json:"account_filter"`
+	Accounts        []string              `json:"accounts"`
+	TotalValue      float64               `json:"total_value"`
+	DirectValue     float64               `json:"direct_value"`
+	IndirectValue   float64               `json:"indirect_value"`
+	ResidualValue   float64               `json:"residual_value"`
+	PenetratedCount int                   `json:"penetrated_count"`
+	Unpenetrated    []string              `json:"unpenetrated"`
+	OverlapCount    int                   `json:"overlap_count"`
+	Stocks          []XRayStock           `json:"stocks"`
+	Sectors         []XRaySector          `json:"sectors"`
+	Funds           []XRayFundSummary     `json:"funds"`
+	FeeSummary      *XRayFeeSummary       `json:"fee_summary,omitempty"`
+	HealthCheck     *PortfolioHealthCheck `json:"health_check,omitempty"`
 }
 
 // ComputeXRay penetrates ETF & Mutual Fund positions into underlying single-stock & GICS exposures.
@@ -237,15 +270,26 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 		if len(topH) > 5 {
 			topH = topH[:5]
 		}
+		erPct, hasER := ETFExpenseRatioPct(pos.Symbol, f)
+		var erPtr *float64
+		annFee := 0.0
+		if hasER {
+			v := math.Round(erPct*10000) / 10000
+			erPtr = &v
+			annFee = round2(posMV * (erPct / 100.0))
+		}
 		funds = append(funds, XRayFundSummary{
-			Symbol:        pos.Symbol,
-			Description:   pos.Description,
-			MarketValue:   round2(posMV),
-			Penetrated:    penetrated,
-			CoveragePct:   round2(math.Min(sumPct, 100.0)),
-			HoldingsCount: len(validHoldings),
-			TopHoldings:   topH,
-			Style:         f.Style,
+			Symbol:          pos.Symbol,
+			Description:     pos.Description,
+			MarketValue:     round2(posMV),
+			Penetrated:      penetrated,
+			CoveragePct:     round2(math.Min(sumPct, 100.0)),
+			HoldingsCount:   len(validHoldings),
+			TopHoldings:     topH,
+			Style:           f.Style,
+			ExpenseRatioPct: erPtr,
+			AnnualFeeUSD:    annFee,
+			LowerFeeAlt:     etfLowerFeeAlt[strings.ToUpper(pos.Symbol)],
 		})
 
 		if !penetrated {
@@ -371,6 +415,9 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 	}
 	sort.Strings(unpenetrated)
 
+	feeSummary := buildXRayFeeSummary(funds, totalMV)
+	healthCheck := buildPortfolioHealthCheck(summary, totalMV, stocks, sectors, feeSummary, accountFilter)
+
 	return XRayReport{
 		AccountFilter:   accountFilter,
 		Accounts:        summary.Accounts,
@@ -384,7 +431,303 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 		Stocks:          stocks,
 		Sectors:         sectors,
 		Funds:           funds,
+		FeeSummary:      feeSummary,
+		HealthCheck:     healthCheck,
 	}
+}
+
+// knownETFExpenseRatioPct holds published annual net expense ratios (%) for popular US-listed ETFs.
+var knownETFExpenseRatioPct = map[string]float64{
+	// Broad US Market & Large Cap
+	"VOO": 0.03, "IVV": 0.03, "SPLG": 0.02, "SPY": 0.0945, "VTI": 0.03, "ITOT": 0.03, "SCHB": 0.03, "SCHX": 0.03,
+	"QQQ": 0.20, "QQQM": 0.15, "ONEQ": 0.21, "DIA": 0.16, "IWM": 0.19, "VB": 0.05, "VBR": 0.07, "AVUV": 0.25,
+	"VT": 0.07, "VXUS": 0.07, "VEA": 0.06, "VWO": 0.08, "EEM": 0.70, "EFA": 0.32, "IXUS": 0.07, "SCHF": 0.06,
+	// Growth / Value / Factor
+	"VUG": 0.04, "SCHG": 0.04, "VTV": 0.04, "SCHV": 0.04, "IWF": 0.19, "IWD": 0.19, "MTUM": 0.15, "QUAL": 0.15,
+	"USMV": 0.15, "RSP": 0.20, "MOAT": 0.47, "COWZ": 0.49,
+	// Dividend & Covered Call Income
+	"SCHD": 0.06, "VYM": 0.06, "VYMI": 0.22, "VIG": 0.06, "DGRO": 0.08, "DGRW": 0.28, "HDV": 0.08, "SPYD": 0.07,
+	"DVY": 0.38, "SDY": 0.35, "NOBL": 0.35, "JEPI": 0.35, "JEPQ": 0.35, "DIVO": 0.56, "SPYI": 0.68, "QQQI": 0.68,
+	"XYLD": 0.60, "QYLD": 0.61, "RYLD": 0.60, "PFF": 0.46, "VNQ": 0.13, "SCHH": 0.07,
+	// Sector & Thematic
+	"XLK": 0.09, "VGT": 0.10, "FTEC": 0.08, "IYW": 0.39, "IGV": 0.41, "SMH": 0.35, "SOXX": 0.35, "PSI": 0.56,
+	"XLF": 0.09, "VFH": 0.10, "XLV": 0.09, "VHT": 0.10, "XLE": 0.09, "VDE": 0.10, "XLY": 0.09, "XLP": 0.09,
+	"XLI": 0.09, "XLC": 0.09, "XLU": 0.09, "XLB": 0.09, "XLRE": 0.09, "KRE": 0.35, "XBI": 0.35, "IBB": 0.45,
+	"ARKK": 0.75, "ARKW": 0.87, "ARKG": 0.75, "BOTZ": 0.68, "AIQ": 0.68, "CIBR": 0.59, "HACK": 0.60, "LIT": 0.75,
+	"URA": 0.69, "ITA": 0.40, "JETS": 0.60, "KWEB": 0.70, "FXI": 0.74, "MCHI": 0.59, "EWJ": 0.50, "INDA": 0.65,
+	// Treasuries, Bonds & Cash Equivalents
+	"SGOV": 0.09, "BIL": 0.1354, "SHV": 0.15, "USFR": 0.15, "TFLO": 0.15, "BOXX": 0.19, "SHY": 0.15, "IEF": 0.15,
+	"TLT": 0.15, "VGLT": 0.04, "SPTL": 0.03, "EDV": 0.06, "BND": 0.03, "AGG": 0.03, "SCHZ": 0.03, "BNDX": 0.07,
+	"LQD": 0.14, "VCIT": 0.04, "HYG": 0.49, "JNK": 0.40, "TIP": 0.19, "SCHP": 0.03, "MUB": 0.07,
+	// Commodities & Spot Crypto ETFs
+	"GLD": 0.40, "GLDM": 0.10, "IAU": 0.25, "SLV": 0.50, "USO": 0.60, "DBC": 0.85,
+	"IBIT": 0.25, "FBTC": 0.25, "BITB": 0.20, "ARKB": 0.21, "GBTC": 1.50, "ETHA": 0.25,
+	// Leveraged / Inverse
+	"TQQQ": 0.84, "SQQQ": 0.95, "UPRO": 0.91, "SPXL": 0.91, "SOXL": 0.75, "SOXS": 0.97, "QLD": 0.95, "SSO": 0.89,
+	"TMF": 1.04, "NVDL": 1.15, "TSLL": 0.95,
+}
+
+var etfLowerFeeAlt = map[string]string{
+	"SPY":  "同指数可用 VOO (0.03%) 或 SPLG (0.02%) 节省费率",
+	"QQQ":  "长期持有可考虑同指数低费率版 QQQM (0.15%)",
+	"GLD":  "长期持有黄金可考虑 GLDM (0.10%) 降低 0.30% 年费",
+	"EEM":  "新兴市场可考虑 VWO (0.08%) 或 IEMG (0.09%)",
+	"IYW":  "美股科技板块可对比 XLK (0.09%) / FTEC (0.08%)",
+	"GBTC": "现货比特币 ETF 可对比 IBIT (0.25%) / BITB (0.20%)",
+	"TLT":  "长久期美债可对比 SPTL (0.03%) / VGLT (0.04%)",
+	"HYG":  "高收益债可对比 USHY (0.08%)",
+}
+
+// ETFExpenseRatioPct returns an ETF's annual expense ratio (%) from curated US ETF table.
+func ETFExpenseRatioPct(symbol string, _ FundamentalData) (float64, bool) {
+	if v, ok := knownETFExpenseRatioPct[strings.ToUpper(strings.TrimSpace(symbol))]; ok {
+		return v, true
+	}
+	return 0, false
+}
+
+func buildXRayFeeSummary(funds []XRayFundSummary, totalPortfolioMV float64) *XRayFeeSummary {
+	if len(funds) == 0 {
+		return &XRayFeeSummary{}
+	}
+	etfMV := 0.0
+	knownMV := 0.0
+	totalFee := 0.0
+	highestSym := ""
+	highestPct := 0.0
+	tips := make([]string, 0, 4)
+	seenTip := map[string]bool{}
+
+	for _, f := range funds {
+		etfMV += f.MarketValue
+		if f.ExpenseRatioPct != nil {
+			knownMV += f.MarketValue
+			totalFee += f.AnnualFeeUSD
+			if *f.ExpenseRatioPct > highestPct {
+				highestPct = *f.ExpenseRatioPct
+				highestSym = f.Symbol
+			}
+		}
+		if f.LowerFeeAlt != "" && f.MarketValue >= 500 && !seenTip[f.Symbol] {
+			seenTip[f.Symbol] = true
+			tips = append(tips, f.Symbol+"："+f.LowerFeeAlt)
+		}
+	}
+	wETF := 0.0
+	if knownMV > 0 {
+		wETF = math.Round((totalFee/knownMV)*100000) / 1000 // percentage to 3 decimals
+	}
+	wPort := 0.0
+	if totalPortfolioMV > 0 {
+		wPort = math.Round((totalFee/totalPortfolioMV)*100000) / 1000
+	}
+	return &XRayFeeSummary{
+		ETFMarketValue:          round2(etfMV),
+		KnownFeeETFValue:        round2(knownMV),
+		WeightedETFExpensePct:   wETF,
+		PortfolioWeightedFeePct: wPort,
+		EstAnnualFeeUSD:         round2(totalFee),
+		HighestFeeETF:           highestSym,
+		HighestFeePct:           math.Round(highestPct*1000) / 1000,
+		OptimizationTips:        tips,
+	}
+}
+
+func buildPortfolioHealthCheck(
+	summary PortfolioSummary,
+	xrayMV float64,
+	stocks []XRayStock,
+	sectors []XRaySector,
+	fees *XRayFeeSummary,
+	accountFilter string,
+) *PortfolioHealthCheck {
+	checks := make([]HealthCheckItem, 0, 5)
+	totalScore := 0
+
+	// 1. Single-stock look-through concentration (max 25 pts)
+	maxStockPct := 0.0
+	maxStockSym := ""
+	for _, st := range stocks {
+		if st.Kind == "residual" {
+			continue
+		}
+		if st.WeightPct > maxStockPct {
+			maxStockPct = st.WeightPct
+			maxStockSym = st.Symbol
+		}
+	}
+	c1 := HealthCheckItem{Key: "single_stock", Title: "单票穿透集中度", MaxScore: 25}
+	switch {
+	case maxStockSym == "":
+		c1.Status, c1.Score, c1.ValueText, c1.Advice = "good", 20, "暂无集中持仓", "组合暂无个股暴露。"
+	case maxStockPct <= 15:
+		c1.Status, c1.Score = "good", 25
+		c1.ValueText = maxStockSym + " " + formatPct1(maxStockPct)
+		c1.Advice = "合并直持与 ETF 穿透后最大单票权重控制在 15% 以内，风险分散健康。"
+	case maxStockPct <= 25:
+		c1.Status, c1.Score = "warn", 17
+		c1.ValueText = maxStockSym + " " + formatPct1(maxStockPct)
+		c1.Advice = "最大单票穿透敞口略高（含 ETF 重叠），建议关注波动并结合再平衡适度分散。"
+	default:
+		c1.Status, c1.Score = "alert", 9
+		c1.ValueText = maxStockSym + " " + formatPct1(maxStockPct)
+		c1.Advice = "单一标的穿透敞口超过 25%，存在明显集中度风险，建议在实验室评估减仓或对冲。"
+	}
+	totalScore += c1.Score
+	checks = append(checks, c1)
+
+	// 2. GICS Sector diversification (max 20 pts)
+	maxSecPct := 0.0
+	maxSecName := ""
+	for _, sec := range sectors {
+		if sec.Sector == "未披露部分" || sec.Sector == "Other" {
+			continue
+		}
+		if sec.WeightPct > maxSecPct {
+			maxSecPct = sec.WeightPct
+			maxSecName = sec.Sector
+		}
+	}
+	c2 := HealthCheckItem{Key: "sector_balance", Title: "行业分布均衡度", MaxScore: 20}
+	switch {
+	case maxSecName == "":
+		c2.Status, c2.Score, c2.ValueText, c2.Advice = "good", 16, "待分类", "等待行业元数据同步完成。"
+	case maxSecPct <= 35:
+		c2.Status, c2.Score = "good", 20
+		c2.ValueText = maxSecName + " " + formatPct1(maxSecPct)
+		c2.Advice = "单一行业占比不超过 35%，跨行业分散度良好。"
+	case maxSecPct <= 50:
+		c2.Status, c2.Score = "warn", 13
+		c2.ValueText = maxSecName + " " + formatPct1(maxSecPct)
+		c2.Advice = "单一行业暴露偏高，若该板块回调将显著放大组合回撤。"
+	default:
+		c2.Status, c2.Score = "alert", 7
+		c2.ValueText = maxSecName + " " + formatPct1(maxSecPct)
+		c2.Advice = "行业高度集中（超 50%），建议搭配防御板块、宽基或短债 ETF 平滑波动。"
+	}
+	totalScore += c2.Score
+	checks = append(checks, c2)
+
+	// 3. Cash cushion & margin safety (max 20 pts)
+	cashPct := 0.0
+	totalAssets := summary.TotalAssets
+	cashVal := summary.Cash
+	if accountFilter != "" && summary.CashDetail.ByAccount != nil {
+		if c, ok := summary.CashDetail.ByAccount[accountFilter]; ok {
+			cashVal = c
+			totalAssets = xrayMV + c
+		}
+	}
+	if totalAssets > 0 {
+		cashPct = (cashVal / totalAssets) * 100.0
+	}
+	c3 := HealthCheckItem{Key: "cash_cushion", Title: "现金安全垫与杠杆", MaxScore: 20}
+	switch {
+	case cashVal < -1:
+		c3.Status, c3.Score = "alert", 6
+		c3.ValueText = "融资 " + formatPct1(cashPct)
+		c3.Advice = "当前存在净融资负债，请注意维持保证金缓冲与融资利息成本。"
+	case cashPct >= 3 && cashPct <= 25:
+		c3.Status, c3.Score = "good", 20
+		c3.ValueText = "现金 " + formatPct1(cashPct)
+		c3.Advice = "现金比例处于 3%–25% 舒适区间，既保有抄底弹药又避免过多资金闲置。"
+	case cashPct < 3:
+		c3.Status, c3.Score = "warn", 14
+		c3.ValueText = "现金 " + formatPct1(cashPct)
+		c3.Advice = "几乎满仓运行，遇市场急跌时机动资金较少，可适度预留短债或现金垫。"
+	default:
+		c3.Status, c3.Score = "warn", 15
+		c3.ValueText = "现金 " + formatPct1(cashPct)
+		c3.Advice = "现金仓位偏高（超 25%），长期可能拖累复利，可考虑分批配置或短债生息。"
+	}
+	totalScore += c3.Score
+	checks = append(checks, c3)
+
+	// 4. ETF Fee Efficiency (max 20 pts)
+	c4 := HealthCheckItem{Key: "etf_fee", Title: "ETF 隐性管理费效率", MaxScore: 20}
+	if fees == nil || fees.ETFMarketValue <= 0 {
+		c4.Status, c4.Score, c4.ValueText, c4.Advice = "good", 20, "0.00% (纯正股)", "当前无 ETF 持仓，无基金层管理费损耗。"
+	} else if fees.WeightedETFExpensePct <= 0.15 {
+		c4.Status, c4.Score = "good", 20
+		c4.ValueText = formatFeePct(fees.WeightedETFExpensePct)
+		c4.Advice = "ETF 加权费率处于极低水准（≤ 0.15%），长期复利损耗极小。"
+	} else if fees.WeightedETFExpensePct <= 0.35 {
+		c4.Status, c4.Score = "warn", 15
+		c4.ValueText = formatFeePct(fees.WeightedETFExpensePct)
+		c4.Advice = "ETF 费率适中，若持有高费率同类宽基可留意更低费率替代标的。"
+	} else {
+		c4.Status, c4.Score = "alert", 9
+		c4.ValueText = formatFeePct(fees.WeightedETFExpensePct)
+		c4.Advice = "ETF 加权管理费偏高（> 0.35%），建议核查主题/杠杆/高息 ETF 是否符合长期持有性价比。"
+	}
+	totalScore += c4.Score
+	checks = append(checks, c4)
+
+	// 5. Portfolio breadth & valuation coverage (max 15 pts)
+	c5 := HealthCheckItem{Key: "breadth_coverage", Title: "持仓分散与估值覆盖", MaxScore: 15}
+	posCount := len(summary.Positions)
+	cov := summary.CoverageRatio * 100.0
+	switch {
+	case posCount == 0:
+		c5.Status, c5.Score, c5.ValueText, c5.Advice = "warn", 8, "0 支标的", "当前暂无持仓记录。"
+	case cov < 80:
+		c5.Status, c5.Score = "warn", 9
+		c5.ValueText = "覆盖率 " + formatPct1(cov)
+		c5.Advice = "部分标的缺少实时报价，建议执行全量同步以保证净值统计准确。"
+	case posCount >= 5 && posCount <= 35:
+		c5.Status, c5.Score = "good", 15
+		c5.ValueText = formatCountText(posCount)
+		c5.Advice = "持仓标的数量适中且行情全覆盖，兼顾分散与跟踪精力。"
+	case posCount > 35:
+		c5.Status, c5.Score = "warn", 12
+		c5.ValueText = formatCountText(posCount)
+		c5.Advice = "持仓数量较多（超过 35 只），建议定期精简微仓碎片以提升组合聚焦度。"
+	default:
+		c5.Status, c5.Score = "warn", 11
+		c5.ValueText = formatCountText(posCount)
+		c5.Advice = "标的数较少，组合表现较依赖少数核心资产。"
+	}
+	totalScore += c5.Score
+	checks = append(checks, c5)
+
+	grade := "B"
+	summaryText := "组合整体结构稳健，可结合个别提示做微调。"
+	switch {
+	case totalScore >= 90:
+		grade = "A+"
+		summaryText = "组合结构优秀：分散度、费率效率与安全垫均表现出色。"
+	case totalScore >= 80:
+		grade = "A"
+		summaryText = "组合健康度良好，风险收益结构较为均衡。"
+	case totalScore >= 68:
+		grade = "B"
+		summaryText = "组合整体可控，建议重点关注标黄项的集中度或费率优化。"
+	case totalScore >= 55:
+		grade = "C"
+		summaryText = "存在多项需要留意的风险偏斜，建议结合实验室压测与再平衡优化。"
+	default:
+		grade = "D"
+		summaryText = "组合风险集中或杠杆偏高，建议尽快审视仓位结构。"
+	}
+
+	return &PortfolioHealthCheck{
+		Score:   totalScore,
+		Grade:   grade,
+		Summary: summaryText,
+		Checks:  checks,
+	}
+}
+
+func formatPct1(v float64) string {
+	return D(v).Round(1).StringFixed(1) + "%"
+}
+
+func formatFeePct(v float64) string {
+	return D(v).Round(2).StringFixed(2) + "%"
+}
+
+func formatCountText(n int) string {
+	return D(n).String() + " 支标的"
 }
 
 func round2(v float64) float64 {

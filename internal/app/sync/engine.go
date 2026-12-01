@@ -641,6 +641,128 @@ func (e *Engine) ImportCSV(ctx context.Context, text, filename string) (map[stri
 	}, nil
 }
 
+// ImportMappedCSV imports arbitrary US broker CSV positions using an explicit column mapping
+// into an isolated broker namespace (never overwriting live Schwab API or IBKR positions).
+func (e *Engine) ImportMappedCSV(
+	ctx context.Context,
+	text string,
+	filename string,
+	brokerLabel string,
+	accountLabel string,
+	mapping map[string]int,
+) (map[string]any, error) {
+	if e.cfgMgr.IsMock() {
+		return nil, fmt.Errorf("模拟沙盒模式不支持写入外部 CSV 持仓")
+	}
+	bLabel := strings.TrimSpace(brokerLabel)
+	aLabel := strings.TrimSpace(accountLabel)
+	if aLabel == "" {
+		aLabel = bLabel
+	}
+	if aLabel == "" {
+		aLabel = "外部美股 CSV"
+	}
+
+	// Build a clean isolated broker key ("csv_<slug>") so Schwab API & IBKR API data stay untouched.
+	var slug strings.Builder
+	for _, r := range strings.ToLower(bLabel) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			slug.WriteRune(r)
+		}
+	}
+	brokerKey := "csv_manual"
+	if slug.Len() > 0 {
+		s := slug.String()
+		if len(s) > 16 {
+			s = s[:16]
+		}
+		if s != "schwab" && s != "ibkr" {
+			brokerKey = "csv_" + s
+		}
+	}
+
+	parsed, err := schwab.ParseMappedPositionsCSV(text, mapping, brokerKey, aLabel)
+	if err != nil {
+		return nil, err
+	}
+
+	// Ensure corresponding account rows exist so PortfolioSummary groups cleanly.
+	acctSeen := map[string]domain.Account{}
+	for _, p := range parsed.Positions {
+		if _, ok := acctSeen[p.AccountID]; !ok {
+			acctSeen[p.AccountID] = domain.Account{
+				ID:                  p.AccountID,
+				Broker:              brokerKey,
+				AccountNumberMasked: p.AccountLabel,
+				DisplayName:         aLabel,
+				Currency:            "USD",
+				IsActive:            true,
+			}
+		}
+	}
+	for _, c := range parsed.Cash {
+		if _, ok := acctSeen[c.AccountID]; !ok {
+			acctSeen[c.AccountID] = domain.Account{
+				ID:                  c.AccountID,
+				Broker:              brokerKey,
+				AccountNumberMasked: c.AccountLabel,
+				DisplayName:         aLabel,
+				Currency:            "USD",
+				IsActive:            true,
+			}
+		}
+	}
+	if len(acctSeen) > 0 {
+		accts := make([]domain.Account, 0, len(acctSeen))
+		for _, a := range acctSeen {
+			accts = append(accts, a)
+		}
+		_ = e.store.UpsertAccounts(ctx, accts)
+	}
+
+	var diff sqlite.PositionDiff
+	if len(parsed.Positions) > 0 {
+		diff, err = e.store.ReplaceBrokerPositions(ctx, brokerKey, parsed.Positions)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if parsed.SawCash {
+		if err := e.store.SaveBrokerCashBalances(ctx, brokerKey, parsed.Cash, brokerKey); err != nil {
+			return nil, err
+		}
+	}
+	if diff.Changed {
+		e.markWatchDirty()
+	}
+	e.store.AddSystemEvent(ctx, "info", "sync",
+		fmt.Sprintf("已导入通用券商 CSV（%s / %s）：%d 条持仓，现金行=%v", aLabel, filename, len(parsed.Positions), parsed.SawCash),
+		map[string]any{"file": filename, "broker": brokerKey, "warnings": parsed.Warnings})
+
+	qRes := e.RefreshQuotes(ctx)
+	e.InvalidateCache()
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	posSync := map[string]any{
+		"ok":      true,
+		"at":      nowISO,
+		"count":   e.store.GetPositionCount(ctx),
+		"trigger": "csv-mapped-import",
+		"changed": diff.Changed,
+	}
+	e.setLastPosSync(posSync)
+	e.broadcastSync(posSync)
+
+	return map[string]any{
+		"imported":      len(parsed.Positions),
+		"broker":        brokerKey,
+		"account_label": aLabel,
+		"saw_cash":      parsed.SawCash,
+		"warnings":      parsed.Warnings,
+		"positions":     diff,
+		"quotes":        qRes,
+	}, nil
+}
+
 // RefreshQuotes updates live quotes for all held symbols (plus SPY/QQQ) and records coverage-guarded equity snapshots.
 func (e *Engine) RefreshQuotes(ctx context.Context) quotes.RefreshResult {
 	pos, _ := e.store.GetAccountPositions(ctx)
