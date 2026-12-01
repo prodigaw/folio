@@ -1,0 +1,563 @@
+package ibkr
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"folio/internal/domain"
+)
+
+const defaultFlexBaseURL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
+
+// transientFlexErrorCodes matches IBKR Flex Web Service retryable status codes
+// (statement still generating, rate-limited, or temporarily unavailable).
+var transientFlexErrorCodes = map[string]bool{
+	"1001": true,
+	"1004": true,
+	"1005": true,
+	"1006": true,
+	"1007": true,
+	"1008": true,
+	"1009": true,
+	"1010": true,
+	"1011": true,
+	"1012": true,
+	"1018": true,
+	"1019": true,
+	"1020": true,
+	"1021": true,
+}
+
+type flexSendResponse struct {
+	XMLName       xml.Name `xml:"FlexStatementResponse"`
+	Status        string   `xml:"Status"`
+	ReferenceCode string   `xml:"ReferenceCode"`
+	URL           string   `xml:"Url"`
+	ErrorCode     string   `xml:"ErrorCode"`
+	ErrorMessage  string   `xml:"ErrorMessage"`
+}
+
+type flexQueryResponse struct {
+	XMLName        xml.Name         `xml:"FlexQueryResponse"`
+	FlexStatements []flexStatements `xml:"FlexStatements"`
+}
+
+type flexStatements struct {
+	Statements []flexStatement `xml:"FlexStatement"`
+}
+
+type flexStatement struct {
+	AccountID        string                `xml:"accountId,attr"`
+	Trades           []flexTrade           `xml:"Trades>Trade"`
+	CashTransactions []flexCashTransaction `xml:"CashTransactions>CashTransaction"`
+	CorporateActions []flexCorporateAction `xml:"CorporateActions>CorporateAction"`
+}
+
+type flexTrade struct {
+	AccountID          string `xml:"accountId,attr"`
+	AssetCategory      string `xml:"assetCategory,attr"`
+	Symbol             string `xml:"symbol,attr"`
+	Description        string `xml:"description,attr"`
+	Currency           string `xml:"currency,attr"`
+	BuySell            string `xml:"buySell,attr"`
+	Quantity           string `xml:"quantity,attr"`
+	TradePrice         string `xml:"tradePrice,attr"`
+	Proceeds           string `xml:"proceeds,attr"`
+	NetCash            string `xml:"netCash,attr"`
+	IBCommission       string `xml:"ibCommission,attr"`
+	Taxes              string `xml:"taxes,attr"`
+	TradeDate          string `xml:"tradeDate,attr"`
+	SettleDateTarget   string `xml:"settleDateTarget,attr"`
+	DateTime           string `xml:"dateTime,attr"`
+	TradeID            string `xml:"tradeID,attr"`
+	IBExecID           string `xml:"ibExecID,attr"`
+	IBOrderID          string `xml:"ibOrderID,attr"`
+	TransactionType    string `xml:"transactionType,attr"`
+	LevelOfDetail      string `xml:"levelOfDetail,attr"`
+}
+
+type flexCashTransaction struct {
+	AccountID     string `xml:"accountId,attr"`
+	AssetCategory string `xml:"assetCategory,attr"`
+	Symbol        string `xml:"symbol,attr"`
+	Description   string `xml:"description,attr"`
+	Currency      string `xml:"currency,attr"`
+	Type          string `xml:"type,attr"`
+	Amount        string `xml:"amount,attr"`
+	DateTime      string `xml:"dateTime,attr"`
+	ReportDate    string `xml:"reportDate,attr"`
+	SettleDate    string `xml:"settleDate,attr"`
+	TransactionID string `xml:"transactionID,attr"`
+	ActionID      string `xml:"actionID,attr"`
+}
+
+type flexCorporateAction struct {
+	AccountID     string `xml:"accountId,attr"`
+	AssetCategory string `xml:"assetCategory,attr"`
+	Symbol        string `xml:"symbol,attr"`
+	Description   string `xml:"description,attr"`
+	Currency      string `xml:"currency,attr"`
+	Type          string `xml:"type,attr"`
+	Quantity      string `xml:"quantity,attr"`
+	DateTime      string `xml:"dateTime,attr"`
+	ReportDate    string `xml:"reportDate,attr"`
+	ActionID      string `xml:"actionID,attr"`
+}
+
+// FlexConfigured reports whether IBKR Flex Web Service token & query ID are set.
+func (c *Client) FlexConfigured() bool {
+	ic := c.cfgMgr.Current().IBKR
+	return strings.TrimSpace(ic.FlexToken) != "" && strings.TrimSpace(ic.FlexQueryID) != ""
+}
+
+// FetchFlexTransactions pulls full historical US equity/ETF trades, cash dividends,
+// withholding taxes, deposits/withdrawals, interest, and stock splits from IBKR Flex Web Service.
+func (c *Client) FetchFlexTransactions(ctx context.Context, accountID string) ([]domain.BrokerTransaction, error) {
+	ic := c.cfgMgr.Current().IBKR
+	token := strings.TrimSpace(ic.FlexToken)
+	queryID := strings.TrimSpace(ic.FlexQueryID)
+	if token == "" || queryID == "" {
+		return nil, nil
+	}
+	return c.fetchFlexTransactionsFromBase(ctx, defaultFlexBaseURL, token, queryID, accountID, 400*time.Millisecond)
+}
+
+func (c *Client) fetchFlexTransactionsFromBase(
+	ctx context.Context,
+	baseURL string,
+	token string,
+	queryID string,
+	accountID string,
+	retryDelay time.Duration,
+) ([]domain.BrokerTransaction, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = defaultFlexBaseURL
+	}
+	sendURL := fmt.Sprintf("%s/SendRequest?t=%s&q=%s&v=3", baseURL, url.QueryEscape(token), url.QueryEscape(queryID))
+	rawSend, err := c.doFlexGet(ctx, sendURL)
+	if err != nil {
+		return nil, fmt.Errorf("IBKR Flex SendRequest: %w", err)
+	}
+	var sendResp flexSendResponse
+	if err := xml.Unmarshal(rawSend, &sendResp); err != nil {
+		return nil, fmt.Errorf("IBKR Flex SendRequest XML 解析失败: %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(sendResp.Status), "Success") || strings.TrimSpace(sendResp.ReferenceCode) == "" {
+		return nil, fmt.Errorf("IBKR Flex SendRequest 失败 [%s]: %s", strings.TrimSpace(sendResp.ErrorCode), strings.TrimSpace(sendResp.ErrorMessage))
+	}
+
+	getBase := strings.TrimRight(strings.TrimSpace(sendResp.URL), "/")
+	if getBase == "" {
+		getBase = baseURL + "/GetStatement"
+	} else if !strings.HasSuffix(strings.ToLower(getBase), "/getstatement") {
+		getBase = getBase + "/GetStatement"
+	}
+	getURL := fmt.Sprintf("%s?t=%s&q=%s&v=3", getBase, url.QueryEscape(token), url.QueryEscape(sendResp.ReferenceCode))
+
+	var statementXML []byte
+	const maxAttempts = 6
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 && retryDelay > 0 {
+			wait := retryDelay * time.Duration(attempt)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		body, err := c.doFlexGet(ctx, getURL)
+		if err != nil {
+			if attempt == maxAttempts-1 {
+				return nil, fmt.Errorf("IBKR Flex GetStatement: %w", err)
+			}
+			continue
+		}
+		// Check if response is still a FlexStatementResponse status/retry envelope.
+		var statusEnv flexSendResponse
+		if xml.Unmarshal(body, &statusEnv) == nil && statusEnv.XMLName.Local == "FlexStatementResponse" {
+			code := strings.TrimSpace(statusEnv.ErrorCode)
+			if transientFlexErrorCodes[code] && attempt < maxAttempts-1 {
+				continue
+			}
+			return nil, fmt.Errorf("IBKR Flex GetStatement 失败 [%s]: %s", code, strings.TrimSpace(statusEnv.ErrorMessage))
+		}
+		statementXML = body
+		break
+	}
+	if len(statementXML) == 0 {
+		return nil, fmt.Errorf("IBKR Flex GetStatement 未返回有效 XML")
+	}
+
+	currencies := c.cfgMgr.Current().IBKR.Currencies
+	return ParseFlexStatementXML(statementXML, accountID, currencies)
+}
+
+func (c *Client) doFlexGet(ctx context.Context, targetURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "FolioWorkstation/4.0")
+	req.Header.Set("Accept", "application/xml, text/xml, */*")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		msg := strings.TrimSpace(string(body))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+	}
+	return body, nil
+}
+
+// ParseFlexStatementXML normalizes an IBKR Flex Query XML document into Folio BrokerTransactions.
+// Strictly enforces pure US equity/ETF scope (skips OPT/FOP/FUT/CASH FX trades) and honors optional
+// accountID / currency filters.
+func ParseFlexStatementXML(raw []byte, accountFilter string, allowedCurrencies []string) ([]domain.BrokerTransaction, error) {
+	var doc flexQueryResponse
+	if err := xml.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("解析 IBKR Flex XML 失败: %w", err)
+	}
+	acctFilter := strings.TrimSpace(accountFilter)
+	curAllowed := map[string]bool{}
+	for _, cur := range allowedCurrencies {
+		if u := strings.ToUpper(strings.TrimSpace(cur)); u != "" {
+			curAllowed[u] = true
+		}
+	}
+	currencyOK := func(cur string) bool {
+		if len(curAllowed) == 0 {
+			return true
+		}
+		u := strings.ToUpper(strings.TrimSpace(cur))
+		if u == "" {
+			u = "USD"
+		}
+		return curAllowed[u]
+	}
+
+	out := make([]domain.BrokerTransaction, 0)
+	seen := map[string]bool{}
+	push := func(tx domain.BrokerTransaction) {
+		if tx.TxID == "" || seen[tx.TxID] {
+			return
+		}
+		seen[tx.TxID] = true
+		out = append(out, tx)
+	}
+
+	for _, group := range doc.FlexStatements {
+		for _, stmt := range group.Statements {
+			stmtAcct := strings.TrimSpace(stmt.AccountID)
+
+			// 1. Trades (US equities & ETFs only; skip options/futures/forex)
+			for _, tr := range stmt.Trades {
+				lvl := strings.ToUpper(strings.TrimSpace(tr.LevelOfDetail))
+				if lvl != "" && lvl != "EXECUTION" && lvl != "ORDER" {
+					continue
+				}
+				cat := strings.ToUpper(strings.TrimSpace(tr.AssetCategory))
+				if cat != "" && cat != "STK" && cat != "ETF" && cat != "EQUITY" && cat != "FUND" {
+					continue
+				}
+				acct := strings.TrimSpace(tr.AccountID)
+				if acct == "" {
+					acct = stmtAcct
+				}
+				if acctFilter != "" && acct != "" && !strings.EqualFold(acct, acctFilter) {
+					continue
+				}
+				if !currencyOK(tr.Currency) {
+					continue
+				}
+				sym := strings.ToUpper(strings.TrimSpace(tr.Symbol))
+				if sym == "" {
+					continue
+				}
+				qty := math.Abs(parseFlexFloat(tr.Quantity))
+				if qty <= 0 {
+					continue
+				}
+				px := math.Abs(parseFlexFloat(tr.TradePrice))
+				side := strings.ToUpper(strings.TrimSpace(tr.BuySell))
+				switch side {
+				case "BUY", "B", "BOT":
+					side = "BUY"
+				case "SELL", "S", "SLD":
+					side = "SELL"
+				default:
+					if parseFlexFloat(tr.Quantity) < 0 {
+						side = "SELL"
+					} else {
+						side = "BUY"
+					}
+				}
+				fees := math.Abs(parseFlexFloat(tr.IBCommission)) + math.Abs(parseFlexFloat(tr.Taxes))
+				net := parseFlexFloat(tr.NetCash)
+				if net == 0 {
+					proc := parseFlexFloat(tr.Proceeds)
+					if proc != 0 {
+						net = proc - fees
+					} else if px > 0 {
+						net = qty * px
+						if side == "BUY" {
+							net = -(net + fees)
+						} else {
+							net = net - fees
+						}
+					}
+				}
+				td, txTime := parseFlexDateTime(tr.DateTime, tr.TradeDate)
+				settle, _ := parseFlexDateTime("", tr.SettleDateTarget)
+				idKey := strings.TrimSpace(tr.IBExecID)
+				if idKey == "" {
+					idKey = strings.TrimSpace(tr.TradeID)
+				}
+				if idKey == "" {
+					idKey = flexDeterministicHash("trade", acct, sym, side, tr.DateTime, tr.Quantity, tr.TradePrice)
+				}
+				assetType := "EQUITY"
+				if cat == "ETF" || strings.Contains(strings.ToUpper(tr.Description), "ETF") {
+					assetType = "ETF"
+				}
+				push(domain.BrokerTransaction{
+					TxID:           "ibkr-flex:trade:" + idKey,
+					Broker:         "ibkr",
+					AccountID:      acct,
+					AccountLabel:   maskIBKR(acct),
+					TxType:         "TRADE",
+					SubType:        defaultFlexSubType(tr.TransactionType, "FLEX_EXEC"),
+					Symbol:         sym,
+					AssetType:      assetType,
+					Side:           side,
+					Quantity:       round4(qty),
+					Price:          round4(px),
+					NetAmount:      round2(net),
+					Fees:           round2(fees),
+					Currency:       defaultCur(tr.Currency),
+					OrderID:        strings.TrimSpace(tr.IBOrderID),
+					TradeDate:      td,
+					SettlementDate: settle,
+					TxTime:         txTime,
+					Description:    strings.TrimSpace(tr.Description),
+				})
+			}
+
+			// 2. Cash Transactions (Dividends, Withholding Tax, Deposits/Withdrawals, Interest)
+			for _, ct := range stmt.CashTransactions {
+				acct := strings.TrimSpace(ct.AccountID)
+				if acct == "" {
+					acct = stmtAcct
+				}
+				if acctFilter != "" && acct != "" && !strings.EqualFold(acct, acctFilter) {
+					continue
+				}
+				if !currencyOK(ct.Currency) {
+					continue
+				}
+				amt := parseFlexFloat(ct.Amount)
+				if amt == 0 {
+					continue
+				}
+				txType, subType := classifyFlexCashType(ct.Type, amt)
+				if txType == "" {
+					continue
+				}
+				sym := strings.ToUpper(strings.TrimSpace(ct.Symbol))
+				td, txTime := parseFlexDateTime(ct.DateTime, ct.ReportDate)
+				settle, _ := parseFlexDateTime("", ct.SettleDate)
+				idKey := strings.TrimSpace(ct.TransactionID)
+				if idKey == "" {
+					idKey = strings.TrimSpace(ct.ActionID)
+				}
+				if idKey == "" {
+					idKey = flexDeterministicHash("cash", acct, sym, ct.Type, ct.DateTime, ct.ReportDate, ct.Amount, ct.Description)
+				}
+				push(domain.BrokerTransaction{
+					TxID:           "ibkr-flex:cash:" + idKey,
+					Broker:         "ibkr",
+					AccountID:      acct,
+					AccountLabel:   maskIBKR(acct),
+					TxType:         txType,
+					SubType:        subType,
+					Symbol:         sym,
+					AssetType:      "EQUITY",
+					NetAmount:      round2(amt),
+					Currency:       defaultCur(ct.Currency),
+					TradeDate:      td,
+					SettlementDate: settle,
+					TxTime:         txTime,
+					Description:    strings.TrimSpace(ct.Description),
+				})
+			}
+
+			// 3. Corporate Actions (Stock Splits)
+			for _, ca := range stmt.CorporateActions {
+				cat := strings.ToUpper(strings.TrimSpace(ca.AssetCategory))
+				if cat != "" && cat != "STK" && cat != "ETF" && cat != "EQUITY" {
+					continue
+				}
+				acct := strings.TrimSpace(ca.AccountID)
+				if acct == "" {
+					acct = stmtAcct
+				}
+				if acctFilter != "" && acct != "" && !strings.EqualFold(acct, acctFilter) {
+					continue
+				}
+				tUpper := strings.ToUpper(strings.TrimSpace(ca.Type))
+				if tUpper != "FS" && tUpper != "RS" && !strings.Contains(tUpper, "SPLIT") {
+					continue
+				}
+				sym := strings.ToUpper(strings.TrimSpace(ca.Symbol))
+				qty := parseFlexFloat(ca.Quantity)
+				if sym == "" || qty == 0 {
+					continue
+				}
+				td, txTime := parseFlexDateTime(ca.DateTime, ca.ReportDate)
+				idKey := strings.TrimSpace(ca.ActionID)
+				if idKey == "" {
+					idKey = flexDeterministicHash("corp", acct, sym, ca.Type, ca.DateTime, ca.ReportDate, ca.Quantity)
+				}
+				push(domain.BrokerTransaction{
+					TxID:         "ibkr-flex:corp:" + idKey,
+					Broker:       "ibkr",
+					AccountID:    acct,
+					AccountLabel: maskIBKR(acct),
+					TxType:       "SPLIT",
+					SubType:      tUpper,
+					Symbol:       sym,
+					AssetType:    "EQUITY",
+					Quantity:     round4(qty),
+					Currency:     defaultCur(ca.Currency),
+					TradeDate:    td,
+					TxTime:       txTime,
+					Description:  strings.TrimSpace(ca.Description),
+				})
+			}
+		}
+	}
+
+	return out, nil
+}
+
+func classifyFlexCashType(rawType string, amt float64) (string, string) {
+	t := strings.ToUpper(strings.TrimSpace(rawType))
+	switch {
+	case strings.Contains(t, "WITHHOLDING") || strings.Contains(t, "TAX"):
+		return "DIVIDEND", "WITHHOLDING_TAX"
+	case strings.Contains(t, "DIVIDEND") || strings.Contains(t, "PAYMENT IN LIEU"):
+		return "DIVIDEND", "CASH_DIVIDEND"
+	case strings.Contains(t, "DEPOSIT"):
+		if amt < 0 {
+			return "WITHDRAWAL", "FLEX_WITHDRAWAL"
+		}
+		return "DEPOSIT", "FLEX_DEPOSIT"
+	case strings.Contains(t, "WITHDRAW"):
+		return "WITHDRAWAL", "FLEX_WITHDRAWAL"
+	case strings.Contains(t, "INTEREST"):
+		return "INTEREST", "MARGIN_INTEREST"
+	case strings.Contains(t, "FEE"):
+		return "JOURNAL", "BROKER_FEE"
+	default:
+		return "", ""
+	}
+}
+
+func parseFlexFloat(raw string) float64 {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, ",", ""))
+	if s == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+// parseFlexDateTime parses IBKR Flex date/time formats such as:
+// "20260315;143022", "2026-03-15;14:30:22", "20260315", "2026-03-15", or RFC3339.
+func parseFlexDateTime(dateTimeStr, dateFallback string) (string, string) {
+	tryParse := func(raw string) (time.Time, bool) {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return time.Time{}, false
+		}
+		// Normalize semicolon separator used by IBKR Flex XML
+		s = strings.ReplaceAll(s, ";", " ")
+		layouts := []string{
+			time.RFC3339,
+			"20060102 150405",
+			"2006-01-02 15:04:05",
+			"20060102 15:04:05",
+			"2006-01-02 150405",
+			"20060102",
+			"2006-01-02",
+		}
+		etLoc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			etLoc = time.UTC
+		}
+		for _, layout := range layouts {
+			if layout == time.RFC3339 {
+				if t, err := time.Parse(layout, s); err == nil {
+					return t.UTC(), true
+				}
+				continue
+			}
+			if t, err := time.ParseInLocation(layout, s, etLoc); err == nil {
+				return t.UTC(), true
+			}
+		}
+		return time.Time{}, false
+	}
+
+	if t, ok := tryParse(dateTimeStr); ok {
+		return t.Format("2006-01-02"), t.Format(time.RFC3339)
+	}
+	if t, ok := tryParse(dateFallback); ok {
+		return t.Format("2006-01-02"), t.Format(time.RFC3339)
+	}
+	now := time.Now().UTC()
+	return now.Format("2006-01-02"), now.Format(time.RFC3339)
+}
+
+func flexDeterministicHash(parts ...string) string {
+	h := sha256.Sum256([]byte(strings.Join(parts, "|")))
+	return hex.EncodeToString(h[:8])
+}
+
+func defaultFlexSubType(v, fallback string) string {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return fallback
+	}
+	return strings.ToUpper(s)
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
+}

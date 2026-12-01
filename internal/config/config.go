@@ -70,6 +70,8 @@ type IBKRConfig struct {
 	KeepaliveSeconds    int      `yaml:"keepalive_seconds" json:"keepalive_seconds"`
 	FractionalEnabled   bool     `yaml:"fractional_enabled" json:"fractional_enabled"`
 	AutoConfirmWarnings bool     `yaml:"auto_confirm_warnings" json:"auto_confirm_warnings"`
+	FlexToken           string   `yaml:"flex_token" json:"-"`
+	FlexQueryID         string   `yaml:"flex_query_id" json:"flex_query_id"`
 }
 
 type MoomooConfig struct {
@@ -309,6 +311,12 @@ func applyEnv(cfg *Config) {
 	}
 	if v, ok := envBool("IBKR_AUTO_CONFIRM_WARNINGS"); ok {
 		cfg.IBKR.AutoConfirmWarnings = v
+	}
+	if v := envStr("IBKR_FLEX_TOKEN"); v != "" {
+		cfg.IBKR.FlexToken = v
+	}
+	if v := envStr("IBKR_FLEX_QUERY_ID"); v != "" {
+		cfg.IBKR.FlexQueryID = v
 	}
 	if v := envStr("LEDGER_COST_BASIS_METHOD"); v != "" {
 		cfg.Ledger.CostBasisMethod = strings.ToLower(v)

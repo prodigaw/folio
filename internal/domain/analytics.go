@@ -562,7 +562,15 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		curDD = underwater[len(underwater)-1].Pct
 	}
 
-	var volPtr *float64
+	const riskFreeAnnual = 0.0425 // Baseline US 3M T-Bill annual risk-free rate (4.25%)
+	periodsPerYear := 252.0
+	if rangeKey == "1d" {
+		periodsPerYear = 252.0 * 39.0
+	} else if rangeKey == "1w" {
+		periodsPerYear = 252.0 * 6.5
+	}
+
+	var volPtr, sharpePtr, sortinoPtr *float64
 	if len(periodRets) >= 2 {
 		mean := 0.0
 		for _, r := range periodRets {
@@ -570,19 +578,41 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		}
 		mean /= float64(len(periodRets))
 		variance := 0.0
+		downsideSq := 0.0
+		rfPerPeriod := riskFreeAnnual / periodsPerYear
 		for _, r := range periodRets {
 			diff := r - mean
 			variance += diff * diff
+			if excess := r - rfPerPeriod; excess < 0 {
+				downsideSq += excess * excess
+			}
 		}
 		variance /= float64(len(periodRets) - 1)
-		scale := math.Sqrt(252)
-		if rangeKey == "1d" {
-			scale = math.Sqrt(252 * 39)
-		} else if rangeKey == "1w" {
-			scale = math.Sqrt(252 * 6.5)
+		scale := math.Sqrt(periodsPerYear)
+		annVol := math.Sqrt(variance) * scale
+		if !math.IsNaN(annVol) && !math.IsInf(annVol, 0) {
+			v := math.Round(annVol*10000) / 100
+			volPtr = &v
 		}
-		v := math.Round(math.Sqrt(variance)*scale*10000) / 100
-		volPtr = &v
+		// Compute annualized Sharpe & Sortino only when enough samples & non-trivial vol (prevent NaN/Inf spikes)
+		if len(periodRets) >= 5 && !isIntradayRange {
+			annRet := mean * periodsPerYear
+			if annVol > 1e-4 {
+				sh := (annRet - riskFreeAnnual) / annVol
+				if !math.IsNaN(sh) && !math.IsInf(sh, 0) && math.Abs(sh) <= 25 {
+					sr := math.Round(sh*100) / 100
+					sharpePtr = &sr
+				}
+			}
+			downsideDev := math.Sqrt(downsideSq/float64(len(periodRets))) * scale
+			if downsideDev > 1e-4 {
+				so := (annRet - riskFreeAnnual) / downsideDev
+				if !math.IsNaN(so) && !math.IsInf(so, 0) && math.Abs(so) <= 35 {
+					sr := math.Round(so*100) / 100
+					sortinoPtr = &sr
+				}
+			}
+		}
 	}
 
 	var winRatePtr *float64
@@ -593,6 +623,7 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 
 	monthly := computeMonthlyReturns(daily)
 	twrPct := math.Round((twrFactor-1.0)*10000) / 100
+	mwrPct := computeMoneyWeightedReturnPct(series)
 
 	var benchRetPtr, alphaPtr *float64
 	var benchSeries []BenchmarkSeriesPt
@@ -611,12 +642,16 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		TotalReturnAmt:       retAmt,
 		TotalReturnPct:       retPct,
 		TWRPct:               twrPct,
+		MWRPct:               mwrPct,
 		MaxDrawdownPct:       math.Round(maxDD*100) / 100,
 		CurrentDrawdownPct:   math.Round(curDD*100) / 100,
 		PeakDay:              ddPeakDay,
 		TroughDay:            troughDay,
 		RecoveredDay:         recoveredDay,
 		AnnualizedVolatility: volPtr,
+		SharpeRatio:          sharpePtr,
+		SortinoRatio:         sortinoPtr,
+		RiskFreeRatePct:      riskFreeAnnual * 100,
 		WinRatePct:           winRatePtr,
 		WinningDays:          winDays,
 		LosingDays:           loseDays,
@@ -629,6 +664,41 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		AlphaPct:             alphaPtr,
 		BenchmarkSeries:      benchSeries,
 	}
+}
+
+// computeMoneyWeightedReturnPct computes the cashflow-aware Money-Weighted Return (%) over the series.
+// Uses Modified Dietz for clean period-comparable MWR that aligns directly with TWRPct over the same range,
+// without distorted annualization spikes on short windows.
+func computeMoneyWeightedReturnPct(series []EquitySnapshot) *float64 {
+	if len(series) < 2 || series[0].Total <= 0 {
+		return nil
+	}
+	v0 := series[0].Total
+	v1 := series[len(series)-1].Total
+	n := len(series) - 1
+
+	totalCF := 0.0
+	weightedCF := 0.0
+	for i := 1; i <= n; i++ {
+		cf := series[i].NetCashFlow
+		if cf == 0 {
+			continue
+		}
+		totalCF += cf
+		// Time weight = remaining fraction of the period after cashflow occurs.
+		w := float64(n-i) / float64(n)
+		weightedCF += w * cf
+	}
+	denom := v0 + weightedCF
+	if denom <= 1e-6 {
+		return nil
+	}
+	mwr := ((v1 - v0 - totalCF) / denom) * 100.0
+	if math.IsNaN(mwr) || math.IsInf(mwr, 0) {
+		return nil
+	}
+	res := math.Round(mwr*100) / 100
+	return &res
 }
 
 func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float64) ([]BenchmarkSeriesPt, *float64) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"folio/internal/adapters/moomoo"
+	"folio/internal/adapters/sec"
 	"folio/internal/app/demo"
 	"folio/internal/domain"
 	"folio/internal/security"
@@ -237,13 +238,14 @@ func (s *Service) ResearchNews(ctx context.Context, symbol string, force, isDemo
 	}
 	if isDemo || s.cfgMgr.IsMock() {
 		return map[string]any{
-			"symbol":     sym,
-			"items":      demo.DemoNews(sym),
-			"source":     "demo",
-			"updated_at": time.Now().UTC().Format(time.RFC3339),
+			"symbol":      sym,
+			"items":       demo.DemoNews(sym),
+			"sec_filings": demo.DemoSECFilings(sym),
+			"source":      "demo",
+			"updated_at":  time.Now().UTC().Format(time.RFC3339),
 		}, nil
 	}
-	return s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func() map[string]any {
+	news := s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func() map[string]any {
 		cfg := s.cfgMgr.Current()
 		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 		items := []map[string]any{}
@@ -258,7 +260,64 @@ func (s *Service) ResearchNews(ctx context.Context, symbol string, force, isDemo
 			"source":     "live",
 			"updated_at": time.Now().UTC().Format(time.RFC3339),
 		}
-	}), nil
+	})
+	filings := s.ResearchSECFilings(ctx, sym, force, false)
+	out := make(map[string]any, len(news)+1)
+	for k, v := range news {
+		out[k] = v
+	}
+	out["sec_filings"] = filings
+	return out, nil
+}
+
+// ResearchSECFilings returns recent official SEC EDGAR filings (10-K/10-Q/8-K/Form 4) cached for 6 hours.
+func (s *Service) ResearchSECFilings(ctx context.Context, symbol string, force, isDemo bool) []sec.Filing {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return []sec.Filing{}
+	}
+	if isDemo || s.cfgMgr.IsMock() {
+		raw := demo.DemoSECFilings(sym)
+		out := make([]sec.Filing, 0, len(raw))
+		for _, item := range raw {
+			out = append(out, sec.Filing{
+				Form:            cleanStr(item["form"]),
+				FormLabel:       cleanStr(item["form_label"]),
+				FilingDate:      cleanStr(item["filing_date"]),
+				ReportDate:      cleanStr(item["report_date"]),
+				AccessionNumber: cleanStr(item["accession_number"]),
+				Description:     cleanStr(item["description"]),
+				URL:             cleanStr(item["url"]),
+			})
+		}
+		return out
+	}
+	if s.secCli == nil {
+		return []sec.Filing{}
+	}
+	cached := s.cachedResearch(ctx, sym, "sec_filings", researchFinTTL, force, func() map[string]any {
+		fCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		list, err := s.secCli.RecentFilings(fCtx, sym, 8)
+		if err != nil || list == nil {
+			list = []sec.Filing{}
+		}
+		return map[string]any{
+			"symbol":     sym,
+			"filings":    list,
+			"source":     "sec-edgar",
+			"updated_at": time.Now().UTC().Format(time.RFC3339),
+		}
+	})
+	rawBytes, err := json.Marshal(cached["filings"])
+	if err != nil {
+		return []sec.Filing{}
+	}
+	var out []sec.Filing
+	if json.Unmarshal(rawBytes, &out) != nil || out == nil {
+		return []sec.Filing{}
+	}
+	return out
 }
 
 func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl time.Duration, force bool, build func() map[string]any) map[string]any {

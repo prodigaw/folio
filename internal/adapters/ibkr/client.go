@@ -99,6 +99,7 @@ func (c *Client) Status(ctx context.Context) map[string]any {
 		"base_url":          ic.BaseURL,
 		"keepalive_seconds": ic.KeepaliveSeconds,
 		"currencies":        ic.Currencies,
+		"flex_configured":   c.FlexConfigured(),
 		"capabilities":      c.Capabilities(),
 	}
 	if !ic.Enabled {
@@ -387,9 +388,68 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 }
 
 func (c *Client) FetchTransactions(ctx context.Context, accountID string, start, end time.Time) ([]domain.BrokerTransaction, error) {
-	if c.IsMCPMode() {
-		return c.fetchTransactionsMCP(ctx, accountID)
+	var flexTxs []domain.BrokerTransaction
+	var flexErr error
+	if c.FlexConfigured() {
+		flexTxs, flexErr = c.FetchFlexTransactions(ctx, accountID)
 	}
+
+	var liveTxs []domain.BrokerTransaction
+	var liveErr error
+	if c.IsMCPMode() {
+		liveTxs, liveErr = c.fetchTransactionsMCP(ctx, accountID)
+	} else {
+		liveTxs, liveErr = c.fetchTransactionsGateway(ctx, accountID)
+	}
+
+	if len(flexTxs) == 0 && len(liveTxs) == 0 {
+		if flexErr != nil && liveErr != nil {
+			return nil, fmt.Errorf("IBKR Flex (%v) & 实时流水 (%v) 均获取失败", flexErr, liveErr)
+		}
+		if liveErr != nil {
+			return nil, liveErr
+		}
+		return nil, flexErr
+	}
+
+	// Merge Flex (authoritative full history: trades, dividends, withholding tax, splits)
+	// with live recent executions, deduplicating by OrderID + Symbol + Side + Date or TxID.
+	out := make([]domain.BrokerTransaction, 0, len(flexTxs)+len(liveTxs))
+	seenTx := map[string]bool{}
+	seenExecSig := map[string]bool{}
+	execSig := func(tx domain.BrokerTransaction) string {
+		if tx.TxType != "TRADE" {
+			return ""
+		}
+		if tx.OrderID != "" {
+			return tx.AccountID + "|" + tx.OrderID + "|" + tx.Symbol + "|" + tx.Side
+		}
+		return fmt.Sprintf("%s|%s|%s|%s|%.4f|%.2f", tx.AccountID, tx.TradeDate, tx.Symbol, tx.Side, tx.Quantity, tx.Price)
+	}
+	for _, tx := range flexTxs {
+		if seenTx[tx.TxID] {
+			continue
+		}
+		seenTx[tx.TxID] = true
+		if sig := execSig(tx); sig != "" {
+			seenExecSig[sig] = true
+		}
+		out = append(out, tx)
+	}
+	for _, tx := range liveTxs {
+		if seenTx[tx.TxID] {
+			continue
+		}
+		if sig := execSig(tx); sig != "" && seenExecSig[sig] {
+			continue
+		}
+		seenTx[tx.TxID] = true
+		out = append(out, tx)
+	}
+	return out, nil
+}
+
+func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string) ([]domain.BrokerTransaction, error) {
 	b, err := c.doJSON(ctx, http.MethodGet, "/iserver/account/trades", nil)
 	if err != nil {
 		return nil, err

@@ -157,16 +157,19 @@ func TestMCPEndpointAuthAndReadOnlyTools(t *testing.T) {
 	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 4 {
-		t.Fatalf("expected 4 tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 7 {
+		t.Fatalf("expected 7 tools, got %d", len(listResp.Result.Tools))
 	}
 
-	// 7. tools/call -> get_today_asset_summary, get_holdings, get_daily_briefing, get_portfolio_xray
+	// 7. tools/call -> all 7 read-only tools
 	toolCalls := []string{
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_today_asset_summary","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_holdings","arguments":{"sort_by":"day_change","limit":5}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_daily_briefing","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_portfolio_xray","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_symbol_research","arguments":{"symbol":"NVDA"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_tax_lots_and_wash_sale","arguments":{"method":"hifo"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_dividends_and_ledger","arguments":{"days":180,"limit":20}}}`,
 	}
 	for _, tc := range toolCalls {
 		rec := callMCP(tc)

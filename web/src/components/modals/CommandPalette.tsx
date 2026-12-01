@@ -18,6 +18,7 @@ import {
   Settings,
   SlidersHorizontal,
   SunMoon,
+  Terminal,
   Upload,
   X,
 } from 'lucide-react';
@@ -31,9 +32,11 @@ import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import { Badge, DeltaPill } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
 
+type PaletteGroup = '终端快捷指令' | '持仓与全市场美股检索' | '工作台导航' | '快捷操作';
+
 interface PaletteItem {
   id: string;
-  group: '持仓与全市场美股检索' | '工作台导航' | '快捷操作';
+  group: PaletteGroup;
   label: string;
   sub?: string;
   shortcut?: string;
@@ -135,6 +138,69 @@ export const CommandPalette: React.FC<{
     const q = query.trim();
     const qLower = q.toLowerCase();
     const upperQ = q.toUpperCase();
+
+    // Terminal command grammar (inspired by Bloomberg / Gloom: GP NVDA, DES AAPL, BUY MSFT, XRAY, LAB...)
+    const cmdItems: PaletteItem[] = [];
+    if (upperQ) {
+      const parts = upperQ.split(/\s+/).filter(Boolean);
+      const verb = parts[0];
+      const arg = parts[1] ?? '';
+      if ((verb === 'GP' || verb === 'DES' || verb === 'CHART' || verb === 'SEC') && isValidTickerSyntax(arg)) {
+        const isSec = verb === 'SEC';
+        cmdItems.push({
+          id: `cmd:${verb}:${arg}`,
+          group: '终端快捷指令',
+          label: `${verb} ${arg} · ${isSec ? '查看个股 SEC 公告与资讯' : verb === 'DES' ? '打开公司概览与财报投研' : '直达 K 线交互看盘'}`,
+          sub: `跳转至 /research/${arg}`,
+          shortcut: 'ENTER',
+          tickerSymbol: arg,
+          icon: <Terminal className="h-4 w-4" />,
+          run: () => {
+            navigate(`/research/${encodeURIComponent(arg)}`);
+            onClose();
+          },
+        });
+      } else if ((verb === 'BUY' || verb === 'SELL') && isValidTickerSyntax(arg) && canTrade && !isDemo) {
+        cmdItems.push({
+          id: `cmd:${verb}:${arg}`,
+          group: '终端快捷指令',
+          label: `${verb} ${arg} · 打开${verb === 'BUY' ? '买入' : '卖出'}委托工单`,
+          sub: '遵循券商整股/碎股约束与 180s 风控预检',
+          shortcut: 'ENTER',
+          tickerSymbol: arg,
+          icon: <PlusCircle className="h-4 w-4" />,
+          run: () => {
+            onClose();
+            onOpenTrade({ symbol: arg, side: verb });
+          },
+        });
+      } else if (parts.length === 1) {
+        const quickMap: Record<string, { label: string; sub: string; path: string }> = {
+          XRAY: { label: 'XRAY · 打开 ETF 穿透与 GICS 行业集中度', sub: '直达 /portfolio 持仓穿透', path: '/portfolio' },
+          LAB: { label: 'LAB · 打开策略与风控实验室', sub: 'HIFO 税损收割 · 洗售扫描 · 压力测试', path: '/lab' },
+          TAX: { label: 'TAX · 打开 HIFO 税批与分红账本', sub: '直达 /ledger 税务批次与股息日历', path: '/ledger' },
+          LEDGER: { label: 'LEDGER · 打开跨券商成交与分红账本', sub: '直达 /ledger', path: '/ledger' },
+          RADAR: { label: 'RADAR · 打开美股市场雷达与财报日历', sub: '直达 /radar', path: '/radar' },
+          COCKPIT: { label: 'COCKPIT · 返回资产驾驶舱总览', sub: '直达 /cockpit', path: '/cockpit' },
+          SETTINGS: { label: 'SETTINGS · 打开券商连接与系统设置', sub: 'Schwab / IBKR OAuth · MFA · 热配置', path: '/settings' },
+        };
+        const hit = quickMap[verb];
+        if (hit) {
+          cmdItems.push({
+            id: `cmd:nav:${verb}`,
+            group: '终端快捷指令',
+            label: hit.label,
+            sub: hit.sub,
+            shortcut: 'ENTER',
+            icon: <Terminal className="h-4 w-4" />,
+            run: () => {
+              navigate(hit.path);
+              onClose();
+            },
+          });
+        }
+      }
+    }
 
     const merged = new Map<string, SymbolSearchItem>();
     for (const loc of localPositionSearch(positions, q, q ? 8 : 5)) {
@@ -242,7 +308,7 @@ export const CommandPalette: React.FC<{
           )
         : list;
 
-    return [...posItems, ...filterList(navAll), ...filterList(actAll)];
+    return [...cmdItems, ...posItems, ...filterList(navAll), ...filterList(actAll)];
   }, [
     query,
     positions,
@@ -289,7 +355,8 @@ export const CommandPalette: React.FC<{
     }
   };
 
-  const groups: Array<'持仓与全市场美股检索' | '工作台导航' | '快捷操作'> = [
+  const groups: PaletteGroup[] = [
+    '终端快捷指令',
     '持仓与全市场美股检索',
     '工作台导航',
     '快捷操作',
@@ -330,7 +397,7 @@ export const CommandPalette: React.FC<{
             }}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="搜索代码 / 中文名 / 拼音（如 爱奇艺、英伟达、aqy、NVDA）或快捷命令…"
+            placeholder="搜索代码 / 中文 / 拼音，或终端指令（GP NVDA · DES AAPL · BUY MSFT · XRAY）…"
             className="flex-1 min-w-0 bg-transparent text-[15px] outline-none"
           />
           {query && (
@@ -499,7 +566,7 @@ export const CommandPalette: React.FC<{
           className="hidden sm:flex shrink-0 items-center justify-between px-4 py-2.5 text-[11.5px]"
           style={{ borderTop: '1px solid var(--border)', backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
         >
-          <span>支持美股代码、中文简称、全拼 / 首字母与错别字容错</span>
+          <span>支持美股检索、拼音容错与终端指令（GP/DES/BUY/SELL/XRAY/LAB）</span>
           <div className="flex items-center gap-3 num">
             <span className="inline-flex items-center gap-1">
               <kbd className="rounded px-1.5 py-0.5 text-[10.5px]" style={{ backgroundColor: 'var(--surface-hover)' }}>

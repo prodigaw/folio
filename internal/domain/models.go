@@ -302,12 +302,16 @@ type EquityMetrics struct {
 	TotalReturnAmt       float64             `json:"total_return_amt"`
 	TotalReturnPct       float64             `json:"total_return_pct"`
 	TWRPct               float64             `json:"twr_pct"`
+	MWRPct               *float64            `json:"mwr_pct,omitempty"`
 	MaxDrawdownPct       float64             `json:"max_drawdown_pct"`
 	CurrentDrawdownPct   float64             `json:"current_drawdown_pct"`
 	PeakDay              string              `json:"peak_day"`
 	TroughDay            string              `json:"trough_day"`
 	RecoveredDay         string              `json:"recovered_day"`
 	AnnualizedVolatility *float64            `json:"annualized_volatility"`
+	SharpeRatio          *float64            `json:"sharpe_ratio,omitempty"`
+	SortinoRatio         *float64            `json:"sortino_ratio,omitempty"`
+	RiskFreeRatePct      float64             `json:"risk_free_rate_pct,omitempty"`
 	WinRatePct           *float64            `json:"win_rate_pct"`
 	WinningDays          int                 `json:"winning_days"`
 	LosingDays           int                 `json:"losing_days"`

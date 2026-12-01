@@ -356,12 +356,16 @@ export interface EquityMetrics {
   total_return_amt: number;
   total_return_pct: number;
   twr_pct: number;
+  mwr_pct?: number | null;
   max_drawdown_pct: number;
   current_drawdown_pct: number;
   peak_day: string;
   trough_day: string;
   recovered_day: string;
   annualized_volatility: number | null;
+  sharpe_ratio?: number | null;
+  sortino_ratio?: number | null;
+  risk_free_rate_pct?: number;
   win_rate_pct: number | null;
   winning_days: number;
   losing_days: number;
@@ -809,9 +813,20 @@ export interface ResearchOrderBookResponse {
   updated_at: string;
 }
 
+export interface SECFilingItem {
+  form: string;
+  form_label: string;
+  filing_date: string;
+  report_date?: string;
+  accession_number: string;
+  description: string;
+  url: string;
+}
+
 export interface ResearchNewsResponse {
   symbol: string;
   items: Array<{ id?: string; symbol: string; title: string; source: string; time: string; url: string; summary?: string }>;
+  sec_filings?: SECFilingItem[];
   source: string;
 }
 

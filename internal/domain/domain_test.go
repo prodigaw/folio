@@ -227,3 +227,50 @@ func TestComputeEquityMetricsDailyBenchmarkUsesUSTradingDayAndOvernight(t *testi
 		}
 	}
 }
+
+func TestEquityMetricsSharpeSortinoAndMWR(t *testing.T) {
+	// 1. Multi-day oscillating uptrend with a mid-period deposit -> TWR, MWR, Sharpe & Sortino should all compute cleanly
+	rows := []domain.EquitySnapshot{
+		{Granularity: "daily", Day: "2026-10-01", Total: 10000},
+		{Granularity: "daily", Day: "2026-10-02", Total: 10150},
+		{Granularity: "daily", Day: "2026-10-03", Total: 10020},
+		{Granularity: "daily", Day: "2026-10-04", Total: 10280},
+		{Granularity: "daily", Day: "2026-10-05", Total: 15450, NetCashFlow: 5000}, // +$5k deposit + $170 gain
+		{Granularity: "daily", Day: "2026-10-06", Total: 15290},
+		{Granularity: "daily", Day: "2026-10-07", Total: 15680},
+		{Granularity: "daily", Day: "2026-10-08", Total: 15920},
+	}
+	m := domain.ComputeEquityMetrics("1m", rows)
+	if m == nil {
+		t.Fatal("expected non-nil metrics")
+	}
+	if m.MWRPct == nil || *m.MWRPct <= 0 {
+		t.Fatalf("expected positive MWRPct, got %v", m.MWRPct)
+	}
+	if m.SharpeRatio == nil || *m.SharpeRatio <= 0 {
+		t.Fatalf("expected positive SharpeRatio, got %v", m.SharpeRatio)
+	}
+	if m.SortinoRatio == nil || *m.SortinoRatio <= 0 {
+		t.Fatalf("expected positive SortinoRatio, got %v", m.SortinoRatio)
+	}
+	if m.RiskFreeRatePct != 4.25 {
+		t.Fatalf("expected RiskFreeRatePct=4.25, got %.2f", m.RiskFreeRatePct)
+	}
+
+	// 2. Flat series -> Sharpe & Sortino MUST stay nil (never NaN/Inf!)
+	flat := []domain.EquitySnapshot{
+		{Granularity: "daily", Day: "2026-10-01", Total: 10000},
+		{Granularity: "daily", Day: "2026-10-02", Total: 10000},
+		{Granularity: "daily", Day: "2026-10-03", Total: 10000},
+		{Granularity: "daily", Day: "2026-10-04", Total: 10000},
+		{Granularity: "daily", Day: "2026-10-05", Total: 10000},
+		{Granularity: "daily", Day: "2026-10-06", Total: 10000},
+	}
+	mf := domain.ComputeEquityMetrics("1m", flat)
+	if mf == nil {
+		t.Fatal("expected non-nil flat metrics")
+	}
+	if mf.SharpeRatio != nil || mf.SortinoRatio != nil {
+		t.Fatalf("expected nil Sharpe/Sortino on flat series, got sharpe=%v sortino=%v", mf.SharpeRatio, mf.SortinoRatio)
+	}
+}

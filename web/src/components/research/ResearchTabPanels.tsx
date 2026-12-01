@@ -4,6 +4,7 @@ import {
   BarChart3,
   Calendar,
   ExternalLink,
+  FileText,
   Layers,
   Newspaper,
   ShieldCheck,
@@ -1209,6 +1210,7 @@ export const NewsPanel: React.FC<{
 }> = ({ symbol, overview, newsData, newsLoading }) => {
   const fund = overview?.fund;
   const items = newsData?.items ?? [];
+  const filings = newsData?.sec_filings ?? [];
 
   const hasCatalyst = Boolean(fund?.next_ex || fund?.last_ex || (fund?.splits && fund.splits.length > 0));
 
@@ -1251,6 +1253,80 @@ export const NewsPanel: React.FC<{
             </span>
           )}
         </div>
+      )}
+
+      {filings.length > 0 && (
+        <Card
+          title={`${symbol} SEC EDGAR 官方原始公告`}
+          subtitle={`直连美国证监会 EDGAR 监管库（10-K / 10-Q / 8-K / Form 4），共 ${filings.length} 份近期文件`}
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+            {filings.slice(0, 8).map((f) => {
+              const safeHref = safeExternalUrl(f.url);
+              const badgeTone =
+                f.form.startsWith('10-K') || f.form === '20-F'
+                  ? 'accent'
+                  : f.form.startsWith('10-Q')
+                    ? 'info'
+                    : f.form === '8-K' || f.form === '6-K'
+                      ? 'warning'
+                      : 'neutral';
+              const inner = (
+                <div className="flex items-start justify-between gap-2.5 w-full">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Badge tone={badgeTone}>{f.form_label || f.form}</Badge>
+                      <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        披露 {f.filing_date}
+                        {f.report_date && f.report_date !== f.filing_date ? ` · 报告期 ${f.report_date}` : ''}
+                      </span>
+                    </div>
+                    <div
+                      className="text-[12.5px] font-medium truncate group-hover:text-[var(--accent)] transition-colors"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {f.description || f.form_label}
+                    </div>
+                  </div>
+                  {safeHref ? (
+                    <ExternalLink
+                      className="h-3.5 w-3.5 shrink-0 mt-1 opacity-55 group-hover:opacity-100 transition-opacity"
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 shrink-0 mt-1" style={{ color: 'var(--text-muted)' }} />
+                  )}
+                </div>
+              );
+              return safeHref ? (
+                <a
+                  key={f.accession_number || `${f.form}-${f.filing_date}`}
+                  href={safeHref}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="group press row-hover rounded-2xl px-3.5 py-3 flex items-center"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
+                >
+                  {inner}
+                </a>
+              ) : (
+                <div
+                  key={f.accession_number || `${f.form}-${f.filing_date}`}
+                  className="rounded-2xl px-3.5 py-3 flex items-center"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                  }}
+                >
+                  {inner}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
       )}
 
       <Card

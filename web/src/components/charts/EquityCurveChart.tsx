@@ -1848,7 +1848,9 @@ export const EquityCurveChart: React.FC<{
             <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
               {benchRetPct !== null
                 ? `${activeBenchSym} ${fmtPct(benchRetPct)}`
-                : `${fmtCompactMoney(computed.firstPt.total, privacy)} → ${fmtCompactMoney(computed.lastPt.total, privacy)}`}
+                : !isSubAccountScoped && metrics?.mwr_pct !== null && metrics?.mwr_pct !== undefined
+                  ? `MWR ${fmtPct(metrics.mwr_pct)} · ${fmtCompactMoney(computed.firstPt.total, privacy)} → ${fmtCompactMoney(computed.lastPt.total, privacy)}`
+                  : `${fmtCompactMoney(computed.firstPt.total, privacy)} → ${fmtCompactMoney(computed.lastPt.total, privacy)}`}
             </div>
           </div>
 
@@ -1918,8 +1920,19 @@ export const EquityCurveChart: React.FC<{
               </span>
             </div>
             <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-              {metrics?.best_day ? `佳 ${fmtPct(metrics.best_day.pct)}` : `涨 ${metrics?.winning_days ?? 0}`}
-              {metrics?.worst_day ? ` · 差 ${fmtPct(metrics.worst_day.pct)}` : ` · 跌 ${metrics?.losing_days ?? 0}`}
+              {!isSubAccountScoped && metrics?.sharpe_ratio !== null && metrics?.sharpe_ratio !== undefined ? (
+                <>
+                  夏普 {metrics.sharpe_ratio.toFixed(2)}
+                  {metrics.sortino_ratio !== null && metrics.sortino_ratio !== undefined
+                    ? ` · 索提诺 ${metrics.sortino_ratio.toFixed(2)}`
+                    : ''}
+                </>
+              ) : (
+                <>
+                  {metrics?.best_day ? `佳 ${fmtPct(metrics.best_day.pct)}` : `涨 ${metrics?.winning_days ?? 0}`}
+                  {metrics?.worst_day ? ` · 差 ${fmtPct(metrics.worst_day.pct)}` : ` · 跌 ${metrics?.losing_days ?? 0}`}
+                </>
+              )}
             </div>
           </div>
         </div>

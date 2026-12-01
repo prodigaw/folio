@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -240,9 +241,9 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 				},
 				"serverInfo": map[string]any{
 					"name":    "folio-workstation",
-					"version": "4.0.0",
+					"version": "4.1.0",
 				},
-				"instructions": "Read-only US equity & ETF portfolio MCP server for Folio Workstation. Use get_today_asset_summary for today's total assets, cash, and P&L; get_holdings for position details; get_daily_briefing for structured portfolio diagnostics; and get_portfolio_xray for sector and asset-type concentration.",
+				"instructions": "Read-only US equity & ETF portfolio MCP server for Folio Workstation. Available tools: get_today_asset_summary (assets & daily P&L), get_holdings (positions & fractional lots), get_daily_briefing (structured risk diagnostics), get_portfolio_xray (ETF penetration & GICS concentration), get_symbol_research (quote, fundamentals with deterministic status, analyst targets, and SEC EDGAR filings), get_tax_lots_and_wash_sale (HIFO/FIFO/AVG open lots, tax-loss harvesting, and IRS 30-day wash-sale scan), and get_dividends_and_ledger (received/upcoming dividends, tax estimates, and recent broker transactions).",
 			},
 		}, true
 
@@ -387,6 +388,77 @@ func mcpReadOnlyTools() []mcpToolDef {
 			},
 			Annotations: ro,
 		},
+		{
+			Name:        "get_symbol_research",
+			Description: "Get US stock or ETF research snapshot: live quote, fundamentals with deterministic ok/not_meaningful metric status, analyst targets, recent official SEC EDGAR filings (10-K/10-Q/8-K/Form 4), and current holding summary if held.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"symbol"},
+				"properties": map[string]any{
+					"symbol": map[string]any{
+						"type":        "string",
+						"description": "US stock or ETF ticker symbol (e.g. NVDA, AAPL, VOO).",
+					},
+				},
+				"additionalProperties": false,
+			},
+			Annotations: ro,
+		},
+		{
+			Name:        "get_tax_lots_and_wash_sale",
+			Description: "Inspect open tax lots (default HIFO, or FIFO/AVG) and run tax-loss harvesting + IRS Section 1091 30-day wash-sale risk scan across accounts.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"method": map[string]any{
+						"type":        "string",
+						"enum":        []string{"hifo", "fifo", "avg"},
+						"description": "Cost basis method (default: hifo).",
+					},
+					"symbol": map[string]any{
+						"type":        "string",
+						"description": "Optional ticker filter.",
+					},
+					"short_term_rate_pct": map[string]any{
+						"type":        "number",
+						"description": "Optional short-term tax rate % for harvest estimation (default 35).",
+					},
+					"long_term_rate_pct": map[string]any{
+						"type":        "number",
+						"description": "Optional long-term tax rate % for harvest estimation (default 15).",
+					},
+				},
+				"additionalProperties": false,
+			},
+			Annotations: ro,
+		},
+		{
+			Name:        "get_dividends_and_ledger",
+			Description: "Get received cash dividends, 45-day upcoming ex-dividend forecast, estimated after-tax yield, and recent normalized broker transactions.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"symbol": map[string]any{
+						"type":        "string",
+						"description": "Optional ticker filter.",
+					},
+					"days": map[string]any{
+						"type":        "integer",
+						"minimum":     1,
+						"maximum":     730,
+						"description": "Lookback days for recent transactions (default: 90).",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"minimum":     1,
+						"maximum":     100,
+						"description": "Max recent transactions to include (default: 30).",
+					},
+				},
+				"additionalProperties": false,
+			},
+			Annotations: ro,
+		},
 	}
 }
 
@@ -422,6 +494,35 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		}
 		funds, _ := s.store.GetFundamentals(ctx)
 		return domain.ComputeXRay(pf, funds, strings.TrimSpace(args.Account)), nil
+	case "get_symbol_research":
+		var args struct {
+			Symbol string `json:"symbol"`
+		}
+		if len(bytes.TrimSpace(rawArgs)) > 0 {
+			_ = json.Unmarshal(rawArgs, &args)
+		}
+		return s.mcpSymbolResearch(ctx, args.Symbol)
+	case "get_tax_lots_and_wash_sale":
+		var args struct {
+			Method           string  `json:"method"`
+			Symbol           string  `json:"symbol"`
+			ShortTermRatePct float64 `json:"short_term_rate_pct"`
+			LongTermRatePct  float64 `json:"long_term_rate_pct"`
+		}
+		if len(bytes.TrimSpace(rawArgs)) > 0 {
+			_ = json.Unmarshal(rawArgs, &args)
+		}
+		return s.mcpTaxLotsAndWashSale(ctx, args.Method, args.Symbol, args.ShortTermRatePct, args.LongTermRatePct)
+	case "get_dividends_and_ledger":
+		var args struct {
+			Symbol string `json:"symbol"`
+			Days   int    `json:"days"`
+			Limit  int    `json:"limit"`
+		}
+		if len(bytes.TrimSpace(rawArgs)) > 0 {
+			_ = json.Unmarshal(rawArgs, &args)
+		}
+		return s.mcpDividendsAndLedger(ctx, args.Symbol, args.Days, args.Limit)
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}
@@ -642,5 +743,198 @@ func (s *Server) mcpHoldings(ctx context.Context, symbolFilter string, sortBy st
 		"cash":         pf.Cash,
 		"day_change":   pf.DayChange,
 		"holdings":     rows,
+	}, nil
+}
+
+// mcpMetric builds a deterministic value/status envelope (inspired by calc/SPEC.md)
+// so AI clients never mistake missing or negative-denominator ratios for valid numbers.
+func mcpMetric(val float64, ok bool, unit, reason string) map[string]any {
+	if !ok || math.IsNaN(val) || math.IsInf(val, 0) {
+		return map[string]any{
+			"status": "not_meaningful",
+			"value":  nil,
+			"unit":   unit,
+			"reason": reason,
+		}
+	}
+	return map[string]any{
+		"status": "ok",
+		"value":  math.Round(val*10000) / 10000,
+		"unit":   unit,
+	}
+}
+
+func (s *Server) mcpSymbolResearch(ctx context.Context, symbol string) (map[string]any, error) {
+	sym, err := domain.ValidateSymbol(symbol)
+	if err != nil {
+		return nil, fmt.Errorf("invalid US ticker symbol: %w", err)
+	}
+	detail, err := s.insightSv.SymbolDetail(ctx, sym, false, false, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load research detail for %s: %w", sym, err)
+	}
+	filings := s.insightSv.ResearchSECFilings(ctx, sym, false, false)
+
+	// Extract deterministic metric hygiene for key valuation ratios
+	metricHealth := map[string]any{}
+	if fundMap, ok := detail["fund"].(map[string]any); ok {
+		pe := domain.Float64(domain.D(fundMap["pe"]), 4)
+		if pe > 0 && pe < 10000 {
+			metricHealth["pe_ttm"] = mcpMetric(pe, true, "x", "")
+		} else if pe < 0 {
+			metricHealth["pe_ttm"] = mcpMetric(0, false, "x", "negative_earnings")
+		} else {
+			metricHealth["pe_ttm"] = mcpMetric(0, false, "x", "unavailable")
+		}
+		pb := domain.Float64(domain.D(fundMap["pb"]), 4)
+		metricHealth["pb"] = mcpMetric(pb, pb > 0, "x", "unavailable_or_negative_book")
+		divy := domain.Float64(domain.D(fundMap["divy"]), 4)
+		metricHealth["dividend_yield_pct"] = mcpMetric(divy, divy >= 0, "%", "unavailable")
+	}
+
+	// Attach user's current holding snapshot if held (without raw account IDs)
+	var holding map[string]any
+	if pf, err := s.engine.PortfolioSummary(ctx); err == nil {
+		for _, p := range pf.Positions {
+			if strings.EqualFold(p.Symbol, sym) {
+				holding = map[string]any{
+					"quantity":       p.Quantity,
+					"avg_cost":       p.AvgCost,
+					"market_value":   p.MarketValue,
+					"unrealized_pl":  p.UnrealizedPL,
+					"unrealized_pct": p.UnrealizedPct,
+					"weight_pct":     p.Weight,
+					"brokers":        p.Brokers,
+				}
+				break
+			}
+		}
+	}
+
+	return map[string]any{
+		"symbol":        sym,
+		"quote":         detail["quote"],
+		"is_etf":        detail["is_etf"],
+		"fund":          detail["fund"],
+		"metric_health": metricHealth,
+		"analyst":       detail["analyst"],
+		"sec_filings":   filings,
+		"holding":       holding,
+	}, nil
+}
+
+func (s *Server) mcpTaxLotsAndWashSale(ctx context.Context, method, symbol string, stRate, ltRate float64) (map[string]any, error) {
+	normMethod := domain.NormalizeCostBasisMethod(method)
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym != "" {
+		validSym, err := domain.ValidateSymbol(sym)
+		if err != nil {
+			return nil, fmt.Errorf("invalid symbol filter: %w", err)
+		}
+		sym = validSym
+	}
+
+	openLots, err := s.ledgerSvc.OpenLots(ctx, sym, "", normMethod, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load open tax lots: %w", err)
+	}
+	sanitizedLots := make([]domain.OpenTaxLot, 0, len(openLots))
+	for _, lot := range openLots {
+		lot.AccountID = ""
+		sanitizedLots = append(sanitizedLots, lot)
+	}
+
+	if stRate <= 0 {
+		stRate = 35.0
+	}
+	if ltRate <= 0 {
+		ltRate = 15.0
+	}
+	harvest, err := s.labSvc.TaxHarvest(ctx, stRate, ltRate, "", false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to run tax-loss harvesting scan: %w", err)
+	}
+	filteredCandidates := make([]domain.TaxHarvestCandidate, 0, len(harvest.Candidates))
+	for _, c := range harvest.Candidates {
+		if sym != "" && !strings.EqualFold(c.Symbol, sym) {
+			continue
+		}
+		c.AccountID = ""
+		filteredCandidates = append(filteredCandidates, c)
+	}
+	harvest.Candidates = filteredCandidates
+	harvest.CandidateCount = len(filteredCandidates)
+
+	return map[string]any{
+		"method":          normMethod,
+		"symbol_filter":   sym,
+		"open_lots_count": len(sanitizedLots),
+		"open_lots":       sanitizedLots,
+		"tax_harvest":     harvest,
+	}, nil
+}
+
+func (s *Server) mcpDividendsAndLedger(ctx context.Context, symbol string, days, limit int) (map[string]any, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym != "" {
+		validSym, err := domain.ValidateSymbol(sym)
+		if err != nil {
+			return nil, fmt.Errorf("invalid symbol filter: %w", err)
+		}
+		sym = validSym
+	}
+	if days <= 0 || days > 730 {
+		days = 90
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+
+	pf, err := s.engine.PortfolioSummary(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load portfolio summary: %w", err)
+	}
+	funds, _ := s.store.GetFundamentals(ctx)
+	divReport, err := s.ledgerSvc.DividendsReport(ctx, pf, funds, "", false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to compute dividends report: %w", err)
+	}
+	for i := range divReport.Received {
+		divReport.Received[i].AccountID = ""
+	}
+	if sym != "" {
+		rec := make([]domain.ReceivedDividendItem, 0)
+		for _, r := range divReport.Received {
+			if strings.EqualFold(r.Symbol, sym) {
+				rec = append(rec, r)
+			}
+		}
+		divReport.Received = rec
+		up := make([]domain.UpcomingDividendItem, 0)
+		for _, u := range divReport.Upcoming45D {
+			if strings.EqualFold(u.Symbol, sym) {
+				up = append(up, u)
+			}
+		}
+		divReport.Upcoming45D = up
+	}
+
+	txs, err := s.ledgerSvc.Transactions(ctx, "ALL", sym, "", days, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load transactions: %w", err)
+	}
+	if len(txs) > limit {
+		txs = txs[:limit]
+	}
+	for i := range txs {
+		txs[i].AccountID = ""
+	}
+
+	return map[string]any{
+		"symbol_filter":       sym,
+		"lookback_days":       days,
+		"dividends":           divReport,
+		"transactions_count":  len(txs),
+		"recent_transactions": txs,
 	}, nil
 }

@@ -276,3 +276,46 @@ func DemoSignals(sym string) map[string]any {
 		"source": "demo",
 	}
 }
+
+func DemoSECFilings(sym string) []map[string]any {
+	u := strings.ToUpper(strings.TrimSpace(sym))
+	now := time.Now().UTC()
+	return []map[string]any{
+		{
+			"form":             "10-Q",
+			"form_label":       "季报 (10-Q)",
+			"filing_date":      now.AddDate(0, 0, -18).Format("2006-01-02"),
+			"report_date":      now.AddDate(0, -1, 0).Format("2006-01-02"),
+			"accession_number": "0000000000-26-000101",
+			"description":      u + " Quarterly Report (SEC EDGAR 演示条目)",
+			"url":              "https://www.sec.gov/edgar/searchedgar/companysearch",
+		},
+		{
+			"form":             "8-K",
+			"form_label":       "重大事件 (8-K)",
+			"filing_date":      now.AddDate(0, 0, -32).Format("2006-01-02"),
+			"report_date":      now.AddDate(0, 0, -32).Format("2006-01-02"),
+			"accession_number": "0000000000-26-000089",
+			"description":      u + " Current Report — Results of Operations & Guidance",
+			"url":              "https://www.sec.gov/edgar/searchedgar/companysearch",
+		},
+		{
+			"form":             "4",
+			"form_label":       "高管交易 (Form 4)",
+			"filing_date":      now.AddDate(0, 0, -45).Format("2006-01-02"),
+			"report_date":      now.AddDate(0, 0, -46).Format("2006-01-02"),
+			"accession_number": "0000000000-26-000074",
+			"description":      u + " Statement of Changes in Beneficial Ownership",
+			"url":              "https://www.sec.gov/edgar/searchedgar/companysearch",
+		},
+		{
+			"form":             "10-K",
+			"form_label":       "年报 (10-K)",
+			"filing_date":      now.AddDate(0, -4, 0).Format("2006-01-02"),
+			"report_date":      now.AddDate(0, -5, 0).Format("2006-01-02"),
+			"accession_number": "0000000000-26-000012",
+			"description":      u + " Annual Report pursuant to Section 13 or 15(d)",
+			"url":              "https://www.sec.gov/edgar/searchedgar/companysearch",
+		},
+	}
+}

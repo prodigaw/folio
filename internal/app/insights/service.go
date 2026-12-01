@@ -13,6 +13,7 @@ import (
 
 	"folio/internal/adapters/moomoo"
 	"folio/internal/adapters/schwab"
+	"folio/internal/adapters/sec"
 	"folio/internal/app/demo"
 	"folio/internal/app/quotes"
 	"folio/internal/config"
@@ -119,6 +120,7 @@ type Service struct {
 	clock     *domain.MarketClock
 	moomooCli *moomoo.RestClient
 	schwabCli *schwab.Client
+	secCli    *sec.Client
 
 	mu             sync.RWMutex
 	fundRunning    bool
@@ -136,6 +138,7 @@ func NewService(cfgMgr *config.Manager, store *sqlite.Store, clock *domain.Marke
 		clock:          clock,
 		moomooCli:      mm,
 		schwabCli:      sc,
+		secCli:         sec.NewClient(),
 		detailCache:    map[string]detailCacheEntry{},
 		liveQuoteCache: map[string]liveQuoteEntry{},
 		searchCache:    map[string]searchCacheEntry{},
