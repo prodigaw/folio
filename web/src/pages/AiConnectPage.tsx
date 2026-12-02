@@ -306,7 +306,7 @@ export const AiConnectPage: React.FC<{
   const serviceReady = Boolean(overview?.enabled);
 
   return (
-    <div className="space-y-6 pb-20" data-testid="ai-connect-page">
+    <div className="space-y-4 pb-12" data-testid="ai-connect-page">
       <PageHeaderCard<AiTab>
         title="AI 开放接口与 MCP 中心"
         subtitle="把你的实时美股持仓、盈亏、ETF 穿透与税批数据安全接入任意 AI 助手 —— 支持 MCP、OpenAPI 与一键复制"
@@ -375,7 +375,7 @@ export const AiConnectPage: React.FC<{
         ]}
       />
 
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-4">
         {isLoading && !overview && (
           <div className="space-y-4">
             <Skeleton className="h-32 w-full rounded-2xl" />

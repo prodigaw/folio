@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, AlertTriangle, CheckCircle2, Info, AlertCircle, RefreshCw, Search } from 'lucide-react';
 import { useOverlayNotifications } from '../../context/PreferencesContext';
@@ -282,6 +282,97 @@ export const DeltaPill: React.FC<{
     >
       {text}
     </span>
+  );
+};
+
+// --- Subtle Live Quote Tick Flash (respects US/CN market tokens & prefers-reduced-motion) ---
+export const PriceTick: React.FC<{
+  value: number | null | undefined;
+  children: React.ReactNode;
+  className?: string;
+  style?: React.CSSProperties;
+}> = ({ value, children, className = '', style }) => {
+  const prevRef = useRef<number | null | undefined>(value);
+  const [flash, setFlash] = useState<'up' | 'down' | null>(null);
+
+  useEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = value;
+    if (
+      prev !== null &&
+      prev !== undefined &&
+      value !== null &&
+      value !== undefined &&
+      Number.isFinite(prev) &&
+      Number.isFinite(value) &&
+      Math.abs(value - prev) > 1e-6
+    ) {
+      setFlash(value > prev ? 'up' : 'down');
+      const timer = window.setTimeout(() => setFlash(null), 440);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [value]);
+
+  const flashCls = flash === 'up' ? 'tick-up' : flash === 'down' ? 'tick-down' : '';
+  return (
+    <span className={`inline-block px-0.5 -mx-0.5 ${flashCls} ${className}`} style={style}>
+      {children}
+    </span>
+  );
+};
+
+// --- Compact Inline 52-Week Range Bar ---
+export const Range52WBar: React.FC<{
+  price: number | null | undefined;
+  low: number | null | undefined;
+  high: number | null | undefined;
+  className?: string;
+}> = ({ price, low, high, className = 'w-16' }) => {
+  if (
+    price === null ||
+    price === undefined ||
+    low === null ||
+    low === undefined ||
+    high === null ||
+    high === undefined ||
+    !Number.isFinite(price) ||
+    !Number.isFinite(low) ||
+    !Number.isFinite(high) ||
+    high <= low ||
+    low <= 0
+  ) {
+    return (
+      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        —
+      </span>
+    );
+  }
+  const pct = Math.max(0, Math.min(100, ((price - low) / (high - low)) * 100));
+  const dotColor = pct >= 85 ? 'var(--market-up)' : pct <= 18 ? 'var(--market-down)' : 'var(--accent)';
+  return (
+    <div
+      className="inline-flex flex-col items-end gap-0.5"
+      title={`52W 区间: $${low.toFixed(2)} – $${high.toFixed(2)}（当前分位 ${pct.toFixed(0)}%）`}
+    >
+      <div className={`relative h-1.5 rounded-full ${className}`} style={{ backgroundColor: 'var(--surface-inset)' }}>
+        <div
+          className="h-full rounded-full opacity-45"
+          style={{ width: `${Math.max(6, pct)}%`, backgroundColor: dotColor }}
+        />
+        <span
+          className="absolute top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full"
+          style={{
+            left: `calc(${pct}% - 5px)`,
+            backgroundColor: dotColor,
+            boxShadow: '0 0 0 1.5px var(--surface)',
+          }}
+        />
+      </div>
+      <span className="num text-[10px] leading-none" style={{ color: 'var(--text-muted)' }}>
+        {pct.toFixed(0)}%
+      </span>
+    </div>
   );
 };
 

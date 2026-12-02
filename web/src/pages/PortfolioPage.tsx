@@ -17,7 +17,7 @@ import {
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
-import { useInvalidatePortfolio, useTradeOrdersQuery, useXRayQuery } from '../hooks/useAppQueries';
+import { useCalendarQuery, useInvalidatePortfolio, useTradeOrdersQuery, useXRayQuery } from '../hooks/useAppQueries';
 import type { StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
 import {
   directionColor,
@@ -36,6 +36,7 @@ import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { QuickPeekDrawer } from '../components/drawers/QuickPeekDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
   Badge,
@@ -45,8 +46,10 @@ import {
   EmptyState,
   IconButton,
   PageHeaderCard,
+  PriceTick,
   ProgressBar,
   QueryErrorPanel,
+  Range52WBar,
   SearchInput,
   SegmentedControl,
   Skeleton,
@@ -58,6 +61,7 @@ import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 type PortfolioTab = 'holdings' | 'xray' | 'dividends' | 'orders';
 const PORTFOLIO_TABS: PortfolioTab[] = ['holdings', 'xray', 'dividends', 'orders'];
 type MatrixView = 'overview' | 'momentum' | 'valuation';
+type QuickFilterKey = 'ALL' | 'UP' | 'DOWN' | 'GAIN' | 'LOSS' | 'DIV' | 'ETF';
 type MobileColGroup = 'pl' | 'hifo' | 'momentum' | 'valuation';
 type PositionSortKey =
   | 'symbol'
@@ -166,6 +170,7 @@ export const PortfolioPage: React.FC<{
   const rawTab = searchParams.get('tab') as PortfolioTab | null;
   const tab: PortfolioTab = rawTab && PORTFOLIO_TABS.includes(rawTab) ? rawTab : 'holdings';
   const [brokerFilter, setBrokerFilter] = useState<'ALL' | 'schwab' | 'ibkr'>('ALL');
+  const [quickFilter, setQuickFilter] = useState<QuickFilterKey>('ALL');
   const [viewMode, setViewMode] = useState<MatrixView>('overview');
   const [mobileColGroup, setMobileColGroup] = useState<MobileColGroup>('pl');
   const [mobileColOrder, setMobileColOrder] = useState<Record<MobileColGroup, MobileColId[]>>(loadMobileColOrder);
@@ -204,10 +209,36 @@ export const PortfolioPage: React.FC<{
   const scopedPositions = scopedView?.positions ?? positions;
   const slicedCash = scopedView?.cash ?? 0;
 
+  const quickFilterCounts = useMemo(() => {
+    let up = 0;
+    let down = 0;
+    let gain = 0;
+    let loss = 0;
+    let div = 0;
+    let etf = 0;
+    for (const p of scopedPositions) {
+      if ((p.day_change_pct ?? 0) > 0) up++;
+      if ((p.day_change_pct ?? 0) < 0) down++;
+      if ((p.unrealized_pl ?? 0) > 0) gain++;
+      if ((p.unrealized_pl ?? 0) < 0) loss++;
+      if ((p.dividend_yield ?? 0) >= 2) div++;
+      if (p.asset_type === 'ETF') etf++;
+    }
+    return { ALL: scopedPositions.length, UP: up, DOWN: down, GAIN: gain, LOSS: loss, DIV: div, ETF: etf };
+  }, [scopedPositions]);
+
   const filteredPositions = useMemo(() => {
-    if (!search.trim()) return scopedPositions;
-    return scopedPositions.filter((p) => matchesPositionFuzzy(p, search));
-  }, [scopedPositions, search]);
+    let list = scopedPositions;
+    if (quickFilter === 'UP') list = list.filter((p) => (p.day_change_pct ?? 0) > 0);
+    else if (quickFilter === 'DOWN') list = list.filter((p) => (p.day_change_pct ?? 0) < 0);
+    else if (quickFilter === 'GAIN') list = list.filter((p) => (p.unrealized_pl ?? 0) > 0);
+    else if (quickFilter === 'LOSS') list = list.filter((p) => (p.unrealized_pl ?? 0) < 0);
+    else if (quickFilter === 'DIV') list = list.filter((p) => (p.dividend_yield ?? 0) >= 2);
+    else if (quickFilter === 'ETF') list = list.filter((p) => p.asset_type === 'ETF');
+
+    if (!search.trim()) return list;
+    return list.filter((p) => matchesPositionFuzzy(p, search));
+  }, [scopedPositions, quickFilter, search]);
 
   const toggleSort = (key: PositionSortKey) => {
     if (sortKey === key) {
@@ -409,8 +440,8 @@ export const PortfolioPage: React.FC<{
   };
 
   const filteredStats = useMemo(() => {
-    const isFiltered = Boolean(acctQuery || brokerFilter !== 'ALL' || search.trim());
-    if (!search.trim() && scopedView) {
+    const isFiltered = Boolean(acctQuery || brokerFilter !== 'ALL' || quickFilter !== 'ALL' || search.trim());
+    if (!search.trim() && quickFilter === 'ALL' && scopedView) {
       return {
         isFiltered,
         mv: scopedView.mv,
@@ -449,7 +480,7 @@ export const PortfolioPage: React.FC<{
       cash: slicedCash,
       top5: sortedWeights,
     };
-  }, [acctQuery, brokerFilter, search, portfolio, filteredPositions, slicedCash]);
+  }, [acctQuery, brokerFilter, quickFilter, search, portfolio, filteredPositions, slicedCash]);
 
   useEffect(() => {
     const q = search.trim();
@@ -481,6 +512,7 @@ export const PortfolioPage: React.FC<{
     error: xrayErrObj,
     refetch: refetchXRay,
   } = useXRayQuery(acctQuery, Boolean(portfolio && (tab === 'xray' || editMode)));
+  const { data: calData } = useCalendarQuery(14, Boolean(portfolio));
   const {
     data: ordersData,
     isLoading: ordersLoading,
@@ -522,7 +554,7 @@ export const PortfolioPage: React.FC<{
       return widget.type === 'portfolio_holdings' || widget.type.startsWith('custom_');
     }
     if (tab === 'xray') {
-      return ['portfolio_allocation', 'portfolio_sectors', 'portfolio_xray_stocks', 'allocation_donut'].includes(widget.type);
+      return ['portfolio_allocation', 'portfolio_sectors', 'portfolio_xray_stocks', 'allocation_donut', 'portfolio_pulse'].includes(widget.type);
     }
     if (tab === 'dividends') {
       return ['dividend_bars', 'heatmap'].includes(widget.type);
@@ -1069,6 +1101,69 @@ export const PortfolioPage: React.FC<{
               </div>
             )}
 
+            {/* Quick Multi-Dimensional Filter Chips */}
+            {scopedPositions.length > 0 && (
+              <div
+                data-testid="portfolio-filter-chips"
+                className="flex flex-wrap items-center gap-1.5 mb-3.5"
+              >
+                {(
+                  [
+                    { key: 'ALL', label: '全部', count: quickFilterCounts.ALL },
+                    { key: 'UP', label: '今日上涨', count: quickFilterCounts.UP },
+                    { key: 'DOWN', label: '今日回调', count: quickFilterCounts.DOWN },
+                    { key: 'GAIN', label: '浮盈', count: quickFilterCounts.GAIN },
+                    { key: 'LOSS', label: '浮亏', count: quickFilterCounts.LOSS },
+                    { key: 'DIV', label: '高股息 ≥2%', count: quickFilterCounts.DIV },
+                    { key: 'ETF', label: '仅 ETF', count: quickFilterCounts.ETF },
+                  ] as Array<{ key: QuickFilterKey; label: string; count: number }>
+                ).map((chip) => {
+                  const active = quickFilter === chip.key;
+                  const disabled = chip.key !== 'ALL' && chip.count === 0;
+                  return (
+                    <button
+                      key={chip.key}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setQuickFilter(active && chip.key !== 'ALL' ? 'ALL' : chip.key)}
+                      className="press inline-flex items-center gap-1.5 h-7 rounded-full px-2.5 text-[11.5px] font-semibold cursor-pointer transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                      style={
+                        active
+                          ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
+                          : {
+                              backgroundColor: 'var(--surface-subtle)',
+                              color: 'var(--text-secondary)',
+                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                            }
+                      }
+                    >
+                      <span>{chip.label}</span>
+                      <span
+                        className="num text-[10px] rounded-full px-1.5 leading-[15px]"
+                        style={
+                          active
+                            ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
+                            : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }
+                        }
+                      >
+                        {chip.count}
+                      </span>
+                    </button>
+                  );
+                })}
+                {quickFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    onClick={() => setQuickFilter('ALL')}
+                    className="press text-[11.5px] font-semibold px-2 h-7 rounded-full cursor-pointer hover:underline"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    清除筛选
+                  </button>
+                )}
+              </div>
+            )}
+
             {filteredPositions.length === 0 ? (
               <EmptyState
                 title="当前持仓中未找到匹配标的"
@@ -1113,6 +1208,7 @@ export const PortfolioPage: React.FC<{
                             <th className="text-right">{renderSortBtn('market_value', '市值')}</th>
                             <th className="text-right">{renderSortBtn('day_change_pct', '当日涨跌')}</th>
                             <th className="text-right">{renderSortBtn('unrealized_pl', '总浮盈')}</th>
+                            <th className="text-right hidden xl:table-cell">52W 区间</th>
                             <th className="text-right">{renderSortBtn('weight', '权重')}</th>
                           </>
                         )}
@@ -1206,7 +1302,9 @@ export const PortfolioPage: React.FC<{
                                   </div>
                                 )}
                               </td>
-                              <td className="num text-right font-semibold">{fmtPrice(p.last_price)}</td>
+                              <td className="num text-right font-semibold">
+                                <PriceTick value={p.last_price}>{fmtPrice(p.last_price)}</PriceTick>
+                              </td>
 
                               {viewMode === 'overview' && (
                                 <>
@@ -1221,6 +1319,9 @@ export const PortfolioPage: React.FC<{
                                     <div className="text-[11.5px]" style={{ color: directionColor(p.unrealized_pct) }}>
                                       {fmtPct(p.unrealized_pct)}
                                     </div>
+                                  </td>
+                                  <td className="text-right hidden xl:table-cell">
+                                    <Range52WBar price={p.last_price} low={p.fund?.w52l} high={p.fund?.w52h} />
                                   </td>
                                   <td className="num text-right">
                                     <div className="inline-flex flex-col items-end gap-1">
@@ -1315,6 +1416,7 @@ export const PortfolioPage: React.FC<{
                                       <td colSpan={3} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
                                         占该标的比例 {lot.share_pct.toFixed(1)}%
                                       </td>
+                                      <td className="hidden xl:table-cell" />
                                     </>
                                   ) : (
                                     <td colSpan={4} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -2074,6 +2176,32 @@ export const PortfolioPage: React.FC<{
           >
             <DividendBarChart positions={filteredPositions} privacy={privacy} height={h} />
           </Card>
+        );
+      }
+
+      case 'portfolio_pulse': {
+        const nextCat = calData?.days?.[0]?.items?.[0] ?? null;
+        const cashVal = scopedView?.cash ?? 0;
+        const totalVal = scopedView?.total ?? 0;
+        const cashRatio = totalVal > 0 ? (cashVal / totalVal) * 100 : 0;
+        const margins = state?.margin_snapshots ?? [];
+        const bp = margins.reduce((s, m) => s + m.buying_power, 0);
+        return (
+          <PortfolioPulseCard
+            title={widget.title}
+            subtitle={widget.subtitle}
+            top5Pct={scopedView?.top5 ?? 0}
+            cashRatioPct={cashRatio}
+            cash={cashVal}
+            buyingPower={bp > 0 ? bp : cashVal}
+            monthlyDiv={scopedView?.monthlyDiv ?? 0}
+            annualDiv={scopedView?.annualDiv ?? 0}
+            yieldPct={scopedView?.yieldPct ?? 0}
+            weightedBeta={scopedView?.weightedBeta ?? null}
+            nextCatalyst={nextCat}
+            privacy={privacy}
+            onQuickPeek={onQuickPeek}
+          />
         );
       }
 

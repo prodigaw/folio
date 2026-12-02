@@ -21,7 +21,7 @@ import {
 import type { OrderInput, StateResponse, TradePreviewResponse } from '../../types/api';
 import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { isValidTickerSyntax } from '../../utils/fuzzySearch';
-import { Badge, Button, DeltaPill, Drawer, IconButton, SegmentedControl } from '../ui/Primitives';
+import { Badge, Button, DeltaPill, Drawer, IconButton, PriceTick, SegmentedControl } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
 
 function formatTickInput(px: number): string {
@@ -338,10 +338,7 @@ export const OrderTicketDrawer: React.FC<{
             </div>
 
             {/* Symbol Search + Live Quote Hero Strip */}
-            <div
-              className="rounded-2xl p-3.5 sm:p-4 space-y-3"
-              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
+            <div className="hero-surface p-3.5 sm:p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   美股/ETF（支持中文搜索）
@@ -376,9 +373,9 @@ export const OrderTicketDrawer: React.FC<{
                 </div>
 
                 <div className="flex items-baseline justify-between sm:justify-end gap-2.5 shrink-0 px-0.5 sm:px-0">
-                  <div className="num text-[24px] font-semibold tracking-tight leading-none">
+                  <PriceTick value={quotePrice > 0 ? quotePrice : null} className="num text-[24px] font-semibold tracking-tight leading-none">
                     {quotePrice > 0 ? fmtPrice(quotePrice) : '—'}
-                  </div>
+                  </PriceTick>
                   {quoteChangePct !== undefined && (
                     <DeltaPill value={quoteChangePct} text={fmtPct(quoteChangePct)} />
                   )}
@@ -386,7 +383,10 @@ export const OrderTicketDrawer: React.FC<{
               </div>
 
               {(bestBid > 0 || bestAsk > 0 || heldInAcct > 0) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11.5px]"
+                  style={{ borderTop: '1px solid var(--border)' }}
+                >
                   <div className="flex items-center gap-2 num">
                     {bestBid > 0 && (
                       <span style={{ color: 'var(--text-muted)' }}>
@@ -399,21 +399,25 @@ export const OrderTicketDrawer: React.FC<{
                       </span>
                     )}
                   </div>
-                  <span className="num" style={{ color: 'var(--text-muted)' }}>
-                    当前账户持仓 <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct, privacy)} 股</strong>
-                  </span>
+                  <div className="flex items-center gap-2 num">
+                    {side === 'SELL' && matchedPos?.hifo_next_cost ? (
+                      <span style={{ color: 'var(--status-warning)' }}>
+                        HIFO 首抵 <strong>{fmtPrice(matchedPos.hifo_next_cost, privacy)}</strong>
+                      </span>
+                    ) : null}
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      当前账户持仓 <strong style={{ color: 'var(--text)' }}>{fmtQty(heldInAcct, privacy)} 股</strong>
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Account Selector & Broker Capability Card */}
-            <div
-              className="rounded-2xl p-3.5 sm:p-4 space-y-2.5"
-              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
+            {/* Account Selector & Broker Capability Section */}
+            <div className="pt-1 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  <Wallet className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                  <Wallet className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
                   交易账户
                 </label>
                 {selectedAcct && (
@@ -455,7 +459,7 @@ export const OrderTicketDrawer: React.FC<{
 
               {selectedAcct?.capabilities && (
                 <div
-                  className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs font-medium"
+                  className="rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-medium"
                   style={{
                     backgroundColor: allowFractional ? 'var(--status-success-soft)' : 'var(--status-warning-soft)',
                     color: allowFractional ? 'var(--status-success)' : 'var(--status-warning)',
@@ -467,10 +471,7 @@ export const OrderTicketDrawer: React.FC<{
             </div>
 
             {/* Order Mode Toggle: SHARES vs DOLLARS (Schwab whole-share vs IBKR fractional+notional) */}
-            <div
-              className="rounded-2xl p-3.5 sm:p-4 space-y-3"
-              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
+            <div className="pt-3.5 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   数量计量方式
@@ -641,10 +642,7 @@ export const OrderTicketDrawer: React.FC<{
             </div>
 
             {/* Order Type / Session / Duration / Limit & Stop Prices */}
-            <div
-              className="rounded-2xl p-3.5 sm:p-4 space-y-3"
-              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
+            <div className="pt-3.5 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>

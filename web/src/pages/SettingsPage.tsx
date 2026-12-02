@@ -317,7 +317,7 @@ export const SettingsPage: React.FC<{
       : 'warning';
 
   return (
-    <div className="space-y-6 pb-20">
+    <div className="space-y-4 pb-12">
       <PageHeaderCard<SettingsTab>
         title="系统与工作台设置"
         subtitle="管理外观配色、分析默认参数、多券商热配置与本地数据维护"
@@ -361,11 +361,11 @@ export const SettingsPage: React.FC<{
         ]}
       />
 
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-4">
       {/* ==================== Tab 1: Local Workstation Preferences ==================== */}
       {tab === 'prefs' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
             <SettingsGroup
               title="外观与市场配色"
               description="行情涨跌色与系统成功/危险提示完全解耦"
@@ -666,7 +666,7 @@ export const SettingsPage: React.FC<{
 
       {/* ==================== Tab 2: Brokers, Risk Guardrails & 13 Hot-Reload Settings ==================== */}
       {tab === 'brokers' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {isDemo && (
             <div
               className="rounded-2xl px-4 py-3 text-[12.5px] flex items-start sm:items-center gap-3"
@@ -1396,7 +1396,7 @@ export const SettingsPage: React.FC<{
 
       {/* ==================== Tab 3: System Runtime, Data Operations & Account ==================== */}
       {tab === 'system' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {/* Session Identity Card */}
           <div className="hero-surface p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start sm:items-center gap-3.5 min-w-0">
@@ -1819,7 +1819,7 @@ const SettingRow: React.FC<{
   children: React.ReactNode;
 }> = ({ icon, tone = 'accent', label, desc, inlineControl = false, stackControl = false, children }) => (
   <div
-    className={`px-4 sm:px-5 py-3.5 flex gap-3 ${
+    className={`px-4 sm:px-5 py-3 flex gap-3 ${
       inlineControl
         ? 'flex-row items-center justify-between'
         : stackControl
@@ -1828,25 +1828,25 @@ const SettingRow: React.FC<{
     }`}
     style={{ borderColor: 'var(--border)' }}
   >
-    <div className="flex items-start sm:items-center gap-3 min-w-0">
+    <div className="flex items-start sm:items-center gap-2.5 min-w-0">
       {icon && (
         <span
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] mt-0.5 sm:mt-0"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg mt-0.5 sm:mt-0"
           style={ICON_TONE_STYLE[tone]}
         >
           {icon}
         </span>
       )}
       <div className="min-w-0">
-        <div className="font-medium text-[14px] leading-snug">{label}</div>
+        <div className="font-medium text-[13.5px] leading-snug">{label}</div>
         {desc && (
-          <div className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[11.5px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
             {desc}
           </div>
         )}
       </div>
     </div>
-    <div className={`${inlineControl ? 'shrink-0' : stackControl ? 'pl-0 sm:pl-11' : 'pl-11 sm:pl-0 shrink-0'} max-w-full`}>
+    <div className={`${inlineControl ? 'shrink-0' : stackControl ? 'pl-0 sm:pl-9' : 'pl-9 sm:pl-0 shrink-0'} max-w-full`}>
       {children}
     </div>
   </div>

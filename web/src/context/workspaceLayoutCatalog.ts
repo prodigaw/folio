@@ -102,12 +102,21 @@ export const WIDGET_CATALOG: WidgetCatalogMeta[] = [
   {
     type: 'top_holdings',
     name: '核心重仓速览表',
-    description: '紧凑展示权重最高的持仓标的、现价、今日涨跌与浮盈',
+    description: '紧凑展示权重最高的持仓标的、现价、52W 区间、今日涨跌与浮盈',
     category: 'cockpit',
     pages: ['cockpit'],
-    defaultSpan: 6,
+    defaultSpan: 8,
     defaultSize: 'auto',
     defaultConfig: { itemLimit: 8 },
+  },
+  {
+    type: 'portfolio_pulse',
+    name: '组合健康与现金流脉搏',
+    description: '一屏汇总前五大仓位集中度、现金安全垫、月度预计派息与最近财报/除息倒计时',
+    category: 'cockpit',
+    pages: ['cockpit', 'portfolio'],
+    defaultSpan: 6,
+    defaultSize: 'auto',
   },
 
   // Portfolio

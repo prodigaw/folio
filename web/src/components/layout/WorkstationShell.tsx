@@ -40,7 +40,7 @@ import {
   type RoutePrefetchContext,
 } from '../../utils/routePrefetch';
 import { BrandMark } from '../ui/BrandMark';
-import { Drawer } from '../ui/Primitives';
+import { Drawer, PriceTick } from '../ui/Primitives';
 
 const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
   cockpit: Activity,
@@ -245,7 +245,7 @@ export const WorkstationShell: React.FC<{
       ? 'max-w-none'
       : layout.appearance.canvasWidth === 'standard'
       ? 'max-w-[1360px]'
-      : 'max-w-[1680px]';
+      : 'max-w-[1760px]';
 
   const sessionTone =
     sessionKey === 'regular'
@@ -559,9 +559,9 @@ export const WorkstationShell: React.FC<{
                         <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
                           {pt.label || pt.symbol}
                         </span>
-                        <span className="num font-medium">
+                        <PriceTick value={pt.price} className="num font-medium">
                           {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </span>
+                        </PriceTick>
                         <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
                           {fmtPct(pt.change_pct)}
                         </span>

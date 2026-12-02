@@ -30,7 +30,7 @@ import {
   fmtQty,
 } from '../../utils/format';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
-import { Badge, Button, DeltaPill } from '../ui/Primitives';
+import { Badge, Button, DeltaPill, PriceTick } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
 import { TickerBadge } from '../ui/TickerBadge';
 
@@ -848,9 +848,9 @@ export const ResearchHeroHeader: React.FC<{
             style={{ borderTop: '1px solid var(--border)' }}
           >
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
-              <span className="num text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-none">
+              <PriceTick value={lastPx} className="num text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-none">
                 {fmtPrice(lastPx)}
-              </span>
+              </PriceTick>
               {headlineSessionTag && (
                 <span
                   data-testid="headline-session-badge-desktop"

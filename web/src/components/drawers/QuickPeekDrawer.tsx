@@ -12,7 +12,7 @@ import type { AggregatedPosition } from '../../types/api';
 import { directionBg, directionColor, fmtInt, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { safeExternalUrl } from '../../utils/url';
 import type { TradeDraft } from './OrderTicketDrawer';
-import { Badge, Button, DeltaPill, Drawer, EmptyState, IconButton, SegmentedControl, Skeleton, StatTile } from '../ui/Primitives';
+import { Badge, Button, DeltaPill, Drawer, EmptyState, IconButton, PriceTick, Range52WBar, SegmentedControl, Skeleton, StatTile } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
 import { MiniSparklineChart } from '../charts/MiniSparklineChart';
 import { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
@@ -145,9 +145,9 @@ export const QuickPeekDrawer: React.FC<{
           {position ? (
             <div className="hero-surface p-4 space-y-3.5">
               <div className="flex items-baseline justify-between gap-3 flex-wrap">
-                <span className="num text-[32px] font-semibold tracking-tight leading-none">
+                <PriceTick value={position.last_price} className="num text-[32px] font-semibold tracking-tight leading-none">
                   {fmtPrice(position.last_price)}
-                </span>
+                </PriceTick>
                 <div className="flex items-center gap-2">
                   {position.day_change != null && (
                     <span className="num text-xs font-semibold" style={{ color: directionColor(position.day_change) }}>
@@ -157,6 +157,13 @@ export const QuickPeekDrawer: React.FC<{
                   <DeltaPill value={position.day_change_pct} text={fmtPct(position.day_change_pct)} />
                 </div>
               </div>
+
+              {position.fund?.w52l && position.fund?.w52h && position.fund.w52h > position.fund.w52l ? (
+                <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span className="num">52W {fmtPrice(position.fund.w52l)} – {fmtPrice(position.fund.w52h)}</span>
+                  <Range52WBar price={position.last_price} low={position.fund.w52l} high={position.fund.w52h} className="w-20" />
+                </div>
+              ) : null}
 
               <div
                 className="grid grid-cols-3 gap-2.5 pt-3"
@@ -204,19 +211,16 @@ export const QuickPeekDrawer: React.FC<{
               </div>
 
               {position.lots.length > 1 && (
-                <div className="space-y-1.5 pt-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+                <div className="space-y-1 pt-2.5" style={{ borderTop: '1px solid var(--border)' }}>
                   <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                     多券商分户 ({position.lots.length}户)
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                     {position.lots.map((lot) => (
                       <div
                         key={lot.account_id}
-                        className="rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-xs num"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="py-2 flex items-center justify-between gap-2 text-xs num"
+                        style={{ borderColor: 'var(--border)' }}
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
@@ -435,7 +439,7 @@ export const QuickPeekDrawer: React.FC<{
                   <EmptyState compact title="当前无未平仓税务批次" />
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {execs.open_lots.slice(0, 8).map((lot) => {
                     const lastPx = position?.last_price ?? 0;
                     const lotPlPct =
@@ -443,11 +447,8 @@ export const QuickPeekDrawer: React.FC<{
                     return (
                       <div
                         key={lot.lot_id}
-                        className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-xs num"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="flex items-center justify-between gap-2 py-2.5 text-xs num"
+                        style={{ borderColor: 'var(--border)' }}
                       >
                         <div className="min-w-0">
                           <div className="font-medium truncate">{lot.open_date}</div>
@@ -492,7 +493,7 @@ export const QuickPeekDrawer: React.FC<{
                   <EmptyState compact title="暂无最新舆情快讯" />
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {news.items.slice(0, 6).map((it, idx) => {
                     const safeHref = safeExternalUrl(it.url);
                     return (
@@ -501,11 +502,8 @@ export const QuickPeekDrawer: React.FC<{
                         href={safeHref || undefined}
                         target={safeHref ? '_blank' : undefined}
                         rel={safeHref ? 'noreferrer' : undefined}
-                        className="row-hover block rounded-2xl p-3.5 transition-colors"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="row-hover block rounded-xl px-1.5 py-3 transition-colors"
+                        style={{ borderColor: 'var(--border)' }}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="text-[13px] font-medium leading-snug line-clamp-2">{it.title}</div>
@@ -516,7 +514,7 @@ export const QuickPeekDrawer: React.FC<{
                             />
                           )}
                         </div>
-                        <div className="mt-1.5 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="mt-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           {it.source} · {it.time}
                         </div>
                       </a>

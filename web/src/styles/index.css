@@ -141,8 +141,20 @@ html[data-theme="dark"] {
   --chart-6: #22d3ee;
   --chart-7: #a78bfa;
 
-  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px -12px rgba(0, 0, 0, 0.6);
-  --shadow-popover: 0 32px 72px -16px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 10px 28px -14px rgba(0, 0, 0, 0.72);
+  --shadow-popover: 0 32px 72px -16px rgba(0, 0, 0, 0.84), 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+/* 2K / 4K large-desktop refined spacing (explicit compact/spacious density overrides still take precedence below) */
+@media (min-width: 1440px) {
+  :root {
+    --ws-gap: 0.875rem;
+    --ws-card-pad: 1rem;
+    --ws-card-header-py: 0.75rem;
+    --ws-table-py: 0.5rem;
+    --ws-table-px: 0.7rem;
+    --radius-card: 18px;
+  }
 }
 
 html[data-density="compact"] {
@@ -292,6 +304,10 @@ html[data-theme="dark"][data-updown="cn"] {
     border-radius: var(--radius-card);
     box-shadow: var(--shadow-card);
     transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+  }
+  html[data-theme="dark"] .card-surface:hover,
+  html[data-theme="dark"] .metric-ribbon:hover {
+    border-color: var(--border-strong);
   }
 
   /* Hero surface: accent-tinted gradient card for headline numbers */
@@ -523,6 +539,26 @@ textarea:focus-visible {
   to { transform: translateY(0) scale(1); opacity: 1; }
 }
 
+@keyframes tickFlashUp {
+  0% { background-color: var(--market-up-soft); }
+  100% { background-color: transparent; }
+}
+
+@keyframes tickFlashDown {
+  0% { background-color: var(--market-down-soft); }
+  100% { background-color: transparent; }
+}
+
+.tick-up {
+  animation: tickFlashUp 420ms ease-out;
+  border-radius: 6px;
+}
+
+.tick-down {
+  animation: tickFlashDown 420ms ease-out;
+  border-radius: 6px;
+}
+
 .anim-fade { animation: fadeIn 180ms ease-out both; }
 .anim-sheet { animation: sheetUp 260ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
 .anim-drawer { animation: sheetUp 260ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
@@ -534,7 +570,7 @@ textarea:focus-visible {
 .anim-page { animation: fadeIn 180ms ease-out; }
 
 @media (prefers-reduced-motion: reduce) {
-  .anim-fade, .anim-sheet, .anim-drawer, .anim-pop, .anim-page, .pulse-dot { animation: none !important; }
+  .anim-fade, .anim-sheet, .anim-drawer, .anim-pop, .anim-page, .pulse-dot, .tick-up, .tick-down { animation: none !important; }
 }
 
 /* Subtle scrollbars */

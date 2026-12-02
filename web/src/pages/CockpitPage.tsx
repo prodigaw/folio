@@ -33,6 +33,7 @@ import { EquityCurveChart } from '../components/charts/EquityCurveChart';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
   Badge,
@@ -41,8 +42,10 @@ import {
   DeltaPill,
   EmptyState,
   IconButton,
+  PriceTick,
   ProgressBar,
   QueryErrorPanel,
+  Range52WBar,
   StatTile,
 } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
@@ -699,9 +702,9 @@ export const CockpitPage: React.FC<{
                           <div className="min-w-0 flex items-baseline gap-1.5">
                             <span className="num text-[13px] font-bold">{p.symbol}</span>
                             {p.last_price !== null && (
-                              <span className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              <PriceTick value={p.last_price} className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                                 {fmtPrice(p.last_price)}
-                              </span>
+                              </PriceTick>
                             )}
                           </div>
                         </div>
@@ -739,9 +742,9 @@ export const CockpitPage: React.FC<{
                           <div className="min-w-0 flex items-baseline gap-1.5">
                             <span className="num text-[13px] font-bold">{p.symbol}</span>
                             {p.last_price !== null && (
-                              <span className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              <PriceTick value={p.last_price} className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                                 {fmtPrice(p.last_price)}
-                              </span>
+                              </PriceTick>
                             )}
                           </div>
                         </div>
@@ -919,6 +922,7 @@ export const CockpitPage: React.FC<{
                         <th className="text-right">今日</th>
                         <th className="text-right">市值</th>
                         <th className="text-right">总浮盈</th>
+                        <th className="text-right hidden xl:table-cell">52W 区间</th>
                         <th className="text-right">权重</th>
                         <th className="text-right w-[76px]">操作</th>
                       </tr>
@@ -952,7 +956,9 @@ export const CockpitPage: React.FC<{
                           <td className="num text-right font-medium" style={{ color: 'var(--text-secondary)' }}>
                             {fmtPrice(p.avg_cost, privacy)}
                           </td>
-                          <td className="num text-right font-medium">{fmtPrice(p.last_price)}</td>
+                          <td className="num text-right font-medium">
+                            <PriceTick value={p.last_price}>{fmtPrice(p.last_price)}</PriceTick>
+                          </td>
                           <td className="num text-right">
                             <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
                           </td>
@@ -962,6 +968,9 @@ export const CockpitPage: React.FC<{
                             style={{ color: directionColor(p.unrealized_pl) }}
                           >
                             {fmtMoney(p.unrealized_pl, privacy, true)}
+                          </td>
+                          <td className="text-right hidden xl:table-cell">
+                            <Range52WBar price={p.last_price} low={p.fund?.w52l} high={p.fund?.w52h} />
                           </td>
                           <td className="num text-right">
                             {p.weight !== null ? (
@@ -1011,6 +1020,25 @@ export const CockpitPage: React.FC<{
         );
       }
 
+      case 'portfolio_pulse':
+        return (
+          <PortfolioPulseCard
+            title={widget.title}
+            subtitle={widget.subtitle}
+            top5Pct={scoped.top5}
+            cashRatioPct={cashRatioPct}
+            cash={scoped.cash}
+            buyingPower={totalBP > 0 ? totalBP : scoped.cash}
+            monthlyDiv={scoped.monthlyDiv}
+            annualDiv={scoped.annualDiv}
+            yieldPct={scoped.yieldPct}
+            weightedBeta={scoped.weightedBeta}
+            nextCatalyst={allCatalysts[0] ?? null}
+            privacy={privacy}
+            onQuickPeek={onQuickPeek}
+          />
+        );
+
       default:
         return null;
     }
@@ -1025,7 +1053,7 @@ export const CockpitPage: React.FC<{
         : tab === 'holdings'
         ? ['heatmap', 'movers', 'top_holdings'].includes(widget.type)
         : tab === 'accounts'
-        ? ['margin_health', 'allocation_donut', 'dividend_bars'].includes(widget.type)
+        ? ['margin_health', 'allocation_donut', 'dividend_bars', 'portfolio_pulse'].includes(widget.type)
         : tab === 'activity'
         ? ['catalysts', 'recent_orders'].includes(widget.type)
         : true;

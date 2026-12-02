@@ -1005,6 +1005,179 @@ describe('Modular Workspace Layout & Component Studio', () => {
     expect(holdingsFrame?.className).not.toContain('lg:col-span-3');
   });
 
+  it('supports Portfolio quick filter chips, 52W range bars, and PortfolioPulseCard widget', () => {
+    localStorage.clear();
+    const state = {
+      is_demo: false,
+      portfolio: {
+        count: 2,
+        priced_count: 2,
+        coverage_ratio: 1,
+        market_value: 15000,
+        cost_basis: 14000,
+        priced_cost_basis: 14000,
+        unrealized_pl: 1000,
+        unrealized_pct: 7.14,
+        day_change: 150,
+        day_change_pct: 1.01,
+        cash: 3000,
+        cash_detail: { total: 3000, by_account: {}, source: 'mock', as_of: '', stale: false },
+        total_assets: 18000,
+        annual_dividend: 360,
+        portfolio_yield: 2.4,
+        monthly_dividend: 30,
+        top5_concentration: 100,
+        accounts: ['IBKR'],
+        positions: [
+          {
+            symbol: 'NVDA',
+            asset_type: 'EQUITY',
+            description: 'NVIDIA Corp',
+            cn_name: '英伟达',
+            currency: 'USD',
+            account: 'IBKR',
+            brokers: ['ibkr'],
+            quantity: 10,
+            quantity_text: '10',
+            avg_cost: 120,
+            cost_basis: 1200,
+            last_price: 150,
+            prev_close: 145,
+            market_value: 10000,
+            unrealized_pl: 300,
+            unrealized_pct: 25,
+            day_change: 50,
+            day_change_pct: 3.45,
+            weight: 66.7,
+            annual_dividend: 10,
+            dividend_yield: 0.1,
+            quote_source: 'mock',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [{ account_id: 'ib1', broker: 'ibkr', account: 'IBKR', quantity: 10, quantity_text: '10', avg_cost: 120, cost_basis: 1200, market_value: 10000, share_pct: 100 }],
+            fund: { w52l: 100, w52h: 200 },
+          },
+          {
+            symbol: 'SCHD',
+            asset_type: 'ETF',
+            description: 'Schwab US Dividend Equity ETF',
+            currency: 'USD',
+            account: 'IBKR',
+            brokers: ['ibkr'],
+            quantity: 50,
+            quantity_text: '50',
+            avg_cost: 90,
+            cost_basis: 4500,
+            last_price: 80,
+            prev_close: 82,
+            market_value: 5000,
+            unrealized_pl: -500,
+            unrealized_pct: -11.1,
+            day_change: -100,
+            day_change_pct: -2.44,
+            weight: 33.3,
+            annual_dividend: 350,
+            dividend_yield: 3.8,
+            quote_source: 'mock',
+            quote_as_of: '',
+            position_as_of: '',
+            last_verified_at: '',
+            lots: [{ account_id: 'ib1', broker: 'ibkr', account: 'IBKR', quantity: 50, quantity_text: '50', avg_cost: 90, cost_basis: 4500, market_value: 5000, share_pct: 100 }],
+            fund: { w52l: 70, w52h: 90 },
+          },
+        ],
+      },
+      status: { market_label: '盘中', market_session: 'regular' } as StateResponse['status'],
+      events: [],
+      server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 5, time: '' },
+    } as unknown as StateResponse;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/portfolio']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <PortfolioPage state={state} canTrade={false} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const chips = screen.getByTestId('portfolio-filter-chips');
+    expect(chips).toBeInTheDocument();
+    expect(screen.getAllByTitle(/52W 区间: \$100\.00/).length).toBeGreaterThan(0);
+
+    // Filter to ETF only -> SCHD remains, NVDA hidden
+    fireEvent.click(screen.getByRole('button', { name: /仅 ETF/ }));
+    expect(screen.getAllByText('SCHD').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('NVIDIA Corp').length).toBe(0);
+
+    // Filter to high dividend -> SCHD remains
+    fireEvent.click(screen.getByRole('button', { name: /高股息/ }));
+    expect(screen.getAllByText('SCHD').length).toBeGreaterThan(0);
+
+    // Reset filter -> both visible again
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(screen.getAllByText('英伟达').length).toBeGreaterThan(0);
+    unmount();
+
+    // Verify Cockpit renders the new PortfolioPulseCard widget
+    vi.spyOn(api, 'equityCurve').mockResolvedValue({ range: '1m', rows: [], metrics: null });
+    vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
+      method: 'hifo',
+      open_lots: [],
+      realized_trades: [],
+      summary: {
+        method: 'hifo',
+        total_realized_pl: 0,
+        short_term_pl: 0,
+        long_term_pl: 0,
+        total_trades: 0,
+        win_count: 0,
+        loss_count: 0,
+        win_rate_pct: null,
+        profit_factor: null,
+        avg_win: 0,
+        avg_loss: 0,
+        total_fees: 0,
+        net_deposits: 0,
+        dividends_cash: 0,
+        margin_interest: 0,
+        monthly: [],
+        by_symbol: [],
+      },
+    });
+    vi.spyOn(api, 'calendar').mockResolvedValue({ window_days: 14, updated_at: '', count: 0, days: [], macro: [], errors: [] });
+    vi.spyOn(api, 'movers').mockResolvedValue({
+      session: 'regular',
+      label: '盘中',
+      board: [],
+      top: [],
+      by_session: { pre: [], regular: [], post: [], overnight: [] },
+      checked: 0,
+      updated_at: '',
+      errors: [],
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/cockpit']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <CockpitPage state={state} canTrade={false} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByText('组合健康与现金流脉搏')).toBeInTheDocument();
+    expect(screen.getByText('前五大仓位集中度')).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
   it('keeps all layout presets aligned to complete 12-column rows without orphan slots', () => {
     const pageKeys: PageKey[] = ['cockpit', 'portfolio', 'research', 'ledger', 'radar'];
     for (const preset of LAYOUT_PRESETS) {

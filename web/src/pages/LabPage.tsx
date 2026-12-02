@@ -572,7 +572,7 @@ export const LabPage: React.FC<{
   };
 
   return (
-    <div className="space-y-5 pb-12">
+    <div className="space-y-4 pb-10">
       <PageHeaderCard<LabTab>
         title="策略、风控与诊断实验室"
         subtitle="HIFO 洗售扫描 · 多券商智能再平衡 · 极端压测与蒙特卡洛 · 实时告警 · 诊断简报与收益测算"
@@ -652,6 +652,7 @@ export const LabPage: React.FC<{
             icon={<Scissors className="h-4 w-4" />}
             title="HIFO 浮亏税批扫描器 & 替代 ETF 建议"
             subtitle={harvest?.note || '扫描各券商账户开放税批，自动标识 30 天洗售（Wash Sale）风险并推荐替代 ETF'}
+            headerDivider
             action={
               <div className="flex flex-col items-end gap-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
