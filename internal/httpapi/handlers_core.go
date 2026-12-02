@@ -380,10 +380,10 @@ func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim b
 					"ibkr":   map[string]any{"broker": "ibkr", "label": "Interactive Brokers", "enabled": true, "mode": "demo", "fractional": true},
 				},
 				"sse_clients": demoSSE,
-				"moomoo":      map[string]any{"enabled": false, "group": "Demo", "present": pf.Count},
+				"moomoo":      map[string]any{"enabled": false, "group": "Demo", "present": pf.Count, "manage_mode": "readonly", "prune_scope": "none"},
 				"quotes":      map[string]any{"provider": "demo", "last_source": "demo", "last_at": time.Now().UTC().Format(time.RFC3339), "priced": pf.PricedCount, "total": pf.Count, "errors": []string{}},
 				"insights":    map[string]any{"enabled": true, "trading_days": map[string]any{"source": "demo"}},
-				"trading":     map[string]any{"mode": "disabled", "enabled": false, "can_trade": false, "reason": "访客演示模式下不开放交易功能"},
+				"trading":     map[string]any{"mode": "disabled", "enabled": false, "can_trade": false, "live": false, "dry_run": false, "mock": false, "require_preview": true, "max_order_notional": 0, "reason": "访客演示模式下不开放交易功能"},
 				"updated_at":  time.Now().UTC().Format(time.RFC3339),
 			},
 			"events": []domain.SystemEvent{
@@ -572,10 +572,7 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 
 func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	rangeKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
-	if rangeKey == "" {
-		rangeKey = "1m"
-	}
+	rangeKey := normalizeCurveRange(r.URL.Query().Get("range"))
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	bench := normalizeCurveBenchmark(r.URL.Query().Get("benchmark"))
 

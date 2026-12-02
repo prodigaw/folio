@@ -26,14 +26,14 @@ import {
   useTradeOrdersQuery,
 } from '../hooks/useAppQueries';
 import { ACTIVE_ORDER_STATUSES, type StateResponse } from '../types/api';
-import { fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { directionBg, directionColor, fmtCompactMoney, fmtInt, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { isConstrainedNetwork } from '../utils/routePrefetch';
 import { safeExternalUrl } from '../utils/url';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Button, Card, EmptyState } from '../components/ui/Primitives';
+import { Badge, Button, Card, EmptyState, ProgressBar } from '../components/ui/Primitives';
 import {
   fmtShareCount,
   RESEARCH_SECTIONS,
@@ -82,21 +82,31 @@ export const ResearchPage: React.FC<{
   const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
   const [mobileFullDepth, setMobileFullDepth] = useState(false);
 
-  const changeSection = (next: ResearchSection) => {
-    const p = new URLSearchParams(searchParams);
-    if (next === 'market') p.delete('tab');
-    else p.set('tab', next);
-    setSearchParams(p, { replace: true });
-  };
+  const changeSection = useCallback(
+    (next: ResearchSection) => {
+      const p = new URLSearchParams(searchParams);
+      if (next === 'market') p.delete('tab');
+      else p.set('tab', next);
+      setSearchParams(p, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
 
-  const handleSelectSymbol = (sym: string) => {
-    const s = sym.trim().toUpperCase();
-    if (!s) return;
-    setJumpInput('');
-    setDescExpanded(false);
-    const qs = activeSection !== 'market' ? `?tab=${activeSection}` : '';
-    navigate(`/research/${encodeURIComponent(s)}${qs}`);
-  };
+  const handleSelectSymbol = useCallback(
+    (sym: string) => {
+      const s = sym.trim().toUpperCase();
+      if (!s) return;
+      setJumpInput('');
+      setDescExpanded(false);
+      const qs = activeSection !== 'market' ? `?tab=${activeSection}` : '';
+      navigate(`/research/${encodeURIComponent(s)}${qs}`);
+    },
+    [activeSection, navigate]
+  );
+
+  const handleToggleExtendedHours = useCallback(() => {
+    setKlineExtendedHours(!klineExtendedHours);
+  }, [klineExtendedHours, setKlineExtendedHours]);
 
   const ktype = KLINE_RANGE_MAP[klineRange].ktype;
   const isIntraday = isIntradayKlineRange(klineRange);
@@ -442,7 +452,7 @@ export const ResearchPage: React.FC<{
               compareBars={compareKlinesData?.bars}
               loading={klineLoading}
               extendedHours={klineExtendedHours}
-              onToggleExtendedHours={() => setKlineExtendedHours(!klineExtendedHours)}
+              onToggleExtendedHours={handleToggleExtendedHours}
               hasMoreHistory={hasMoreHistory}
               onRequestFullHistory={requestFullHistory}
               mainHeight={klineH}
@@ -460,8 +470,8 @@ export const ResearchPage: React.FC<{
                         key={m.label}
                         className="num shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold"
                         style={{
-                          backgroundColor: m.val >= 0 ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
-                          color: m.val >= 0 ? 'var(--market-up)' : 'var(--market-down)',
+                          backgroundColor: directionBg(m.val),
+                          color: directionColor(m.val),
                         }}
                       >
                         <span className="opacity-80">{m.label}</span>
@@ -489,7 +499,7 @@ export const ResearchPage: React.FC<{
                 )}
 
                 {(extraQuoteStats.length > 0 || w52Pct !== null) && (
-                  <div className="space-y-3">
+                  <div className={extraQuoteStats.length === 0 ? 'space-y-3 sm:hidden' : 'space-y-3'}>
                     <button
                       type="button"
                       onClick={() => setQuoteDetailsOpen((v) => !v)}
@@ -506,7 +516,7 @@ export const ResearchPage: React.FC<{
                         </>
                       ) : (
                         <>
-                          展开更多指标与 52W 区间 <ChevronDown className="h-3.5 w-3.5" />
+                          {w52Pct !== null ? '展开更多指标与 52W 区间' : '展开更多指标'} <ChevronDown className="h-3.5 w-3.5" />
                         </>
                       )}
                     </button>
@@ -573,12 +583,7 @@ export const ResearchPage: React.FC<{
             subtitle={widget.subtitle || '点击任意买/卖档位价格自动带入限价单'}
           >
             {!bookMetrics ? (
-              <div
-                className="rounded-2xl py-10 px-4 text-center text-[13px]"
-                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-              >
-                当前暂无盘口报价
-              </div>
+              <EmptyState compact title="当前暂无盘口报价" />
             ) : (
               <div className="space-y-3.5 text-xs">
                 {/* Imbalance & Spread Header Box */}
@@ -600,10 +605,10 @@ export const ResearchPage: React.FC<{
                   <div className="space-y-1.5">
                     <div className="flex justify-between num text-xs font-semibold">
                       <span style={{ color: 'var(--market-up)' }}>
-                        买盘力道 {bookMetrics.bidRatioPct.toFixed(0)}% ({bookMetrics.totalBidVol.toLocaleString()})
+                        买盘力道 {bookMetrics.bidRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalBidVol)})
                       </span>
                       <span style={{ color: 'var(--market-down)' }}>
-                        卖盘力道 {bookMetrics.askRatioPct.toFixed(0)}% ({bookMetrics.totalAskVol.toLocaleString()})
+                        卖盘力道 {bookMetrics.askRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalAskVol)})
                       </span>
                     </div>
                     <div
@@ -654,7 +659,7 @@ export const ResearchPage: React.FC<{
                             {fmtPrice(b.price)}
                           </span>
                           <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
-                            {b.volume.toLocaleString()}
+                            {fmtInt(b.volume)}
                             {b.orders > 0 ? ` · ${b.orders}笔` : ''}
                           </span>
                         </button>
@@ -683,7 +688,7 @@ export const ResearchPage: React.FC<{
                             {fmtPrice(a.price)}
                           </span>
                           <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
-                            {a.volume.toLocaleString()}
+                            {fmtInt(a.volume)}
                             {a.orders > 0 ? ` · ${a.orders}笔` : ''}
                           </span>
                         </button>
@@ -792,8 +797,7 @@ export const ResearchPage: React.FC<{
                   <div
                     className="rounded-2xl p-3.5"
                     style={{
-                      backgroundColor:
-                        (heldPos.unrealized_pl ?? 0) >= 0 ? 'var(--market-up-soft)' : 'var(--market-down-soft)',
+                      backgroundColor: directionBg(heldPos.unrealized_pl),
                     }}
                   >
                     <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -801,14 +805,14 @@ export const ResearchPage: React.FC<{
                     </div>
                     <div
                       className="num font-semibold tracking-tight mt-1 text-[17px] truncate"
-                      style={{ color: (heldPos.unrealized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                      style={{ color: directionColor(heldPos.unrealized_pl) }}
                     >
                       {fmtMoney(heldPos.unrealized_pl, privacy, true)}
                     </div>
                     {heldPos.unrealized_pct !== null && heldPos.unrealized_pct !== undefined && (
                       <div
                         className="num text-xs font-semibold mt-0.5"
-                        style={{ color: (heldPos.unrealized_pl ?? 0) >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                        style={{ color: directionColor(heldPos.unrealized_pl) }}
                       >
                         {fmtPct(heldPos.unrealized_pct)}
                       </div>
@@ -846,12 +850,7 @@ export const ResearchPage: React.FC<{
                               </div>
                             </div>
                           </div>
-                          <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
-                            <div
-                              className="h-full rounded-full"
-                              style={{ width: `${Math.min(100, lot.share_pct)}%`, backgroundColor: 'var(--accent)' }}
-                            />
-                          </div>
+                          <ProgressBar value={Math.min(100, lot.share_pct)} height="xs" />
                         </div>
                       ))}
                     </div>

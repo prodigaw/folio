@@ -310,3 +310,60 @@ func TestXRayFeeSummaryAndHealthCheck(t *testing.T) {
 		t.Fatalf("unexpected HealthCheck: %+v", rep.HealthCheck)
 	}
 }
+
+func TestComputeTaxHarvest_HonorsPerAccountCapabilities(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	p80 := 80.0
+	p150 := 150.0
+	pf := domain.PortfolioSummary{
+		AccountDetails: []domain.AccountSummary{
+			{
+				AccountID:    "acct-frac",
+				Broker:       "custom",
+				AccountLabel: "Custom Fractional",
+				Capabilities: domain.BrokerCapabilities{FractionalShares: true},
+			},
+			{
+				AccountID:    "acct-whole",
+				Broker:       "ibkr",
+				AccountLabel: "Whole Only Override",
+				Capabilities: domain.BrokerCapabilities{FractionalShares: false, ExtendedHours: true, Transactions: true},
+			},
+		},
+		Positions: []domain.AggregatedPosition{
+			{
+				Symbol:    "NVDA",
+				LastPrice: &p80,
+			},
+			{
+				Symbol:    "AAPL",
+				LastPrice: &p150,
+			},
+		},
+	}
+	lots := []domain.OpenTaxLot{
+		{
+			LotID: "lot-frac", Broker: "custom", AccountID: "acct-frac", AccountLabel: "Custom Fractional",
+			Symbol: "NVDA", OpenDate: "2026-01-10", Quantity: 10, UnitCost: 120, TotalCost: 1200, HoldingDays: 140, Term: "SHORT",
+		},
+		{
+			LotID: "lot-whole", Broker: "ibkr", AccountID: "acct-whole", AccountLabel: "Whole Only Override",
+			Symbol: "AAPL", OpenDate: "2026-01-10", Quantity: 10, UnitCost: 200, TotalCost: 2000, HoldingDays: 140, Term: "SHORT",
+		},
+	}
+
+	rep := domain.ComputeTaxHarvest(pf, lots, nil, 30, 15, now)
+	if len(rep.Candidates) != 2 {
+		t.Fatalf("expected 2 harvest candidates, got %d (%+v)", len(rep.Candidates), rep.Candidates)
+	}
+	byLot := map[string]bool{}
+	for _, c := range rep.Candidates {
+		byLot[c.LotID] = c.FractionalSupported
+	}
+	if !byLot["lot-frac"] {
+		t.Fatalf("expected lot-frac to honor explicit AccountDetails.Capabilities FractionalShares=true")
+	}
+	if byLot["lot-whole"] {
+		t.Fatalf("expected lot-whole to honor explicit AccountDetails.Capabilities FractionalShares=false")
+	}
+}

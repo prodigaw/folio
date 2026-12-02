@@ -119,8 +119,11 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 
 		switch txType {
 		case "DIVIDEND":
-			dividendsCash = dividendsCash.Add(decimal.NewFromFloat(tx.NetAmount))
-			if strings.ToUpper(tx.Side) != "REINVEST" || sym == "" || tx.Quantity <= 0 {
+			isReinvest := strings.EqualFold(strings.TrimSpace(tx.Side), "REINVEST")
+			if !isReinvest {
+				dividendsCash = dividendsCash.Add(decimal.NewFromFloat(tx.NetAmount))
+			}
+			if !isReinvest || sym == "" || tx.Quantity <= 0 {
 				continue
 			}
 		case "DEPOSIT":

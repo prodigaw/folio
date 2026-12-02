@@ -293,3 +293,25 @@ func TestAllowedAccountsEnforcedInMockAndCancel(t *testing.T) {
 		t.Fatalf("expected 403 account_not_allowed, got %T (%v)", err, err)
 	}
 }
+
+func TestSchwabAccountHashesDoesNotBlockIBKR(t *testing.T) {
+	cfg := config.Default()
+	cfg.Trading.Enabled = true
+	cfg.Trading.DryRun = true
+	cfg.Schwab.AccountHashes = []string{"schwab-allowed-hash"}
+	cfgMgr := config.NewManager(cfg, false)
+	svc := NewService(cfgMgr, nil, nil, nil, nil, nil, nil, nil)
+
+	if !svc.isAccountAllowed("schwab", "schwab-allowed-hash", "Schwab …1111") {
+		t.Fatal("expected whitelisted schwab hash to be allowed")
+	}
+	if svc.isAccountAllowed("schwab", "schwab-other-hash", "Schwab …9999") {
+		t.Fatal("expected non-whitelisted schwab hash to be blocked")
+	}
+	if svc.isAccountAllowed("", "schwab-other-hash", "Schwab …9999") {
+		t.Fatal("expected empty broker with non-whitelisted hash to fall back to Schwab allowlist")
+	}
+	if !svc.isAccountAllowed("ibkr", "U***8801", "IBKR …8801") {
+		t.Fatal("expected Schwab.AccountHashes allowlist never to block IBKR accounts")
+	}
+}

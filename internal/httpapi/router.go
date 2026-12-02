@@ -64,6 +64,8 @@ type Server struct {
 
 	mcpLimiter        *security.LoginRateLimiter
 	mcpReqLimiter     *security.RequestRateLimiter
+	aiTokenTouchMu    sync.Mutex
+	aiTokenLastTouch  map[string]time.Time
 	logos             *logoProxy
 	respCache         *responseCache
 	schwabOAuthMu     sync.Mutex
@@ -109,31 +111,32 @@ func NewServer(
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Server{
-		cfgMgr:        cfgMgr,
-		store:         store,
-		clock:         clock,
-		registry:      registry,
-		authSvc:       authSvc,
-		demoSvc:       demoSvc,
-		quoteSvc:      quoteSvc,
-		insightSv:     insightSv,
-		ledgerSvc:     ledgerSvc,
-		hub:           hub,
-		engine:        engine,
-		tradeSvc:      tradeSvc,
-		sched:         sched,
-		schwabCli:     schwabCli,
-		metrics:       col,
-		labSvc:        lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
-		alertSvc:      alerts.NewService(store, hub, col),
-		mcpLimiter:    security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
-		mcpReqLimiter: security.NewRequestRateLimiter(120, time.Minute, 1024),
-		logos:         newLogoProxy(),
-		respCache:     newResponseCache(defaultRespCacheMaxEntries),
-		sseByIP:       map[string]int{},
-		demoSSEByIP:   map[string]int{},
-		bgCtx:         bgCtx,
-		bgCancel:      bgCancel,
+		cfgMgr:           cfgMgr,
+		store:            store,
+		clock:            clock,
+		registry:         registry,
+		authSvc:          authSvc,
+		demoSvc:          demoSvc,
+		quoteSvc:         quoteSvc,
+		insightSv:        insightSv,
+		ledgerSvc:        ledgerSvc,
+		hub:              hub,
+		engine:           engine,
+		tradeSvc:         tradeSvc,
+		sched:            sched,
+		schwabCli:        schwabCli,
+		metrics:          col,
+		labSvc:           lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
+		alertSvc:         alerts.NewService(store, hub, col),
+		mcpLimiter:       security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
+		mcpReqLimiter:    security.NewRequestRateLimiter(120, time.Minute, 1024),
+		aiTokenLastTouch: map[string]time.Time{},
+		logos:            newLogoProxy(),
+		respCache:        newResponseCache(defaultRespCacheMaxEntries),
+		sseByIP:          map[string]int{},
+		demoSSEByIP:      map[string]int{},
+		bgCtx:            bgCtx,
+		bgCancel:         bgCancel,
 	}
 }
 
@@ -352,10 +355,32 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/alerts/{id}", requireOwner(s.handleDeleteAlert))
 	mux.HandleFunc("POST /api/v1/alerts/evaluate", requireOwner(s.handleEvaluateAlerts))
 
-	// Read-Only Streamable HTTP MCP Endpoint (for external AI assistants like Meta Muse)
+	// Read-Only Streamable HTTP MCP Endpoint (for external AI assistants like Claude / Cursor / Meta Muse)
 	mux.HandleFunc("POST /mcp", s.handleMCP)
 	mux.HandleFunc("GET /mcp", s.handleMCPMethodNotAllowed)
 	mux.HandleFunc("DELETE /mcp", s.handleMCPDelete)
+
+	// AI Discovery & Documentation (public metadata only, zero portfolio PII)
+	mux.HandleFunc("GET /llms.txt", s.handleLLMsTxt)
+	mux.HandleFunc("GET /api/ai/v1/openapi.json", s.handleAIOpenAPI)
+	mux.HandleFunc("GET /api/ai/v1/catalog", s.handleAICatalog)
+
+	// Read-Only AI REST API (dedicated read-only Bearer token; strictly isolated from trading & writes)
+	mux.HandleFunc("GET /api/ai/v1/snapshot", s.handleAISnapshot)
+	mux.HandleFunc("GET /api/ai/v1/summary", s.handleAISummary)
+	mux.HandleFunc("GET /api/ai/v1/holdings", s.handleAIHoldings)
+	mux.HandleFunc("GET /api/ai/v1/briefing", s.handleAIBriefing)
+	mux.HandleFunc("GET /api/ai/v1/xray", s.handleAIXRay)
+	mux.HandleFunc("GET /api/ai/v1/research/{symbol}", s.handleAIResearch)
+	mux.HandleFunc("GET /api/ai/v1/tax-lots", s.handleAITaxLots)
+	mux.HandleFunc("GET /api/ai/v1/dividends", s.handleAIDividends)
+
+	// AI Integration Management, Token Lifecycle & Web Playground
+	mux.HandleFunc("GET /api/v1/ai/overview", requireOwnerOrDemo(s.handleAIOverview))
+	mux.HandleFunc("POST /api/v1/ai/tokens", requireOwner(s.handleCreateAIToken))
+	mux.HandleFunc("DELETE /api/v1/ai/tokens/{id}", requireOwner(s.handleRevokeAIToken))
+	mux.HandleFunc("POST /api/v1/ai/playground", requireOwnerOrDemo(s.handleAIPlayground))
+	mux.HandleFunc("GET /api/v1/ai/markdown-snapshot", requireOwnerOrDemo(s.handleAIMarkdownSnapshot))
 
 	// RFC 9116 security.txt
 	mux.HandleFunc("GET /.well-known/security.txt", func(w http.ResponseWriter, r *http.Request) {

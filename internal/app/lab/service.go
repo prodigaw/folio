@@ -108,7 +108,7 @@ func (s *Service) TaxHarvest(ctx context.Context, stRate, ltRate float64, accoun
 		if strings.EqualFold(acctParam, "ALL") {
 			acctParam = ""
 		}
-		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "hifo", isDemo)
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "", isDemo)
 		txs, _ = s.ledgerSvc.Transactions(ctx, "", "", "", 60, isDemo)
 	}
 	return domain.ComputeTaxHarvest(pf, openLots, txs, stRate, ltRate, time.Now().UTC()), nil
@@ -125,7 +125,7 @@ func (s *Service) Rebalance(ctx context.Context, req domain.RebalanceRequest, is
 		if strings.EqualFold(acctParam, "ALL") {
 			acctParam = ""
 		}
-		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "hifo", isDemo)
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "", isDemo)
 	}
 	extraPrices := map[string]float64{}
 	var qMap map[string]domain.Quote

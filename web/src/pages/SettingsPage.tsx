@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  Bot,
   Calculator,
   CandlestickChart,
   Clock,
@@ -56,12 +57,15 @@ import type { CostBasisMethod, HotSettings, SessionInfo, StateResponse } from '.
 import { fmtMoney, fmtRelativeTime, maskMoneyInText } from '../utils/format';
 import { safeExternalUrl } from '../utils/url';
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
   PageHeaderCard,
+  QueryErrorPanel,
   SectionHeader,
   SegmentedControl,
+  Skeleton,
   StatTile,
   Switch,
 } from '../components/ui/Primitives';
@@ -113,6 +117,7 @@ export const SettingsPage: React.FC<{
     resetKlineZoomScales,
     subInd,
     setSubInd,
+    subInd2,
     klineSettings,
     benchmark,
     setBenchmark,
@@ -131,8 +136,16 @@ export const SettingsPage: React.FC<{
     else p.set('tab', next);
     setSearchParams(p, { replace: true });
   };
-  const { data: settingsData } = useSettingsQuery(true);
+  const {
+    data: settingsData,
+    isLoading: settingsLoading,
+    isError: settingsError,
+    error: settingsErrObj,
+    refetch: refetchSettings,
+  } = useSettingsQuery(true);
   const { data: metricsData } = useMetricsQuery(tab === 'system' && !isDemo);
+  const flexQueryInputId = useId();
+  const flexTokenInputId = useId();
   const [form, setForm] = useState<HotSettings | null>(null);
   const lastSyncedSettingsRef = useRef<string>('');
   const [saving, setSaving] = useState(false);
@@ -216,6 +229,7 @@ export const SettingsPage: React.FC<{
     setSaving(true);
     try {
       await api.updateSettings(form);
+      setLedgerMethod(form.cost_basis_method);
       lastSyncedSettingsRef.current = JSON.stringify(form);
       await qc.invalidateQueries({ queryKey: ['settings'] });
       invalidate();
@@ -239,6 +253,7 @@ export const SettingsPage: React.FC<{
     try {
       const res = await api.resetSettings();
       setForm(res.values);
+      setLedgerMethod(res.values.cost_basis_method);
       await qc.invalidateQueries({ queryKey: ['settings'] });
       invalidate();
       toast('已恢复默认配置基线', 'success');
@@ -302,7 +317,7 @@ export const SettingsPage: React.FC<{
       : 'warning';
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6 pb-20">
+    <div className="space-y-6 pb-20">
       <PageHeaderCard<SettingsTab>
         title="系统与工作台设置"
         subtitle="管理外观配色、分析默认参数、多券商热配置与本地数据维护"
@@ -346,6 +361,7 @@ export const SettingsPage: React.FC<{
         ]}
       />
 
+      <div className="max-w-5xl mx-auto space-y-6">
       {/* ==================== Tab 1: Local Workstation Preferences ==================== */}
       {tab === 'prefs' && (
         <div className="space-y-6">
@@ -435,7 +451,7 @@ export const SettingsPage: React.FC<{
                   options={[
                     { value: 'hifo', label: 'HIFO' },
                     { value: 'fifo', label: 'FIFO' },
-                    { value: 'avg', label: 'AVG' },
+                    { value: 'avg', label: '均价' },
                   ]}
                 />
               </SettingRow>
@@ -477,8 +493,10 @@ export const SettingsPage: React.FC<{
                       { value: 'month', label: '月' },
                       { value: 'quarter', label: '季' },
                       { value: 'year', label: '年' },
+                      { value: '1m', label: '1分' },
                       { value: '5m', label: '5分' },
                       { value: '15m', label: '15分' },
+                      { value: '30m', label: '30分' },
                       { value: '60m', label: '60分' },
                     ]}
                   />
@@ -496,7 +514,7 @@ export const SettingsPage: React.FC<{
                   />
                   <Button variant="secondary" size="xs" onClick={() => setIndicatorModalOpen(true)}>
                     <SlidersHorizontal className="h-3.5 w-3.5" />
-                    管理全部指标与成本线 ({countActiveKlineIndicators(klineSettings, subInd)})
+                    管理全部指标与成本线 ({countActiveKlineIndicators(klineSettings, subInd, subInd2)})
                   </Button>
                 </div>
               </SettingRow>
@@ -732,7 +750,8 @@ export const SettingsPage: React.FC<{
                             <Button
                               variant={schwabNeedsReauth || schwabExpiringSoon ? 'primary' : 'secondary'}
                               size="sm"
-                              disabled={busyAction !== ''}
+                              loading={busyAction === 'schwab-oauth-start'}
+                              disabled={busyAction !== '' && busyAction !== 'schwab-oauth-start'}
                               onClick={() =>
                                 runDataOp('schwab-oauth-start', async () => {
                                   const res = await api.schwabOAuthStart();
@@ -758,7 +777,8 @@ export const SettingsPage: React.FC<{
                               <Button
                                 variant="secondary"
                                 size="sm"
-                                disabled={busyAction !== ''}
+                                loading={busyAction === 'schwab-keepalive'}
+                                disabled={busyAction !== '' && busyAction !== 'schwab-keepalive'}
                                 onClick={() =>
                                   runDataOp('schwab-keepalive', async () => {
                                     await api.schwabKeepalive();
@@ -767,7 +787,7 @@ export const SettingsPage: React.FC<{
                                   })
                                 }
                               >
-                                <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'schwab-keepalive' ? 'animate-spin' : ''}`} />
+                                {busyAction !== 'schwab-keepalive' && <RefreshCw className="h-3.5 w-3.5" />}
                                 立即保活
                               </Button>
                             )}
@@ -796,7 +816,7 @@ export const SettingsPage: React.FC<{
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-xs font-semibold"
-                                  style={{ backgroundColor: 'var(--accent)', color: '#ffffff' }}
+                                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                                 >
                                   <ExternalLink className="h-3.5 w-3.5" />
                                   打开嘉信登录页
@@ -928,7 +948,8 @@ export const SettingsPage: React.FC<{
                             <Button
                               variant={ibkrConnected ? 'secondary' : 'primary'}
                               size="sm"
-                              disabled={busyAction !== ''}
+                              loading={busyAction === 'ibkr-oauth'}
+                              disabled={busyAction !== '' && busyAction !== 'ibkr-oauth'}
                               onClick={() =>
                                 runDataOp('ibkr-oauth', async () => {
                                   const res = await api.ibkrOAuthStart();
@@ -941,7 +962,7 @@ export const SettingsPage: React.FC<{
                                 })
                               }
                             >
-                              <Link2 className="h-3.5 w-3.5" />
+                              {busyAction !== 'ibkr-oauth' && <Link2 className="h-3.5 w-3.5" />}
                               {ibkrConnected ? '重新授权 IBKR' : '连接 IBKR (OAuth)'}
                             </Button>
                             {ibkrConnected && (
@@ -949,7 +970,8 @@ export const SettingsPage: React.FC<{
                                 <Button
                                   variant="secondary"
                                   size="sm"
-                                  disabled={busyAction !== ''}
+                                  loading={busyAction === 'ibkr-keepalive'}
+                                  disabled={busyAction !== '' && busyAction !== 'ibkr-keepalive'}
                                   onClick={() =>
                                     runDataOp('ibkr-keepalive', async () => {
                                       await api.ibkrKeepalive();
@@ -958,13 +980,14 @@ export const SettingsPage: React.FC<{
                                     })
                                   }
                                 >
-                                  <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'ibkr-keepalive' ? 'animate-spin' : ''}`} />
+                                  {busyAction !== 'ibkr-keepalive' && <RefreshCw className="h-3.5 w-3.5" />}
                                   立即保活
                                 </Button>
                                 <Button
                                   variant="secondary"
                                   size="sm"
-                                  disabled={busyAction !== ''}
+                                  loading={busyAction === 'ibkr-disconnect'}
+                                  disabled={busyAction !== '' && busyAction !== 'ibkr-disconnect'}
                                   onClick={async () => {
                                     const ok = await confirm({
                                       title: '断开 IBKR MCP 授权',
@@ -1043,37 +1066,37 @@ export const SettingsPage: React.FC<{
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                   <div className="space-y-1">
-                                    <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                    <label
+                                      htmlFor={flexQueryInputId}
+                                      className="text-[11.5px] font-medium"
+                                      style={{ color: 'var(--text-secondary)' }}
+                                    >
                                       Flex Query ID
                                     </label>
                                     <input
+                                      id={flexQueryInputId}
                                       type="text"
                                       value={flexQueryId}
                                       onChange={(e) => setFlexQueryId(e.target.value)}
                                       placeholder={savedQueryId || '例如：1024888'}
-                                      className="num w-full h-9 rounded-xl px-3 text-xs outline-none"
-                                      style={{
-                                        backgroundColor: 'var(--surface-inset)',
-                                        border: '1px solid var(--border)',
-                                        color: 'var(--text)',
-                                      }}
+                                      className="field num h-9 text-xs"
                                     />
                                   </div>
                                   <div className="space-y-1">
-                                    <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                    <label
+                                      htmlFor={flexTokenInputId}
+                                      className="text-[11.5px] font-medium"
+                                      style={{ color: 'var(--text-secondary)' }}
+                                    >
                                       Flex Web Service Token
                                     </label>
                                     <input
+                                      id={flexTokenInputId}
                                       type="password"
                                       value={flexToken}
                                       onChange={(e) => setFlexToken(e.target.value)}
                                       placeholder={tokenMasked ? `已保存 ${tokenMasked}（留空保持不变）` : '粘贴盈透 Flex Token'}
-                                      className="num w-full h-9 rounded-xl px-3 text-xs outline-none"
-                                      style={{
-                                        backgroundColor: 'var(--surface-inset)',
-                                        border: '1px solid var(--border)',
-                                        color: 'var(--text)',
-                                      }}
+                                      className="field num h-9 text-xs"
                                     />
                                   </div>
                                 </div>
@@ -1086,7 +1109,8 @@ export const SettingsPage: React.FC<{
                                   <Button
                                     variant="secondary"
                                     size="sm"
-                                    disabled={busyAction !== ''}
+                                    loading={busyAction === 'ibkr-flex-test'}
+                                    disabled={busyAction !== '' && busyAction !== 'ibkr-flex-test'}
                                     onClick={() =>
                                       runDataOp('ibkr-flex-test', async () => {
                                         setFlexTestMsg('');
@@ -1102,7 +1126,8 @@ export const SettingsPage: React.FC<{
                                   <Button
                                     variant="primary"
                                     size="sm"
-                                    disabled={busyAction !== ''}
+                                    loading={busyAction === 'ibkr-flex-save'}
+                                    disabled={busyAction !== '' && busyAction !== 'ibkr-flex-save'}
                                     onClick={() =>
                                       runDataOp('ibkr-flex-save', async () => {
                                         setFlexTestMsg('');
@@ -1119,7 +1144,8 @@ export const SettingsPage: React.FC<{
                                     <Button
                                       variant="secondary"
                                       size="sm"
-                                      disabled={busyAction !== ''}
+                                      loading={busyAction === 'ibkr-flex-delete'}
+                                      disabled={busyAction !== '' && busyAction !== 'ibkr-flex-delete'}
                                       onClick={async () => {
                                         const ok = await confirm({
                                           title: '清除 IBKR Flex 绑定',
@@ -1179,19 +1205,15 @@ export const SettingsPage: React.FC<{
                     <StatTile
                       size="lg"
                       label="单笔金额上限 / 预检令牌"
-                      value={trading?.max_order_notional ? fmtMoney(trading.max_order_notional) : '不限'}
+                      value={trading?.max_order_notional ? fmtMoney(trading.max_order_notional, privacy) : '不限'}
                       hint={`预检令牌 · ${trading?.require_preview ? '180s 有效' : '关闭'}`}
                     />
                   </div>
                 </div>
 
-                <div
-                  className="rounded-2xl px-3.5 py-3 flex items-start gap-2.5 text-xs leading-relaxed"
-                  style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--text-secondary)' }}
-                >
-                  <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--status-info)' }} />
-                  <span>{trading?.reason || '现货委托需通过多层预检护栏校验'}</span>
-                </div>
+                <AlertBanner tone="info" icon={<ShieldCheck className="h-4 w-4" />}>
+                  {maskMoneyInText(trading?.reason || '现货委托需通过多层预检护栏校验', privacy)}
+                </AlertBanner>
               </div>
             </Card>
           </div>
@@ -1251,7 +1273,7 @@ export const SettingsPage: React.FC<{
                     >
                       {(settingsData.options.cost_basis_method ?? ['hifo', 'fifo', 'avg']).map((m) => (
                         <option key={m} value={m}>
-                          {m.toUpperCase()}
+                          {m === 'avg' ? '均价' : m.toUpperCase()}
                         </option>
                       ))}
                     </select>
@@ -1325,7 +1347,14 @@ export const SettingsPage: React.FC<{
                             min={lim?.min}
                             max={lim?.max}
                             value={form[key]}
-                            onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === '') return;
+                              const parsed = Number(raw);
+                              if (Number.isFinite(parsed)) {
+                                setForm({ ...form, [key]: parsed });
+                              }
+                            }}
                             className="field num disabled:opacity-50"
                           />
                         </FieldBlock>
@@ -1350,9 +1379,15 @@ export const SettingsPage: React.FC<{
                   />
                 </SettingRow>
               </div>
+            ) : settingsError ? (
+              <div className="p-4">
+                <QueryErrorPanel title="运行时热配置加载失败" error={settingsErrObj} onRetry={refetchSettings} compact />
+              </div>
             ) : (
-              <div className="p-5 text-sm" style={{ color: 'var(--text-muted)' }}>
-                正在加载配置…
+              <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-busy={settingsLoading}>
+                <Skeleton className="h-14" />
+                <Skeleton className="h-14" />
+                <Skeleton className="h-14" />
               </div>
             )}
           </SettingsGroup>
@@ -1401,6 +1436,28 @@ export const SettingsPage: React.FC<{
 
           {/* Two-Factor Authentication (TOTP MFA) */}
           <MfaSecurityCard session={session} isDemo={isDemo} />
+
+          {/* AI Open Interface & MCP Center Quick Entry */}
+          <Card
+            title="AI 开放接口与 MCP 接入中心"
+            subtitle="生成严格只读的 AI 访问密钥，将实时持仓、盈亏与税批接入 Claude / Cursor / ChatGPT 或一键复制持仓给任意 AI"
+            icon={<Bot className="h-4 w-4" />}
+            action={
+              <Button variant="primary" size="sm" onClick={() => navigate('/ai')}>
+                <Bot className="h-3.5 w-3.5" /> 进入 AI 开放接口
+              </Button>
+            }
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+              <Badge tone="success">严格只读 · 禁止下单</Badge>
+              <Badge tone="info">Streamable HTTP MCP</Badge>
+              <Badge tone="neutral">OpenAPI 3.1</Badge>
+              <Badge tone="neutral">llms.txt 自动发现</Badge>
+              <span className="ml-auto text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                支持网页在线创建/吊销密钥与免代码试调
+              </span>
+            </div>
+          </Card>
 
           {/* Data Sync & CSV Operations */}
           <Card
@@ -1715,6 +1772,7 @@ export const SettingsPage: React.FC<{
           </Card>
         </div>
       )}
+      </div>
 
       {/* Floating Unsaved Dirty Bar (clears mobile dock cleanly) */}
       {isDirty && !isDemo && (
@@ -1743,17 +1801,7 @@ const SettingsGroup: React.FC<{
   children: React.ReactNode;
 }> = ({ title, description, action, children }) => (
   <section className="space-y-2.5">
-    <div className="flex flex-wrap items-end justify-between gap-2 px-1">
-      <div className="min-w-0">
-        <h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>
-        {description && (
-          <p className="text-xs mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
-            {description}
-          </p>
-        )}
-      </div>
-      {action && <div className="shrink-0">{action}</div>}
-    </div>
+    <SectionHeader title={title} description={description} action={action} className="px-1" />
     <div className="card-surface overflow-hidden divide-y" style={{ borderColor: 'var(--border)' }}>
       {children}
     </div>
@@ -1810,19 +1858,35 @@ const FieldBlock: React.FC<{
   hint?: string;
   icon?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ label, hint, icon, children }) => (
-  <div className="space-y-1.5">
-    <label className="flex items-center justify-between gap-2 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-      <span className="inline-flex items-center gap-1.5 truncate">
-        {icon && <span style={{ color: 'var(--text-muted)' }}>{icon}</span>}
-        <span className="truncate">{label}</span>
-      </span>
-      {hint && (
-        <span className="num text-[11px] shrink-0" style={{ color: 'var(--text-muted)' }}>
-          {hint}
+}> = ({ label, hint, icon, children }) => {
+  const fieldId = useId();
+  let assigned = false;
+  const enhanced = React.Children.map(children, (ch) => {
+    if (!assigned && React.isValidElement<{ id?: string }>(ch) && (ch.type === 'input' || ch.type === 'select')) {
+      assigned = true;
+      return React.cloneElement(ch, { id: ch.props.id ?? fieldId });
+    }
+    return ch;
+  });
+
+  return (
+    <div className="space-y-1.5">
+      <label
+        htmlFor={assigned ? fieldId : undefined}
+        className="flex items-center justify-between gap-2 text-xs font-medium"
+        style={{ color: 'var(--text-secondary)' }}
+      >
+        <span className="inline-flex items-center gap-1.5 truncate">
+          {icon && <span style={{ color: 'var(--text-muted)' }}>{icon}</span>}
+          <span className="truncate">{label}</span>
         </span>
-      )}
-    </label>
-    {children}
-  </div>
-);
+        {hint && (
+          <span className="num text-[11px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+            {hint}
+          </span>
+        )}
+      </label>
+      {enhanced}
+    </div>
+  );
+};

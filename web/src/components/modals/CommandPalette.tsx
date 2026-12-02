@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
+  Bot,
   Briefcase,
   CandlestickChart,
   CornerDownLeft,
@@ -29,7 +31,7 @@ import { useWorkspaceLayout } from '../../context/WorkspaceLayoutContext';
 import { fmtPct, fmtPrice } from '../../utils/format';
 import { isValidTickerSyntax, localPositionSearch } from '../../utils/fuzzySearch';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
-import { Badge, DeltaPill } from '../ui/Primitives';
+import { Badge, DeltaPill, useDialogOverlay } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
 
 type PaletteGroup = '终端快捷指令' | '持仓与全市场美股检索' | '工作台导航' | '快捷操作';
@@ -68,7 +70,7 @@ export const CommandPalette: React.FC<{
   positions,
   isDemo,
   canTrade,
-  isCsvMode,
+  isCsvMode: _isCsvMode,
   onSync,
   onExportCsv,
   onOpenImportCsv,
@@ -78,6 +80,7 @@ export const CommandPalette: React.FC<{
   const { togglePrivacy, cycleTheme } = usePreferences();
   const { editMode, toggleEditMode, openFeatureManager } = useWorkspaceLayout();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
   const [query, setQuery] = useState('');
@@ -85,24 +88,18 @@ export const CommandPalette: React.FC<{
   const [remoteHits, setRemoteHits] = useState<SymbolSearchItem[]>([]);
   const [searching, setSearching] = useState(false);
 
+  useDialogOverlay(open, onClose, dialogRef, { autoFocus: false });
+
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setActiveIdx(0);
     setRemoteHits([]);
     const t = window.setTimeout(() => inputRef.current?.focus(), 20);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       window.clearTimeout(t);
-      window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
     };
-  }, [open, onClose]);
+  }, [open]);
 
   // Debounced server-side Chinese + fuzzy US symbol search
   useEffect(() => {
@@ -182,6 +179,8 @@ export const CommandPalette: React.FC<{
           LEDGER: { label: 'LEDGER · 打开跨券商成交与分红账本', sub: '直达 /ledger', path: '/ledger' },
           RADAR: { label: 'RADAR · 打开美股市场雷达与财报日历', sub: '直达 /radar', path: '/radar' },
           COCKPIT: { label: 'COCKPIT · 返回资产驾驶舱总览', sub: '直达 /cockpit', path: '/cockpit' },
+          AI: { label: 'AI · 打开 AI 开放接口、MCP 与密钥中心', sub: '直达 /ai · llms.txt / OpenAPI / 在线试调', path: '/ai' },
+          MCP: { label: 'MCP · 打开 AI 开放接口与 MCP 接入指南', sub: '直达 /ai · 一键复制 Claude / Cursor 配置', path: '/ai' },
           SETTINGS: { label: 'SETTINGS · 打开券商连接与系统设置', sub: 'Schwab / IBKR OAuth · MFA · 热配置', path: '/settings' },
         };
         const hit = quickMap[verb];
@@ -277,6 +276,7 @@ export const CommandPalette: React.FC<{
       { id: 'nav:ledger', group: '工作台导航', label: '账本、HIFO 税批与股息', shortcut: 'g l', icon: <FileSpreadsheet className="h-4 w-4" />, run: () => { navigate('/ledger'); onClose(); } },
       { id: 'nav:radar', group: '工作台导航', label: '市场雷达、美股自选与日历', shortcut: 'g d', icon: <Radar className="h-4 w-4" />, run: () => { navigate('/radar'); onClose(); } },
       { id: 'nav:lab', group: '工作台导航', label: '策略与风控实验室 Lab', sub: '税损收割 · 智能再平衡 · 压力测试 · 告警 · 组合简报', shortcut: 'g b', icon: <FlaskConical className="h-4 w-4" />, run: () => { navigate('/lab'); onClose(); } },
+      { id: 'nav:ai', group: '工作台导航', label: 'AI 开放接口与 MCP 中心', sub: '只读密钥 · llms.txt · OpenAPI · 一键复制持仓给 AI', icon: <Bot className="h-4 w-4" />, run: () => { navigate('/ai'); onClose(); } },
       { id: 'nav:settings', group: '工作台导航', label: '系统设置与热配置', shortcut: 'g s', icon: <Settings className="h-4 w-4" />, run: () => { navigate('/settings'); onClose(); } },
     ];
 
@@ -290,9 +290,7 @@ export const CommandPalette: React.FC<{
 
     if (!isDemo) {
       actAll.unshift({ id: 'act:sync', group: '快捷操作', label: '立即执行全量同步', icon: <RefreshCw className="h-4 w-4" />, run: () => { onSync(); onClose(); } });
-      if (isCsvMode) {
-        actAll.push({ id: 'act:import', group: '快捷操作', label: '导入嘉信持仓 CSV', icon: <Upload className="h-4 w-4" />, run: () => { onClose(); onOpenImportCsv(); } });
-      }
+      actAll.push({ id: 'act:import', group: '快捷操作', label: '导入持仓 CSV（通用 / 嘉信 / IBKR）', icon: <Upload className="h-4 w-4" />, run: () => { onClose(); onOpenImportCsv(); } });
       if (canTrade) {
         actAll.unshift({ id: 'act:trade', group: '快捷操作', label: '打开多券商交易工单', icon: <PlusCircle className="h-4 w-4" />, run: () => { onClose(); onOpenTrade(); } });
       }
@@ -322,7 +320,6 @@ export const CommandPalette: React.FC<{
     openFeatureManager,
     isDemo,
     canTrade,
-    isCsvMode,
     onSync,
     onExportCsv,
     onOpenImportCsv,
@@ -362,18 +359,21 @@ export const CommandPalette: React.FC<{
     '快捷操作',
   ];
 
-  return (
+  const node = (
     <div
-      className="anim-fade fixed inset-0 z-50 flex items-stretch sm:items-start justify-center bg-black/60 backdrop-blur-sm sm:pt-[11vh] sm:px-4"
+      className="anim-fade fixed inset-0 z-50 flex items-stretch sm:items-start justify-center backdrop-blur-sm sm:pt-[11vh] sm:px-4"
+      style={{ backgroundColor: 'var(--backdrop-scrim)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
-        className="anim-pop popover-surface w-full h-dvh sm:h-auto sm:max-h-[76dvh] sm:max-w-[640px] sm:rounded-[22px] flex flex-col overflow-hidden safe-top safe-bottom"
+        tabIndex={-1}
+        className="anim-pop popover-surface w-full h-dvh sm:h-auto sm:max-h-[76dvh] sm:max-w-[640px] sm:rounded-[22px] flex flex-col overflow-hidden safe-top safe-bottom outline-none"
       >
         {/* Raycast / Linear Top Command Input */}
         <div
@@ -585,4 +585,6 @@ export const CommandPalette: React.FC<{
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' && document.body ? createPortal(node, document.body) : node;
 };

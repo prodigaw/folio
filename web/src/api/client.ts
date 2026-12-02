@@ -527,6 +527,29 @@ export const api = {
     request<{ deleted: string }>(`/api/v1/alerts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   alertEvaluate: () =>
     request<{ triggered: AlertEvent[]; count: number }>('/api/v1/alerts/evaluate', { method: 'POST' }),
+
+  // AI Open Interface, MCP Token Management & Playground
+  aiOverview: () => request<import('../types/api').AIOverviewResponse>('/api/v1/ai/overview'),
+  aiCreateToken: (name: string, expires_days: number) =>
+    request<import('../types/api').AICreateTokenResponse>('/api/v1/ai/tokens', {
+      method: 'POST',
+      body: { name, expires_days },
+    }),
+  aiRevokeToken: (id: string) =>
+    request<{ revoked: boolean; id: string }>(`/api/v1/ai/tokens/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  aiPlayground: (tool: string, args: Record<string, unknown> = {}) =>
+    request<import('../types/api').AIPlaygroundResponse>('/api/v1/ai/playground', {
+      method: 'POST',
+      body: { tool, args },
+      timeoutMs: 45_000,
+    }),
+  aiMarkdownSnapshot: (includeTaxLots = false) =>
+    request<import('../types/api').AIMarkdownSnapshotResponse>(
+      `/api/v1/ai/markdown-snapshot${includeTaxLots ? '?include_tax_lots=1' : ''}`,
+      { timeoutMs: 30_000 }
+    ),
 };
 
 export async function downloadEndpointFile(url: string, fallbackName: string): Promise<void> {

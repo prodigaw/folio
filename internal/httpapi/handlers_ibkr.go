@@ -62,7 +62,7 @@ func (s *Server) handleIBKROAuthCallback(w http.ResponseWriter, r *http.Request)
 	ts, err := s.ibkrCli.CompleteMCPOAuthWithSession(r.Context(), code, state, GetIdentity(r).SessionID)
 	if err != nil {
 		slog.Error("ibkr mcp oauth callback failed", "err", err)
-		http.Redirect(w, r, "/settings?tab=brokers&ibkr_oauth=error&msg="+url.QueryEscape(err.Error()), http.StatusFound)
+		http.Redirect(w, r, "/settings?tab=brokers&ibkr_oauth=error&msg="+url.QueryEscape("IBKR OAuth 授权换取令牌失败，请重试"), http.StatusFound)
 		return
 	}
 
@@ -73,6 +73,7 @@ func (s *Server) handleIBKROAuthCallback(w http.ResponseWriter, r *http.Request)
 			"flow_type": ts.FlowType,
 		})
 	}
+	s.invalidateOwnerRespCache()
 	if s.sched != nil {
 		s.sched.WakeAll()
 	}
@@ -101,6 +102,7 @@ func (s *Server) handleIBKROAuthDisconnect(w http.ResponseWriter, r *http.Reques
 	if s.store != nil {
 		s.store.AddSystemEvent(r.Context(), "info", "auth", "已断开 IBKR MCP OAuth 授权并清除本地加密令牌", map[string]any{"broker": "ibkr"})
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{
 		"disconnected": true,
 		"status":       s.ibkrCli.Status(r.Context()),
@@ -119,6 +121,7 @@ func (s *Server) handleIBKRKeepalive(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, http.StatusBadGateway, "ibkr_keepalive_error", "IBKR 会话保活失败")
 			return
 		}
+		s.invalidateOwnerRespCache()
 		WriteOK(w, http.StatusOK, map[string]any{
 			"ok":     true,
 			"token":  tokStat,
@@ -131,6 +134,7 @@ func (s *Server) handleIBKRKeepalive(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadGateway, "ibkr_tickle_error", "IBKR 会话保活失败")
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"status": s.ibkrCli.Status(r.Context()),
@@ -152,7 +156,8 @@ func (s *Server) handleIBKRFlexSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ibkrCli.SaveFlexCredentials(r.Context(), body.FlexToken, body.FlexQueryID); err != nil {
-		WriteError(w, http.StatusBadRequest, "ibkr_flex_save_error", err.Error())
+		slog.Warn("ibkr flex save failed", "err", err)
+		WriteError(w, http.StatusBadRequest, "ibkr_flex_save_error", "保存 IBKR Flex 凭证失败，请检查 Token 与 Query ID 格式")
 		return
 	}
 	if s.store != nil {
@@ -189,10 +194,14 @@ func (s *Server) handleIBKRFlexTest(w http.ResponseWriter, r *http.Request) {
 		FlexToken   string `json:"flex_token"`
 		FlexQueryID string `json:"flex_query_id"`
 	}
-	_ = DecodeJSON(r, 8192, &body)
+	if err := DecodeJSON(r, 8192, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	res, err := s.ibkrCli.TestFlexCredentials(r.Context(), body.FlexToken, body.FlexQueryID)
 	if err != nil {
-		WriteError(w, http.StatusBadGateway, "ibkr_flex_test_error", err.Error())
+		slog.Warn("ibkr flex test failed", "err", err)
+		WriteError(w, http.StatusBadGateway, "ibkr_flex_test_error", "IBKR Flex 连接测试失败，请检查 Token、Query ID 或网络连通性")
 		return
 	}
 	WriteOK(w, http.StatusOK, res)
@@ -204,7 +213,8 @@ func (s *Server) handleIBKRFlexDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ibkrCli.ClearFlexCredentials(r.Context()); err != nil {
-		WriteError(w, http.StatusInternalServerError, "ibkr_flex_delete_error", err.Error())
+		slog.Error("ibkr flex delete failed", "err", err)
+		WriteError(w, http.StatusInternalServerError, "ibkr_flex_delete_error", "清除 IBKR Flex 凭证失败")
 		return
 	}
 	if s.store != nil {

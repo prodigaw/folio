@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from 'react';
+import { Banknote } from 'lucide-react';
 import type { AggregatedPosition } from '../../types/api';
 import { fmtCompactMoney, fmtMoney } from '../../utils/format';
+import { EmptyState, Skeleton } from '../ui/Primitives';
 
-export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; privacy: boolean; height?: number }> = React.memo(({
-  positions,
-  privacy,
-  height,
-}) => {
+export const DividendBarChart: React.FC<{
+  positions: AggregatedPosition[];
+  privacy: boolean;
+  height?: number;
+  loading?: boolean;
+}> = React.memo(({ positions, privacy, height, loading = false }) => {
   const [activeKey, setActiveKey] = useState<string | null>(null);
 
   const { months, maxVal, avgVal, sumVal, peakMonth } = useMemo(() => {
@@ -55,6 +58,10 @@ export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; priva
     return `$${val.toFixed(2)}`;
   };
 
+  if (loading && sumVal <= 0) {
+    return <Skeleton className="h-[220px] w-full rounded-2xl" />;
+  }
+
   return (
     <div className="space-y-3.5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -82,12 +89,8 @@ export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; priva
           </span>
           {peakMonth && peakMonth.total > 0 && (
             <span
-              className="rounded-full px-3 py-1 font-medium"
-              style={{
-                backgroundColor: 'var(--surface-subtle)',
-                color: 'var(--text-secondary)',
-                boxShadow: 'inset 0 0 0 1px var(--border)',
-              }}
+              className="subtle-surface rounded-full px-3 py-1 font-medium"
+              style={{ color: 'var(--text-secondary)' }}
             >
               峰值 {peakMonth.label} {fmtCompactMoney(peakMonth.total, privacy)}
             </span>
@@ -95,74 +98,81 @@ export const DividendBarChart: React.FC<{ positions: AggregatedPosition[]; priva
         </div>
       </div>
 
-      <div
-        className="rounded-2xl px-3 sm:px-4 pt-5 pb-3"
-        style={{
-          backgroundColor: 'var(--surface-subtle)',
-          boxShadow: 'inset 0 0 0 1px var(--border)',
-        }}
-      >
-        <div className="relative flex items-end gap-1.5 sm:gap-2.5" style={{ height: `${barAreaH}px` }}>
-          {avgVal > 0 && (
-            <div
-              className="pointer-events-none absolute left-0 right-0 border-t border-dashed z-10"
-              style={{
-                bottom: `calc(${avgPct * 0.76}% + 24px)`,
-                borderColor: 'color-mix(in srgb, var(--accent) 65%, transparent)',
-              }}
-            />
-          )}
-
-          {months.map((m) => {
-            const pct = m.total > 0 ? Math.max(8, (m.total / maxVal) * 100) : 0;
-            const isSelected = activeKey === m.key;
-            const isDimmed = activeKey !== null && !isSelected;
-            return (
-              <button
-                key={m.key}
-                type="button"
-                onMouseEnter={() => setActiveKey(m.key)}
-                onMouseLeave={() => setActiveKey(null)}
-                onClick={() => setActiveKey((prev) => (prev === m.key ? null : m.key))}
-                title={`${m.key}: ${fmtMoney(m.total, privacy)}`}
-                className="group flex-1 flex flex-col items-center gap-1.5 h-full justify-end cursor-pointer focus:outline-none min-w-0"
-                style={{ opacity: isDimmed ? 0.52 : 1 }}
-              >
-                <span
-                  className="hidden sm:block num text-[11px] font-medium truncate max-w-full"
-                  style={{ color: isSelected ? 'var(--accent)' : 'var(--text-muted)' }}
-                >
-                  {m.total > 0 ? (privacy ? '••' : fmtBarTop(m.total)) : ''}
-                </span>
-                <div
-                  className="w-full flex-1 flex items-end rounded-xl overflow-hidden p-[1px]"
-                  style={{ backgroundColor: 'var(--surface-inset)' }}
-                >
-                  {pct > 0 && (
-                    <div
-                      style={{
-                        height: `${pct}%`,
-                        background: isSelected
-                          ? 'var(--accent)'
-                          : 'linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 52%, transparent) 100%)',
-                        boxShadow: isSelected ? '0 4px 14px -4px var(--accent)' : undefined,
-                      }}
-                      className="w-full rounded-[10px] transition-all duration-150 group-hover:brightness-110"
-                    />
-                  )}
-                </div>
-                <span
-                  className="num text-[11px] font-medium leading-none"
-                  style={{ color: isSelected ? 'var(--text)' : 'var(--text-muted)' }}
-                >
-                  <span className="hidden sm:inline">{m.label}</span>
-                  <span className="sm:hidden">{m.shortLabel}</span>
-                </span>
-              </button>
-            );
-          })}
+      {sumVal <= 0 ? (
+        <div className="subtle-surface rounded-2xl">
+          <EmptyState
+            compact
+            icon={<Banknote className="h-4 w-4" />}
+            title="近 12 个月暂无股息派发记录"
+            description="当前持仓标的近一年未匹配到现金派息流水"
+          />
         </div>
-      </div>
+      ) : (
+        <div className="subtle-surface rounded-2xl px-3 sm:px-4 pt-5 pb-3">
+          <div className="relative flex items-end gap-1.5 sm:gap-2.5" style={{ height: `${barAreaH}px` }}>
+            {avgVal > 0 && (
+              <div className="pointer-events-none absolute left-0 right-0 top-0 sm:top-[22px] bottom-[20px] z-10">
+                <div
+                  className="absolute left-0 right-0 border-t border-dashed"
+                  style={{
+                    bottom: `${avgPct}%`,
+                    borderColor: 'color-mix(in srgb, var(--accent) 65%, transparent)',
+                  }}
+                />
+              </div>
+            )}
+
+            {months.map((m) => {
+              const pct = m.total > 0 ? Math.max(8, (m.total / maxVal) * 100) : 0;
+              const isSelected = activeKey === m.key;
+              const isDimmed = activeKey !== null && !isSelected;
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onMouseEnter={() => setActiveKey(m.key)}
+                  onMouseLeave={() => setActiveKey(null)}
+                  onClick={() => setActiveKey((prev) => (prev === m.key ? null : m.key))}
+                  title={`${m.key}: ${fmtMoney(m.total, privacy)}`}
+                  className="group flex-1 flex flex-col items-center gap-1.5 h-full justify-end cursor-pointer focus:outline-none min-w-0"
+                  style={{ opacity: isDimmed ? 0.52 : 1 }}
+                >
+                  <span
+                    className="hidden sm:block h-[16px] leading-[16px] num text-[11px] font-medium truncate max-w-full"
+                    style={{ color: isSelected ? 'var(--accent)' : 'var(--text-muted)' }}
+                  >
+                    {m.total > 0 ? (privacy ? '••••' : fmtBarTop(m.total)) : ''}
+                  </span>
+                  <div
+                    className="w-full flex-1 flex items-end rounded-xl overflow-hidden p-[1px]"
+                    style={{ backgroundColor: 'var(--surface-inset)' }}
+                  >
+                    {pct > 0 && (
+                      <div
+                        style={{
+                          height: `${pct}%`,
+                          background: isSelected
+                            ? 'var(--accent)'
+                            : 'linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 52%, transparent) 100%)',
+                          boxShadow: isSelected ? '0 4px 14px -4px var(--accent)' : undefined,
+                        }}
+                        className="w-full rounded-[10px] transition-all duration-150 group-hover:brightness-110"
+                      />
+                    )}
+                  </div>
+                  <span
+                    className="h-[14px] leading-[14px] num text-[11px] font-medium"
+                    style={{ color: isSelected ? 'var(--text)' : 'var(--text-muted)' }}
+                  >
+                    <span className="hidden sm:inline">{m.label}</span>
+                    <span className="sm:hidden">{m.shortLabel}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 });

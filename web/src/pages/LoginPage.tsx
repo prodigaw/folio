@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Eye,
@@ -18,7 +17,7 @@ import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { clearOwnerWorkspaceCache } from '../context/WorkspaceLayoutContext';
 import { clearCachedState } from '../hooks/useAppQueries';
-import { Badge, Button } from '../components/ui/Primitives';
+import { AlertBanner, Badge, Button } from '../components/ui/Primitives';
 import { BrandMark } from '../components/ui/BrandMark';
 
 export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = true }) => {
@@ -152,7 +151,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
                   <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
                     {m.label}
                   </div>
-                  <div className="num text-[14px] sm:text-[15px] font-semibold tracking-tight mt-0.5 truncate">
+                  <div className="text-[14px] sm:text-[15px] font-semibold tracking-tight mt-0.5 truncate">
                     {m.value}
                   </div>
                   <div className="hidden sm:block text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
@@ -214,18 +213,9 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
           </div>
 
           {error && (
-            <div
-              role="alert"
-              className="anim-pop mb-4 flex items-start gap-2.5 rounded-2xl px-4 py-3 text-[12.5px]"
-              style={{
-                backgroundColor: 'var(--status-danger-soft)',
-                color: 'var(--status-danger)',
-                boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-danger) 28%, transparent)',
-              }}
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span className="font-medium leading-snug">{error}</span>
-            </div>
+            <AlertBanner tone="danger" className="anim-pop mb-4">
+              {error}
+            </AlertBanner>
           )}
 
           {mfaChallenge ? (
@@ -379,6 +369,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
                 variant="secondary"
                 size="md"
                 block
+                disabled={loading}
                 onClick={async () => {
                   await api.logout().catch(() => {});
                   clearCachedState();

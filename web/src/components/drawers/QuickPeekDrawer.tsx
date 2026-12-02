@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { ArrowUpRight, ExternalLink, Layers, Newspaper, ShieldCheck, X } from 'lucide-react';
 import { usePreferences } from '../../context/PreferencesContext';
@@ -10,10 +9,10 @@ import {
   useResearchOrderBookQuery,
 } from '../../hooks/useAppQueries';
 import type { AggregatedPosition } from '../../types/api';
-import { directionBg, directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
+import { directionBg, directionColor, fmtInt, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { safeExternalUrl } from '../../utils/url';
 import type { TradeDraft } from './OrderTicketDrawer';
-import { Badge, Button, DeltaPill, IconButton, SegmentedControl, Skeleton, StatTile } from '../ui/Primitives';
+import { Badge, Button, DeltaPill, Drawer, EmptyState, IconButton, SegmentedControl, Skeleton, StatTile } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
 import { MiniSparklineChart } from '../charts/MiniSparklineChart';
 import { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
@@ -50,22 +49,6 @@ export const QuickPeekDrawer: React.FC<{
   const { data: execs, isLoading: execLoading } = useResearchExecutionsQuery(sym, open && tab === 'lots');
   const { data: news, isLoading: newsLoading } = useResearchNewsQuery(sym, open && tab === 'news');
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [open, onClose]);
-
-  if (!open) return null;
-
   const bids = book?.bids?.slice(0, 6) ?? [];
   const asks = book?.asks?.slice(0, 6) ?? [];
   const maxBookVol = Math.max(1, ...bids.map((b) => b.volume), ...asks.map((a) => a.volume));
@@ -74,30 +57,17 @@ export const QuickPeekDrawer: React.FC<{
       ? asks[0].price - bids[0].price
       : null;
 
-  const drawer = (
-    <div
-      className="anim-fade fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-black/60 backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <aside
-        role="dialog"
-        aria-modal="true"
-        data-testid="quick-peek-drawer"
-        className="anim-sheet popover-surface w-full h-[78dvh] max-h-[680px] sm:h-dvh sm:max-h-none sm:max-w-[460px] rounded-t-[28px] sm:rounded-none sm:rounded-l-[24px] flex flex-col overflow-hidden"
-        style={{ backgroundColor: 'var(--surface)' }}
-      >
-        {/* Mobile grabber */}
-        <div className="flex justify-center pt-2.5 pb-0.5 sm:hidden shrink-0">
-          <span className="h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
-        </div>
-
-        {/* Sticky Header */}
-        <div
-          className="shrink-0 px-5 py-3.5 flex items-center justify-between gap-3"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
+  return (
+    <Drawer
+      open={open}
+      onClose={onClose}
+      dataTestId="quick-peek-drawer"
+      maxWidth="sm:max-w-[460px]"
+      mobileHeight="h-[78dvh] max-h-[680px]"
+      ariaLabel={`${sym} 标的高密速览`}
+      bodyClassName="px-4 sm:px-5 py-4 space-y-4 text-[13px]"
+      header={
+        <>
           <button
             type="button"
             {...getPrefetchHandlers(sym)}
@@ -111,7 +81,7 @@ export const QuickPeekDrawer: React.FC<{
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="num text-[18px] font-bold tracking-tight leading-none">{sym}</span>
-                {position?.asset_type === 'ETF' && <Badge tone="info">ETF</Badge>}
+                {position?.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
                 {position?.fund?.is_shortable !== undefined && (
                   <Badge tone={position.fund.is_htb ? 'warning' : 'success'}>
                     {position.fund.is_htb ? 'HTB 难借' : '可融券'}
@@ -126,9 +96,51 @@ export const QuickPeekDrawer: React.FC<{
           <IconButton label="关闭速览" size="sm" onClick={onClose}>
             <X className="h-4 w-4" />
           </IconButton>
+        </>
+      }
+      footer={
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="md"
+            className="flex-1"
+            {...getPrefetchHandlers(sym)}
+            onClick={() => {
+              onClose();
+              navigate(`/research/${encodeURIComponent(sym)}`);
+            }}
+          >
+            深度投研工作台 <ArrowUpRight className="h-4 w-4" />
+          </Button>
+          {canTrade && (
+            <>
+              <Button
+                variant="market-buy"
+                size="md"
+                onClick={() => {
+                  onClose();
+                  onOpenTrade({ symbol: sym, side: 'BUY' });
+                }}
+              >
+                买入
+              </Button>
+              {position && position.quantity > 0 && (
+                <Button
+                  variant="market-sell"
+                  size="md"
+                  onClick={() => {
+                    onClose();
+                    onOpenTrade({ symbol: sym, side: 'SELL' });
+                  }}
+                >
+                  卖出
+                </Button>
+              )}
+            </>
+          )}
         </div>
-
-        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4 text-[13px]">
+      }
+    >
           {/* Headline Price + Position KPI Hero Card */}
           {position ? (
             <div className="hero-surface p-4 space-y-3.5">
@@ -303,7 +315,7 @@ export const QuickPeekDrawer: React.FC<{
                 <div className="flex items-center gap-2">
                   {spread !== null && (
                     <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                      价差 ${spread.toFixed(2)}
+                      价差 {fmtPrice(spread)}
                     </span>
                   )}
                   <span className="eyebrow">{book?.source || 'nbbo'}</span>
@@ -317,11 +329,8 @@ export const QuickPeekDrawer: React.FC<{
                   <Skeleton className="h-10" />
                 </div>
               ) : !book || (bids.length === 0 && asks.length === 0) ? (
-                <div
-                  className="rounded-2xl p-6 text-center text-xs"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                >
-                  暂无实时盘口数据
+                <div className="subtle-surface rounded-2xl">
+                  <EmptyState compact title="暂无实时盘口数据" />
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2">
@@ -356,7 +365,7 @@ export const QuickPeekDrawer: React.FC<{
                             {fmtPrice(b.price)}
                           </span>
                           <span className="relative" style={{ color: 'var(--text-secondary)' }}>
-                            {b.volume.toLocaleString()}
+                            {fmtInt(b.volume)}
                           </span>
                         </button>
                       );
@@ -394,7 +403,7 @@ export const QuickPeekDrawer: React.FC<{
                             {fmtPrice(a.price)}
                           </span>
                           <span className="relative" style={{ color: 'var(--text-secondary)' }}>
-                            {a.volume.toLocaleString()}
+                            {fmtInt(a.volume)}
                           </span>
                         </button>
                       );
@@ -422,11 +431,8 @@ export const QuickPeekDrawer: React.FC<{
                   <Skeleton className="h-12" />
                 </div>
               ) : !execs || execs.open_lots.length === 0 ? (
-                <div
-                  className="rounded-2xl p-6 text-center text-xs"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                >
-                  当前无未平仓税务批次
+                <div className="subtle-surface rounded-2xl">
+                  <EmptyState compact title="当前无未平仓税务批次" />
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -482,11 +488,8 @@ export const QuickPeekDrawer: React.FC<{
                   <Skeleton className="h-16" />
                 </div>
               ) : !news || news.items.length === 0 ? (
-                <div
-                  className="rounded-2xl p-6 text-center text-xs"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                >
-                  暂无最新舆情快讯
+                <div className="subtle-surface rounded-2xl">
+                  <EmptyState compact title="暂无最新舆情快讯" />
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -523,55 +526,6 @@ export const QuickPeekDrawer: React.FC<{
               )}
             </div>
           )}
-        </div>
-
-        {/* Sticky Footer CTAs */}
-        <div
-          className="shrink-0 px-4 sm:px-5 pt-3 pb-[calc(env(safe-area-inset-bottom)+14px)] sm:pb-4 flex items-center gap-2"
-          style={{ backgroundColor: 'var(--surface)', borderTop: '1px solid var(--border)' }}
-        >
-          <Button
-            variant="secondary"
-            size="md"
-            className="flex-1"
-            {...getPrefetchHandlers(sym)}
-            onClick={() => {
-              onClose();
-              navigate(`/research/${encodeURIComponent(sym)}`);
-            }}
-          >
-            深度投研工作台 <ArrowUpRight className="h-4 w-4" />
-          </Button>
-          {canTrade && (
-            <>
-              <Button
-                variant="market-buy"
-                size="md"
-                onClick={() => {
-                  onClose();
-                  onOpenTrade({ symbol: sym, side: 'BUY' });
-                }}
-              >
-                买入
-              </Button>
-              {position && position.quantity > 0 && (
-                <Button
-                  variant="market-sell"
-                  size="md"
-                  onClick={() => {
-                    onClose();
-                    onOpenTrade({ symbol: sym, side: 'SELL' });
-                  }}
-                >
-                  卖出
-                </Button>
-              )}
-            </>
-          )}
-        </div>
-      </aside>
-    </div>
+    </Drawer>
   );
-
-  return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer;
 };

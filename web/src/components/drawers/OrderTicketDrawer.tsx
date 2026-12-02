@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -22,7 +21,7 @@ import {
 import type { OrderInput, StateResponse, TradePreviewResponse } from '../../types/api';
 import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { isValidTickerSyntax } from '../../utils/fuzzySearch';
-import { Badge, Button, DeltaPill, IconButton } from '../ui/Primitives';
+import { Badge, Button, DeltaPill, Drawer, IconButton, SegmentedControl } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
 
 function formatTickInput(px: number): string {
@@ -122,20 +121,6 @@ export const OrderTicketDrawer: React.FC<{
       setAccountHash(accounts[0].account_hash);
     }
   }, [accounts, accountHash]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [open, onClose]);
 
   const cleanSym = symbol.trim().toUpperCase();
   const validTicker = isValidTickerSyntax(cleanSym);
@@ -290,29 +275,17 @@ export const OrderTicketDrawer: React.FC<{
 
   const invalidatePrev = () => setPreview(null);
 
-  const drawer = (
-    <div
-      className="anim-fade fixed inset-0 z-[60] flex items-end sm:items-stretch sm:justify-end bg-black/60 backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        className="anim-sheet popover-surface w-full h-[96dvh] sm:h-dvh sm:max-w-[488px] rounded-t-[28px] sm:rounded-none sm:rounded-l-[24px] flex flex-col overflow-hidden"
-        style={{ backgroundColor: 'var(--surface)' }}
-      >
-        {/* Mobile grabber */}
-        <div className="flex justify-center pt-2.5 pb-0.5 sm:hidden shrink-0">
-          <span className="h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
-        </div>
-
-        {/* Sticky Header */}
-        <div
-          className="shrink-0 px-5 py-3.5 flex items-center justify-between gap-3"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
+  return (
+    <Drawer
+      open={open}
+      onClose={onClose}
+      zIndexClass="z-[60]"
+      maxWidth="sm:max-w-[488px]"
+      mobileHeight="h-[96dvh]"
+      ariaLabel={replaceId ? `改单 ${replaceId}` : '智能交易工单'}
+      bodyClassName="flex flex-col overflow-hidden"
+      header={
+        <>
           <div className="flex items-center gap-2.5 min-w-0">
             <h2 className="text-[16px] font-bold tracking-tight truncate">
               {replaceId ? `改单 ${replaceId}` : '智能交易工单'}
@@ -324,9 +297,10 @@ export const OrderTicketDrawer: React.FC<{
           <IconButton label="关闭交易面板" size="sm" onClick={onClose}>
             <X className="h-4 w-4" />
           </IconButton>
-        </div>
-
-        <form onSubmit={handlePreview} className="flex-1 min-h-0 flex flex-col">
+        </>
+      }
+    >
+      <form onSubmit={handlePreview} className="flex-1 min-h-0 flex flex-col">
           <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4 text-[13px]">
             {/* Big Buy / Sell Toggle using market-buy / market-sell */}
             <div
@@ -501,55 +475,26 @@ export const OrderTicketDrawer: React.FC<{
                 <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   数量计量方式
                 </span>
-                <div
-                  className="inline-flex rounded-full p-[3px] gap-0.5"
-                  style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOrderMode('SHARES');
-                      invalidatePrev();
-                    }}
-                    style={
-                      orderMode === 'SHARES'
-                        ? {
-                            backgroundColor: 'var(--surface-raised)',
-                            color: 'var(--text)',
-                            boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
-                          }
-                        : { color: 'var(--text-muted)' }
-                    }
-                    className="rounded-full px-3 py-1 text-xs font-semibold cursor-pointer transition-all"
-                  >
-                    按股数 ({allowFractional ? '支持碎股' : '整股'})
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!allowDollars}
-                    title={
-                      allowDollars
-                        ? '盈透直接按美元金额委托'
-                        : '当前券商（Schwab API）仅支持整股，请使用下方整股换算器或切换 IBKR 账户'
-                    }
-                    onClick={() => {
-                      setOrderMode('DOLLARS');
-                      invalidatePrev();
-                    }}
-                    style={
-                      orderMode === 'DOLLARS'
-                        ? {
-                            backgroundColor: 'var(--surface-raised)',
-                            color: 'var(--text)',
-                            boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
-                          }
-                        : { color: 'var(--text-muted)' }
-                    }
-                    className="rounded-full px-3 py-1 text-xs font-semibold cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    按金额 USD
-                  </button>
-                </div>
+                <SegmentedControl<'SHARES' | 'DOLLARS'>
+                  size="xs"
+                  ariaLabel="数量计量方式"
+                  value={orderMode}
+                  onChange={(m) => {
+                    setOrderMode(m);
+                    invalidatePrev();
+                  }}
+                  options={[
+                    { value: 'SHARES', label: `按股数 (${allowFractional ? '支持碎股' : '整股'})` },
+                    {
+                      value: 'DOLLARS',
+                      label: '按金额 USD',
+                      disabled: !allowDollars,
+                      title: allowDollars
+                        ? '直接按美元金额委托'
+                        : `当前账户（${selectedAcct?.broker_label || '当前券商'}）仅支持整股，按金额下单仅限支持碎股的账户（如 IBKR Gateway）`,
+                    },
+                  ]}
+                />
               </div>
 
               {orderMode === 'SHARES' ? (
@@ -987,7 +932,7 @@ export const OrderTicketDrawer: React.FC<{
           {/* Sticky Footer Action Buttons */}
           <div
             className="shrink-0 px-4 sm:px-5 pt-3 pb-[calc(env(safe-area-inset-bottom)+14px)] sm:pb-4 flex items-center gap-2.5"
-            style={{ backgroundColor: 'var(--surface)', borderTop: '1px solid var(--border)' }}
+            style={{ backgroundColor: 'var(--surface-raised)', borderTop: '1px solid var(--border)' }}
           >
             <Button
               type="submit"
@@ -1013,10 +958,7 @@ export const OrderTicketDrawer: React.FC<{
               </Button>
             )}
           </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </Drawer>
   );
-
-  return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer;
 };

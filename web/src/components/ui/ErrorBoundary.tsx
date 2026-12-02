@@ -6,6 +6,7 @@ interface ErrorBoundaryProps {
   children: React.ReactNode;
   title?: string;
   compact?: boolean;
+  resetKeys?: unknown[];
 }
 
 interface ErrorBoundaryState {
@@ -24,6 +25,15 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       hasError: true,
       message: error?.message || '组件渲染发生未预期错误',
     };
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (!this.state.hasError) return;
+    const prevKeys = prevProps.resetKeys ?? [];
+    const nextKeys = this.props.resetKeys ?? [];
+    if (prevKeys.length !== nextKeys.length || nextKeys.some((k, i) => !Object.is(k, prevKeys[i]))) {
+      this.setState({ hasError: false, message: '' });
+    }
   }
 
   componentDidCatch(error: Error) {

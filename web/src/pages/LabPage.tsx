@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Scale,
   Scissors,
-  Search,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -26,6 +25,7 @@ import {
   useStressTestQuery,
   useTaxHarvestQuery,
 } from '../hooks/useAppQueries';
+import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type {
   AggregatedPosition,
   AlertChannel,
@@ -34,9 +34,11 @@ import type {
   RebalancePlan,
   StateResponse,
 } from '../types/api';
+import { MonteCarloFanChart } from '../components/charts/MonteCarloFanChart';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import {
-  fmtCompactMoney,
+  directionColor,
+  fmtInt,
   fmtMoney,
   fmtPct,
   fmtPrice,
@@ -45,14 +47,21 @@ import {
   fmtSignedDollar,
   maskMoneyInText,
 } from '../utils/format';
+import { matchesPositionFuzzy } from '../utils/fuzzySearch';
+import { scopePortfolio } from '../utils/portfolioScope';
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
   DeltaPill,
   EmptyState,
   IconButton,
+  MetricCard as MetricTile,
   PageHeaderCard,
+  ProgressBar,
+  QueryErrorPanel,
+  SearchInput,
   SegmentedControl,
   Skeleton,
   StatTile,
@@ -177,7 +186,8 @@ export const LabPage: React.FC<{
 }> = ({ state, isDemo, canTrade, onOpenTrade }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
-  const { privacy, accountScope, toast } = usePreferences();
+  const { privacy, accountScope, toast, confirm } = usePreferences();
+  const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
 
   const rawTab = searchParams.get('tab') as LabTab | null;
   const tab: LabTab = rawTab && LAB_TABS.includes(rawTab) ? rawTab : 'harvest';
@@ -188,43 +198,14 @@ export const LabPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
 
-  // Scope positions & total assets to the global topbar account selector!
+  // Scope positions & total assets consistently with all pages
   const scopedPortfolio = useMemo(() => {
-    const pf = state?.portfolio;
-    const allPos = pf?.positions ?? [];
-    if (!pf || !accountScope || accountScope === 'ALL') {
-      const tot = pf ? (pf.total_assets > 0 ? pf.total_assets : (pf.market_value ?? 0) + (pf.cash ?? 0)) : 0;
-      return { positions: allPos, totalAssets: tot, cash: pf?.cash ?? 0 };
-    }
-    let mv = 0;
-    const filtered: AggregatedPosition[] = [];
-    for (const p of allPos) {
-      const subLots = (p.lots ?? []).filter((l) => l.account === accountScope || l.account_id === accountScope);
-      if (subLots.length === 0) continue;
-      const lotQty = subLots.reduce((s, l) => s + l.quantity, 0);
-      const lotMV = subLots.reduce((s, l) => s + (l.market_value ?? 0), 0);
-      const lotCost = subLots.reduce((s, l) => s + l.cost_basis, 0);
-      mv += lotMV;
-      filtered.push({
-        ...p,
-        quantity: lotQty,
-        market_value: lotMV,
-        cost_basis: lotCost,
-        avg_cost: lotQty > 0 ? lotCost / lotQty : p.avg_cost,
-        lots: subLots,
-      });
-    }
-    const cash = pf.cash_detail?.by_account?.[accountScope] ?? 0;
-    const tot = mv + cash;
-    const withW = filtered.map((p) => ({
-      ...p,
-      weight: mv > 0 && p.market_value != null ? Math.round((p.market_value / mv) * 10000) / 100 : p.weight,
-    }));
-    return { positions: withW, totalAssets: tot, cash };
+    const view = scopePortfolio(state?.portfolio, { accountScope });
+    return view ?? { positions: [] as AggregatedPosition[], total: 0, cash: 0 };
   }, [state?.portfolio, accountScope]);
 
   const positions = scopedPortfolio.positions;
-  const totalAssets = scopedPortfolio.totalAssets;
+  const totalAssets = scopedPortfolio.total;
   const currentCashPct = useMemo(
     () => (totalAssets > 0 ? Math.max(0, (scopedPortfolio.cash / totalAssets) * 100) : 0),
     [scopedPortfolio.cash, totalAssets]
@@ -277,10 +258,28 @@ export const LabPage: React.FC<{
       setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets));
       return;
     }
-    if (positions.length > 0 && Object.keys(targetWeightTexts).length === 0) {
-      setTargetWeightTexts(buildAssetWeightDrafts(positions, totalAssets));
-    }
-  }, [positions, totalAssets, targetWeightTexts, accountScope]);
+    if (positions.length === 0) return;
+    setTargetWeightTexts((prev) => {
+      if (Object.keys(prev).length === 0) {
+        return buildAssetWeightDrafts(positions, totalAssets);
+      }
+      let missing = false;
+      for (const p of positions) {
+        if (!(p.symbol in prev)) {
+          missing = true;
+          break;
+        }
+      }
+      if (!missing) return prev;
+      const next = { ...prev };
+      for (const p of positions) {
+        if (!(p.symbol in next)) {
+          next[p.symbol] = '0';
+        }
+      }
+      return next;
+    });
+  }, [positions, totalAssets, accountScope]);
 
   const extraCashNum = parseStrictNumber(extraCashText);
   const driftThresholdNum = parseStrictNumber(driftThresholdText);
@@ -314,14 +313,8 @@ export const LabPage: React.FC<{
     targetSum > 100;
 
   const filteredRebalPositions = useMemo(() => {
-    const q = rebalSearch.trim().toLowerCase();
-    if (!q) return positions;
-    return positions.filter(
-      (p) =>
-        p.symbol.toLowerCase().includes(q) ||
-        (p.cn_name || '').toLowerCase().includes(q) ||
-        (p.description || '').toLowerCase().includes(q)
-    );
+    if (!rebalSearch.trim()) return positions;
+    return positions.filter((p) => matchesPositionFuzzy(p, rebalSearch));
   }, [positions, rebalSearch]);
 
   const runRebalance = async () => {
@@ -367,6 +360,7 @@ export const LabPage: React.FC<{
     error: alertsErrObj,
     refetch: refetchAlerts,
   } = useAlertsQuery(true);
+  const seededInitialSymRef = useRef<string>(positions[0]?.symbol || '');
   const [newSym, setNewSym] = useState(positions[0]?.symbol || 'NVDA');
   const [newKind, setNewKind] = useState<AlertRuleKind>('PRICE_ABOVE');
   const [newThreshold, setNewThreshold] = useState(() =>
@@ -412,6 +406,13 @@ export const LabPage: React.FC<{
 
   const handleDeleteAlert = async (id: string) => {
     if (isDemo) return;
+    const ok = await confirm({
+      title: '删除告警规则',
+      message: '确认删除该风控 / 价格告警规则？删除后无法恢复。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.alertDelete(id);
       await qc.invalidateQueries({ queryKey: ['alerts'] });
@@ -460,6 +461,23 @@ export const LabPage: React.FC<{
   );
   const [optFormError, setOptFormError] = useState('');
   const [optResult, setOptResult] = useState<OptionOverlayResult | null>(null);
+
+  useEffect(() => {
+    if (positions.length === 0 || seededInitialSymRef.current) return;
+    const first = positions[0];
+    seededInitialSymRef.current = first.symbol;
+    setNewSym(first.symbol);
+    setNewThreshold(defaultAlertThreshold(newKind, first.last_price));
+    setOptSym(first.symbol);
+    setOptIv(defaultIvForSymbol(first.symbol, first.asset_type));
+    if (first.last_price) {
+      setOptSpot(first.last_price.toFixed(2));
+      setOptStrike(String(Math.round(first.last_price * 1.07)));
+    }
+    if (first.avg_cost > 0) {
+      setOptCostBasis(first.avg_cost.toFixed(2));
+    }
+  }, [positions, newKind]);
 
   const optHeldPosition = useMemo(
     () => positions.find((p) => p.symbol.toUpperCase() === optSym.trim().toUpperCase()),
@@ -595,7 +613,7 @@ export const LabPage: React.FC<{
             <MetricTile
               label="净可节税额（无洗售风险）"
               value={harvestError ? '—' : fmtMoney(harvest?.clean_est_savings ?? 0, privacy)}
-              tone="status-success"
+              tone="accent"
               hero
               sub="排除近 30 天买单批次后净省税"
             />
@@ -647,7 +665,7 @@ export const LabPage: React.FC<{
                     <span style={{ color: 'var(--text-muted)' }}>短期税率%</span>
                     <input
                       type="number"
-                      min={10}
+                      min={0}
                       max={55}
                       step={1}
                       aria-label="短期税率"
@@ -726,11 +744,12 @@ export const LabPage: React.FC<{
                             <div className="flex items-center gap-2">
                               <Link
                                 to={`/research/${encodeURIComponent(c.symbol)}`}
+                                {...getPrefetchHandlers(c.symbol)}
                                 className="num text-[16px] font-bold tracking-tight hover:underline"
                               >
                                 {c.symbol}
                               </Link>
-                              <Badge tone={c.term === 'LONG' ? 'info' : 'warning'}>
+                              <Badge tone={c.term === 'LONG' ? 'accent' : 'neutral'}>
                                 {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
                               </Badge>
                             </div>
@@ -760,7 +779,7 @@ export const LabPage: React.FC<{
                         </div>
                         <div className="text-right">
                           <div style={{ color: 'var(--text-muted)' }}>预计节税</div>
-                          <div className="num text-[17px] font-bold mt-0.5" style={{ color: 'var(--status-success)' }}>
+                          <div className="num text-[17px] font-bold mt-0.5" style={{ color: 'var(--accent)' }}>
                             {fmtMoney(c.est_tax_savings, privacy)}
                           </div>
                         </div>
@@ -837,6 +856,7 @@ export const LabPage: React.FC<{
                               <div>
                                 <Link
                                   to={`/research/${encodeURIComponent(c.symbol)}`}
+                                  {...getPrefetchHandlers(c.symbol)}
                                   className="num text-[14px] font-bold tracking-tight hover:underline"
                                 >
                                   {c.symbol}
@@ -849,7 +869,7 @@ export const LabPage: React.FC<{
                           </td>
                           <td>
                             <div className="num text-[13px] mb-1 whitespace-nowrap">{c.open_date}</div>
-                            <Badge tone={c.term === 'LONG' ? 'info' : 'warning'}>
+                            <Badge tone={c.term === 'LONG' ? 'accent' : 'neutral'}>
                               {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
                             </Badge>
                           </td>
@@ -867,7 +887,7 @@ export const LabPage: React.FC<{
                               <DeltaPill value={c.loss_pct} text={fmtPct(c.loss_pct)} />
                             </div>
                           </td>
-                          <td className="text-right num text-[14px] font-bold whitespace-nowrap" style={{ color: 'var(--status-success)' }}>
+                          <td className="text-right num text-[14px] font-bold whitespace-nowrap" style={{ color: 'var(--accent)' }}>
                             {fmtMoney(c.est_tax_savings, privacy)}
                           </td>
                           <td className="max-w-[280px]">
@@ -946,33 +966,20 @@ export const LabPage: React.FC<{
               <div className="space-y-4 text-xs">
                 {/* Allocation meter */}
                 <div className="space-y-1.5">
-                  <div
-                    className="h-2 w-full rounded-full overflow-hidden flex"
-                    style={{ backgroundColor: 'var(--surface-inset)' }}
-                  >
-                    <div
-                      className="h-full rounded-full transition-all duration-200"
-                      style={{
-                        width: `${Math.min(100, Math.max(0, targetSum))}%`,
-                        backgroundColor: targetSum > 100 ? 'var(--status-danger)' : 'var(--accent)',
-                      }}
-                    />
-                  </div>
+                  <ProgressBar
+                    value={Math.min(100, Math.max(0, targetSum))}
+                    color={targetSum > 100 ? 'var(--status-danger)' : 'var(--accent)'}
+                    height="sm"
+                  />
                   {targetSum > 100 && (
                     <div role="alert" className="text-[11.5px] font-medium" style={{ color: 'var(--status-danger)' }}>
                       目标权重合计 {targetSum.toFixed(1)}% 超过 100%，请调低部分标的后再生成计划。
                     </div>
                   )}
                   {targetSum > 95 && targetSum <= 100 && currentCashPct > 5 && (
-                    <div
-                      className="rounded-xl px-3 py-2 text-[11.5px] leading-snug"
-                      style={{
-                        backgroundColor: 'var(--status-warning-soft)',
-                        color: 'var(--status-warning)',
-                      }}
-                    >
+                    <AlertBanner tone="warning">
                       当前目标现金仅 {(100 - targetSum).toFixed(1)}%（低于现有现金仓位 {currentCashPct.toFixed(1)}%），将动用现金安全垫补仓。
-                    </div>
+                    </AlertBanner>
                   )}
                 </div>
 
@@ -1067,20 +1074,13 @@ export const LabPage: React.FC<{
                 </div>
 
                 {positions.length > 5 && (
-                  <div className="relative">
-                    <Search
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
-                      style={{ color: 'var(--text-muted)' }}
-                    />
-                    <input
-                      type="search"
-                      value={rebalSearch}
-                      onChange={(e) => setRebalSearch(e.target.value)}
-                      placeholder={`筛选 ${positions.length} 只持仓标的…`}
-                      aria-label="筛选再平衡持仓标的"
-                      className="field h-9 pl-8 text-[12.5px]"
-                    />
-                  </div>
+                  <SearchInput
+                    value={rebalSearch}
+                    onChange={setRebalSearch}
+                    placeholder={`筛选 ${positions.length} 只持仓标的…`}
+                    ariaLabel="筛选再平衡持仓标的"
+                    size="sm"
+                  />
                 )}
 
                 <div className="max-h-[360px] overflow-y-auto space-y-2 pr-1">
@@ -1222,6 +1222,7 @@ export const LabPage: React.FC<{
                               <div className="flex items-center gap-2">
                                 <Link
                                   to={`/research/${encodeURIComponent(a.symbol)}`}
+                                  {...getPrefetchHandlers(a.symbol)}
                                   className="num text-[15px] font-bold tracking-tight hover:underline"
                                 >
                                   {a.symbol}
@@ -1232,13 +1233,13 @@ export const LabPage: React.FC<{
                               </div>
                               <div className="text-[12px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                                 {a.account_label}
-                                {a.note ? ` · ${a.note}` : ''}
+                                {a.note ? ` · ${maskMoneyInText(a.note, privacy)}` : ''}
                               </div>
                             </div>
                           </div>
                           {a.action !== 'HOLD' && (
                             <div className="text-right num shrink-0">
-                              <div className="text-[14px] font-semibold">{fmtQty(a.suggested_shares)} 股</div>
+                              <div className="text-[14px] font-semibold">{fmtQty(a.suggested_shares, privacy)} 股</div>
                               <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                                 {fmtMoney(a.suggested_cash, privacy)}
                               </div>
@@ -1299,6 +1300,7 @@ export const LabPage: React.FC<{
                                   <div className="flex items-center gap-1.5">
                                     <Link
                                       to={`/research/${encodeURIComponent(a.symbol)}`}
+                                      {...getPrefetchHandlers(a.symbol)}
                                       className="num text-[14px] font-bold tracking-tight hover:underline"
                                     >
                                       {a.symbol}
@@ -1308,10 +1310,10 @@ export const LabPage: React.FC<{
                                   <div
                                     className="text-[11.5px] mt-0.5 truncate"
                                     style={{ color: 'var(--text-muted)' }}
-                                    title={`${a.account_label}${a.note ? ` · ${a.note}` : ''}`}
+                                    title={`${a.account_label}${a.note ? ` · ${maskMoneyInText(a.note, privacy)}` : ''}`}
                                   >
                                     {a.account_label}
-                                    {a.note ? ` · ${a.note}` : ''}
+                                    {a.note ? ` · ${maskMoneyInText(a.note, privacy)}` : ''}
                                   </div>
                                 </div>
                               </div>
@@ -1412,15 +1414,15 @@ export const LabPage: React.FC<{
                 />
                 <MetricTile
                   label="月度 95% VaR"
-                  value={`-${fmtMoney(stress.monthly_var_95, privacy)}`}
+                  value={privacy ? '••••' : `-${fmtMoney(stress.monthly_var_95, false)}`}
                   sub="95% 置信度单月在险价值"
                   tone="market-down"
                 />
                 <MetricTile
                   label="月度 95% CVaR"
-                  value={`-${fmtMoney(stress.monthly_cvar_95, privacy)}`}
+                  value={privacy ? '••••' : `-${fmtMoney(stress.monthly_cvar_95, false)}`}
                   sub="极端 5% 尾部平均亏损"
-                  tone="status-danger"
+                  tone="market-down"
                 />
                 <MetricTile
                   label="前三大集中度 / HHI"
@@ -1479,12 +1481,7 @@ export const LabPage: React.FC<{
                                 </div>
                               </div>
                             </div>
-                            <div className="h-1.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
-                              <div
-                                className="h-full rounded-full"
-                                style={{ width: `${shockWidth}%`, backgroundColor: 'var(--market-down)' }}
-                              />
-                            </div>
+                            <ProgressBar value={shockWidth} color="var(--market-down)" height="xs" />
                           </div>
                         );
                       })}
@@ -1564,16 +1561,9 @@ export const LabPage: React.FC<{
               subtitle="支持站内 SSE 实时弹窗、Telegram、Bark 与通用 Webhook"
             >
               {isDemo && (
-                <div
-                  className="mb-4 rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed"
-                  style={{
-                    backgroundColor: 'var(--accent-soft)',
-                    color: 'var(--text-secondary)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                  }}
-                >
+                <AlertBanner tone="accent" className="mb-4">
                   访客演示模式为只读沙盒，仅展示示例规则，不开放创建/删除规则或外发 Webhook 推送。
-                </div>
+                </AlertBanner>
               )}
               <form onSubmit={(e) => void handleAddAlert(e)} className="space-y-3.5 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2036,27 +2026,16 @@ export const LabPage: React.FC<{
                     </label>
                   )}
                   {optCoverageShortfall && (
-                    <div
-                      role="status"
-                      className="rounded-xl px-3 py-2 text-[12px] leading-snug"
-                      style={{
-                        backgroundColor: 'var(--status-warning-soft)',
-                        color: 'var(--status-warning)',
-                      }}
-                    >
+                    <AlertBanner tone="warning">
                       当前持仓仅 {fmtQty(optHeldPosition?.quantity ?? 0, privacy)} 股（需 {optContractsNum * 100} 股覆盖{' '}
                       {optContractsNum} 张 Covered Call），存在{' '}
                       {fmtQty(Math.max(0, optContractsNum * 100 - (optHeldPosition?.quantity ?? 0)), privacy)} 股未覆盖缺口。
-                    </div>
+                    </AlertBanner>
                   )}
                   {optFormError && (
-                    <div
-                      role="alert"
-                      className="rounded-xl px-3 py-2 text-[12px] font-medium"
-                      style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
-                    >
+                    <AlertBanner tone="danger">
                       {optFormError}
-                    </div>
+                    </AlertBanner>
                   )}
                   <Button size="md" variant="primary" block onClick={() => void runOptionCalc()}>
                     <Calculator className="h-4 w-4" /> 计算权利金与希腊字母
@@ -2071,7 +2050,7 @@ export const LabPage: React.FC<{
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           总权利金 ({optResult.contracts} 张) / 年化
                         </div>
-                        <div className="num text-[16px] font-bold mt-1" style={{ color: 'var(--status-success)' }}>
+                        <div className="num text-[16px] font-bold mt-1" style={{ color: 'var(--accent)' }}>
                           {fmtMoney(optResult.total_premium, privacy)} · {optResult.annualized_yield_pct.toFixed(1)}%
                         </div>
                         <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
@@ -2117,7 +2096,7 @@ export const LabPage: React.FC<{
                         </div>
                         <div
                           className="num text-[16px] font-bold mt-1"
-                          style={{ color: optResult.theta_per_day >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}
+                          style={{ color: directionColor(optResult.theta_per_day) }}
                         >
                           {fmtSignedDollar(optResult.theta_per_day, 3)}/股
                         </div>
@@ -2207,7 +2186,7 @@ export const LabPage: React.FC<{
                   </div>
                   {fx.code !== 'USD' ? (
                     <div className="text-[11.5px] num whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
-                      ±5%汇兑: {privacy ? '••' : `${fx.symbol}${Math.round(fx.fx_shock_5pct_impact).toLocaleString()}`}
+                      ±5%汇兑: {privacy ? '••••' : `${fx.symbol}${fmtInt(fx.fx_shock_5pct_impact)}`}
                     </div>
                   ) : (
                     <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
@@ -2220,251 +2199,6 @@ export const LabPage: React.FC<{
           </Card>
         </div>
       )}
-    </div>
-  );
-};
-
-const QueryErrorPanel: React.FC<{
-  title: string;
-  message: string;
-  onRetry: () => void;
-}> = ({ title, message, onRetry }) => (
-  <div
-    role="alert"
-    className="flex flex-col items-center justify-center py-10 px-4 text-center rounded-2xl"
-    style={{
-      backgroundColor: 'var(--status-danger-soft)',
-      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-danger) 28%, transparent)',
-    }}
-  >
-    <AlertTriangle className="h-7 w-7 mb-2.5" style={{ color: 'var(--status-danger)' }} />
-    <div className="text-[14.5px] font-semibold" style={{ color: 'var(--text)' }}>
-      {title}
-    </div>
-    <p className="mt-1 max-w-md text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-      {message}
-    </p>
-    <div className="mt-4">
-      <Button size="sm" variant="secondary" onClick={onRetry}>
-        <RefreshCw className="h-3.5 w-3.5" /> 重新加载
-      </Button>
-    </div>
-  </div>
-);
-
-const MetricTile: React.FC<{
-  label: string;
-  value: string;
-  sub?: string;
-  hero?: boolean;
-  tone?: 'neutral' | 'market-up' | 'market-down' | 'status-success' | 'status-warning' | 'status-danger';
-}> = ({ label, value, sub, hero = false, tone = 'neutral' }) => {
-  const colorMap: Record<string, string> = {
-    neutral: 'var(--text)',
-    'market-up': 'var(--market-up)',
-    'market-down': 'var(--market-down)',
-    'status-success': 'var(--status-success)',
-    'status-warning': 'var(--status-warning)',
-    'status-danger': 'var(--status-danger)',
-  };
-  return (
-    <div className={`${hero ? 'hero-surface' : 'card-surface'} p-4`}>
-      <StatTile label={label} value={value} hint={sub} valueColor={colorMap[tone]} size="lg" />
-    </div>
-  );
-};
-
-function buildNiceTicks(minVal: number, maxVal: number, count = 4): number[] {
-  const rawStep = (maxVal - minVal) / Math.max(1, count - 1);
-  if (!(rawStep > 0) || !Number.isFinite(rawStep)) return [minVal, maxVal];
-  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const norm = rawStep / mag;
-  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
-  const step = niceNorm * mag;
-  const start = Math.floor(minVal / step) * step;
-  const end = Math.ceil(maxVal / step) * step;
-  const ticks: number[] = [];
-  for (let v = start; v <= end + step * 0.01 && ticks.length < 7; v += step) {
-    ticks.push(v);
-  }
-  return ticks.length >= 2 ? ticks : [minVal, maxVal];
-}
-
-const MonteCarloFanChart: React.FC<{
-  points: Array<{ month: number; p10: number; p25: number; p50: number; p75: number; p90: number }>;
-  privacy: boolean;
-}> = ({ points, privacy }) => {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  if (points.length < 2) return null;
-  const W = 460;
-  const H = 224;
-  const padLeft = 58;
-  const padRight = 56;
-  const padTop = 26;
-  const padBot = 26;
-  const allVals = points.flatMap((p) => [p.p10, p.p90]);
-  const rawMin = Math.min(...allVals) * 0.96;
-  const rawMax = Math.max(...allVals) * 1.04;
-  const yTicks = buildNiceTicks(rawMin, rawMax, 4);
-  const minV = yTicks[0];
-  const maxV = yTicks[yTicks.length - 1];
-  const span = Math.max(1, maxV - minV);
-  const maxMonth = Math.max(12, points[points.length - 1].month || 12);
-  const xAt = (m: number) => padLeft + (m / maxMonth) * (W - padLeft - padRight);
-  const yAt = (v: number) => H - padBot - ((v - minV) / span) * (H - padTop - padBot);
-
-  const area = (upperKey: 'p90' | 'p75', lowerKey: 'p10' | 'p25') => {
-    const top = points.map((p) => `${xAt(p.month).toFixed(1)},${yAt(p[upperKey]).toFixed(1)}`).join(' ');
-    const bot = [...points]
-      .reverse()
-      .map((p) => `${xAt(p.month).toFixed(1)},${yAt(p[lowerKey]).toFixed(1)}`)
-      .join(' ');
-    return `${top} ${bot}`;
-  };
-  const medianLine = points.map((p) => `${xAt(p.month).toFixed(1)},${yAt(p.p50).toFixed(1)}`).join(' ');
-  const upperLine = points.map((p) => `${xAt(p.month).toFixed(1)},${yAt(p.p90).toFixed(1)}`).join(' ');
-  const lowerLine = points.map((p) => `${xAt(p.month).toFixed(1)},${yAt(p.p10).toFixed(1)}`).join(' ');
-  const first = points[0];
-  const last = points[points.length - 1];
-  const lastX = xAt(last.month);
-  const baseY = yAt(first.p50);
-  const activePt = hoverIdx != null && points[hoverIdx] ? points[hoverIdx] : null;
-  const plotW = W - padLeft - padRight;
-
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--market-up)' }} />
-            乐观 P90
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--accent)' }} />
-            中位 P50
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--market-down)' }} />
-            悲观 P10
-          </span>
-        </div>
-        {activePt ? (
-          <span className="num" style={{ color: 'var(--text-secondary)' }}>
-            M+{activePt.month}: P10 {fmtCompactMoney(activePt.p10, privacy)} · P50{' '}
-            <strong style={{ color: 'var(--text)' }}>{fmtCompactMoney(activePt.p50, privacy)}</strong> · P90{' '}
-            {fmtCompactMoney(activePt.p90, privacy)}
-          </span>
-        ) : (
-          <span className="num">基准净值: {fmtCompactMoney(first.p50, privacy)}</span>
-        )}
-      </div>
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-52 select-none"
-        role="img"
-        aria-label="12个月蒙特卡洛分位预测图"
-        onMouseLeave={() => setHoverIdx(null)}
-      >
-        {yTicks.map((val, idx) => {
-          const y = yAt(val);
-          return (
-            <g key={idx}>
-              <line
-                x1={padLeft}
-                y1={y}
-                x2={W - padRight}
-                y2={y}
-                stroke="var(--border)"
-                strokeDasharray="3 4"
-              />
-              <text
-                x={padLeft - 6}
-                y={y + 3.5}
-                textAnchor="end"
-                fontSize="10"
-                fill="var(--text-muted)"
-                className="num"
-              >
-                {fmtCompactMoney(val, privacy)}
-              </text>
-            </g>
-          );
-        })}
-        {/* Current NAV horizontal reference baseline */}
-        <line
-          x1={padLeft}
-          y1={baseY}
-          x2={W - padRight}
-          y2={baseY}
-          stroke="var(--text-muted)"
-          strokeWidth="1"
-          strokeDasharray="2 3"
-          opacity="0.55"
-        />
-        <polygon points={area('p90', 'p10')} fill="var(--accent)" opacity="0.11" />
-        <polygon points={area('p75', 'p25')} fill="var(--accent)" opacity="0.24" />
-        <polyline points={upperLine} fill="none" stroke="var(--market-up)" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.85" />
-        <polyline points={lowerLine} fill="none" stroke="var(--market-down)" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.85" />
-        <polyline points={medianLine} fill="none" stroke="var(--accent)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-        {activePt && (
-          <g>
-            <line
-              x1={xAt(activePt.month)}
-              y1={padTop}
-              x2={xAt(activePt.month)}
-              y2={H - padBot}
-              stroke="var(--text-muted)"
-              strokeWidth="1"
-              strokeDasharray="2 2"
-              opacity="0.7"
-            />
-            <circle cx={xAt(activePt.month)} cy={yAt(activePt.p90)} r="3.6" fill="var(--market-up)" />
-            <circle cx={xAt(activePt.month)} cy={yAt(activePt.p50)} r="4.2" fill="var(--accent)" />
-            <circle cx={xAt(activePt.month)} cy={yAt(activePt.p10)} r="3.6" fill="var(--market-down)" />
-          </g>
-        )}
-        <circle cx={lastX} cy={yAt(last.p90)} r="3.2" fill="var(--market-up)" />
-        <circle cx={lastX} cy={yAt(last.p50)} r="3.6" fill="var(--accent)" />
-        <circle cx={lastX} cy={yAt(last.p10)} r="3.2" fill="var(--market-down)" />
-        <text x={lastX + 6} y={yAt(last.p90) + 3.5} fontSize="10" fontWeight="600" fill="var(--market-up)" className="num">
-          P90
-        </text>
-        <text x={lastX + 6} y={yAt(last.p50) + 3.5} fontSize="10" fontWeight="600" fill="var(--accent)" className="num">
-          P50
-        </text>
-        <text x={lastX + 6} y={yAt(last.p10) + 3.5} fontSize="10" fontWeight="600" fill="var(--market-down)" className="num">
-          P10
-        </text>
-        <text x={padLeft} y={H - 6} fontSize="11" fill="var(--text-muted)">
-          现在
-        </text>
-        <text x={xAt(maxMonth * 0.5)} y={H - 6} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
-          +6M
-        </text>
-        <text x={lastX} y={H - 6} textAnchor="end" fontSize="11" fill="var(--text-muted)">
-          +12M
-        </text>
-        {/* Interactive hit zones for each month */}
-        {points.map((pt, idx) => {
-          const stepW = plotW / Math.max(1, points.length - 1);
-          const cx = xAt(pt.month);
-          const rx = Math.max(padLeft, cx - stepW / 2);
-          const rw = Math.min(W - padRight, cx + stepW / 2) - rx;
-          return (
-            <rect
-              key={pt.month}
-              x={rx}
-              y={padTop}
-              width={Math.max(4, rw)}
-              height={H - padTop - padBot}
-              fill="transparent"
-              style={{ cursor: 'crosshair' }}
-              onMouseEnter={() => setHoverIdx(idx)}
-              onClick={() => setHoverIdx((cur) => (cur === idx ? null : idx))}
-            />
-          );
-        })}
-      </svg>
     </div>
   );
 };

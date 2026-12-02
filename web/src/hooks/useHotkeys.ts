@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { hasOpenOverlay } from '../components/ui/Primitives';
 
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -7,7 +8,11 @@ function isTypingTarget(el: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
-export function useGlobalHotkeys(onOpenCommandPalette: () => void, modalOpen: boolean) {
+export function useGlobalHotkeys(
+  onOpenCommandPalette: () => void,
+  modalOpen: boolean,
+  defaultResearchSymbol = 'NVDA'
+) {
   const navigate = useNavigate();
   const gTimer = useRef<number | null>(null);
   const awaitingG = useRef(false);
@@ -20,7 +25,7 @@ export function useGlobalHotkeys(onOpenCommandPalette: () => void, modalOpen: bo
         return;
       }
 
-      if (modalOpen || isTypingTarget(e.target)) return;
+      if (modalOpen || hasOpenOverlay() || isTypingTarget(e.target)) return;
 
       if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
@@ -34,7 +39,11 @@ export function useGlobalHotkeys(onOpenCommandPalette: () => void, modalOpen: bo
         const k = e.key.toLowerCase();
         if (k === 'c' || k === 'o') { e.preventDefault(); navigate('/cockpit'); }
         else if (k === 'p') { e.preventDefault(); navigate('/portfolio'); }
-        else if (k === 'r') { e.preventDefault(); navigate('/research/NVDA'); }
+        else if (k === 'r') {
+          e.preventDefault();
+          const sym = (defaultResearchSymbol || 'NVDA').trim().toUpperCase() || 'NVDA';
+          navigate(`/research/${encodeURIComponent(sym)}`);
+        }
         else if (k === 'l') { e.preventDefault(); navigate('/ledger'); }
         else if (k === 'd' || k === 'i') { e.preventDefault(); navigate('/radar'); }
         else if (k === 'b') { e.preventDefault(); navigate('/lab'); }
@@ -56,5 +65,5 @@ export function useGlobalHotkeys(onOpenCommandPalette: () => void, modalOpen: bo
       window.removeEventListener('keydown', onKeyDown);
       if (gTimer.current) window.clearTimeout(gTimer.current);
     };
-  }, [navigate, onOpenCommandPalette, modalOpen]);
+  }, [navigate, onOpenCommandPalette, modalOpen, defaultResearchSymbol]);
 }

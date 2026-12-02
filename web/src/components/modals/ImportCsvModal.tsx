@@ -192,7 +192,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
             >
               <FileText className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate max-w-[220px]">{filename}</span>
-              <Badge tone="success">{text.length.toLocaleString()} 字符</Badge>
+              <Badge tone="success">{text.length.toLocaleString('en-US')} 字符</Badge>
               <button
                 type="button"
                 aria-label="清除已载入文件"
@@ -233,12 +233,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
                 value={brokerLabel}
                 onChange={(e) => setBrokerLabel(e.target.value)}
                 placeholder="如 Webull / Futu / Longbridge / Firstrade"
-                className="w-full h-9 rounded-xl px-3 text-xs outline-none"
-                style={{
-                  backgroundColor: 'var(--surface-inset)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text)',
-                }}
+                className="field !h-9 !px-3 text-xs"
               />
             </div>
             <div className="space-y-1">
@@ -250,12 +245,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
                 value={accountLabel}
                 onChange={(e) => setAccountLabel(e.target.value)}
                 placeholder="如 微牛美股 / 富途美股"
-                className="w-full h-9 rounded-xl px-3 text-xs outline-none"
-                style={{
-                  backgroundColor: 'var(--surface-inset)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text)',
-                }}
+                className="field !h-9 !px-3 text-xs"
               />
             </div>
           </div>
@@ -297,12 +287,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={'Symbol,Description,Quantity,Average Cost,Cost Basis,Security Type\nNVDA,NVIDIA CORP,12.5,120.40,1505.00,Equity'}
-            className="mono w-full rounded-2xl p-3.5 text-xs leading-relaxed outline-none resize-y transition-[border-color,box-shadow]"
-            style={{
-              backgroundColor: 'var(--surface-inset)',
-              border: '1px solid var(--border)',
-              color: 'var(--text)',
-            }}
+            className="field mono !h-auto rounded-2xl !p-3.5 text-xs leading-relaxed resize-y"
           />
         </div>
 
@@ -339,12 +324,8 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
                           return next;
                         });
                       }}
-                      className="w-full h-8 rounded-lg px-2 text-[11.5px] outline-none"
-                      style={{
-                        backgroundColor: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text)',
-                      }}
+                      className="field !h-8 !rounded-lg !px-2 text-[11.5px]"
+                      style={{ backgroundColor: 'var(--surface)' }}
                     >
                       <option value="-1">（不映射）</option>
                       {preview.headers.map((h, idx) => (

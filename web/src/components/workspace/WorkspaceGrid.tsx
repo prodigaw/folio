@@ -27,7 +27,7 @@ import {
   type WidgetType,
 } from '../../context/WorkspaceLayoutContext';
 import { usePreferences } from '../../context/PreferencesContext';
-import { Badge, Button, EmptyState } from '../ui/Primitives';
+import { Badge, Button, EmptyState, SegmentedControl } from '../ui/Primitives';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 
 const SPAN_CHOICES: WidgetSpan[] = [3, 4, 6, 8, 9, 12];
@@ -73,16 +73,16 @@ function getSpanClass(span: WidgetSpan): string {
   }
 }
 
-function getAccentStyle(accent?: WidgetAccent): React.CSSProperties | undefined {
+function getAccentColor(accent?: WidgetAccent): string | undefined {
   switch (accent) {
     case 'blue':
-      return { boxShadow: 'inset 0 3px 0 0 var(--accent)' };
+      return 'var(--accent)';
     case 'emerald':
-      return { boxShadow: 'inset 0 3px 0 0 var(--status-success)' };
+      return 'var(--status-success)';
     case 'amber':
-      return { boxShadow: 'inset 0 3px 0 0 var(--status-warning)' };
+      return 'var(--status-warning)';
     case 'rose':
-      return { boxShadow: 'inset 0 3px 0 0 var(--status-danger)' };
+      return 'var(--status-danger)';
     default:
       return undefined;
   }
@@ -214,7 +214,7 @@ export const WorkspaceGrid: React.FC<{
                     className="press rounded-full px-3 h-7 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                     style={
                       active
-                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
                         : {
                             backgroundColor: 'var(--surface-subtle)',
                             color: 'var(--text-secondary)',
@@ -229,78 +229,38 @@ export const WorkspaceGrid: React.FC<{
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
-              <div
-                className="inline-flex items-center rounded-full p-[3px] gap-0.5 shrink-0"
-                style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-              >
-                <span className="px-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              <div className="inline-flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] font-medium pl-1" style={{ color: 'var(--text-muted)' }}>
                   密度
                 </span>
-                {(
-                  [
-                    ['compact', '紧凑'],
-                    ['comfortable', '均衡'],
-                    ['spacious', '宽松'],
-                  ] as Array<[DensityMode, string]>
-                ).map(([d, lbl]) => {
-                  const active = layout.appearance.density === d;
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => updateAppearance({ density: d })}
-                      className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer transition-all"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: 'var(--surface-raised)',
-                              color: 'var(--text)',
-                              boxShadow: 'inset 0 0 0 1px var(--border-strong)',
-                            }
-                          : { color: 'var(--text-muted)' }
-                      }
-                    >
-                      {lbl}
-                    </button>
-                  );
-                })}
+                <SegmentedControl<DensityMode>
+                  size="xs"
+                  ariaLabel="界面信息密度"
+                  value={layout.appearance.density}
+                  onChange={(d) => updateAppearance({ density: d })}
+                  options={[
+                    { value: 'compact', label: '紧凑' },
+                    { value: 'comfortable', label: '均衡' },
+                    { value: 'spacious', label: '宽松' },
+                  ]}
+                />
               </div>
 
-              <div
-                className="hidden md:inline-flex items-center rounded-full p-[3px] gap-0.5 shrink-0"
-                style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-              >
-                <span className="px-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              <div className="hidden md:inline-flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] font-medium pl-1" style={{ color: 'var(--text-muted)' }}>
                   画布
                 </span>
-                {(
-                  [
-                    ['standard', '标准'],
-                    ['wide', '宽屏'],
-                    ['full', '全宽'],
-                  ] as Array<[CanvasWidthMode, string]>
-                ).map(([cw, lbl]) => {
-                  const active = layout.appearance.canvasWidth === cw;
-                  return (
-                    <button
-                      key={cw}
-                      type="button"
-                      onClick={() => updateAppearance({ canvasWidth: cw })}
-                      className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer transition-all"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: 'var(--surface-raised)',
-                              color: 'var(--text)',
-                              boxShadow: 'inset 0 0 0 1px var(--border-strong)',
-                            }
-                          : { color: 'var(--text-muted)' }
-                      }
-                    >
-                      {lbl}
-                    </button>
-                  );
-                })}
+                <SegmentedControl<CanvasWidthMode>
+                  size="xs"
+                  ariaLabel="画布最大宽度"
+                  value={layout.appearance.canvasWidth}
+                  onChange={(cw) => updateAppearance({ canvasWidth: cw })}
+                  options={[
+                    { value: 'standard', label: '标准' },
+                    { value: 'wide', label: '宽屏' },
+                    { value: 'full', label: '全宽' },
+                  ]}
+                />
               </div>
             </div>
           </div>
@@ -507,7 +467,7 @@ const WidgetFrame: React.FC<{
     window.addEventListener('pointercancel', onUpEvt);
   };
 
-  const accentStyle = getAccentStyle(widget.accent);
+  const accentColor = getAccentColor(widget.accent);
 
   return (
     <div
@@ -700,12 +660,20 @@ const WidgetFrame: React.FC<{
         </div>
       )}
 
-      {/* Collapsed Strip vs Full Widget Body */}
+      {activeSpan >= 1 && (
+        <span className="hidden" aria-hidden="true" />
+      )}
       {widget.collapsed ? (
         <div
-          className="card-surface px-4 py-3 flex items-center justify-between gap-3 text-[13px]"
-          style={accentStyle}
+          className="card-surface relative overflow-hidden px-4 py-3 flex items-center justify-between gap-3 text-[13px]"
         >
+          {accentColor && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 inset-x-0 z-10 h-[3px]"
+              style={{ backgroundColor: accentColor }}
+            />
+          )}
           <div className="flex items-center gap-2 min-w-0">
             <span className="font-semibold truncate">{displayName}</span>
             <Badge tone="neutral">已折叠</Badge>
@@ -716,12 +684,18 @@ const WidgetFrame: React.FC<{
         </div>
       ) : (
         <div
-          className={`flex-1 min-h-0 flex flex-col ${activeHeight ? 'overflow-hidden rounded-[var(--radius-card)]' : ''}`}
-          style={{
-            ...(activeHeight ? { height: `${activeHeight}px` } : undefined),
-            ...(accentStyle ? { borderRadius: 'var(--radius-card)', ...accentStyle } : undefined),
-          }}
+          className={`relative flex-1 min-h-0 flex flex-col ${
+            activeHeight || accentColor ? 'overflow-hidden rounded-[var(--radius-card)]' : ''
+          }`}
+          style={activeHeight ? { height: `${activeHeight}px` } : undefined}
         >
+          {accentColor && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 inset-x-0 z-10 h-[3px] rounded-t-[var(--radius-card)]"
+              style={{ backgroundColor: accentColor }}
+            />
+          )}
           <ErrorBoundary compact title={displayName}>
             {children}
           </ErrorBoundary>
@@ -757,7 +731,7 @@ const WidgetFrame: React.FC<{
           {(liveHeight !== null || liveSpan !== null) && (
             <div
               className="pointer-events-none absolute bottom-4 right-4 z-20 rounded-full px-3 py-1 text-xs font-bold num shadow-lg"
-              style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
             >
               {activeSpan}/12 列{activeHeight ? ` × ${activeHeight}px` : ''}
             </div>

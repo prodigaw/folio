@@ -294,7 +294,7 @@ export const MfaSecurityCard: React.FC<{
                     {qrDataUrl ? (
                       <img src={qrDataUrl} alt="TOTP 绑定二维码" width={184} height={184} className="block" />
                     ) : (
-                      <div className="h-[184px] w-[184px] flex items-center justify-center text-xs text-slate-500">
+                      <div className="h-[184px] w-[184px] flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
                         生成二维码中…
                       </div>
                     )}

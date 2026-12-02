@@ -300,7 +300,15 @@ interface PreferencesContextValue {
   resolveConfirm: (ok: boolean) => void;
 }
 
+interface OverlayNotificationsContextValue {
+  toasts: ToastItem[];
+  dismissToast: (id: number) => void;
+  confirmState: ConfirmState | null;
+  resolveConfirm: (ok: boolean) => void;
+}
+
 const PreferencesContext = createContext<PreferencesContextValue | null>(null);
+const OverlayNotificationsContext = createContext<OverlayNotificationsContextValue | null>(null);
 
 function readLS<T extends string>(key: string, fallback: T): T {
   try {
@@ -468,7 +476,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [posLayout, setPosLayoutState] = useState<'table' | 'cards'>(() => readLS<'table' | 'cards'>('folio.posLayout', 'table'));
   const [curveRange, setCurveRangeState] = useState<CurveRange>(() => {
     const saved = readLS<CurveRange>('folio.curveRange', '1m');
-    return (['1d', '1w', '1m', '6m', 'ytd'] as CurveRange[]).includes(saved) ? saved : '1m';
+    return (['1d', '1w', '1m', '3m', '6m', 'ytd', '1y'] as CurveRange[]).includes(saved) ? saved : '1m';
   });
   const [benchmark, setBenchmarkState] = useState<BenchmarkSymbol>(() => readLS<BenchmarkSymbol>('folio.curveBenchmark', ''));
   const [klineRange, setKlineRangeState] = useState<KlineRange>(() => {
@@ -516,6 +524,26 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const confirmStateRef = useRef<ConfirmState | null>(null);
+  confirmStateRef.current = confirmState;
+  const toastsRef = useRef<ToastItem[]>(toasts);
+  toastsRef.current = toasts;
+  const toastSeqRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+      if (confirmStateRef.current) {
+        confirmStateRef.current.resolve(false);
+        confirmStateRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -676,20 +704,42 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setLedgerMethod = useCallback((m: CostBasisMethod) => { setLedgerMethodState(m); writeLS('folio.ledgerMethod', m); }, []);
 
   const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const toast = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev.slice(-2), { id, tone, message }]);
-    window.setTimeout(() => {
+    toastSeqRef.current += 1;
+    const id = Date.now() * 1000 + (toastSeqRef.current % 1000);
+    setToasts((prev) => {
+      const next = [...prev.slice(-2), { id, tone, message }];
+      // Clean up timers for evicted toasts
+      const keep = new Set(next.map((item) => item.id));
+      for (const [tid, timer] of toastTimersRef.current.entries()) {
+        if (!keep.has(tid)) {
+          window.clearTimeout(timer);
+          toastTimersRef.current.delete(tid);
+        }
+      }
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
+    toastTimersRef.current.set(id, timer);
   }, []);
 
   const confirm = useCallback((opts: ConfirmOptions) => {
     return new Promise<boolean>((resolve) => {
-      setConfirmState({ ...opts, resolve });
+      setConfirmState((cur) => {
+        if (cur) cur.resolve(false);
+        return { ...opts, resolve };
+      });
     });
   }, []);
 
@@ -699,6 +749,11 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return null;
     });
   }, []);
+
+  const notificationsValue = useMemo<OverlayNotificationsContextValue>(
+    () => ({ toasts, dismissToast, confirmState, resolveConfirm }),
+    [toasts, dismissToast, confirmState, resolveConfirm]
+  );
 
   const value = useMemo<PreferencesContextValue>(
     () => ({
@@ -725,8 +780,12 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       accountScope, setAccountScope,
       sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
-      toasts, toast, dismissToast,
-      confirm, confirmState, resolveConfirm,
+      get toasts() { return toastsRef.current; },
+      toast,
+      dismissToast,
+      confirm,
+      get confirmState() { return confirmStateRef.current; },
+      resolveConfirm,
     }),
     [
       theme, resolvedTheme, setTheme, cycleTheme,
@@ -744,15 +803,25 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope, sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
-      toasts, toast, dismissToast, confirm, confirmState, resolveConfirm,
+      toast, dismissToast, confirm, resolveConfirm,
     ]
   );
 
-  return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
+  return (
+    <PreferencesContext.Provider value={value}>
+      <OverlayNotificationsContext.Provider value={notificationsValue}>{children}</OverlayNotificationsContext.Provider>
+    </PreferencesContext.Provider>
+  );
 };
 
 export function usePreferences() {
   const ctx = useContext(PreferencesContext);
   if (!ctx) throw new Error('usePreferences must be used within PreferencesProvider');
+  return ctx;
+}
+
+export function useOverlayNotifications() {
+  const ctx = useContext(OverlayNotificationsContext);
+  if (!ctx) throw new Error('useOverlayNotifications must be used within PreferencesProvider');
   return ctx;
 }

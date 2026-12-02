@@ -19,9 +19,9 @@ import type {
   SymbolDetailResponse,
   SymbolExecutionsResponse,
 } from '../../types/api';
-import { fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
+import { directionColor, fmtCompactMoney, fmtInt, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { safeExternalUrl } from '../../utils/url';
-import { Badge, Card, DeltaPill, EmptyState, Skeleton } from '../ui/Primitives';
+import { Badge, Card, DeltaPill, EmptyState, SegmentedControl, Skeleton } from '../ui/Primitives';
 import { fmtShareCount } from './ResearchHeroHeader';
 
 /* -------------------------------------------------------------------------- */
@@ -484,7 +484,7 @@ export const FundamentalsPanel: React.FC<{
                               <span className="font-semibold">{fmtCompactMoney(st.net_income, false)}</span>
                             </div>
                             <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
-                              <div className="h-full rounded-full" style={{ width: `${netW}%`, backgroundColor: 'var(--market-up)' }} />
+                              <div className="h-full rounded-full" style={{ width: `${netW}%`, backgroundColor: 'var(--chart-3, var(--accent))' }} />
                             </div>
                           </div>
                         </div>
@@ -721,7 +721,7 @@ export const CapitalSignalsPanel: React.FC<{
   sigData?: ResearchSignalsResponse;
   sigLoading: boolean;
   privacy: boolean;
-}> = ({ isETF, overview, smartData, smartLoading, sigData, sigLoading, privacy }) => {
+}> = ({ isETF, overview, smartData, smartLoading, sigData, sigLoading, privacy: _privacy }) => {
   const [flowMode, setFlowMode] = useState<'main_net' | 'net'>('main_net');
 
   const flowStats = useMemo(() => {
@@ -742,12 +742,7 @@ export const CapitalSignalsPanel: React.FC<{
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card title="当日资金流分布 (主力大单 vs 散户)">
           {!overview?.flow ? (
-            <div
-              className="rounded-2xl py-10 px-4 text-center text-[13px]"
-              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-            >
-              当前暂无当日资金流分布数据
-            </div>
+            <EmptyState compact title="当前暂无当日资金流分布数据" />
           ) : (
             <div className="space-y-3.5 text-xs">
               {(() => {
@@ -762,10 +757,10 @@ export const CapitalSignalsPanel: React.FC<{
                     >
                       <div className="flex justify-between num text-xs font-semibold">
                         <span style={{ color: 'var(--market-up)' }}>
-                          总流入 {fmtCompactMoney(f.in, privacy)} ({inPct.toFixed(1)}%)
+                          总流入 {fmtCompactMoney(f.in, false)} ({inPct.toFixed(1)}%)
                         </span>
                         <span style={{ color: 'var(--market-down)' }}>
-                          总流出 {fmtCompactMoney(f.out, privacy)} ({(100 - inPct).toFixed(1)}%)
+                          总流出 {fmtCompactMoney(f.out, false)} ({(100 - inPct).toFixed(1)}%)
                         </span>
                       </div>
                       <div
@@ -784,10 +779,10 @@ export const CapitalSignalsPanel: React.FC<{
                         </div>
                         <div
                           className="num font-semibold tracking-tight text-[19px] mt-1"
-                          style={{ color: f.net >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                          style={{ color: directionColor(f.net) }}
                         >
-                          {f.net >= 0 ? '+' : ''}
-                          {fmtCompactMoney(f.net, privacy)}
+                          {f.net > 0 ? '+' : ''}
+                          {fmtCompactMoney(f.net, false)}
                         </div>
                       </div>
                       <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
@@ -796,10 +791,10 @@ export const CapitalSignalsPanel: React.FC<{
                         </div>
                         <div
                           className="num font-semibold tracking-tight text-[19px] mt-1"
-                          style={{ color: f.main_net >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                          style={{ color: directionColor(f.main_net) }}
                         >
-                          {f.main_net >= 0 ? '+' : ''}
-                          {fmtCompactMoney(f.main_net, privacy)}
+                          {f.main_net > 0 ? '+' : ''}
+                          {fmtCompactMoney(f.main_net, false)}
                         </div>
                       </div>
                     </div>
@@ -845,7 +840,7 @@ export const CapitalSignalsPanel: React.FC<{
                   <div className="num text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     <strong style={{ color: 'var(--text)' }}>{sigData.backtest.indicator || 'MACD 趋势信号'}</strong>
                     ：历史触发 <strong>{sigData.backtest.occurs_total}</strong> 次 · 上涨胜率{' '}
-                    <strong style={{ color: 'var(--market-up)' }}>
+                    <strong style={{ color: 'var(--accent)' }}>
                       {sigData.backtest.probability_up !== undefined
                         ? `${Number(sigData.backtest.probability_up).toFixed(1)}%`
                         : '—'}
@@ -887,54 +882,21 @@ export const CapitalSignalsPanel: React.FC<{
       <Card
         title="近 30 日主力大单与总资金净流入趋势"
         action={
-          <div
-            className="inline-flex items-center rounded-full p-[3px] gap-[2px]"
-            style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-          >
-            <button
-              type="button"
-              onClick={() => setFlowMode('main_net')}
-              className="press rounded-full px-3 py-1 text-xs font-semibold cursor-pointer transition-colors"
-              style={
-                flowMode === 'main_net'
-                  ? {
-                      backgroundColor: 'var(--surface-raised)',
-                      color: 'var(--text)',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
-                    }
-                  : { color: 'var(--text-muted)' }
-              }
-            >
-              主力净流入
-            </button>
-            <button
-              type="button"
-              onClick={() => setFlowMode('net')}
-              className="press rounded-full px-3 py-1 text-xs font-semibold cursor-pointer transition-colors"
-              style={
-                flowMode === 'net'
-                  ? {
-                      backgroundColor: 'var(--surface-raised)',
-                      color: 'var(--text)',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
-                    }
-                  : { color: 'var(--text-muted)' }
-              }
-            >
-              全市场总净流入
-            </button>
-          </div>
+          <SegmentedControl
+            size="xs"
+            value={flowMode}
+            onChange={(v) => setFlowMode(v as 'main_net' | 'net')}
+            options={[
+              { value: 'main_net', label: '主力净流入' },
+              { value: 'net', label: '全市场总净流入' },
+            ]}
+          />
         }
       >
         {smartLoading ? (
           <Skeleton className="h-48" />
         ) : !flowStats ? (
-          <div
-            className="rounded-2xl py-10 px-4 text-center text-[13px]"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-          >
-            暂无历史资金流序列
-          </div>
+          <EmptyState compact title="暂无历史资金流序列" />
         ) : (
           <div className="space-y-3.5 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -944,10 +906,10 @@ export const CapitalSignalsPanel: React.FC<{
                 </div>
                 <div
                   className="num font-semibold tracking-tight text-[18px] mt-1"
-                  style={{ color: flowStats.sum5 >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                  style={{ color: directionColor(flowStats.sum5) }}
                 >
-                  {flowStats.sum5 >= 0 ? '+' : ''}
-                  {fmtCompactMoney(flowStats.sum5, privacy)}
+                  {flowStats.sum5 > 0 ? '+' : ''}
+                  {fmtCompactMoney(flowStats.sum5, false)}
                 </div>
               </div>
               <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
@@ -956,10 +918,10 @@ export const CapitalSignalsPanel: React.FC<{
                 </div>
                 <div
                   className="num font-semibold tracking-tight text-[18px] mt-1"
-                  style={{ color: flowStats.sum20 >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                  style={{ color: directionColor(flowStats.sum20) }}
                 >
-                  {flowStats.sum20 >= 0 ? '+' : ''}
-                  {fmtCompactMoney(flowStats.sum20, privacy)}
+                  {flowStats.sum20 > 0 ? '+' : ''}
+                  {fmtCompactMoney(flowStats.sum20, false)}
                 </div>
               </div>
               <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
@@ -1018,13 +980,12 @@ export const CapitalSignalsPanel: React.FC<{
                   最新 ({flowStats.rows[flowStats.rows.length - 1]?.date})：
                   <strong
                     style={{
-                      color:
-                        flowStats.vals[flowStats.vals.length - 1] >= 0 ? 'var(--market-up)' : 'var(--market-down)',
+                      color: directionColor(flowStats.vals[flowStats.vals.length - 1]),
                     }}
                   >
                     {' '}
-                    {flowStats.vals[flowStats.vals.length - 1] >= 0 ? '+' : ''}
-                    {fmtCompactMoney(flowStats.vals[flowStats.vals.length - 1], privacy)}
+                    {flowStats.vals[flowStats.vals.length - 1] > 0 ? '+' : ''}
+                    {fmtCompactMoney(flowStats.vals[flowStats.vals.length - 1], false)}
                   </strong>
                 </span>
                 <span>{flowStats.rows[flowStats.rows.length - 1]?.date}</span>
@@ -1060,7 +1021,7 @@ export const CapitalSignalsPanel: React.FC<{
                           持仓机构数
                         </div>
                         <div className="num text-[16px] font-semibold mt-1">
-                          {Number(smartData.overview.institution_count).toLocaleString()} 家
+                          {fmtInt(Number(smartData.overview.institution_count))} 家
                         </div>
                       </div>
                     )}
@@ -1081,13 +1042,10 @@ export const CapitalSignalsPanel: React.FC<{
                         <div
                           className="num text-[16px] font-semibold mt-1"
                           style={{
-                            color:
-                              Number(smartData.changes.net_change_shares) >= 0
-                                ? 'var(--market-up)'
-                                : 'var(--market-down)',
+                            color: directionColor(Number(smartData.changes.net_change_shares)),
                           }}
                         >
-                          {Number(smartData.changes.net_change_shares) >= 0 ? '+' : ''}
+                          {Number(smartData.changes.net_change_shares) > 0 ? '+' : ''}
                           {fmtShareCount(Number(smartData.changes.net_change_shares))}
                         </div>
                       </div>
@@ -1096,12 +1054,7 @@ export const CapitalSignalsPanel: React.FC<{
                 )}
 
                 {(smartData?.institutions ?? []).length === 0 ? (
-                  <div
-                    className="rounded-2xl py-8 px-4 text-center text-[13px]"
-                    style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                  >
-                    暂无机构持仓记录
-                  </div>
+                  <EmptyState compact title="暂无机构持仓记录" />
                 ) : (
                   <div className="space-y-2">
                     {smartData!.institutions.slice(0, 8).map((inst) => (
@@ -1123,9 +1076,9 @@ export const CapitalSignalsPanel: React.FC<{
                           {inst.change_shares !== 0 && (
                             <div
                               className="text-xs font-semibold mt-0.5"
-                              style={{ color: inst.change_shares >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                              style={{ color: directionColor(inst.change_shares) }}
                             >
-                              {inst.change_shares >= 0 ? '+' : ''}
+                              {inst.change_shares > 0 ? '+' : ''}
                               {fmtShareCount(inst.change_shares)}
                             </div>
                           )}
@@ -1156,18 +1109,13 @@ export const CapitalSignalsPanel: React.FC<{
                       </div>
                     </div>
                     <span className="num font-bold text-[13.5px]" style={{ color: 'var(--accent)' }}>
-                      净变动 {Number(smartData.ark.net_shares ?? 0) >= 0 ? '+' : ''}
-                      {Number(smartData.ark.net_shares ?? 0).toLocaleString()} 股
+                      净变动 {Number(smartData.ark.net_shares ?? 0) > 0 ? '+' : ''}
+                      {fmtInt(Number(smartData.ark.net_shares ?? 0))} 股
                     </span>
                   </div>
                 )}
                 {(smartData?.insiders ?? []).length === 0 ? (
-                  <div
-                    className="rounded-2xl py-8 px-4 text-center text-[13px]"
-                    style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                  >
-                    近期暂无高管内幕交易申报
-                  </div>
+                  <EmptyState compact title="近期暂无高管内幕交易申报" />
                 ) : (
                   <div className="space-y-2">
                     {(smartData?.insiders ?? []).slice(0, 6).map((ins, i) => (
@@ -1183,7 +1131,7 @@ export const CapitalSignalsPanel: React.FC<{
                           </div>
                         </div>
                         <Badge tone={ins.action === 'BUY' ? 'up' : 'down'}>
-                          {ins.action} {ins.shares.toLocaleString()}
+                          {ins.action} {fmtInt(ins.shares)}
                           {ins.price > 0 ? ` @ ${fmtPrice(ins.price)}` : ' 股'}
                         </Badge>
                       </div>
@@ -1283,7 +1231,7 @@ export const NewsPanel: React.FC<{
                     </div>
                     <div
                       className="text-[12.5px] font-medium truncate group-hover:text-[var(--accent)] transition-colors"
-                      style={{ color: 'var(--text-primary)' }}
+                      style={{ color: 'var(--text)' }}
                     >
                       {f.description || f.form_label}
                     </div>
@@ -1469,8 +1417,11 @@ export const CompanyExtrasPanel: React.FC<{
                   : '—'}
               </div>
               {heldPos && (fund?.next_ps || fund?.estimated_next_ps) ? (
-                <div className="num text-xs mt-0.5 font-semibold" style={{ color: 'var(--market-up)' }}>
-                  单次预计 +{fmtMoney(heldPos.quantity * Number(fund.next_ps || fund.estimated_next_ps || 0), privacy)}
+                <div className="num text-xs mt-0.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                  单次预计{' '}
+                  {privacy
+                    ? '••••'
+                    : `+${fmtMoney(heldPos.quantity * Number(fund.next_ps || fund.estimated_next_ps || 0), false)}`}
                 </div>
               ) : null}
             </div>
@@ -1484,7 +1435,7 @@ export const CompanyExtrasPanel: React.FC<{
                 style={{ backgroundColor: 'var(--surface-subtle)' }}
               >
                 <span className="flex items-center gap-2">
-                  <Badge tone="success">派息</Badge>
+                  <Badge tone="accent">派息</Badge>
                   <span style={{ color: 'var(--text-secondary)' }}>
                     除息 {d.ex} · 派息 {d.pay}
                   </span>
@@ -1523,12 +1474,7 @@ export const CompanyExtrasPanel: React.FC<{
             {(fund?.div_history ?? []).length === 0 &&
               (fund?.splits ?? []).length === 0 &&
               (fund?.buybacks ?? []).length === 0 && (
-                <div
-                  className="rounded-2xl py-8 px-4 text-center text-[13px]"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                >
-                  暂无近期派息、拆股或回购记录
-                </div>
+                <EmptyState compact title="暂无近期派息、拆股或回购记录" />
               )}
           </div>
         </div>
@@ -1567,12 +1513,7 @@ export const CompanyExtrasPanel: React.FC<{
               {sigLoading ? (
                 <Skeleton className="h-28" />
               ) : chains.length === 0 ? (
-                <div
-                  className="rounded-2xl py-8 px-4 text-center text-[13px]"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                >
-                  暂无关联产业链数据
-                </div>
+                <EmptyState compact title="暂无关联产业链数据" />
               ) : (
                 <div className="space-y-2">
                   {chains.slice(0, 6).map((ch, i) => (
@@ -1629,7 +1570,7 @@ export const PositionExtrasPanel: React.FC<{
         title={`${symbol} 未平仓 HIFO 税批明细`}
         subtitle={
           execData?.hifo_next_cost
-            ? `下一笔卖出优先抵扣成本 ${fmtPrice(execData.hifo_next_cost)}`
+            ? `下一笔卖出优先抵扣成本 ${fmtPrice(execData.hifo_next_cost, privacy)}`
             : '按当前税务算法排序的持仓批次'
         }
         action={
@@ -1641,12 +1582,7 @@ export const PositionExtrasPanel: React.FC<{
         }
       >
         {openLots.length === 0 ? (
-          <div
-            className="rounded-2xl py-10 px-4 text-center text-[13px]"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-          >
-            当前无未平仓税务批次
-          </div>
+          <EmptyState compact title="当前无未平仓税务批次" />
         ) : (
           <div className="space-y-2 text-xs">
             {openLots.map((l) => {
@@ -1669,14 +1605,14 @@ export const PositionExtrasPanel: React.FC<{
                   </div>
                   <div className="text-right shrink-0 ml-auto">
                     <div className="font-bold text-[13.5px]">
-                      {l.quantity_text} 股 @ {fmtPrice(l.unit_cost)}
+                      {privacy ? '••••' : l.quantity_text} 股 @ {fmtPrice(l.unit_cost, privacy)}
                     </div>
                     <div className="text-xs mt-1 flex items-center justify-end gap-2">
                       <span style={{ color: 'var(--text-muted)' }}>成本 {fmtMoney(l.total_cost, privacy)}</span>
                       {lotPl !== null && (
                         <span
                           className="font-semibold"
-                          style={{ color: lotPl >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}
+                          style={{ color: directionColor(lotPl) }}
                         >
                           {fmtMoney(lotPl, privacy, true)}
                           {lotPlPct !== null ? ` (${fmtPct(lotPlPct)})` : ''}
@@ -1696,12 +1632,7 @@ export const PositionExtrasPanel: React.FC<{
         subtitle="已自动同步标注至行情 K 线图 B/S 信号点"
       >
         {markers.length === 0 ? (
-          <div
-            className="rounded-2xl py-10 px-4 text-center text-[13px]"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-          >
-            暂无该标的的历史买卖成交记录
-          </div>
+          <EmptyState compact title="暂无该标的的历史买卖成交记录" />
         ) : (
           <div className="space-y-2 text-xs">
             {markers.slice(0, 15).map((m) => {
@@ -1724,7 +1655,7 @@ export const PositionExtrasPanel: React.FC<{
                   </div>
                   <div className="text-right shrink-0 ml-auto">
                     <div className="font-bold text-[13.5px]">
-                      {fmtQty(m.quantity)} 股 @ {fmtPrice(m.price)}
+                      {fmtQty(m.quantity, privacy)} 股 @ {fmtPrice(m.price, privacy)}
                     </div>
                     <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
                       成交额 {fmtMoney(notional, privacy)}

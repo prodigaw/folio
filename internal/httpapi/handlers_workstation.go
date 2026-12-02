@@ -207,6 +207,9 @@ func (s *Server) handleLedgerSync(w http.ResponseWriter, r *http.Request) {
 		days = 90
 	}
 	res := s.ledgerSvc.SyncTransactions(r.Context(), days)
+	if s.engine != nil {
+		s.engine.InvalidateCache()
+	}
 	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, res)
 }

@@ -793,3 +793,79 @@ func TestBootstrapAndETagConditionalCaching(t *testing.T) {
 		t.Fatalf("expected 0-byte body on 304, got %d bytes", rec2.Body.Len())
 	}
 }
+
+func TestUnificationContracts(t *testing.T) {
+	h, _, _ := buildTestServer(t, true, true)
+
+	// 1. Demo /api/v1/state exposes complete status.trading and status.moomoo fields
+	recState := httptest.NewRecorder()
+	h.ServeHTTP(recState, httptest.NewRequest(http.MethodGet, "/api/v1/state", nil))
+	if recState.Code != http.StatusOK {
+		t.Fatalf("demo /api/v1/state expected 200, got %d", recState.Code)
+	}
+	var stateEnv struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Status struct {
+				Moomoo  map[string]any `json:"moomoo"`
+				Trading map[string]any `json:"trading"`
+			} `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recState.Body.Bytes(), &stateEnv); err != nil {
+		t.Fatalf("unmarshal state failed: %v", err)
+	}
+	for _, key := range []string{"manage_mode", "prune_scope"} {
+		if _, ok := stateEnv.Data.Status.Moomoo[key]; !ok {
+			t.Fatalf("demo status.moomoo missing field %q: %+v", key, stateEnv.Data.Status.Moomoo)
+		}
+	}
+	for _, key := range []string{"live", "dry_run", "mock", "require_preview", "max_order_notional"} {
+		if _, ok := stateEnv.Data.Status.Trading[key]; !ok {
+			t.Fatalf("demo status.trading missing field %q: %+v", key, stateEnv.Data.Status.Trading)
+		}
+	}
+
+	// 2. Invalid equity-curve range normalizes to "1m"
+	recInvalid := httptest.NewRecorder()
+	h.ServeHTTP(recInvalid, httptest.NewRequest(http.MethodGet, "/api/v1/equity-curve?range=INVALID_RANGE", nil))
+	if recInvalid.Code != http.StatusOK {
+		t.Fatalf("expected 200 on invalid equity-curve range, got %d", recInvalid.Code)
+	}
+	var curveEnv struct {
+		Data struct {
+			Range string `json:"range"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recInvalid.Body.Bytes(), &curveEnv); err != nil {
+		t.Fatalf("unmarshal equity-curve failed: %v", err)
+	}
+	if curveEnv.Data.Range != "1m" {
+		t.Fatalf("expected normalized range=1m, got %q", curveEnv.Data.Range)
+	}
+
+	// 3. refresh=1 writes back to respCache so subsequent request hits cache + supports multi-value/weak If-None-Match
+	recRefresh := httptest.NewRecorder()
+	h.ServeHTTP(recRefresh, httptest.NewRequest(http.MethodGet, "/api/v1/equity-curve?range=3m&refresh=1", nil))
+	if recRefresh.Code != http.StatusOK {
+		t.Fatalf("expected 200 on refresh=1, got %d", recRefresh.Code)
+	}
+	recWarm := httptest.NewRecorder()
+	h.ServeHTTP(recWarm, httptest.NewRequest(http.MethodGet, "/api/v1/equity-curve?range=3m", nil))
+	if recWarm.Code != http.StatusOK {
+		t.Fatalf("expected 200 on warm cache hit, got %d", recWarm.Code)
+	}
+	etag := recWarm.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header from warm respCache populated by refresh=1")
+	}
+
+	strongTag := strings.TrimPrefix(etag, "W/")
+	reqCond := httptest.NewRequest(http.MethodGet, "/api/v1/equity-curve?range=3m", nil)
+	reqCond.Header.Set("If-None-Match", `"unrelated-tag", `+strongTag)
+	recCond := httptest.NewRecorder()
+	h.ServeHTTP(recCond, reqCond)
+	if recCond.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on weak/multi-value If-None-Match, got %d", recCond.Code)
+	}
+}

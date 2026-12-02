@@ -23,6 +23,7 @@ import {
   type SubIndicator,
 } from '../../context/PreferencesContext';
 import { fmtPrice } from '../../utils/format';
+import { INDICATOR_SWATCH_PALETTE } from '../../utils/themeTokens';
 import { Badge, Button, Modal, SegmentedControl, Switch } from '../ui/Primitives';
 
 export type OverlayLineKey =
@@ -138,6 +139,7 @@ export const ChartIndicatorModal: React.FC<{
   degradedSourceHint,
 }) => {
   const {
+    resolvedTheme,
     privacy,
     klineExtendedHours,
     setKlineExtendedHours,
@@ -463,6 +465,7 @@ export const ChartIndicatorModal: React.FC<{
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                 {OVERLAY_INDICATORS.map((ind) => {
                   const checked = klineSettings[ind.key];
+                  const swatchColor = INDICATOR_SWATCH_PALETTE[resolvedTheme]?.[ind.key] ?? ind.cssColor;
                   return (
                     <button
                       key={ind.key}
@@ -475,7 +478,7 @@ export const ChartIndicatorModal: React.FC<{
                       className="press flex items-center justify-between gap-1.5 h-8 rounded-xl px-2.5 text-xs font-semibold cursor-pointer transition-colors"
                     >
                       <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                        {renderLineSwatch(ind.cssColor, ind.lineStyle)}
+                        {renderLineSwatch(swatchColor, ind.lineStyle)}
                         <span className="truncate">{resolveOverlayLabel(ind)}</span>
                       </span>
                       <span

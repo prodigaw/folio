@@ -1,6 +1,6 @@
 # Folio Workstation v4 · 版本演进与发布验收记录
 
-> 最后更新时间：2026-12-01  
+> 最后更新时间：2026-12-02  
 > 工程目录：项目根目录（v3 旧版 Python + Vue 逆向分析基线已归档至 [`docs/archive/rebuild-analysis/`](archive/rebuild-analysis/README.md)）
 
 ## 1. Workstation v4 演进里程碑总览
@@ -21,6 +21,7 @@
 | **全面工程规范化整理与发布**<br>`2026-12-01` | 全仓 `gofmt` 格式化（含 `flex.go`）、清理 3 个零调用 Go 函数（`UpdateAuthMFALastStep`、`ComputeRebalance`、`MCPTokenStatus`）与废弃前端资源（`theme-init.js`、4 个零引用 CSS 变量及过时主题注释）；SQLite 元数据升至 **Schema v5 / 27 表**；同步 `verify-live.ps1`（动态端口分配 + `bootstrap`/券商状态校验）及 `README.md` / `ARCHITECTURE.md` / `PROGRESS.md` 文档并重编 `folio.exe` | 已上线 | `gofmt`、`go mod tidy`、全量前后端门禁、`verify-live.ps1` 与原子部署全绿 |
 | **IBKR Flex 网页端绑定、组合健康体检 & ETF 费率 X-Ray、通用 CSV 列映射与 MCP v4.2**<br>`2026-12-01` | 新增设置页 **IBKR Flex Query 网页端 AES-256-GCM 加密绑定/在线连通性测试/清除**（`/api/v1/ibkr/flex*`）；升级 `/api/v1/xray` 与持仓页增加 **0–100 组合健康度体检**与 **ETF 费率透视/低费替代建议**；新增**任意美股券商通用 CSV 交互列映射向导**（`csv_mapper.go`、`/api/v1/import/csv/preview`、`/api/v1/import/template`）；只读 MCP 升级至 **`4.2.0`（8 项工具）**，新增 `get_full_portfolio_snapshot` 单次全量不截断持仓快照（`f15fd7e`） | 已上线 | 前后端全量单测、`tsc`、`vite build` 与生产部署通过 |
 | **死代码清理、部署链路根因修复与工程文档/验收同步**<br>`2026-12-01` | 清理 5 处零调用死代码（moomoo `CapitalFlowIntraday`/`NewsSearch`/`PostData`、前端 `KlineDateRange`/`usePulseQuery`）；对齐登录页与 MFA 设置卡的 12 位一次性恢复码提示格式（`XXXX-XXXX-XXXX`）；根治 `deploy.py` 多次上传卡死问题（自动检测 Clash/HK 发卡自回环并优先切换 JP 跳板、Windows 进程树 `taskkill /F /T` 防止超时假死、以带进度/限速看门狗/SHA-256 校验与多通道自动故障转移的 SSH 流式上传替代 `scp`、清理遗留 `/tmp` 断包与 `curl --max-time` 防挂起）；补齐 `verify-live.ps1` 对 X-Ray 健康体检/费率、CSV 列映射预览/模板下载及 IBKR Flex 状态字段的端到端验收；全面同步 `README.md`、`ARCHITECTURE.md`、`PROGRESS.md`、`config.example.yaml` 并重编本地 `folio.exe` | 已上线 | `gofmt -s`、`go mod tidy`、前后端全量门禁、`verify-live.ps1` 与默认 `deploy.py deploy` 原子部署全绿 |
+| **启动性能深度优化、只读 AI 开放接口生态（Schema v6）与前端视觉统一重构**<br>`2026-12-02` | 优化首屏启动、缓存、组件渲染与 K 线缓存延迟（`789fafe`）；SQLite 升至 **Schema v6（28 表）**新增可吊销 `ai_tokens` 表，上线同源只读 AI REST API（`/api/ai/v1/*`）、零 PII 公开自发现文档（`/llms.txt`、`/api/ai/v1/openapi.json`、`/api/ai/v1/catalog`）与工作台 **`/ai` 接入中心**（密钥生命周期管理、多客户端指南、在线 Playground 与一键 Markdown 快照）；重构前端语义主题令牌（`themeTokens.ts`）、跨页面账户切片引擎（`portfolioScope.ts`）、新增蒙特卡洛扇形图（`MonteCarloFanChart.tsx`）与 K 线十字光标涨跌幅展示；修复 DRIP 复投不冲减现金分红统计、交易白名单跨券商隔离、下单后持仓异步刷新兜底及账户能力显式透传 | 已就绪 | `gofmt -s`、`go vet`、`go test`、`npm run typecheck`、`vitest`、`npm run build` 全绿 |
 
 ---
 

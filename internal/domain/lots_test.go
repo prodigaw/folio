@@ -213,3 +213,26 @@ func TestComputeTaxLotsSameDayOrderingAndUTC(t *testing.T) {
 		t.Fatalf("unexpected cost/PL after UTC + priority sort: %+v", rt)
 	}
 }
+
+func TestComputeTaxLots_DripReinvestDoesNotOffsetDividendsCash(t *testing.T) {
+	txs := []domain.BrokerTransaction{
+		{
+			TxID: "div-1", Broker: "schwab", AccountID: "acct1", AccountLabel: "Schwab · …4402",
+			TxType: "DIVIDEND", Symbol: "SCHD", NetAmount: 50.0,
+			TradeDate: "2026-04-01", TxTime: "2026-04-01T10:00:00Z",
+		},
+		{
+			TxID: "drip-1", Broker: "schwab", AccountID: "acct1", AccountLabel: "Schwab · …4402",
+			TxType: "TRADE", Symbol: "SCHD", Side: "REINVEST", Quantity: 0.5, Price: 80.0, NetAmount: -40.0,
+			TradeDate: "2026-04-01", TxTime: "2026-04-01T10:05:00Z",
+		},
+	}
+
+	rep := domain.ComputeTaxLots(txs, "hifo")
+	if math.Abs(rep.Summary.DividendsCash-50.0) > 0.001 {
+		t.Fatalf("expected gross DividendsCash 50.00 without DRIP offset, got %.2f", rep.Summary.DividendsCash)
+	}
+	if len(rep.OpenLots) != 1 || math.Abs(rep.OpenLots[0].Quantity-0.5) > 0.0001 {
+		t.Fatalf("expected 1 open DRIP lot of 0.5 shares, got %+v", rep.OpenLots)
+	}
+}

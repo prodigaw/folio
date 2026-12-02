@@ -12,18 +12,25 @@ import {
   Layers,
   PieChart,
   Plus,
-  Search,
   ShieldAlert,
   SlidersHorizontal,
-  X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import { useInvalidatePortfolio, useTradeOrdersQuery, useXRayQuery } from '../hooks/useAppQueries';
-import type { AggregatedPosition, StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
-import { directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import type { StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
+import {
+  directionColor,
+  fmtCompactMoney,
+  fmtMoney,
+  fmtPct,
+  fmtPrice,
+  fmtQty,
+  maskMoneyInText,
+} from '../utils/format';
 import { matchesPositionFuzzy } from '../utils/fuzzySearch';
+import { scopePortfolio } from '../utils/portfolioScope';
 import { AllocationDonut } from '../components/charts/AllocationDonut';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
@@ -39,6 +46,9 @@ import {
   EmptyState,
   IconButton,
   PageHeaderCard,
+  ProgressBar,
+  QueryErrorPanel,
+  SearchInput,
   SegmentedControl,
   Skeleton,
   StatTile,
@@ -137,17 +147,7 @@ function loadMobileColOrder(): Record<MobileColGroup, MobileColId[]> {
 
 const WeightBar: React.FC<{ pct: number | null | undefined; className?: string }> = ({ pct, className = 'w-14' }) => {
   const clamped = pct !== null && pct !== undefined && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
-  return (
-    <span
-      className={`inline-block h-1.5 rounded-full overflow-hidden align-middle ${className}`}
-      style={{ backgroundColor: 'var(--surface-inset)' }}
-    >
-      <span
-        className="block h-full rounded-full"
-        style={{ width: `${clamped}%`, backgroundColor: 'var(--accent)' }}
-      />
-    </span>
-  );
+  return <ProgressBar value={clamped} height="xs" className={className} />;
 };
 
 export const PortfolioPage: React.FC<{
@@ -193,80 +193,22 @@ export const PortfolioPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
 
-  const { filteredPositions, slicedTotalMV, slicedCash } = useMemo(() => {
-    const isScoped = Boolean(acctQuery || brokerFilter !== 'ALL');
-    const rawMatched: AggregatedPosition[] = [];
-    let mvSum = 0;
+  const scopedView = useMemo(
+    () =>
+      scopePortfolio(portfolio, {
+        accountScope: acctQuery || 'ALL',
+        brokerFilter,
+      }),
+    [portfolio, acctQuery, brokerFilter]
+  );
 
-    for (const p of positions) {
-      if (!matchesPositionFuzzy(p, search)) continue;
-      if (!isScoped) {
-        rawMatched.push(p);
-        mvSum += p.market_value ?? 0;
-        continue;
-      }
-      const matchedLots = (p.lots ?? []).filter((l) => {
-        if (acctQuery && l.account !== acctQuery && l.account_id !== acctQuery) return false;
-        if (brokerFilter !== 'ALL' && (l.broker || 'schwab') !== brokerFilter) return false;
-        return true;
-      });
-      if (matchedLots.length === 0) continue;
-      const lotQty = matchedLots.reduce((s, l) => s + l.quantity, 0);
-      const lotCost = matchedLots.reduce((s, l) => s + l.cost_basis, 0);
-      const lotMV = matchedLots.reduce(
-        (s, l) => s + (l.market_value ?? (p.last_price ? l.quantity * p.last_price : 0)),
-        0
-      );
-      const ratio = p.quantity > 0 ? lotQty / p.quantity : 0;
-      const dayChg = p.day_change !== null ? p.day_change * ratio : null;
-      const unPl = p.last_price !== null ? lotMV - lotCost : null;
-      const unPct = unPl !== null && lotCost > 0 ? (unPl / lotCost) * 100 : null;
-      const annualDiv = (p.annual_dividend ?? 0) * ratio;
-      mvSum += lotMV;
-      rawMatched.push({
-        ...p,
-        brokers: Array.from(new Set(matchedLots.map((l) => l.broker || 'schwab'))),
-        quantity: lotQty,
-        cost_basis: lotCost,
-        avg_cost: lotQty > 0 ? lotCost / lotQty : p.avg_cost,
-        market_value: p.last_price !== null ? lotMV : p.market_value,
-        unrealized_pl: unPl,
-        unrealized_pct: unPct,
-        day_change: dayChg,
-        annual_dividend: annualDiv,
-        lots: matchedLots.map((l) => ({
-          ...l,
-          share_pct: lotQty > 0 ? (l.quantity / lotQty) * 100 : l.share_pct,
-        })),
-      });
-    }
+  const scopedPositions = scopedView?.positions ?? positions;
+  const slicedCash = scopedView?.cash ?? 0;
 
-    const withWeights = !isScoped
-      ? rawMatched
-      : rawMatched.map((p) => ({
-          ...p,
-          weight: mvSum > 0 && p.market_value !== null ? Math.round((p.market_value / mvSum) * 10000) / 100 : p.weight,
-        }));
-
-    let cash = portfolio?.cash ?? 0;
-    if (isScoped) {
-      const details = portfolio?.account_details ?? [];
-      if (details.length > 0) {
-        cash = details
-          .filter(
-            (d) =>
-              (!acctQuery || d.account_label === acctQuery || d.account_id === acctQuery) &&
-              (brokerFilter === 'ALL' || d.broker === brokerFilter)
-          )
-          .reduce((s, d) => s + d.cash, 0);
-      } else if (acctQuery && portfolio?.cash_detail?.by_account) {
-        cash = portfolio.cash_detail.by_account[acctQuery] ?? 0;
-      } else {
-        cash = 0;
-      }
-    }
-    return { filteredPositions: withWeights, slicedTotalMV: mvSum, slicedCash: cash };
-  }, [positions, acctQuery, brokerFilter, search, portfolio]);
+  const filteredPositions = useMemo(() => {
+    if (!search.trim()) return scopedPositions;
+    return scopedPositions.filter((p) => matchesPositionFuzzy(p, search));
+  }, [scopedPositions, search]);
 
   const toggleSort = (key: PositionSortKey) => {
     if (sortKey === key) {
@@ -469,16 +411,16 @@ export const PortfolioPage: React.FC<{
 
   const filteredStats = useMemo(() => {
     const isFiltered = Boolean(acctQuery || brokerFilter !== 'ALL' || search.trim());
-    if (!isFiltered && portfolio) {
+    if (!search.trim() && scopedView) {
       return {
-        isFiltered: false,
-        mv: portfolio.market_value ?? 0,
-        dayChange: portfolio.day_change ?? 0,
-        dayPct: portfolio.day_change_pct ?? null,
-        unrealizedPl: portfolio.unrealized_pl ?? 0,
-        unrealizedPct: portfolio.unrealized_pct ?? null,
-        cash: portfolio.cash ?? 0,
-        top5: portfolio.top5_concentration ?? 0,
+        isFiltered,
+        mv: scopedView.mv,
+        dayChange: scopedView.dayChg,
+        dayPct: scopedView.dayPct,
+        unrealizedPl: scopedView.unPl ?? 0,
+        unrealizedPct: scopedView.unPct,
+        cash: scopedView.cash,
+        top5: scopedView.top5,
       };
     }
     let mv = 0;
@@ -533,14 +475,20 @@ export const PortfolioPage: React.FC<{
     };
   }, [search, filteredPositions.length]);
 
-  const { data: xrayData, isLoading: xrayLoading } = useXRayQuery(
-    acctQuery,
-    Boolean(portfolio && (tab === 'xray' || editMode))
-  );
-  const { data: ordersData, isLoading: ordersLoading } = useTradeOrdersQuery(
-    orderDays,
-    Boolean(canTrade && (tab === 'orders' || editMode))
-  );
+  const {
+    data: xrayData,
+    isLoading: xrayLoading,
+    isError: xrayError,
+    error: xrayErrObj,
+    refetch: refetchXRay,
+  } = useXRayQuery(acctQuery, Boolean(portfolio && (tab === 'xray' || editMode)));
+  const {
+    data: ordersData,
+    isLoading: ordersLoading,
+    isError: ordersError,
+    error: ordersErrObj,
+    refetch: refetchOrders,
+  } = useTradeOrdersQuery(orderDays, Boolean(canTrade && (tab === 'orders' || editMode)));
 
   const filteredOrders = useMemo(() => {
     const raw = ordersData?.orders ?? [];
@@ -553,7 +501,7 @@ export const PortfolioPage: React.FC<{
   const handleCancelOrder = async (o: TradeOrder) => {
     const ok = await confirm({
       title: `撤销委托 ${o.order_id}`,
-      message: `确认撤销 ${o.account} 中的 ${o.side} ${fmtQty(o.remaining_quantity)} 股 ${o.symbol}？`,
+      message: `确认撤销 ${o.account} 中的 ${o.side} ${fmtQty(o.remaining_quantity, privacy)} 股 ${o.symbol}？`,
       confirmLabel: '确认撤单',
       danger: true,
     });
@@ -681,36 +629,15 @@ export const PortfolioPage: React.FC<{
                 style={{ borderBottom: '1px solid var(--border)' }}
               >
                 <div className="flex items-center gap-1.5">
-                  <div className="relative flex-1 min-w-0">
-                    <Search
-                      className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                      style={{ color: 'var(--text-muted)' }}
-                    />
-                    <input
-                      type="text"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="搜代码 / 中文 / 拼音"
-                      aria-label="移动端持仓搜索"
-                      className="h-8 w-full rounded-full pl-8 pr-7 text-[12px] outline-none transition-shadow focus:shadow-[0_0_0_2px_var(--accent-soft)]"
-                      style={{
-                        backgroundColor: 'var(--surface-inset)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text)',
-                      }}
-                    />
-                    {search && (
-                      <button
-                        type="button"
-                        aria-label="清除移动端搜索"
-                        onClick={() => setSearch('')}
-                        className="press absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full cursor-pointer"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
+                  <SearchInput
+                    value={search}
+                    onChange={setSearch}
+                    placeholder="搜代码 / 中文 / 拼音"
+                    ariaLabel="移动端持仓搜索"
+                    size="sm"
+                    pill
+                    className="flex-1 min-w-0"
+                  />
 
                   <button
                     type="button"
@@ -904,7 +831,7 @@ export const PortfolioPage: React.FC<{
                         className="sticky left-0 z-[1] pl-2.5 pr-1.5 py-1.5"
                         style={{
                           backgroundColor: 'var(--surface-inset)',
-                          boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
+                          boxShadow: mobileScrolledX ? 'var(--sticky-col-shadow)' : undefined,
                           borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
                         }}
                       >
@@ -953,7 +880,7 @@ export const PortfolioPage: React.FC<{
                               className="sticky left-0 z-[1] min-w-0 pl-2.5 pr-1.5 py-2.5"
                               style={{
                                 backgroundColor: activeRow ? 'var(--surface-raised)' : 'var(--bg)',
-                                boxShadow: mobileScrolledX ? '6px 0 10px -8px rgba(0,0,0,0.45)' : undefined,
+                                boxShadow: mobileScrolledX ? 'var(--sticky-col-shadow)' : undefined,
                                 borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
                               }}
                             >
@@ -1022,35 +949,15 @@ export const PortfolioPage: React.FC<{
             }
             action={
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                <div className="relative flex-1 sm:flex-none sm:w-52">
-                  <Search
-                    className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    style={{ color: 'var(--text-muted)' }}
-                  />
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="代码 / 中文 / 拼音"
-                    className="h-9 w-full rounded-full pl-8 pr-8 text-[12.5px] outline-none transition-shadow focus:shadow-[0_0_0_3px_var(--accent-soft)]"
-                    style={{
-                      backgroundColor: 'var(--surface-inset)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      aria-label="清除搜索"
-                      onClick={() => setSearch('')}
-                      className="press absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
+                <SearchInput
+                  value={search}
+                  onChange={setSearch}
+                  placeholder="代码 / 中文 / 拼音"
+                  ariaLabel="搜索持仓代码或名称"
+                  size="sm"
+                  pill
+                  className="flex-1 sm:flex-none sm:w-52"
+                />
                 <SegmentedControl<'ALL' | 'schwab' | 'ibkr'>
                   size="sm"
                   value={brokerFilter}
@@ -1119,43 +1026,46 @@ export const PortfolioPage: React.FC<{
                   </div>
                 </div>
 
-                {filteredPositions.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div
-                      className="flex h-2 w-full overflow-hidden rounded-full gap-[2px]"
-                      style={{ backgroundColor: 'var(--surface-inset)' }}
-                    >
-                      {filteredPositions.slice(0, 8).map((p, i) => {
-                        const w =
-                          filteredStats.mv > 0
-                            ? Math.max(2, ((p.market_value ?? 0) / filteredStats.mv) * 100)
-                            : 0;
-                        const opacity = Math.max(0.32, 1 - i * 0.09);
-                        return (
-                          <div
-                            key={p.symbol}
-                            title={`${p.symbol}: ${p.weight?.toFixed(1) ?? w.toFixed(1)}%`}
-                            className="h-full first:rounded-l-full last:rounded-r-full transition-all"
-                            style={{
-                              width: `${w}%`,
-                              backgroundColor: `color-mix(in srgb, var(--accent) ${Math.round(opacity * 100)}%, transparent)`,
-                            }}
-                          />
-                        );
-                      })}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                      {filteredPositions.slice(0, 5).map((p) => (
-                        <span key={p.symbol} className="inline-flex items-center gap-1 num">
-                          <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                            {p.symbol}
+                {filteredPositions.length > 0 && (() => {
+                  const byMV = [...filteredPositions].sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0));
+                  return (
+                    <div className="space-y-1.5">
+                      <div
+                        className="flex h-2 w-full overflow-hidden rounded-full gap-[2px]"
+                        style={{ backgroundColor: 'var(--surface-inset)' }}
+                      >
+                        {byMV.slice(0, 8).map((p, i) => {
+                          const w =
+                            filteredStats.mv > 0
+                              ? Math.max(2, ((p.market_value ?? 0) / filteredStats.mv) * 100)
+                              : 0;
+                          const opacity = Math.max(0.32, 1 - i * 0.09);
+                          return (
+                            <div
+                              key={p.symbol}
+                              title={`${p.symbol}: ${p.weight?.toFixed(1) ?? w.toFixed(1)}%`}
+                              className="h-full first:rounded-l-full last:rounded-r-full transition-all"
+                              style={{
+                                width: `${w}%`,
+                                backgroundColor: `color-mix(in srgb, var(--accent) ${Math.round(opacity * 100)}%, transparent)`,
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        {byMV.slice(0, 5).map((p) => (
+                          <span key={p.symbol} className="inline-flex items-center gap-1 num">
+                            <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                              {p.symbol}
+                            </span>
+                            <span>{p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}</span>
                           </span>
-                          <span>{p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}</span>
-                        </span>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             )}
 
@@ -1234,6 +1144,13 @@ export const PortfolioPage: React.FC<{
                             <tr
                               {...getPrefetchHandlers(p.symbol)}
                               onClick={() => onQuickPeek(p.symbol)}
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  onQuickPeek(p.symbol);
+                                }
+                              }}
                               className="cursor-pointer"
                             >
                               <td>
@@ -1393,10 +1310,18 @@ export const PortfolioPage: React.FC<{
                                   <td className="num text-right text-xs font-medium">{fmtQty(lot.quantity, privacy)}</td>
                                   <td className="num text-right text-xs">{fmtPrice(lot.avg_cost, privacy)}</td>
                                   <td />
-                                  <td className="num text-right text-xs font-medium">{fmtMoney(lot.market_value, privacy)}</td>
-                                  <td colSpan={3} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
-                                    占该标的比例 {lot.share_pct.toFixed(1)}%
-                                  </td>
+                                  {viewMode === 'overview' ? (
+                                    <>
+                                      <td className="num text-right text-xs font-medium">{fmtMoney(lot.market_value, privacy)}</td>
+                                      <td colSpan={3} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
+                                        占该标的比例 {lot.share_pct.toFixed(1)}%
+                                      </td>
+                                    </>
+                                  ) : (
+                                    <td colSpan={4} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
+                                      市值 {fmtMoney(lot.market_value, privacy)} · 占该标的比例 {lot.share_pct.toFixed(1)}%
+                                    </td>
+                                  )}
                                   <td className="text-right">
                                     {canTrade && (
                                       <button
@@ -1428,28 +1353,17 @@ export const PortfolioPage: React.FC<{
 
       case 'portfolio_allocation':
       case 'allocation_donut': {
-        const donutPortfolio =
-          portfolio && (acctQuery || brokerFilter !== 'ALL')
-            ? {
-                ...portfolio,
-                market_value: slicedTotalMV,
-                cash: slicedCash,
-                total_assets: slicedTotalMV + slicedCash,
-                cash_detail: {
-                  ...portfolio.cash_detail,
-                  total: slicedCash,
-                  by_account: acctQuery ? { [acctQuery]: slicedCash } : portfolio.cash_detail.by_account,
-                },
-                positions: filteredPositions,
-              }
-            : portfolio;
         return (
           <Card
             icon={<PieChart className="h-4 w-4" />}
             title={widget.title || '资产与账户分布占比'}
             subtitle={widget.subtitle || '按标的、资产类型与多券商账户透视仓位'}
           >
-            {donutPortfolio ? <AllocationDonut portfolio={donutPortfolio} privacy={privacy} /> : <Skeleton className="h-44" />}
+            {scopedView?.portfolio ? (
+              <AllocationDonut portfolio={scopedView.portfolio} privacy={privacy} />
+            ) : (
+              <Skeleton className="h-44" />
+            )}
           </Card>
         );
       }
@@ -1462,10 +1376,12 @@ export const PortfolioPage: React.FC<{
             title={widget.title || 'GICS 行业穿透暴露'}
             subtitle={widget.subtitle || '含直接持仓 + VOO / SCHD 底层穿透汇总'}
           >
-            {xrayLoading ? (
+            {xrayError && !xrayData ? (
+              <QueryErrorPanel title="穿透行业分析加载失败" error={xrayErrObj} onRetry={refetchXRay} compact />
+            ) : xrayLoading ? (
               <Skeleton className="h-48" />
             ) : (xrayData?.sectors ?? []).length === 0 ? (
-              <EmptyState title="暂无行业暴露数据" />
+              <EmptyState compact title="暂无行业暴露数据" />
             ) : (
               <div className="space-y-2.5">
                 {(xrayData?.sectors ?? []).slice(0, limit).map((sec, idx) => (
@@ -1492,18 +1408,7 @@ export const PortfolioPage: React.FC<{
                         <Badge tone={idx === 0 ? 'accent' : 'neutral'}>{sec.weight_pct.toFixed(1)}%</Badge>
                       </div>
                     </div>
-                    <div
-                      className="h-1.5 w-full rounded-full overflow-hidden"
-                      style={{ backgroundColor: 'var(--surface-inset)' }}
-                    >
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{
-                          width: `${Math.min(100, sec.weight_pct)}%`,
-                          backgroundColor: 'var(--accent)',
-                        }}
-                      />
-                    </div>
+                    <ProgressBar value={Math.min(100, sec.weight_pct)} height="xs" />
                   </div>
                 ))}
               </div>
@@ -1524,7 +1429,9 @@ export const PortfolioPage: React.FC<{
               (xrayData ? `重叠持股 ${xrayData.overlap_count} 只 · 穿透基金 ${xrayData.penetrated_count} 支` : '')
             }
           >
-            {xrayLoading ? (
+            {xrayError && !xrayData ? (
+              <QueryErrorPanel title="底层持仓穿透加载失败" error={xrayErrObj} onRetry={refetchXRay} />
+            ) : xrayLoading ? (
               <Skeleton className="h-64" />
             ) : (
               <div className="space-y-4">
@@ -1899,12 +1806,7 @@ export const PortfolioPage: React.FC<{
                   aria-label="委托时间窗口"
                   value={orderDays}
                   onChange={(e) => setOrderDays(Number(e.target.value))}
-                  className="h-9 rounded-full px-3.5 text-[12.5px] font-medium outline-none cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--surface-inset)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--text)',
-                  }}
+                  className="field !h-9 !w-auto !rounded-full px-3.5 text-[12.5px] font-medium cursor-pointer"
                 >
                   <option value={7}>近 7 天</option>
                   <option value={14}>近 14 天</option>
@@ -1918,8 +1820,13 @@ export const PortfolioPage: React.FC<{
               <EmptyState
                 icon={<ShieldAlert className="h-6 w-6" />}
                 title="交易工作台未激活"
-                description={state?.status?.trading?.reason || '请以管理员身份运行 --mock 或开启 trading.enabled 后管理多券商委托'}
+                description={maskMoneyInText(
+                  state?.status?.trading?.reason || '请以管理员身份运行 --mock 或开启 trading.enabled 后管理多券商委托',
+                  privacy
+                )}
               />
+            ) : ordersError && !ordersData ? (
+              <QueryErrorPanel title="委托记录加载失败" error={ordersErrObj} onRetry={refetchOrders} />
             ) : ordersLoading ? (
               <Skeleton className="h-48" />
             ) : filteredOrders.length === 0 ? (
@@ -1963,6 +1870,7 @@ export const PortfolioPage: React.FC<{
                               <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
                               <button
                                 type="button"
+                                {...getPrefetchHandlers(o.symbol)}
                                 onClick={() => navigate(`/research/${encodeURIComponent(o.symbol)}`)}
                                 className="num font-bold text-[13.5px] cursor-pointer hover:underline"
                               >
@@ -1979,7 +1887,7 @@ export const PortfolioPage: React.FC<{
                           <td className="num text-right font-semibold">
                             {o.order_mode === 'DOLLARS' && o.cash_amount
                               ? fmtMoney(o.cash_amount, privacy)
-                              : `${fmtQty(o.quantity)} 股`}
+                              : `${fmtQty(o.quantity, privacy)} 股`}
                           </td>
                           <td className="num text-right font-medium">
                             {o.price ? fmtPrice(o.price) : o.stop_price ? `触发 ${fmtPrice(o.stop_price)}` : '市价'}
@@ -2050,6 +1958,7 @@ export const PortfolioPage: React.FC<{
                               <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
                               <button
                                 type="button"
+                                {...getPrefetchHandlers(o.symbol)}
                                 onClick={() => navigate(`/research/${encodeURIComponent(o.symbol)}`)}
                                 className="num text-[15px] font-bold cursor-pointer hover:underline"
                               >
@@ -2082,7 +1991,7 @@ export const PortfolioPage: React.FC<{
                           <div className="num font-semibold mt-0.5">
                             {o.order_mode === 'DOLLARS' && o.cash_amount
                               ? fmtMoney(o.cash_amount, privacy)
-                              : `${fmtQty(o.quantity)} 股`}
+                              : `${fmtQty(o.quantity, privacy)} 股`}
                           </div>
                         </div>
                         <div className="text-right">
@@ -2175,9 +2084,12 @@ export const PortfolioPage: React.FC<{
   };
 
   const peekPosition = useMemo(
-    () => (peekSymbol ? positions.find((p) => p.symbol === peekSymbol) : undefined),
-    [peekSymbol, positions]
+    () => (peekSymbol ? scopedPositions.find((p) => p.symbol === peekSymbol) : undefined),
+    [peekSymbol, scopedPositions]
   );
+
+  const headerUnPl = scopedView?.unPl ?? null;
+  const headerUnPct = scopedView?.unPct ?? null;
 
   return (
     <>
@@ -2196,24 +2108,27 @@ export const PortfolioPage: React.FC<{
                 {acctQuery}
               </Badge>
             ) : (
-              <Badge tone="neutral">{positions.length} 只标的</Badge>
+              <Badge tone="neutral">{scopedPositions.length} 只标的</Badge>
             )
           }
           metrics={[
-            { label: '持仓市值', value: fmtMoney(portfolio?.market_value ?? 0, privacy) },
+            { label: '持仓市值', value: fmtMoney(scopedView?.mv ?? 0, privacy) },
             {
               label: '累计浮盈',
-              value: `${fmtMoney(portfolio?.unrealized_pl ?? 0, privacy, true)}${
-                portfolio?.unrealized_pct !== null && portfolio?.unrealized_pct !== undefined
-                  ? ` (${fmtPct(portfolio.unrealized_pct)})`
-                  : ''
+              value: `${fmtMoney(headerUnPl, privacy, true)}${
+                headerUnPct !== null && headerUnPct !== undefined ? ` (${fmtPct(headerUnPct)})` : ''
               }`,
-              tone: (portfolio?.unrealized_pl ?? 0) >= 0 ? 'up' : 'down',
+              tone:
+                headerUnPl !== null && headerUnPl > 0
+                  ? 'up'
+                  : headerUnPl !== null && headerUnPl < 0
+                    ? 'down'
+                    : 'default',
             },
-            { label: '预计年化股息', value: fmtMoney(portfolio?.annual_dividend ?? 0, privacy), tone: 'accent' },
+            { label: '预计年化股息', value: fmtMoney(scopedView?.annualDiv ?? 0, privacy), tone: 'accent' },
             {
               label: '组合股息率',
-              value: portfolio?.portfolio_yield ? `${portfolio.portfolio_yield.toFixed(2)}%` : '0.00%',
+              value: scopedView?.yieldPct ? `${scopedView.yieldPct.toFixed(2)}%` : '0.00%',
             },
           ]}
           action={

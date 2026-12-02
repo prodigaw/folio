@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { LayoutGrid } from 'lucide-react';
 import type { AggregatedPosition } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { fmtPct } from '../../utils/format';
 import { layoutTreemap } from '../../utils/treemap';
+import { EmptyState, Skeleton } from '../ui/Primitives';
 
 interface TileData {
   symbol: string;
@@ -11,32 +13,52 @@ interface TileData {
   weight: number;
 }
 
-export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height?: number }> = React.memo(({ positions, height }) => {
+export const HoldingsHeatmap: React.FC<{
+  positions: AggregatedPosition[];
+  height?: number;
+  loading?: boolean;
+  getPrefetchHandlers?: (symbol: string) => {
+    onMouseEnter?: () => void;
+    onMouseLeave?: () => void;
+    onFocus?: () => void;
+  };
+}> = React.memo(({ positions, height, loading = false, getPrefetchHandlers }) => {
   const navigate = useNavigate();
   const { resolvedTheme } = usePreferences();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 640, h: height ?? 310 });
 
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const update = () => {
-      const measured = Math.floor(el.clientWidth);
-      const w = measured > 0 ? Math.max(260, measured) : 640;
-      const h = height ? Math.max(180, Math.min(720, height)) : window.innerWidth <= 859 ? 256 : 324;
-      setSize({ w, h });
-    };
-    update();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [height]);
-
   const pricedCount = useMemo(
     () => positions.filter((p) => p.market_value !== null && p.market_value > 0).length,
     [positions]
   );
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    let raf: number | null = null;
+    const update = () => {
+      const measured = Math.floor(el.clientWidth);
+      const w = measured > 0 ? Math.max(260, measured) : 640;
+      const bpW = measured > 0 ? measured : typeof window !== 'undefined' ? window.innerWidth : 1024;
+      const h = height ? Math.max(180, Math.min(720, height)) : bpW <= 859 ? 256 : 324;
+      setSize({ w, h });
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (raf !== null) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = null;
+        update();
+      });
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (raf !== null) window.cancelAnimationFrame(raf);
+    };
+  }, [height, pricedCount]);
 
   const rects = useMemo(() => {
     const priced = positions
@@ -68,39 +90,45 @@ export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height
     }
     const t = Math.min(1, Math.abs(pct) / 3.0);
     const dirToken = pct >= 0 ? 'var(--market-up)' : 'var(--market-down)';
+    const contrastToken = pct >= 0 ? 'var(--market-up-contrast, #ffffff)' : 'var(--market-down-contrast, #ffffff)';
     if (resolvedTheme === 'dark') {
       const mix = Math.round(28 + t * 56);
       const borderMix = Math.round(38 + t * 38);
       return {
         bg: `color-mix(in srgb, ${dirToken} ${mix}%, var(--surface-raised))`,
-        fg: '#fff',
+        fg: contrastToken,
         shadow: `inset 0 1px 0 rgba(255,255,255,0.12), inset 0 0 0 1px color-mix(in srgb, ${dirToken} ${borderMix}%, transparent)`,
       };
     }
     const mix = Math.round(74 + t * 24);
     return {
       bg: `color-mix(in srgb, ${dirToken} ${mix}%, var(--text))`,
-      fg: '#fff',
+      fg: '#ffffff',
       shadow: 'inset 0 1px 0 rgba(255,255,255,0.22)',
     };
   };
 
+  if (loading && rects.length === 0) {
+    return <Skeleton className="h-[256px] w-full rounded-2xl" />;
+  }
+
   if (rects.length === 0) {
     return (
       <div
-        className="flex h-[250px] items-center justify-center rounded-2xl text-xs"
-        style={{
-          backgroundColor: 'var(--surface-subtle)',
-          color: 'var(--text-muted)',
-          boxShadow: 'inset 0 0 0 1px var(--border)',
-        }}
+        ref={wrapRef}
+        className="subtle-surface flex items-center justify-center rounded-2xl"
+        style={{ height: height ?? 250 }}
       >
-        暂无已报价持仓用于渲染热力图
+        <EmptyState compact icon={<LayoutGrid className="h-4 w-4" />} title="暂无已报价持仓用于渲染热力图" />
       </div>
     );
   }
 
   const baseInset = rects.length > 28 ? 1.5 : 2;
+  const softLegendBg = (token: 'var(--market-up)' | 'var(--market-down)') =>
+    resolvedTheme === 'dark'
+      ? `color-mix(in srgb, ${token} 42%, var(--surface-raised))`
+      : `color-mix(in srgb, ${token} 76%, var(--text))`;
 
   return (
     <div className="space-y-2.5">
@@ -152,6 +180,7 @@ export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height
             <button
               key={r.id}
               type="button"
+              {...(getPrefetchHandlers ? getPrefetchHandlers(r.data.symbol) : undefined)}
               onClick={() => navigate(`/research/${encodeURIComponent(r.data.symbol)}`)}
               title={`${r.data.symbol} · 权重 ${r.data.weight.toFixed(1)}% · 今日 ${fmtPct(r.data.dayPct)}`}
               aria-label={`${r.data.symbol} ${fmtPct(r.data.dayPct)}`}
@@ -191,15 +220,9 @@ export const HoldingsHeatmap: React.FC<{ positions: AggregatedPosition[]; height
         <div className="flex items-center gap-1.5">
           <span>-3%</span>
           <span className="h-2.5 w-5 rounded-sm" style={{ backgroundColor: 'var(--market-down)' }} />
-          <span
-            className="h-2.5 w-5 rounded-sm"
-            style={{ backgroundColor: 'color-mix(in srgb, var(--market-down) 42%, var(--surface-raised))' }}
-          />
+          <span className="h-2.5 w-5 rounded-sm" style={{ backgroundColor: softLegendBg('var(--market-down)') }} />
           <span className="h-2.5 w-4 rounded-sm" style={{ backgroundColor: 'var(--surface-hover)' }} />
-          <span
-            className="h-2.5 w-5 rounded-sm"
-            style={{ backgroundColor: 'color-mix(in srgb, var(--market-up) 42%, var(--surface-raised))' }}
-          />
+          <span className="h-2.5 w-5 rounded-sm" style={{ backgroundColor: softLegendBg('var(--market-up)') }} />
           <span className="h-2.5 w-5 rounded-sm" style={{ backgroundColor: 'var(--market-up)' }} />
           <span>+3%</span>
         </div>

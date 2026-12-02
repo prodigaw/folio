@@ -15,10 +15,13 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useCalendarQuery, useMoversQuery, useRadarFeedQuery, useUSWatchlistQuery } from '../hooks/useAppQueries';
+import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { StateResponse } from '../types/api';
-import { directionColor, fmtCompactMoney, fmtPct, fmtPrice } from '../utils/format';
+import { directionColor, fmtCompactMoney, fmtInt, fmtPct, fmtPrice } from '../utils/format';
+import { scopePortfolio } from '../utils/portfolioScope';
 import { safeExternalUrl } from '../utils/url';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
+import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
@@ -30,6 +33,7 @@ import {
   EmptyState,
   IconButton,
   PageHeaderCard,
+  QueryErrorPanel,
   SegmentedControl,
   Skeleton,
 } from '../components/ui/Primitives';
@@ -55,7 +59,9 @@ export const RadarPage: React.FC<{
 }> = ({ state, canTrade, onQuickPeek, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { accountScope } = usePreferences();
   const { editMode } = useWorkspaceLayout();
+  const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
   const rawTab = searchParams.get('tab') as RadarTab | null;
   const tab: RadarTab = rawTab && RADAR_TABS.includes(rawTab) ? rawTab : 'movers';
 
@@ -71,10 +77,34 @@ export const RadarPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
 
-  const { data: radar, isLoading: radarLoading } = useRadarFeedQuery(tab === 'news' || tab === 'movers' || editMode);
-  const { data: movers, isLoading: moversLoading } = useMoversQuery(tab === 'movers' || editMode);
-  const { data: watchlist, isLoading: watchLoading } = useUSWatchlistQuery(tab === 'watchlist' || editMode);
-  const { data: calendar, isLoading: calLoading } = useCalendarQuery(calDays, tab === 'calendar' || editMode);
+  const {
+    data: radar,
+    isLoading: radarLoading,
+    isError: radarError,
+    error: radarErrObj,
+    refetch: refetchRadar,
+  } = useRadarFeedQuery(tab === 'news' || tab === 'movers' || editMode);
+  const {
+    data: movers,
+    isLoading: moversLoading,
+    isError: moversError,
+    error: moversErrObj,
+    refetch: refetchMovers,
+  } = useMoversQuery(tab === 'movers' || editMode);
+  const {
+    data: watchlist,
+    isLoading: watchLoading,
+    isError: watchError,
+    error: watchErrObj,
+    refetch: refetchWatch,
+  } = useUSWatchlistQuery(tab === 'watchlist' || editMode);
+  const {
+    data: calendar,
+    isLoading: calLoading,
+    isError: calError,
+    error: calErrObj,
+    refetch: refetchCal,
+  } = useCalendarQuery(calDays, tab === 'calendar' || editMode);
 
   useEffect(() => {
     if (userPickedSessRef.current) return;
@@ -87,13 +117,31 @@ export const RadarPage: React.FC<{
   const spx = radar?.movers?.spx_movers ?? movers?.spx_movers;
   const sessionList = movers?.by_session?.[sessTab] ?? [];
 
+  const heldWatchCount = useMemo(
+    () => (watchlist?.items ?? []).filter((i) => i.in_portfolio).length,
+    [watchlist]
+  );
+
   const filteredWatch = useMemo(() => {
     const items = watchlist?.items ?? [];
     if (watchFilter === 'held') return items.filter((i) => i.in_portfolio);
     return items;
   }, [watchlist, watchFilter]);
 
-  const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
+  const positions = useMemo(
+    () => scopePortfolio(state?.portfolio, { accountScope })?.positions ?? [],
+    [state?.portfolio, accountScope]
+  );
+
+  const { sortedMoversGainers, sortedMoversLosers } = useMemo(() => {
+    const g = [...positions]
+      .filter((p) => (p.day_change_pct ?? 0) > 0)
+      .sort((a, b) => (b.day_change_pct ?? 0) - (a.day_change_pct ?? 0));
+    const l = [...positions]
+      .filter((p) => (p.day_change_pct ?? 0) < 0)
+      .sort((a, b) => (a.day_change_pct ?? 0) - (b.day_change_pct ?? 0));
+    return { sortedMoversGainers: g, sortedMoversLosers: l };
+  }, [positions]);
 
   const topPortfolioMover = useMemo(() => {
     if (!positions.length) return null;
@@ -113,7 +161,10 @@ export const RadarPage: React.FC<{
       {
         label: '头号异动',
         value: topPortfolioMover ? `${topPortfolioMover.symbol} ${fmtPct(moverPct)}` : '—',
-        tone: (moverPct != null ? (moverPct >= 0 ? 'up' : 'down') : 'default') as 'default' | 'up' | 'down',
+        tone: (moverPct != null && moverPct > 0 ? 'up' : moverPct != null && moverPct < 0 ? 'down' : 'default') as
+          | 'default'
+          | 'up'
+          | 'down',
       },
       {
         label: '自选覆盖',
@@ -151,7 +202,9 @@ export const RadarPage: React.FC<{
             title={widget.title || '持仓要闻与主力动向流'}
             subtitle={widget.subtitle || '实时聚合持仓公司新闻、Form 4 高管内幕披露与美股宏观焦点'}
           >
-            {radarLoading ? (
+            {radarError && !radar ? (
+              <QueryErrorPanel title="情报资讯加载失败" error={radarErrObj} onRetry={refetchRadar} />
+            ) : radarLoading ? (
               <div className="space-y-3">
                 <Skeleton className="h-24" />
                 <Skeleton className="h-40" />
@@ -198,6 +251,7 @@ export const RadarPage: React.FC<{
                         <button
                           key={i}
                           type="button"
+                          {...getPrefetchHandlers(s.symbol)}
                           onClick={() => onQuickPeek(s.symbol)}
                           className="press row-hover text-left rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer min-h-[54px]"
                           style={{
@@ -222,7 +276,7 @@ export const RadarPage: React.FC<{
                             </div>
                           </div>
                           <Badge tone={s.action === 'BUY' ? 'up' : 'down'} className="shrink-0 num">
-                            {s.action} {s.shares.toLocaleString()} @ {fmtPrice(s.price)}
+                            {s.action} {fmtInt(s.shares)} @ {fmtPrice(s.price)}
                           </Badge>
                         </button>
                       ))}
@@ -329,7 +383,9 @@ export const RadarPage: React.FC<{
               />
             }
           >
-            {moversLoading ? (
+            {moversError && !movers ? (
+              <QueryErrorPanel title="盘别异动加载失败" error={moversErrObj} onRetry={refetchMovers} />
+            ) : moversLoading ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <Skeleton className="h-16" />
                 <Skeleton className="h-16" />
@@ -337,15 +393,15 @@ export const RadarPage: React.FC<{
                 <Skeleton className="h-16" />
               </div>
             ) : sessionList.length === 0 ? (
-              <EmptyState title="该时段暂无持仓报价异动" description="可切换盘前、盘中、盘后或夜盘查看对应时段活跃报价" />
+              <EmptyState compact title="该时段暂无持仓报价异动" description="可切换盘前、盘中、盘后或夜盘查看对应时段活跃报价" />
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {sessionList.slice(0, limit).map((item) => {
-                  const isUp = item.pct >= 0;
                   return (
                     <button
                       key={item.symbol}
                       type="button"
+                      {...getPrefetchHandlers(item.symbol)}
                       onClick={() => onQuickPeek(item.symbol)}
                       className="press row-hover relative flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 cursor-pointer min-h-[60px] overflow-hidden"
                       style={{
@@ -356,7 +412,7 @@ export const RadarPage: React.FC<{
                       <span
                         aria-hidden="true"
                         className="absolute left-0 top-3 bottom-3 w-[3px] rounded-r-full"
-                        style={{ backgroundColor: isUp ? 'var(--market-up)' : 'var(--market-down)' }}
+                        style={{ backgroundColor: directionColor(item.pct) }}
                       />
                       <div className="flex items-center gap-2.5 text-left min-w-0 pl-1.5">
                         <TickerBadge symbol={item.symbol} size="sm" />
@@ -431,6 +487,7 @@ export const RadarPage: React.FC<{
                       <button
                         key={g.symbol}
                         type="button"
+                        {...getPrefetchHandlers(g.symbol)}
                         onClick={() => navigate(`/research/${encodeURIComponent(g.symbol)}`)}
                         className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
                         style={{
@@ -469,6 +526,7 @@ export const RadarPage: React.FC<{
                       <button
                         key={l.symbol}
                         type="button"
+                        {...getPrefetchHandlers(l.symbol)}
                         onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
                         className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
                         style={{
@@ -520,20 +578,22 @@ export const RadarPage: React.FC<{
                 value={watchFilter}
                 onChange={setWatchFilter}
                 options={[
-                  { value: 'all', label: `全部 (${watchlist?.count ?? 0})` },
-                  { value: 'held', label: '仅持仓' },
+                  { value: 'all', label: '全部', badge: watchlist?.count || undefined },
+                  { value: 'held', label: '仅持仓', badge: heldWatchCount || undefined },
                 ]}
               />
             }
           >
-            {watchLoading ? (
+            {watchError && !watchlist ? (
+              <QueryErrorPanel title="美股自选池加载失败" error={watchErrObj} onRetry={refetchWatch} />
+            ) : watchLoading ? (
               <div className="space-y-2.5">
                 <Skeleton className="h-14" />
                 <Skeleton className="h-14" />
                 <Skeleton className="h-14" />
               </div>
             ) : filteredWatch.length === 0 ? (
-              <EmptyState title="美股自选池暂无标的" description="可通过搜索面板添加关注的美股或 ETF 标的" />
+              <EmptyState compact title="美股自选池暂无标的" description="可通过搜索面板添加关注的美股或 ETF 标的" />
             ) : (
               <>
                 {/* Mobile stacked cards — zero horizontal page overflow */}
@@ -541,14 +601,18 @@ export const RadarPage: React.FC<{
                   {filteredWatch.map((it) => (
                     <div
                       key={it.symbol}
-                      onClick={() => onQuickPeek(it.symbol)}
-                      className="press row-hover rounded-2xl p-3.5 space-y-3 cursor-pointer"
+                      {...getPrefetchHandlers(it.symbol)}
+                      className="row-hover rounded-2xl p-3.5 space-y-3"
                       style={{
                         backgroundColor: 'var(--surface-subtle)',
                         boxShadow: 'inset 0 0 0 1px var(--border)',
                       }}
                     >
-                      <div className="flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onQuickPeek(it.symbol)}
+                        className="press w-full flex items-start justify-between gap-3 text-left cursor-pointer"
+                      >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <TickerBadge symbol={it.symbol} size="md" />
                           <div className="min-w-0">
@@ -568,7 +632,7 @@ export const RadarPage: React.FC<{
                           <span className="num text-[16px] font-semibold tracking-tight">{fmtPrice(it.last_price)}</span>
                           <DeltaPill value={it.day_chg_pct} text={fmtPct(it.day_chg_pct)} />
                         </div>
-                      </div>
+                      </button>
 
                       <div
                         className="grid grid-cols-4 gap-1.5 rounded-xl px-2.5 py-2 text-[11.5px]"
@@ -641,7 +705,15 @@ export const RadarPage: React.FC<{
                       {filteredWatch.map((it) => (
                         <tr
                           key={it.symbol}
+                          {...getPrefetchHandlers(it.symbol)}
                           onClick={() => onQuickPeek(it.symbol)}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onQuickPeek(it.symbol);
+                            }
+                          }}
                           className="cursor-pointer"
                         >
                           <td>
@@ -695,7 +767,7 @@ export const RadarPage: React.FC<{
                                     onOpenTrade({ symbol: it.symbol, side: 'BUY', price: it.last_price || undefined })
                                   }
                                 >
-                                  下单
+                                  <Plus className="h-3.5 w-3.5" /> 下单
                                 </Button>
                               )}
                             </div>
@@ -729,7 +801,9 @@ export const RadarPage: React.FC<{
               />
             }
           >
-            {calLoading ? (
+            {calError && !calendar ? (
+              <QueryErrorPanel title="财报与宏观日历加载失败" error={calErrObj} onRetry={refetchCal} />
+            ) : calLoading ? (
               <div className="space-y-3">
                 <Skeleton className="h-24" />
                 <Skeleton className="h-36" />
@@ -795,6 +869,7 @@ export const RadarPage: React.FC<{
                               <button
                                 key={`${d.date}-${j}`}
                                 type="button"
+                                {...getPrefetchHandlers(it.symbol)}
                                 onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
                                 className="press row-hover w-full text-left flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 cursor-pointer min-h-[52px]"
                                 style={{
@@ -832,14 +907,8 @@ export const RadarPage: React.FC<{
 
       case 'movers': {
         const limit = Number(widget.config?.itemLimit ?? 5);
-        const gainers = [...positions]
-          .filter((p) => (p.day_change_pct ?? 0) > 0)
-          .sort((a, b) => (b.day_change_pct ?? 0) - (a.day_change_pct ?? 0))
-          .slice(0, limit);
-        const losers = [...positions]
-          .filter((p) => (p.day_change_pct ?? 0) < 0)
-          .sort((a, b) => (a.day_change_pct ?? 0) - (b.day_change_pct ?? 0))
-          .slice(0, limit);
+        const gainers = sortedMoversGainers.slice(0, limit);
+        const losers = sortedMoversLosers.slice(0, limit);
         return (
           <Card
             icon={<TrendingUp className="h-4 w-4" />}
@@ -847,7 +916,7 @@ export const RadarPage: React.FC<{
             subtitle={widget.subtitle || '当前组合持仓标的内日内涨跌幅排行'}
           >
             {gainers.length === 0 && losers.length === 0 ? (
-              <EmptyState title="暂无持仓日内涨跌分化" description="待行情推送更新后展示组合内部领涨与回调标的" />
+              <EmptyState compact title="暂无持仓日内涨跌分化" description="待行情推送更新后展示组合内部领涨与回调标的" />
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div className="space-y-2">
@@ -855,14 +924,13 @@ export const RadarPage: React.FC<{
                     <TrendingUp className="h-3.5 w-3.5" /> 领涨先锋 ({gainers.length})
                   </div>
                   {gainers.length === 0 ? (
-                    <div className="rounded-xl px-3 py-4 text-center text-xs" style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
-                      今日暂无上涨持仓
-                    </div>
+                    <EmptyState compact title="今日暂无上涨持仓" />
                   ) : (
                     gainers.map((p) => (
                       <button
                         key={p.symbol}
                         type="button"
+                        {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
                         className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 cursor-pointer min-h-[46px]"
                         style={{
@@ -894,14 +962,13 @@ export const RadarPage: React.FC<{
                     <TrendingDown className="h-3.5 w-3.5" /> 回调拖累 ({losers.length})
                   </div>
                   {losers.length === 0 ? (
-                    <div className="rounded-xl px-3 py-4 text-center text-xs" style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
-                      今日暂无下跌持仓
-                    </div>
+                    <EmptyState compact title="今日暂无下跌持仓" />
                   ) : (
                     losers.map((p) => (
                       <button
                         key={p.symbol}
                         type="button"
+                        {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
                         className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 cursor-pointer min-h-[46px]"
                         style={{

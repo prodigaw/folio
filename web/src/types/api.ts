@@ -330,7 +330,7 @@ export interface StateResponse {
   };
 }
 
-export type CurveRange = '1d' | '1w' | '1m' | '3m' | '6m' | 'ytd' | '1y';
+export type CurveRange = '1d' | '1w' | '1m' | '3m' | '6m' | 'ytd' | '1y' | 'all';
 
 export interface EquitySnapshot {
   granularity: 'intraday' | 'daily';
@@ -758,6 +758,12 @@ export interface DividendLedgerReport {
   projected_annual: number;
   projected_45d: number;
   portfolio_yield: number;
+  tax_profile?: string;
+  est_us_withholding?: number;
+  est_cn_top_up_tax?: number;
+  est_net_annual_after_tax?: number;
+  est_net_yield_pct?: number;
+  tax_warnings?: string[];
   received: Array<{
     tx_id: string;
     broker: string;
@@ -796,7 +802,7 @@ export interface ResearchFinancialsResponse {
     operating_profit?: number;
     net_income: number;
     net_income_yoy?: number;
-    fcf: number;
+    fcf: number | null;
   }>;
   ratios?: Record<string, number>;
   source: string;
@@ -1222,3 +1228,84 @@ export const ACTIVE_ORDER_STATUSES = new Set([
   'QUEUED',
   'WORKING',
 ]);
+
+// --- AI Open Interface & Read-Only MCP Types ---
+
+export interface AITokenRecord {
+  id: string;
+  name: string;
+  token_prefix: string;
+  scopes: string;
+  created_at: string;
+  last_used_at?: string;
+  expires_at?: string;
+  revoked_at?: string;
+  expired: boolean;
+  active: boolean;
+}
+
+export interface AIParamSpec {
+  name: string;
+  in: 'query' | 'path' | string;
+  type: string;
+  required: boolean;
+  default?: string;
+  enum?: string[];
+  description: string;
+}
+
+export interface AIEndpointSpec {
+  id: string;
+  tool_name: string;
+  category: string;
+  title: string;
+  summary: string;
+  method: string;
+  path: string;
+  example_path: string;
+  supports_markdown: boolean;
+  recommended?: boolean;
+  use_cases: string[];
+  params: AIParamSpec[];
+}
+
+export interface MCPToolSpec {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+}
+
+export interface AIOverviewResponse {
+  is_demo: boolean;
+  enabled: boolean;
+  static_token_configured: boolean;
+  active_token_count: number;
+  base_url: string;
+  mcp_url: string;
+  llms_txt_url: string;
+  openapi_url: string;
+  catalog_url: string;
+  tokens: AITokenRecord[];
+  endpoints: AIEndpointSpec[];
+  mcp_tools: MCPToolSpec[];
+}
+
+export interface AICreateTokenResponse {
+  token: AITokenRecord;
+  plaintext_token: string;
+}
+
+export interface AIPlaygroundResponse {
+  tool: string;
+  is_demo: boolean;
+  duration_ms: number;
+  result: unknown;
+  markdown?: string;
+}
+
+export interface AIMarkdownSnapshotResponse {
+  is_demo: boolean;
+  as_of: string;
+  markdown: string;
+}

@@ -12,7 +12,7 @@ import (
 )
 
 // UpsertQuotes batch-saves quotes up to 6 decimal places (preventing sub-dollar truncation)
-// and uses COALESCE(excluded.metrics_json, quotes.metrics_json) so Sina fallback NEVER wipes
+// and uses COALESCE(excluded.metrics_json, quotes.metrics_json) so lightweight quote refreshes NEVER wipe
 // deep 32-field valuation/dividend/extended-session metrics previously fetched from Moomoo REST!
 func (s *Store) UpsertQuotes(ctx context.Context, quotes []domain.Quote) error {
 	if len(quotes) == 0 {

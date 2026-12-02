@@ -9,7 +9,7 @@
 | 层级 | 技术选型 | 选型理由与职责 |
 | :--- | :--- | :--- |
 | **后端服务与 CLI** | **Go 1.26** (`net/http` + `shopspring/decimal` + `gorilla/websocket` + `golang.org/x/crypto` + `golang.org/x/sync` + `gopkg.in/yaml.v3`) | 单静态二进制（内嵌 `time/tzdata` 与 `schema.sql`）、极低内存占用、原生并发调度、Ed25519 签名与 AES-256-GCM 令牌加密 |
-| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **27 张关系表**（Schema v5）、4 路并发只读池 + 串行 `BEGIN IMMEDIATE` 写连接、多券商持仓/流水物理隔离 |
+| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **28 张关系表**（Schema v6）、4 路并发只读池 + 串行 `BEGIN IMMEDIATE` 写连接、多券商持仓/流水物理隔离 |
 | **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Nova 日夜双主题（默认日间浅色）、内联首屏 `/api/v1/bootstrap` 预取、悬停数据预加载与两段式 K 线、5 大可拖拽 12 列网格工作台 + `/lab`、KLineChart v10 交互看盘、移动端高密矩阵与 Portal 抽屉、SSE 实时流、Hybrid Service Worker v4.12（`FOLIO_APP_UPDATED` 更新提示条）与 Brotli/GZip 预压缩 |
 | **自动化验证** | Go `vet` + `testing` + `httptest` + Vitest + React Testing Library + `verify-live.ps1` | 后端单元/HTTP 契约测试、前端组件/安全回归测试与本地模拟进程全链路验收 |
 
@@ -34,21 +34,21 @@
    - **外到内安全中间件链**：`Recovery -> Metrics -> SecurityHeaders (CSP/HSTS/COOP/CORP/X-Frame/X-Robots-Tag) -> CORS -> Pooled GZip (SSE & 图片显式旁路) -> CacheHeaders -> CSRF Origin -> IdentityResolver -> DemoRateLimit`（支持受信任代理后的 Cloudflare `CF-Connecting-IP` 校验以防源站直连伪造 IP）。
    - **静态资源、加速缓存、认证与安全端点**：内置 **RFC 6238 TOTP 双因素认证**（`internal/security/totp.go`、`/api/v1/auth/mfa/*`、防重放步长与 8 枚一次性恢复码）；提供 `GET /api/v1/bootstrap` 首屏聚合端点（单 RTT 并行组装 `session`/`state`/`workspace_layout`/`equity_curve`）与 `resp_cache.go` 服务端短 TTL 响应缓存；SPA 入口支持强/弱 `ETag` 304 协商缓存与 HTTP `Link` preload/modulepreload 预加载头；提供 `/.well-known/security.txt`、`/robots.txt` 与全局 `X-Robots-Tag: noindex, nofollow` 防索引；缺失静态资源（`/assets/*` 及常见静态后缀）严格返回 `404` + `Cache-Control: no-store`（绝不回退为 `200` SPA HTML）；`/static/download/` 对 `latest.json` 与 `folio-latest.apk` 强制 `no-cache, no-store, must-revalidate` 绕过 CDN 缓存。
    - **同源股票 Logo 代理 (`/api/v1/logo/{symbol}`)**：`singleflight` 并发去重 + 本地 `data/logos/` 30 天磁盘缓存 + ETag 协商缓存，并对上游纯白透明单色 PNG 自动重着色以保障浅色底板清晰可见。
-   - **只读远程 MCP 服务端 (`POST /mcp`)**：遵循 MCP Streamable HTTP (`2025-03-26`) JSON-RPC 2.0 规范（`serverInfo` `4.2.0`），使用独立常量时间比对 Bearer Token 与限流器，向外部 AI 助手暴露 `get_full_portfolio_snapshot`、`get_today_asset_summary`、`get_holdings`、`get_daily_briefing`、`get_portfolio_xray`、`get_symbol_research`、`get_tax_lots_and_wash_sale`、`get_dividends_and_ledger` 八个纯只读工具。
+   - **只读远程 MCP 与 AI 开放接口 (`POST /mcp`, `/api/ai/v1/*`, `/llms.txt`)**：遵循 MCP Streamable HTTP (`2025-03-26`) JSON-RPC 2.0 规范（`serverInfo` `4.2.0`），并提供同源只读 AI REST API（`/api/ai/v1/snapshot`、`summary`、`holdings`、`briefing`、`xray`、`research/{symbol}`、`tax-lots`、`dividends`）与零 PII 公开自发现文档（`/llms.txt`、`/api/ai/v1/openapi.json`、`/api/ai/v1/catalog`）；统一使用常量时间比对静态 `config.yaml` Token 或数据库可吊销只读密钥（`ai_tokens` 表）鉴权并独立限流，支持工作台 `/ai` 页面密钥全生命周期管理、在线 Playground 调试与一键 Markdown 快照导出。
 
 ---
 
 ## 3. 前端工作台与语义视觉规范 (`web/src`)
 
-- **路由与懒加载分包**：`/` 自动导向 `/cockpit`，包含 `/cockpit`（驾驶舱）、`/portfolio`（持仓组合）、`/research/:symbol`（个股/ETF 投研）、`/ledger`（HIFO 账本与分红）、`/radar`（市场雷达）、`/lab`（策略与风控实验室）、`/settings`（系统设置）与 `/login`，页面级与重型抽屉/弹窗全部按需 `React.lazy` 切分，`klinecharts` 独立拆包为 `charts` chunk。
+- **路由与懒加载分包**：`/` 自动导向 `/cockpit`，包含 `/cockpit`（驾驶舱）、`/portfolio`（持仓组合）、`/research/:symbol`（个股/ETF 投研）、`/ledger`（HIFO 账本与分红）、`/radar`（市场雷达）、`/lab`（策略与风控实验室）、`/ai`（AI 开放接口与 MCP）、`/settings`（系统设置）与 `/login`，页面级与重型抽屉/弹窗全部按需 `React.lazy` 切分，`klinecharts` 独立拆包为 `charts` chunk。
 - **语义色彩严格解耦与反闪屏主题同步**：通过 `web/index.html` 中经过 CSP SHA-256 哈希校验的内联脚本与 `PreferencesContext` 同步 `data-theme`、`meta[name="theme-color"]` 与 Android 壳 `FolioApp.setSystemBars`（首次访问默认日间浅色主题，手动切换后持久化），同时在首屏即刻发起 `/api/v1/bootstrap` 预取；行情涨跌方向色（`--market-up` / `--market-down`，支持绿涨红跌与红涨绿跌切换）与系统状态色（`--status-success` / `--status-danger` / `--status-warning` / `--status-info`）完全独立，切换涨跌配色绝不污染系统健康与风控语义。
 - **桌面与移动双态体验**：桌面端支持侧栏宽度拖拽、顶栏日夜主题切换、`CommandPalette` 终端快捷命令语法与 12 列网格组件自由编排（云端持久化至 `user_workspace_layouts`）；移动端仅驾驶舱保留顶栏（其余页面隐藏顶栏并保留 `safe-top` 护垫），提供精简流式驾驶舱、首列冻结 + 横滑自定义列序持仓矩阵、KLineChart v10 移动端抗抖动缩放、挂载至 `document.body` 的 `QuickPeekDrawer` 半屏速览与投研底栏快捷下单条。
 
 ---
 
-## 4. 数据库规范化设计（27 张物理表，Schema v5）
+## 4. 数据库规范化设计（28 张物理表，Schema v6）
 
-SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与单路串行写连接（`BEGIN IMMEDIATE`），当前 `PRAGMA user_version = 5`，共 **27 张物理表**：
+SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与单路串行写连接（`BEGIN IMMEDIATE`），当前 `PRAGMA user_version = 6`，共 **28 张物理表**：
 
 - **v1 核心账本、行情与安全基线（1–18）**：
   `accounts`、`instruments`、`account_positions`、`cash_balances`、`cash_ledger`、`quotes`、`fundamentals`、`watchlist_items`、`equity_snapshots`、`trade_orders`、`order_audit_events`、`seen_fills`、`sessions`、`broker_tokens`、`runtime_settings`、`insight_cache`、`trading_calendar_days`、`system_events`
@@ -65,3 +65,5 @@ SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与�
   26. `auth_mfa` — 管理员 TOTP MFA 密钥（AES-256-GCM 加密）、8 枚一次性恢复码哈希与防重放步长
 - **v5 持久化日线缓存扩展（27）**：
   27. `kline_daily_cache` — 个股与 ETF 历史日线持久化缓存，支持增量拉取、拆合股全量替换与离线回退
+- **v6 只读 AI 访问密钥扩展（28）**：
+  28. `ai_tokens` — 可吊销、可配置过期时间的只读 AI / MCP 访问密钥（仅存储 SHA-256 哈希与前缀 `flk_ro_`），用于外部 AI 助手安全接入

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
@@ -129,8 +128,8 @@ func (s *Server) handleSchwabOAuthComplete(w http.ResponseWriter, r *http.Reques
 		CallbackInput string `json:"callback_input"`
 		State         string `json:"state"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_json", "请求体格式无效")
+	if err := DecodeJSON(r, 16<<10, &body); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 	rawInput := strings.TrimSpace(body.CallbackInput)
@@ -177,7 +176,7 @@ func (s *Server) handleSchwabOAuthComplete(w http.ResponseWriter, r *http.Reques
 	ts, err := s.schwabCli.ExchangeCode(r.Context(), code)
 	if err != nil {
 		slog.Warn("schwab web oauth exchange failed", "err", err)
-		WriteError(w, http.StatusBadGateway, "schwab_oauth_exchange_failed", "嘉信授权码换取令牌失败（授权码通常仅 1 分钟有效，请重新登录复制）: "+err.Error())
+		WriteError(w, http.StatusBadGateway, "schwab_oauth_exchange_failed", "嘉信授权码换取令牌失败（授权码通常仅 1 分钟有效，请重新登录复制）")
 		return
 	}
 
@@ -213,7 +212,7 @@ func (s *Server) handleSchwabOAuthCallback(w http.ResponseWriter, r *http.Reques
 	ts, err := s.schwabCli.ExchangeCode(r.Context(), code)
 	if err != nil {
 		slog.Error("schwab oauth callback exchange failed", "err", err)
-		http.Redirect(w, r, "/settings?tab=brokers&schwab_oauth=error&msg="+url.QueryEscape(err.Error()), http.StatusFound)
+		http.Redirect(w, r, "/settings?tab=brokers&schwab_oauth=error&msg="+url.QueryEscape("嘉信授权码换取令牌失败，请重新发起授权"), http.StatusFound)
 		return
 	}
 	s.onSchwabAuthorized(r.Context(), ts)
@@ -228,9 +227,10 @@ func (s *Server) handleSchwabKeepalive(w http.ResponseWriter, r *http.Request) {
 	tokStat, err := s.schwabCli.Keepalive(r.Context())
 	if err != nil {
 		slog.Warn("schwab keepalive failed", "err", err)
-		WriteError(w, http.StatusBadGateway, "schwab_keepalive_error", "嘉信令牌保活失败: "+err.Error())
+		WriteError(w, http.StatusBadGateway, "schwab_keepalive_error", "嘉信令牌保活失败，请稍后重试或重新授权")
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"token":  tokStat,
@@ -245,6 +245,7 @@ func (s *Server) onSchwabAuthorized(ctx context.Context, ts schwab.TokenSet) {
 			"refresh_days_left": ts.Status()["refresh_days_left"],
 		})
 	}
+	s.invalidateOwnerRespCache()
 	if s.sched != nil {
 		s.sched.WakeAll()
 	}

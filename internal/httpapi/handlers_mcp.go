@@ -3,8 +3,6 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"folio/internal/app/demo"
 	"folio/internal/domain"
 )
 
@@ -51,53 +50,7 @@ type mcpToolDef struct {
 }
 
 func (s *Server) authorizeMCP(w http.ResponseWriter, r *http.Request) bool {
-	cfg := s.cfgMgr.Current().MCP
-	if !cfg.Enabled || cfg.ReadOnlyToken == "" {
-		writeMCPHTTPError(w, http.StatusNotFound, -32004, "MCP endpoint is disabled")
-		return false
-	}
-	ip := s.authSvc.ClientIP(r)
-	if s.mcpReqLimiter != nil {
-		if allowed, retryAfter := s.mcpReqLimiter.AllowAndRecord(ip); !allowed {
-			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			writeMCPHTTPError(w, http.StatusTooManyRequests, -32002, "Too many MCP requests")
-			return false
-		}
-	}
-	if s.mcpLimiter != nil {
-		if allowed, retryAfter := s.mcpLimiter.Allow(ip); !allowed {
-			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			writeMCPHTTPError(w, http.StatusTooManyRequests, -32002, "Too many failed MCP authentication attempts")
-			return false
-		}
-	}
-	authz := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authz) < 8 || !strings.EqualFold(authz[:7], "Bearer ") {
-		if s.mcpLimiter != nil {
-			s.mcpLimiter.RecordFailure(ip)
-		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="folio-mcp"`)
-		writeMCPHTTPError(w, http.StatusUnauthorized, -32001, "Missing or invalid Bearer token")
-		return false
-	}
-	got := strings.TrimSpace(authz[7:])
-	gotHash := sha256.Sum256([]byte(got))
-	wantHash := sha256.Sum256([]byte(cfg.ReadOnlyToken))
-	if len(got) > 512 || subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) != 1 {
-		if s.mcpLimiter != nil {
-			s.mcpLimiter.RecordFailure(ip)
-		}
-		if s.store != nil {
-			s.store.AddSystemEvent(r.Context(), "warn", "mcp", "MCP 鉴权失败（无效只读令牌）", map[string]any{"ip": ip})
-		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="folio-mcp", error="invalid_token"`)
-		writeMCPHTTPError(w, http.StatusUnauthorized, -32001, "Invalid MCP read-only token")
-		return false
-	}
-	if s.mcpLimiter != nil {
-		s.mcpLimiter.Clear(ip)
-	}
-	return true
+	return s.authorizeReadOnlyAI(w, r, true)
 }
 
 func writeMCPHTTPError(w http.ResponseWriter, status int, code int, msg string) {
@@ -486,6 +439,10 @@ func mcpReadOnlyTools() []mcpToolDef {
 }
 
 func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.RawMessage) (any, error) {
+	return s.executeReadOnlyAITool(ctx, name, rawArgs, false)
+}
+
+func (s *Server) executeReadOnlyAITool(ctx context.Context, name string, rawArgs json.RawMessage, isDemo bool) (any, error) {
 	switch name {
 	case "get_full_portfolio_snapshot":
 		var args struct {
@@ -494,9 +451,9 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
 		}
-		return s.mcpFullPortfolioSnapshot(ctx, args.IncludeTaxLots)
+		return s.mcpFullPortfolioSnapshotMode(ctx, args.IncludeTaxLots, isDemo)
 	case "get_today_asset_summary":
-		return s.mcpTodayAssetSummary(ctx)
+		return s.mcpTodayAssetSummaryMode(ctx, isDemo)
 	case "get_holdings":
 		var args struct {
 			Symbol         string `json:"symbol"`
@@ -511,15 +468,18 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		if args.Limit <= 0 || args.Limit > 500 {
 			args.Limit = 500
 		}
-		return s.mcpHoldings(ctx, args.Symbol, args.Broker, args.SortBy, args.Limit, args.IncludeTaxLots)
+		return s.mcpHoldingsMode(ctx, args.Symbol, args.Broker, args.SortBy, args.Limit, args.IncludeTaxLots, isDemo)
 	case "get_daily_briefing":
-		return s.labSvc.Briefing(ctx, false, "", false)
+		return s.labSvc.Briefing(ctx, false, "", isDemo)
 	case "get_portfolio_xray":
 		var args struct {
 			Account string `json:"account"`
 		}
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
+		}
+		if isDemo && s.demoSvc != nil {
+			return s.demoSvc.XRay(ctx, strings.TrimSpace(args.Account)), nil
 		}
 		pf, err := s.engine.PortfolioSummary(ctx)
 		if err != nil {
@@ -534,7 +494,7 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
 		}
-		return s.mcpSymbolResearch(ctx, args.Symbol)
+		return s.mcpSymbolResearchMode(ctx, args.Symbol, isDemo)
 	case "get_tax_lots_and_wash_sale":
 		var args struct {
 			Method           string  `json:"method"`
@@ -545,7 +505,7 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
 		}
-		return s.mcpTaxLotsAndWashSale(ctx, args.Method, args.Symbol, args.ShortTermRatePct, args.LongTermRatePct)
+		return s.mcpTaxLotsAndWashSaleMode(ctx, args.Method, args.Symbol, args.ShortTermRatePct, args.LongTermRatePct, isDemo)
 	case "get_dividends_and_ledger":
 		var args struct {
 			Symbol string `json:"symbol"`
@@ -555,7 +515,7 @@ func (s *Server) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
 		}
-		return s.mcpDividendsAndLedger(ctx, args.Symbol, args.Days, args.Limit)
+		return s.mcpDividendsAndLedgerMode(ctx, args.Symbol, args.Days, args.Limit, isDemo)
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}
@@ -604,13 +564,14 @@ func (s *Server) buildEnrichedMCPHoldings(
 	brokerFilter string,
 	sortBy string,
 	includeTaxLots bool,
+	isDemo bool,
 ) []mcpHoldingRow {
 	sym := strings.ToUpper(strings.TrimSpace(symbolFilter))
 	brk := strings.ToLower(strings.TrimSpace(brokerFilter))
 
 	lotsBySym := map[string][]domain.OpenTaxLot{}
 	if includeTaxLots && s.ledgerSvc != nil {
-		if openLots, err := s.ledgerSvc.OpenLots(ctx, sym, "", "hifo", false); err == nil {
+		if openLots, err := s.ledgerSvc.OpenLots(ctx, sym, "", "hifo", isDemo); err == nil {
 			for _, lot := range openLots {
 				lot.AccountID = ""
 				u := strings.ToUpper(lot.Symbol)
@@ -765,12 +726,35 @@ func (s *Server) buildEnrichedMCPHoldings(
 	return rows
 }
 
-func (s *Server) sanitizeMCPMargins(ctx context.Context) []map[string]any {
-	if s.store == nil {
-		return []map[string]any{}
+func (s *Server) loadAIPortfolioAndFunds(ctx context.Context, isDemo bool) (domain.PortfolioSummary, map[string]domain.FundamentalData, error) {
+	if isDemo && s.demoSvc != nil {
+		pf := s.demoSvc.PortfolioSummary(ctx)
+		funds := demo.BaseFundamentals(time.Now())
+		return pf, funds, nil
 	}
-	snaps, err := s.store.ListMarginSnapshots(ctx)
-	if err != nil || len(snaps) == 0 {
+	pf, err := s.engine.PortfolioSummary(ctx)
+	if err != nil {
+		return domain.PortfolioSummary{}, nil, err
+	}
+	funds, _ := s.store.GetFundamentals(ctx)
+	return pf, funds, nil
+}
+
+func (s *Server) sanitizeMCPMarginsMode(ctx context.Context, isDemo bool) []map[string]any {
+	var snaps []domain.MarginSnapshot
+	if isDemo && s.demoSvc != nil {
+		snaps = s.demoSvc.MarginSnapshots(ctx)
+	} else {
+		if s.store == nil {
+			return []map[string]any{}
+		}
+		var err error
+		snaps, err = s.store.ListMarginSnapshots(ctx)
+		if err != nil {
+			return []map[string]any{}
+		}
+	}
+	if len(snaps) == 0 {
 		return []map[string]any{}
 	}
 	out := make([]map[string]any, 0, len(snaps))
@@ -793,15 +777,20 @@ func (s *Server) sanitizeMCPMargins(ctx context.Context) []map[string]any {
 	return out
 }
 
-func (s *Server) mcpPerformanceSummary(ctx context.Context, rangeKey string) map[string]any {
-	if s.store == nil {
-		return nil
+func (s *Server) mcpPerformanceSummaryMode(ctx context.Context, rangeKey string, isDemo bool) map[string]any {
+	var m *domain.EquityMetrics
+	if isDemo && s.demoSvc != nil {
+		_, m = s.demoSvc.EquityCurve(ctx, rangeKey, "")
+	} else {
+		if s.store == nil {
+			return nil
+		}
+		rows, err := s.store.QueryEquityCurve(ctx, rangeKey, 30)
+		if err != nil || len(rows) < 2 {
+			return nil
+		}
+		m = domain.ComputeEquityMetrics(rangeKey, rows)
 	}
-	rows, err := s.store.QueryEquityCurve(ctx, rangeKey, 30)
-	if err != nil || len(rows) < 2 {
-		return nil
-	}
-	m := domain.ComputeEquityMetrics(rangeKey, rows)
 	if m == nil {
 		return nil
 	}
@@ -822,14 +811,13 @@ func (s *Server) mcpPerformanceSummary(ctx context.Context, rangeKey string) map
 	}
 }
 
-func (s *Server) mcpFullPortfolioSnapshot(ctx context.Context, includeTaxLots bool) (map[string]any, error) {
-	pf, err := s.engine.PortfolioSummary(ctx)
+func (s *Server) mcpFullPortfolioSnapshotMode(ctx context.Context, includeTaxLots, isDemo bool) (map[string]any, error) {
+	pf, funds, err := s.loadAIPortfolioAndFunds(ctx, isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load portfolio summary: %w", err)
 	}
-	funds, _ := s.store.GetFundamentals(ctx)
 	xray := domain.ComputeXRay(pf, funds, "")
-	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", includeTaxLots)
+	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", includeTaxLots, isDemo)
 
 	now := time.Now()
 	cfg := s.cfgMgr.Current()
@@ -885,28 +873,27 @@ func (s *Server) mcpFullPortfolioSnapshot(ctx context.Context, includeTaxLots bo
 			"portfolio_yield_pct":  pf.PortfolioYield,
 		},
 		"accounts":           safeAccounts,
-		"margins":            s.sanitizeMCPMargins(ctx),
+		"margins":            s.sanitizeMCPMarginsMode(ctx, isDemo),
 		"holdings_count":     len(allHoldings),
 		"truncated":          false,
 		"holdings":           allHoldings,
 		"health_check":       xray.HealthCheck,
 		"fee_summary":        xray.FeeSummary,
-		"performance_1m":     s.mcpPerformanceSummary(ctx, "1m"),
-		"performance_ytd":    s.mcpPerformanceSummary(ctx, "ytd"),
+		"performance_1m":     s.mcpPerformanceSummaryMode(ctx, "1m", isDemo),
+		"performance_ytd":    s.mcpPerformanceSummaryMode(ctx, "ytd", isDemo),
 		"xray_sectors":       xray.Sectors,
 		"xray_top_exposures": topStocks,
 		"xray_overlap_count": xray.OverlapCount,
 	}, nil
 }
 
-func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, error) {
-	pf, err := s.engine.PortfolioSummary(ctx)
+func (s *Server) mcpTodayAssetSummaryMode(ctx context.Context, isDemo bool) (map[string]any, error) {
+	pf, funds, err := s.loadAIPortfolioAndFunds(ctx, isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load portfolio summary: %w", err)
 	}
-	funds, _ := s.store.GetFundamentals(ctx)
 	xray := domain.ComputeXRay(pf, funds, "")
-	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", false)
+	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", false, isDemo)
 
 	now := time.Now()
 	cfg := s.cfgMgr.Current()
@@ -1008,8 +995,8 @@ func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, erro
 		"monthly_dividend_est": pf.MonthlyDividend,
 		"portfolio_yield_pct":  pf.PortfolioYield,
 		"accounts":             safeAccounts,
-		"margins":              s.sanitizeMCPMargins(ctx),
-		"performance_1m":       s.mcpPerformanceSummary(ctx, "1m"),
+		"margins":              s.sanitizeMCPMarginsMode(ctx, isDemo),
+		"performance_1m":       s.mcpPerformanceSummaryMode(ctx, "1m", isDemo),
 		"top_gainers_today":    topGainers,
 		"top_losers_today":     topLosers,
 		"holdings_count":       len(allHoldings),
@@ -1026,13 +1013,12 @@ func (s *Server) mcpTodayAssetSummary(ctx context.Context) (map[string]any, erro
 	return out, nil
 }
 
-func (s *Server) mcpHoldings(ctx context.Context, symbolFilter string, brokerFilter string, sortBy string, limit int, includeTaxLots bool) (map[string]any, error) {
-	pf, err := s.engine.PortfolioSummary(ctx)
+func (s *Server) mcpHoldingsMode(ctx context.Context, symbolFilter string, brokerFilter string, sortBy string, limit int, includeTaxLots, isDemo bool) (map[string]any, error) {
+	pf, funds, err := s.loadAIPortfolioAndFunds(ctx, isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load holdings: %w", err)
 	}
-	funds, _ := s.store.GetFundamentals(ctx)
-	rows := s.buildEnrichedMCPHoldings(ctx, pf, funds, symbolFilter, brokerFilter, sortBy, includeTaxLots)
+	rows := s.buildEnrichedMCPHoldings(ctx, pf, funds, symbolFilter, brokerFilter, sortBy, includeTaxLots, isDemo)
 	totalMatched := len(rows)
 
 	if limit <= 0 || limit > 500 {
@@ -1075,16 +1061,20 @@ func mcpMetric(val float64, ok bool, unit, reason string) map[string]any {
 	}
 }
 
-func (s *Server) mcpSymbolResearch(ctx context.Context, symbol string) (map[string]any, error) {
+func (s *Server) mcpSymbolResearchMode(ctx context.Context, symbol string, isDemo bool) (map[string]any, error) {
 	sym, err := domain.ValidateSymbol(symbol)
 	if err != nil {
 		return nil, fmt.Errorf("invalid US ticker symbol: %w", err)
 	}
-	detail, err := s.insightSv.SymbolDetail(ctx, sym, false, false, nil)
+	var demoQuotes map[string]domain.Quote
+	if isDemo && s.demoSvc != nil {
+		demoQuotes = s.demoSvc.GetQuotes(ctx)
+	}
+	detail, err := s.insightSv.SymbolDetail(ctx, sym, false, isDemo, demoQuotes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load research detail for %s: %w", sym, err)
 	}
-	filings := s.insightSv.ResearchSECFilings(ctx, sym, false, false)
+	filings := s.insightSv.ResearchSECFilings(ctx, sym, false, isDemo)
 
 	// Extract deterministic metric hygiene for key valuation ratios
 	metricHealth := map[string]any{}
@@ -1105,7 +1095,7 @@ func (s *Server) mcpSymbolResearch(ctx context.Context, symbol string) (map[stri
 
 	// Attach user's current holding snapshot if held (without raw account IDs)
 	var holding map[string]any
-	if pf, err := s.engine.PortfolioSummary(ctx); err == nil {
+	if pf, _, err := s.loadAIPortfolioAndFunds(ctx, isDemo); err == nil {
 		for _, p := range pf.Positions {
 			if strings.EqualFold(p.Symbol, sym) {
 				holding = map[string]any{
@@ -1134,7 +1124,7 @@ func (s *Server) mcpSymbolResearch(ctx context.Context, symbol string) (map[stri
 	}, nil
 }
 
-func (s *Server) mcpTaxLotsAndWashSale(ctx context.Context, method, symbol string, stRate, ltRate float64) (map[string]any, error) {
+func (s *Server) mcpTaxLotsAndWashSaleMode(ctx context.Context, method, symbol string, stRate, ltRate float64, isDemo bool) (map[string]any, error) {
 	normMethod := domain.NormalizeCostBasisMethod(method)
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	if sym != "" {
@@ -1145,7 +1135,7 @@ func (s *Server) mcpTaxLotsAndWashSale(ctx context.Context, method, symbol strin
 		sym = validSym
 	}
 
-	openLots, err := s.ledgerSvc.OpenLots(ctx, sym, "", normMethod, false)
+	openLots, err := s.ledgerSvc.OpenLots(ctx, sym, "", normMethod, isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load open tax lots: %w", err)
 	}
@@ -1161,7 +1151,7 @@ func (s *Server) mcpTaxLotsAndWashSale(ctx context.Context, method, symbol strin
 	if ltRate <= 0 {
 		ltRate = 15.0
 	}
-	harvest, err := s.labSvc.TaxHarvest(ctx, stRate, ltRate, "", false)
+	harvest, err := s.labSvc.TaxHarvest(ctx, stRate, ltRate, "", isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to run tax-loss harvesting scan: %w", err)
 	}
@@ -1185,7 +1175,7 @@ func (s *Server) mcpTaxLotsAndWashSale(ctx context.Context, method, symbol strin
 	}, nil
 }
 
-func (s *Server) mcpDividendsAndLedger(ctx context.Context, symbol string, days, limit int) (map[string]any, error) {
+func (s *Server) mcpDividendsAndLedgerMode(ctx context.Context, symbol string, days, limit int, isDemo bool) (map[string]any, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	if sym != "" {
 		validSym, err := domain.ValidateSymbol(sym)
@@ -1201,12 +1191,11 @@ func (s *Server) mcpDividendsAndLedger(ctx context.Context, symbol string, days,
 		limit = 30
 	}
 
-	pf, err := s.engine.PortfolioSummary(ctx)
+	pf, funds, err := s.loadAIPortfolioAndFunds(ctx, isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load portfolio summary: %w", err)
 	}
-	funds, _ := s.store.GetFundamentals(ctx)
-	divReport, err := s.ledgerSvc.DividendsReport(ctx, pf, funds, "", false)
+	divReport, err := s.ledgerSvc.DividendsReport(ctx, pf, funds, "", isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute dividends report: %w", err)
 	}
@@ -1230,7 +1219,7 @@ func (s *Server) mcpDividendsAndLedger(ctx context.Context, symbol string, days,
 		divReport.Upcoming45D = up
 	}
 
-	txs, err := s.ledgerSvc.Transactions(ctx, "ALL", sym, "", days, false)
+	txs, err := s.ledgerSvc.Transactions(ctx, "ALL", sym, "", days, isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load transactions: %w", err)
 	}

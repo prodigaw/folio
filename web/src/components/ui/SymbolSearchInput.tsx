@@ -132,7 +132,11 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
       e.preventDefault();
       if (items.length > 0) setActiveIdx((i) => (i - 1 + items.length) % items.length);
     } else if (e.key === 'Escape') {
-      setOpen(false);
+      if (open) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
     } else if (e.key === 'Enter') {
       const trimmed = value.trim();
       if (!trimmed) return;
@@ -214,7 +218,7 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
 
       {open && !disabled && (
         <div
-          className={`anim-pop popover-surface absolute z-50 mt-1.5 w-80 sm:w-[348px] max-w-[calc(100vw-1.5rem)] rounded-2xl overflow-hidden ${
+          className={`anim-pop popover-surface absolute z-40 mt-1.5 w-80 sm:w-[348px] max-w-[calc(100vw-1.5rem)] rounded-2xl overflow-hidden ${
             alignRight ? 'right-0' : 'left-0'
           }`}
         >
@@ -261,7 +265,7 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
                               {it.cn_name}
                             </span>
                           )}
-                          {it.asset_type === 'ETF' && <Badge tone="info">ETF</Badge>}
+                          {it.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
                           {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
                         </div>
                         {it.name && it.name !== it.cn_name && (

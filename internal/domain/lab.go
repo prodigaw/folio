@@ -99,6 +99,30 @@ func positionSector(p AggregatedPosition) string {
 	return ""
 }
 
+func buildAccountCapsLookup(details []AccountSummary) (map[string]BrokerCapabilities, func(acctID, brokerName string) BrokerCapabilities) {
+	acctCaps := make(map[string]BrokerCapabilities, len(details))
+	for _, a := range details {
+		caps := a.Capabilities
+		if caps.Note == "" &&
+			!caps.FractionalShares &&
+			!caps.DollarOrders &&
+			!caps.ExtendedHours &&
+			!caps.Transactions &&
+			!caps.MarginMetrics &&
+			!caps.LiveStream {
+			caps = BrokerCapabilitiesFor(a.Broker)
+		}
+		acctCaps[a.AccountID] = caps
+	}
+	capsFor := func(acctID, brokerName string) BrokerCapabilities {
+		if c, ok := acctCaps[acctID]; ok {
+			return c
+		}
+		return BrokerCapabilitiesFor(brokerName)
+	}
+	return acctCaps, capsFor
+}
+
 func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerTransaction, stRatePct, ltRatePct float64, now time.Time) TaxHarvestReport {
 	if math.IsNaN(stRatePct) || math.IsInf(stRatePct, 0) || stRatePct < 0 || stRatePct > 55 {
 		stRatePct = 35.0
@@ -181,6 +205,9 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 		}
 	}
 
+	acctCaps, capsFor := buildAccountCapsLookup(pf.AccountDetails)
+	_ = acctCaps
+
 	candidates := make([]TaxHarvestCandidate, 0)
 	totalLoss := 0.0
 	totalSav := 0.0
@@ -228,7 +255,7 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 		totalLoss += unPL
 		totalSav += sav
 
-		caps := BrokerCapabilitiesFor(l.Broker)
+		caps := capsFor(l.AccountID, l.Broker)
 		candidates = append(candidates, TaxHarvestCandidate{
 			LotID:               l.LotID,
 			AccountID:           l.AccountID,
@@ -582,20 +609,7 @@ func ComputeRebalanceWithPrices(pf PortfolioSummary, openLots []OpenTaxLot, extr
 	}
 	targets = dedupedTargets
 
-	acctCaps := map[string]BrokerCapabilities{}
-	for _, a := range pf.AccountDetails {
-		caps := a.Capabilities
-		if caps.Note == "" && !caps.FractionalShares && !caps.DollarOrders && !caps.ExtendedHours && !caps.Transactions {
-			caps = BrokerCapabilitiesFor(a.Broker)
-		}
-		acctCaps[a.AccountID] = caps
-	}
-	capsFor := func(acctID, brokerName string) BrokerCapabilities {
-		if c, ok := acctCaps[acctID]; ok {
-			return c
-		}
-		return BrokerCapabilitiesFor(brokerName)
-	}
+	_, capsFor := buildAccountCapsLookup(pf.AccountDetails)
 
 	fallbackDefaultAcct := func() AccountSummary {
 		if ibkrAcct.AccountID != "" {

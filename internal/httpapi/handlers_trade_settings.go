@@ -182,6 +182,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.cfgMgr.ReplaceCurrent(base)
+		if s.engine != nil {
+			s.engine.InvalidateCache()
+		}
 		s.invalidateOwnerRespCache()
 		s.sched.WakeAll()
 		s.store.AddSystemEvent(r.Context(), "info", "settings", "系统热配置已恢复为默认基线", nil)
@@ -204,8 +207,11 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfgMgr.ReplaceCurrent(merged)
+	if s.engine != nil {
+		s.engine.InvalidateCache()
+	}
 	s.invalidateOwnerRespCache()
-	// Broadcast wake signal to ALL 8 background workers immediately!
+	// Wake all background workers so updated runtime settings take effect immediately.
 	s.sched.WakeAll()
 	s.store.AddSystemEvent(r.Context(), "info", "settings", "已更新运行时热配置并唤醒调度器", diff)
 

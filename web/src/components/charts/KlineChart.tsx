@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   dispose,
   init,
@@ -36,7 +36,9 @@ import {
   type SubIndicator,
 } from '../../context/PreferencesContext';
 import { subscribeLiveQuote } from '../../hooks/useLiveStream';
-import { fmtCompactMoney, fmtPrice } from '../../utils/format';
+import { fmtCompactNumber, fmtPrice } from '../../utils/format';
+import { colorWithAlpha, readNovaChartPalette } from '../../utils/themeTokens';
+import { EmptyState, Skeleton, hasOpenOverlay } from '../ui/Primitives';
 import {
   ChartIndicatorModal,
   countActiveKlineIndicators,
@@ -329,34 +331,127 @@ export function resolveChartViewportPlan(params: {
   };
 }
 
-function colorWithAlpha(rawColor: string, alpha: number): string {
-  const c = rawColor.trim();
-  if (c.startsWith('#')) {
-    const hex = c.slice(1);
-    if (hex.length === 3) {
-      const r = parseInt(hex[0] + hex[0], 16);
-      const g = parseInt(hex[1] + hex[1], 16);
-      const b = parseInt(hex[2] + hex[2], 16);
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-    if (hex.length >= 6) {
-      const r = parseInt(hex.slice(0, 2), 16);
-      const g = parseInt(hex.slice(2, 4), 16);
-      const b = parseInt(hex.slice(4, 6), 16);
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-  }
-  const rgbMatch = c.match(/rgba?\(\s*(\d+)\s*[, ]\s*(\d+)\s*[, ]\s*(\d+)/i);
-  if (rgbMatch) {
-    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
-  }
-  return c;
-}
-
 function fmtSignedPct(val: number): string {
   const sign = val >= 0 ? '+' : '';
   return `${sign}${val.toFixed(1)}%`;
 }
+
+export interface CrosshairPctFromLatest {
+  pct: number;
+  text: string;
+  direction: 'up' | 'down' | 'flat';
+}
+
+/**
+ * Computes percentage change of the crosshair cursor price relative to the latest close price.
+ * Positive when cursor is above latest price, negative when below, neutral when within ±0.005%.
+ */
+export function computeCrosshairPctFromLatest(
+  crosshairPrice: number,
+  latestPrice: number
+): CrosshairPctFromLatest | null {
+  if (!Number.isFinite(crosshairPrice) || !Number.isFinite(latestPrice) || latestPrice <= 0) {
+    return null;
+  }
+  const pct = ((crosshairPrice - latestPrice) / latestPrice) * 100;
+  if (!Number.isFinite(pct)) return null;
+  if (Math.abs(pct) < 0.005) {
+    return { pct: 0, text: '0.00%', direction: 'flat' };
+  }
+  const abs = Math.abs(pct);
+  const sign = pct > 0 ? '+' : '-';
+  const digits = abs >= 1000 ? 0 : abs >= 100 ? 1 : 2;
+  return {
+    pct,
+    text: `${sign}${abs.toFixed(digits)}%`,
+    direction: pct > 0 ? 'up' : 'down',
+  };
+}
+
+interface CrosshairPctBadgeState {
+  top: number;
+  left: number;
+  maxWidth: number;
+  placement: 'below' | 'above';
+  text: string;
+  direction: 'up' | 'down' | 'flat';
+}
+
+interface CrosshairPctBadgeHandle {
+  update: (next: CrosshairPctBadgeState | null) => void;
+}
+
+const CrosshairPctBadge = React.memo(
+  React.forwardRef<CrosshairPctBadgeHandle>((_, ref) => {
+    const [state, setState] = useState<CrosshairPctBadgeState | null>(null);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        update: (next) => {
+          setState((prev) => {
+            if (prev === null && next === null) return prev;
+            if (
+              prev &&
+              next &&
+              prev.top === next.top &&
+              prev.left === next.left &&
+              prev.maxWidth === next.maxWidth &&
+              prev.placement === next.placement &&
+              prev.text === next.text &&
+              prev.direction === next.direction
+            ) {
+              return prev;
+            }
+            return next;
+          });
+        },
+      }),
+      []
+    );
+
+    if (!state) return null;
+
+    const accentVar =
+      state.direction === 'up'
+        ? 'var(--market-up)'
+        : state.direction === 'down'
+        ? 'var(--market-down)'
+        : null;
+
+    const badgeStyle: React.CSSProperties = accentVar
+      ? {
+          top: `${state.top}px`,
+          left: `${state.left}px`,
+          maxWidth: `${state.maxWidth}px`,
+          color: accentVar,
+          backgroundColor: `color-mix(in srgb, var(--surface-raised) 94%, ${accentVar} 6%)`,
+          boxShadow: `0 1px 4px rgba(0, 0, 0, 0.16), inset 0 0 0 1px color-mix(in srgb, ${accentVar} 45%, var(--border-strong))`,
+        }
+      : {
+          top: `${state.top}px`,
+          left: `${state.left}px`,
+          maxWidth: `${state.maxWidth}px`,
+          color: 'var(--text-secondary)',
+          backgroundColor: 'color-mix(in srgb, var(--surface-raised) 94%, transparent)',
+          boxShadow: '0 1px 4px rgba(0, 0, 0, 0.16), inset 0 0 0 1px var(--border-strong)',
+        };
+
+    return (
+      <div
+        data-testid="kline-crosshair-pct-badge"
+        data-direction={state.direction}
+        data-placement={state.placement}
+        aria-hidden="true"
+        className="pointer-events-none select-none absolute z-10 num inline-flex items-center whitespace-nowrap rounded-[4px] px-[5px] py-[2px] text-[10px] font-semibold leading-[13px] tracking-tight"
+        style={badgeStyle}
+      >
+        {state.text}
+      </div>
+    );
+  })
+);
+CrosshairPctBadge.displayName = 'CrosshairPctBadge';
 
 // LocalStorage persistence for per-symbol user drawings
 interface PersistedDrawing {
@@ -514,6 +609,9 @@ export const KlineChart: React.FC<{
   const selectedDrawingIdRef = useRef<string | null>(null);
   const pendingDrawIdRef = useRef<string | null>(null);
   const styleEffectInitializedRef = useRef<boolean>(false);
+  const crosshairPctBadgeRef = useRef<CrosshairPctBadgeHandle | null>(null);
+  const activeCrosshairYRef = useRef<number | null>(null);
+  const crosshairPctRafRef = useRef<number | null>(null);
 
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);
   const [drawBarOpen, setDrawBarOpen] = useState(false);
@@ -565,7 +663,7 @@ export const KlineChart: React.FC<{
       if (raf !== null) return;
       raf = window.requestAnimationFrame(() => {
         raf = null;
-        setViewportWidth(window.innerWidth);
+        setViewportWidth(containerRef.current?.clientWidth || window.innerWidth);
       });
     };
     window.addEventListener('resize', onResize, { passive: true });
@@ -588,6 +686,80 @@ export const KlineChart: React.FC<{
       : isMobileViewport
       ? 56
       : 64;
+  const fixedYAxisWidthRef = useRef<number>(fixedYAxisWidth);
+  fixedYAxisWidthRef.current = fixedYAxisWidth;
+
+  const syncCrosshairPctBadge = useCallback((y: number | null) => {
+    activeCrosshairYRef.current = y;
+    const badge = crosshairPctBadgeRef.current;
+    if (!badge) return;
+    const chart = chartRef.current;
+    if (y === null || !chart || !Number.isFinite(y)) {
+      badge.update(null);
+      return;
+    }
+    const list = barsRef.current;
+    const latestPrice = list.length > 0 ? list[list.length - 1]?.close : NaN;
+    if (!Number.isFinite(latestPrice) || latestPrice <= 0) {
+      badge.update(null);
+      return;
+    }
+    if (typeof chart.convertFromPixel !== 'function') {
+      badge.update(null);
+      return;
+    }
+    try {
+      const mainSize = chart.getSize(CANDLE_PANE_ID, 'main');
+      const paneHeight = mainSize?.height ?? 0;
+      if (paneHeight <= 0 || y < 0 || y > paneHeight) {
+        badge.update(null);
+        return;
+      }
+      const rawPoint = chart.convertFromPixel([{ y }], { paneId: CANDLE_PANE_ID });
+      const pt = Array.isArray(rawPoint) ? rawPoint[0] : rawPoint;
+      const value = typeof pt?.value === 'number' ? pt.value : NaN;
+      const computed = computeCrosshairPctFromLatest(value, latestPrice);
+      if (!computed) {
+        badge.update(null);
+        return;
+      }
+      const rootSize = chart.getSize(CANDLE_PANE_ID, 'root');
+      const yAxisSize = chart.getSize(CANDLE_PANE_ID, 'yAxis');
+      const paneTop = rootSize?.top ?? 0;
+      const yAxisWidth =
+        yAxisSize && yAxisSize.width > 0 ? yAxisSize.width : fixedYAxisWidthRef.current;
+      const yAxisLeft =
+        yAxisSize && yAxisSize.left > 0 ? yAxisSize.left : mainSize?.width ?? 0;
+      // Place directly underneath KLineChart's Y-axis crosshair price pill (~18px tall centered at y);
+      // flip cleanly above when cursor nears the bottom border of the candle pane.
+      const pricePillHalfH = 10;
+      const pctPillH = 17;
+      const belowY = y + pricePillHalfH;
+      const fitsBelow = belowY + pctPillH <= paneHeight - 1;
+      const resolvedY = fitsBelow ? belowY : Math.max(2, y - pricePillHalfH - pctPillH);
+      badge.update({
+        top: Math.round(paneTop + resolvedY),
+        left: Math.round(yAxisLeft),
+        maxWidth: Math.max(40, Math.round(yAxisWidth - 2)),
+        placement: fitsBelow ? 'below' : 'above',
+        text: computed.text,
+        direction: computed.direction,
+      });
+    } catch {
+      badge.update(null);
+    }
+  }, []);
+
+  const scheduleCrosshairPctRefresh = useCallback(() => {
+    if (activeCrosshairYRef.current === null) return;
+    if (crosshairPctRafRef.current !== null) return;
+    crosshairPctRafRef.current = window.requestAnimationFrame(() => {
+      crosshairPctRafRef.current = null;
+      if (activeCrosshairYRef.current !== null) {
+        syncCrosshairPctBadge(activeCrosshairYRef.current);
+      }
+    });
+  }, [syncCrosshairPctBadge]);
 
   const effectiveSubInd2: SubIndicator = subInd2 !== 'none' && subInd2 !== subInd ? subInd2 : 'none';
   const volPaneH = klineSettings.volume ? (isMobileViewport ? 64 : 78) : 0;
@@ -656,7 +828,7 @@ export const KlineChart: React.FC<{
       if (!chart || seriesBars.length === 0) return;
       const size = chart.getSize(CANDLE_PANE_ID, 'main');
       const plotW = Math.max(240, size?.width || containerRef.current?.clientWidth || 720);
-      const mobile = typeof window !== 'undefined' && window.innerWidth <= 640;
+      const mobile = (containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280)) <= 640;
       const savedBarSpace = forceDefault
         ? null
         : liveZoomByRangeRef.current[period] ?? klineZoomScalesRef.current[period] ?? null;
@@ -729,62 +901,8 @@ export const KlineChart: React.FC<{
     }
   };
 
-  // Helper: deterministic Folio "Nova" palette directly from React theme + updown state
-  const readPalette = () => {
-    const isDark = resolvedTheme === 'dark';
-    const isCN = updown === 'cn';
-    const marketGreen = isDark ? '#22d39a' : '#0ea56a';
-    const marketRed = isDark ? '#ff5c6c' : '#e5484d';
-    const upColor = isCN ? marketRed : marketGreen;
-    const downColor = isCN ? marketGreen : marketRed;
-
-    const accentColor = isDark ? '#8b7dff' : '#5b4dff';
-    const warningColor = isDark ? '#ffb224' : '#d88a0b';
-    const infoColor = isDark ? '#5eb0ff' : '#3b82f6';
-    const textSecondary = isDark ? '#a3a9b6' : '#4a5162';
-
-    return {
-      isDark,
-      upColor,
-      downColor,
-      lastBadgeText: isDark ? '#0b0d12' : '#ffffff',
-      textColor: isDark ? '#f4f5f7' : '#0b0d12',
-      textMuted: isDark ? '#6c7383' : '#8a91a0',
-      textSecondary,
-      surfaceRaised: isDark ? '#151820' : '#ffffff',
-      borderStrong: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 18, 30, 0.15)',
-      crosshairLine: isDark ? 'rgba(163, 169, 182, 0.58)' : 'rgba(74, 81, 98, 0.5)',
-      crosshairBadgeBg: isDark ? '#232836' : '#1f2430',
-      crosshairBadgeBorder: isDark ? 'rgba(255, 255, 255, 0.14)' : '#1f2430',
-      crosshairBadgeText: isDark ? '#f4f5f7' : '#ffffff',
-      ma5Color: warningColor,
-      ma10Color: '#06b6d4',
-      ma20Color: accentColor,
-      ma50Color: infoColor,
-      ma120Color: '#ec4899',
-      ma200Color: colorWithAlpha(textSecondary, 0.88),
-      avgCostColor: infoColor,
-      avgCostText: isDark ? '#0b0d12' : '#ffffff',
-      avgCostLabelBg: colorWithAlpha(infoColor, isDark ? 0.16 : 0.11),
-      avgCostLabelBorder: colorWithAlpha(infoColor, isDark ? 0.42 : 0.32),
-      hifoCostColor: warningColor,
-      hifoCostText: isDark ? '#0b0d12' : '#ffffff',
-      hifoCostLabelBg: colorWithAlpha(warningColor, isDark ? 0.16 : 0.11),
-      hifoCostLabelBorder: colorWithAlpha(warningColor, isDark ? 0.42 : 0.32),
-      targetColor: accentColor,
-      targetText: '#ffffff',
-      targetLabelBg: colorWithAlpha(accentColor, isDark ? 0.18 : 0.11),
-      targetLabelBorder: colorWithAlpha(accentColor, isDark ? 0.44 : 0.32),
-      accentColor,
-      warningColor,
-      infoColor,
-      compareColor: '#38bdf8',
-      fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
-      gridColor: isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.075)',
-      axisBorderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.12)',
-      sepColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.1)',
-    };
-  };
+  // Helper: deterministic Folio "Nova" palette synced with index.css tokens
+  const readPalette = () => readNovaChartPalette(resolvedTheme, updown);
 
   const buildStyles = (): DeepPartial<Styles> => {
     const p = readPalette();
@@ -794,6 +912,10 @@ export const KlineChart: React.FC<{
         ? p.upColor
         : p.downColor
       : p.accentColor;
+    const reducedMotion =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false;
 
     return {
       grid: {
@@ -830,7 +952,7 @@ export const KlineChart: React.FC<{
             radius: 3.5,
             rippleColor: colorWithAlpha(areaLineColor, 0.28),
             rippleRadius: 7,
-            animation: true,
+            animation: !reducedMotion,
             animationDuration: 1200,
           },
         },
@@ -936,7 +1058,7 @@ export const KlineChart: React.FC<{
                 {
                   title: { text: '成交 ', color: p.textMuted },
                   value: {
-                    text: current.volume ? fmtCompactMoney(current.volume, false).replace(/^\$/, '') : '—',
+                    text: current.volume ? fmtCompactNumber(current.volume) : '—',
                     color: p.textSecondary,
                   },
                 },
@@ -963,7 +1085,7 @@ export const KlineChart: React.FC<{
           { style: 'solid', smooth: false, size: 1.3, dashedValue: [2, 2], color: p.ma20Color },
           { style: 'solid', smooth: false, size: 1.3, dashedValue: [2, 2], color: p.ma50Color },
           { style: 'solid', smooth: false, size: 1.3, dashedValue: [2, 2], color: p.ma120Color },
-          { style: 'solid', smooth: false, size: 1.3, dashedValue: [2, 2], color: '#14b8a6' },
+          { style: 'solid', smooth: false, size: 1.3, dashedValue: [2, 2], color: p.ema12Color },
         ],
         tooltip: {
           showRule: 'always',
@@ -1122,9 +1244,14 @@ export const KlineChart: React.FC<{
       },
     });
 
-    // Track crosshair for desktop top OHLC strip
+    // Track crosshair for desktop top OHLC strip + right-side % vs latest price badge
     const onCrosshair = (raw: unknown) => {
       const ch = raw as Crosshair | undefined;
+      if (ch && ch.paneId === CANDLE_PANE_ID && typeof ch.y === 'number' && Number.isFinite(ch.y)) {
+        syncCrosshairPctBadge(ch.y);
+      } else {
+        syncCrosshairPctBadge(null);
+      }
       if (!ch || !ch.kLineData) {
         setHoverOhlc(null);
         return;
@@ -1143,6 +1270,31 @@ export const KlineChart: React.FC<{
       });
     };
 
+    // Hide right-side crosshair % badge immediately when cursor leaves candle plot area (e.g. moves to Y-axis or outside chart)
+    const onContainerMouseLeave = () => {
+      syncCrosshairPctBadge(null);
+    };
+
+    const onContainerMouseMove = (e: MouseEvent) => {
+      if (activeCrosshairYRef.current === null) return;
+      try {
+        const mainSize = chart.getSize(CANDLE_PANE_ID, 'main');
+        if (!mainSize || mainSize.width <= 0 || mainSize.height <= 0) {
+          syncCrosshairPctBadge(null);
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        const rootTop = chart.getSize(CANDLE_PANE_ID, 'root')?.top ?? 0;
+        const relX = e.clientX - rect.left;
+        const relY = e.clientY - rect.top - rootTop;
+        if (relX < 0 || relX >= mainSize.width || relY < 0 || relY >= mainSize.height) {
+          syncCrosshairPctBadge(null);
+        }
+      } catch {
+        syncCrosshairPctBadge(null);
+      }
+    };
+
     // Track visible range to show/hide "回到最新" jump-to-realtime pill and trigger Stage-2 history backfill on left pan
     const onRangeChange = () => {
       try {
@@ -1152,6 +1304,7 @@ export const KlineChart: React.FC<{
         if (hasMoreHistoryRef.current && total > 0 && vr.from <= 24) {
           onRequestFullHistoryRef.current?.();
         }
+        scheduleCrosshairPctRefresh();
       } catch {
         // ignore if chart disposing
       }
@@ -1159,6 +1312,7 @@ export const KlineChart: React.FC<{
 
     // Persist user zoom scale per timeframe (wheel / trackpad / pinch / x-axis drag / hotkey)
     const onZoom = () => {
+      scheduleCrosshairPctRefresh();
       if (!klineRememberZoomRef.current) return;
       try {
         const barSpace = chart.getBarSpace().bar;
@@ -1172,6 +1326,8 @@ export const KlineChart: React.FC<{
     chart.subscribeAction('onCrosshairChange', onCrosshair);
     chart.subscribeAction('onVisibleRangeChange', onRangeChange);
     chart.subscribeAction('onZoom', onZoom);
+    el.addEventListener('mouseleave', onContainerMouseLeave, { passive: true });
+    el.addEventListener('mousemove', onContainerMouseMove, { passive: true });
     window.addEventListener('pagehide', flushPendingZoomSave);
 
     // ResizeObserver for sidebar collapse, window resize, workspace card span change, orientation change
@@ -1184,6 +1340,7 @@ export const KlineChart: React.FC<{
           roRaf = null;
           if (chartRef.current === chart) {
             chart.resize();
+            scheduleCrosshairPctRefresh();
           }
         });
       });
@@ -1246,6 +1403,7 @@ export const KlineChart: React.FC<{
 
     const onTouchStartCapture = (e: TouchEvent) => {
       if (e.touches.length >= 2) {
+        syncCrosshairPctBadge(null);
         if (cooldownTimer !== null) {
           window.clearTimeout(cooldownTimer);
           cooldownTimer = null;
@@ -1321,11 +1479,18 @@ export const KlineChart: React.FC<{
       chart.unsubscribeAction('onZoom', onZoom);
       if (ro) ro.disconnect();
       if (roRaf !== null) window.cancelAnimationFrame(roRaf);
+      el.removeEventListener('mouseleave', onContainerMouseLeave);
+      el.removeEventListener('mousemove', onContainerMouseMove);
       el.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
       el.removeEventListener('touchmove', onTouchMoveCapture, { capture: true });
       el.removeEventListener('touchend', onTouchEndOrCancelCapture, { capture: true });
       el.removeEventListener('touchcancel', onTouchEndOrCancelCapture, { capture: true });
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (crosshairPctRafRef.current !== null) {
+        window.cancelAnimationFrame(crosshairPctRafRef.current);
+        crosshairPctRafRef.current = null;
+      }
+      syncCrosshairPctBadge(null);
       if (cooldownTimer !== null) window.clearTimeout(cooldownTimer);
       chart.setScrollEnabled(true);
       liveUpdateCbRef.current = null;
@@ -1372,7 +1537,10 @@ export const KlineChart: React.FC<{
   //    - Full resetData + saved/default viewport on symbol/period switch or history backfill.
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || bars.length === 0) return;
+    if (!chart || bars.length === 0) {
+      syncCrosshairPctBadge(null);
+      return;
+    }
     const viewportKey = `${symbol}:${klineRange}:${extendedHours ? 'ext' : 'reg'}`;
     const lastBar = bars[bars.length - 1];
     const dataSig = `${bars.length}:${bars[0].t}:${lastBar.t}:${lastBar.c}:${lastBar.v ?? 0}`;
@@ -1391,6 +1559,7 @@ export const KlineChart: React.FC<{
     const viewportChanged = viewportKey !== lastViewportKeyRef.current;
     if (viewportChanged) {
       flushPendingZoomSave();
+      syncCrosshairPctBadge(null);
     }
     const prevFirstT = lastFirstTsRef.current;
     const prevLen = lastBarLenRef.current;
@@ -1430,6 +1599,7 @@ export const KlineChart: React.FC<{
       for (let i = startIdx; i < klineData.length; i++) {
         liveUpdateCbRef.current(klineData[i]);
       }
+      scheduleCrosshairPctRefresh();
       return;
     }
 
@@ -1492,8 +1662,11 @@ export const KlineChart: React.FC<{
       };
       list[list.length - 1] = updated;
       cb(updated);
+      if (activeCrosshairYRef.current !== null) {
+        syncCrosshairPctBadge(activeCrosshairYRef.current);
+      }
     });
-  }, [symbol]);
+  }, [symbol, syncCrosshairPctBadge]);
 
   // 2c. Restore persisted user drawings when switching symbol or mounting canvas
   useEffect(() => {
@@ -1525,6 +1698,7 @@ export const KlineChart: React.FC<{
               textColor: p.textColor,
               bgColor: colorWithAlpha(p.surfaceRaised, 0.95),
               borderColor: p.borderStrong,
+              fontFamily: p.fontFamily,
             } satisfies MeasureExtendData)
           : undefined,
         onSelected: ({ overlay }) => {
@@ -1560,6 +1734,7 @@ export const KlineChart: React.FC<{
         return;
       }
       if (e.key === 'Escape') {
+        if (indicatorModalOpen || hasOpenOverlay()) return;
         if (pendingDrawIdRef.current && chartRef.current) {
           chartRef.current.removeOverlay({ id: pendingDrawIdRef.current });
           pendingDrawIdRef.current = null;
@@ -1582,7 +1757,7 @@ export const KlineChart: React.FC<{
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, minuteMenuOpen, persistCurrentDrawings, symbol]);
+  }, [indicatorModalOpen, isFullscreen, minuteMenuOpen, persistCurrentDrawings, symbol]);
 
   // Trigger lightweight pane height update & resize when toggling fullscreen or viewport height changes
   // (avoids tearing down and recalculating MA/EMA/BOLL/VOL/MACD indicators on resize)
@@ -1611,6 +1786,23 @@ export const KlineChart: React.FC<{
     if (!isInitialPass) {
       chart.setTimezone(resolvedTimezone);
       chart.setStyles(buildStyles());
+      const p = readPalette();
+      const userOverlays = chart.getOverlays({ groupId: USER_DRAW_GROUP });
+      for (const ov of userOverlays) {
+        if (ov.name === 'folioMeasure') {
+          chart.overrideOverlay({
+            id: ov.id,
+            extendData: {
+              upColor: p.upColor,
+              downColor: p.downColor,
+              textColor: p.textColor,
+              bgColor: colorWithAlpha(p.surfaceRaised, 0.95),
+              borderColor: p.borderStrong,
+              fontFamily: p.fontFamily,
+            } satisfies MeasureExtendData,
+          });
+        }
+      }
     }
     // Apply Y-axis scale type on candle pane (normal | logarithm | percentage)
     if (!isInitialPass || effectiveScale !== 'normal') {
@@ -1686,7 +1878,7 @@ export const KlineChart: React.FC<{
           paneId,
           calcParams: [klineParams.atr],
           styles: {
-            lines: [{ style: 'solid', smooth: false, size: 1.5, dashedValue: [2, 2], color: '#14b8a6' }],
+            lines: [{ style: 'solid', smooth: false, size: 1.5, dashedValue: [2, 2], color: p.atrColor }],
           },
         },
         false
@@ -1738,8 +1930,8 @@ export const KlineChart: React.FC<{
       }
 
       const emaSpecs: Array<{ on: boolean; period: number; color: string }> = [
-        { on: klineSettings.ema12, period: klineParams.ema[0], color: '#14b8a6' },
-        { on: klineSettings.ema26, period: klineParams.ema[1], color: '#f97316' },
+        { on: klineSettings.ema12, period: klineParams.ema[0], color: p.ema12Color },
+        { on: klineSettings.ema26, period: klineParams.ema[1], color: p.ema26Color },
       ];
       const activeEma = emaSpecs.filter((e) => e.on);
       if (activeEma.length > 0) {
@@ -1770,9 +1962,9 @@ export const KlineChart: React.FC<{
             calcParams: [...klineParams.boll],
             styles: {
               lines: [
-                { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
-                { style: 'dashed', smooth: false, size: 1, dashedValue: [2, 3], color: colorWithAlpha('#38bdf8', 0.45) },
-                { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha('#38bdf8', 0.8) },
+                { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha(p.bollColor, 0.8) },
+                { style: 'dashed', smooth: false, size: 1, dashedValue: [2, 3], color: colorWithAlpha(p.bollColor, 0.45) },
+                { style: 'dashed', smooth: false, size: 1.1, dashedValue: [4, 3], color: colorWithAlpha(p.bollColor, 0.8) },
               ],
             },
           },
@@ -1795,7 +1987,7 @@ export const KlineChart: React.FC<{
                 smooth: false,
                 size: isTimeShare ? 1.3 : 1.2,
                 dashedValue: [2, 3],
-                color: '#eab308',
+                color: p.vwapColor,
               },
             ],
           },
@@ -2156,16 +2348,10 @@ export const KlineChart: React.FC<{
             session: b.session,
             fillColor:
               b.session === 'pre'
-                ? p.isDark
-                  ? 'rgba(255, 178, 36, 0.055)'
-                  : 'rgba(216, 138, 11, 0.06)'
+                ? p.sessionPreBg
                 : b.session === 'overnight'
-                ? p.isDark
-                  ? 'rgba(56, 189, 248, 0.055)'
-                  : 'rgba(14, 116, 144, 0.055)'
-                : p.isDark
-                ? 'rgba(139, 125, 255, 0.065)'
-                : 'rgba(91, 77, 255, 0.055)',
+                ? p.sessionNightBg
+                : p.sessionPostBg,
             label: b.session === 'pre' ? '盘前' : b.session === 'overnight' ? '夜盘' : '盘后',
             labelColor: p.textMuted,
           } satisfies SessionBandExtendData,
@@ -2196,6 +2382,7 @@ export const KlineChart: React.FC<{
     klineSettings.alerts,
     klineSettings.events,
     klineSettings.sessionBands,
+    klineSettings.prevCloseLine,
     resolvedTheme,
     updown,
   ]);
@@ -2239,6 +2426,7 @@ export const KlineChart: React.FC<{
             textColor: p.textColor,
             bgColor: colorWithAlpha(p.surfaceRaised, 0.95),
             borderColor: p.borderStrong,
+            fontFamily: p.fontFamily,
           } satisfies MeasureExtendData)
         : undefined,
       onDrawEnd: () => {
@@ -2724,10 +2912,7 @@ export const KlineChart: React.FC<{
             </span>
             {stripOhlc.volume > 0 && (
               <span>
-                量{' '}
-                <strong style={{ color: 'var(--text)' }}>
-                  {fmtCompactMoney(stripOhlc.volume, false).replace(/^\$/, '')}
-                </strong>
+                量 <strong style={{ color: 'var(--text)' }}>{fmtCompactNumber(stripOhlc.volume)}</strong>
               </span>
             )}
           </div>
@@ -2740,22 +2925,22 @@ export const KlineChart: React.FC<{
             className={`w-full transition-opacity duration-150 ${bars.length === 0 ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
             style={{ height: `${totalChartHeight}px` }}
           />
+          {bars.length > 0 && <CrosshairPctBadge ref={crosshairPctBadgeRef} />}
           {bars.length === 0 && (
             loading ? (
-              <div
-                data-testid="kline-loading-skeleton"
-                className="absolute inset-0 animate-pulse"
-                style={{ backgroundColor: 'var(--surface-subtle)' }}
-              />
+              <div data-testid="kline-loading-skeleton" className="absolute inset-0">
+                <Skeleton className="h-full w-full rounded-none" />
+              </div>
             ) : (
               <div
-                className="absolute inset-0 flex items-center justify-center px-4 text-center text-[13px]"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  color: 'var(--text-muted)',
-                }}
+                className="absolute inset-0 flex items-center justify-center"
+                style={{ backgroundColor: 'var(--surface-subtle)' }}
               >
-                当前通道暂无历史 K 线数据（需启用嘉信 Schwab / moomoo 行情通道或在演示模式下查看）
+                <EmptyState
+                  compact
+                  title="暂无历史 K 线数据"
+                  description="当前通道暂无历史 K 线数据（需启用嘉信 Schwab / moomoo 行情通道或在演示模式下查看）"
+                />
               </div>
             )
           )}

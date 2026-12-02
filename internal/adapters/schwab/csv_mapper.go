@@ -173,6 +173,7 @@ func ParseMappedPositionsCSV(
 	posByKey := map[mergeKey]*domain.AccountPosition{}
 	posOrder := make([]mergeKey, 0)
 	cashByAcct := map[string]decimal.Decimal{}
+	cashLabelByAcct := map[string]string{}
 
 	for i := preview.HeaderRowIndex + 1; i < len(rows); i++ {
 		r := rows[i]
@@ -207,6 +208,7 @@ func ParseMappedPositionsCSV(
 				mvVal = parseCSVDecimal(cellAt(r, "quantity"))
 			}
 			cashByAcct[acctID] = cashByAcct[acctID].Add(mvVal)
+			cashLabelByAcct[acctID] = effLabel
 			res.SawCash = true
 			continue
 		}
@@ -281,10 +283,14 @@ func ParseMappedPositionsCSV(
 		res.Positions = append(res.Positions, *posByKey[k])
 	}
 	for acctID, amt := range cashByAcct {
+		lbl := cashLabelByAcct[acctID]
+		if lbl == "" {
+			lbl = accountLabel
+		}
 		res.Cash = append(res.Cash, domain.CashBalance{
 			AccountID:    acctID,
 			Broker:       brokerKey,
-			AccountLabel: accountLabel,
+			AccountLabel: lbl,
 			Currency:     "USD",
 			Amount:       domain.Q2(amt),
 			Source:       brokerKey,

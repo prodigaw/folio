@@ -1,8 +1,9 @@
-import React, { useContext, useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
 import {
   Activity,
+  Bot,
   Briefcase,
   CandlestickChart,
   Check,
@@ -32,7 +33,7 @@ import {
 import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
-import { fmtPct } from '../../utils/format';
+import { directionColor, fmtPct } from '../../utils/format';
 import {
   cancelHoverPrefetch,
   prefetchRouteWithData,
@@ -40,6 +41,7 @@ import {
   type RoutePrefetchContext,
 } from '../../utils/routePrefetch';
 import { BrandMark } from '../ui/BrandMark';
+import { Drawer } from '../ui/Primitives';
 
 const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
   cockpit: Activity,
@@ -54,6 +56,64 @@ const MOBILE_DOCK_MAX = 4;
 const IS_APPLE_PLATFORM =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const PALETTE_SHORTCUT_LABEL = IS_APPLE_PLATFORM ? '⌘K' : 'Ctrl K';
+
+const sideItemCls = (active: boolean, collapsed: boolean) =>
+  `group relative flex items-center gap-3 rounded-xl h-10 text-[13px] font-medium transition-colors ${
+    collapsed ? 'justify-center px-0' : 'px-3'
+  } ${active ? '' : 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'}`;
+
+const sideItemStyle = (active: boolean): React.CSSProperties =>
+  active
+    ? {
+        backgroundColor: 'var(--surface-raised)',
+        color: 'var(--text)',
+        boxShadow: 'inset 0 0 0 1px var(--border-strong), 0 4px 12px -6px rgba(0,0,0,0.35)',
+      }
+    : { color: 'var(--text-secondary)' };
+
+const SideLink: React.FC<{
+  to: string;
+  active: boolean;
+  collapsed: boolean;
+  icon: LucideIcon;
+  label: string;
+  prefetchCtx: RoutePrefetchContext | null;
+}> = React.memo(({ to, active, collapsed, icon: Icon, label, prefetchCtx }) => (
+  <NavLink
+    to={to}
+    title={collapsed ? label : undefined}
+    style={sideItemStyle(active)}
+    className={sideItemCls(active, collapsed)}
+    onMouseEnter={() => scheduleHoverPrefetch(to, prefetchCtx)}
+    onMouseLeave={() => cancelHoverPrefetch(to)}
+    onFocus={() => prefetchRouteWithData(to, prefetchCtx)}
+  >
+    <Icon className="h-[18px] w-[18px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
+    {!collapsed && <span className="truncate">{label}</span>}
+  </NavLink>
+));
+SideLink.displayName = 'SideLink';
+
+const ToolIcon: React.FC<{
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+  color?: string;
+  disabled?: boolean;
+}> = React.memo(({ label, onClick, children, color, disabled }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    title={label}
+    aria-label={label}
+    className="press inline-flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40"
+    style={{ color: color ?? 'var(--text-secondary)' }}
+  >
+    {children}
+  </button>
+));
+ToolIcon.displayName = 'ToolIcon';
 
 export const WorkstationShell: React.FC<{
   session?: SessionInfo;
@@ -102,19 +162,17 @@ export const WorkstationShell: React.FC<{
   const { layout, editMode, toggleEditMode, openFeatureManager, updateAppearance } = useWorkspaceLayout();
   const [liveSidebarW, setLiveSidebarW] = useState<number | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     setMoreOpen(false);
   }, [location.pathname]);
 
   useEffect(() => {
-    if (!moreOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreOpen(false);
+    return () => {
+      resizeCleanupRef.current?.();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [moreOpen]);
+  }, []);
 
   const pulseItems = livePulse ?? state?.pulse ?? [];
   const marketLabel = state?.status?.market_label || 'US Markets';
@@ -128,6 +186,7 @@ export const WorkstationShell: React.FC<{
         ? {
             qc,
             enabled: Boolean(state),
+            isDemo,
             accountScope,
             curveRange,
             benchmark,
@@ -147,7 +206,7 @@ export const WorkstationShell: React.FC<{
   const dockItems = activeNavItems.slice(0, MOBILE_DOCK_MAX);
   const overflowItems = activeNavItems.slice(MOBILE_DOCK_MAX);
   const topBar = layout.features.topBar;
-  const sidebarW = liveSidebarW ?? Math.max(208, layout.appearance.sidebarWidth);
+  const sidebarW = Math.max(200, Math.min(300, liveSidebarW ?? layout.appearance.sidebarWidth));
   const showTrade = topBar.showQuickTrade && !isDemo && canTrade;
 
   const isCockpitRoute =
@@ -160,6 +219,7 @@ export const WorkstationShell: React.FC<{
   const isCustomizableRoute =
     !location.pathname.startsWith('/settings') &&
     !location.pathname.startsWith('/lab') &&
+    !location.pathname.startsWith('/ai') &&
     location.pathname !== '/login';
 
   const mobileRouteTitle = location.pathname.startsWith('/portfolio')
@@ -172,6 +232,8 @@ export const WorkstationShell: React.FC<{
     ? '雷达'
     : location.pathname.startsWith('/lab')
     ? '实验室'
+    : location.pathname.startsWith('/ai')
+    ? 'AI 接口'
     : location.pathname.startsWith('/settings')
     ? '设置'
     : '驾驶舱';
@@ -200,11 +262,13 @@ export const WorkstationShell: React.FC<{
   const overflowActive =
     overflowItems.some((i) => navActive(i.id, i.to)) ||
     location.pathname.startsWith('/lab') ||
+    location.pathname.startsWith('/ai') ||
     location.pathname.startsWith('/settings');
 
   const startSidebarResize = (e: React.PointerEvent) => {
     if (sidebarCollapsed) return;
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startW = sidebarW;
     let latestW = startW;
@@ -212,80 +276,30 @@ export const WorkstationShell: React.FC<{
       latestW = Math.max(200, Math.min(300, Math.round(startW + (ev.clientX - startX))));
       setLiveSidebarW(latestW);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      resizeCleanupRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
       setLiveSidebarW(null);
       updateAppearance({ sidebarWidth: latestW });
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
-
-  const sideItemCls = (active: boolean) =>
-    `group relative flex items-center gap-3 rounded-xl h-10 text-[13px] font-medium transition-colors ${
-      sidebarCollapsed ? 'justify-center px-0' : 'px-3'
-    } ${active ? '' : 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'}`;
-  const sideItemStyle = (active: boolean): React.CSSProperties =>
-    active
-      ? {
-          backgroundColor: 'var(--surface-raised)',
-          color: 'var(--text)',
-          boxShadow: 'inset 0 0 0 1px var(--border-strong), 0 4px 12px -6px rgba(0,0,0,0.35)',
-        }
-      : { color: 'var(--text-secondary)' };
-
-  const SideLink: React.FC<{ to: string; active: boolean; icon: LucideIcon; label: string }> = ({
-    to,
-    active,
-    icon: Icon,
-    label,
-  }) => (
-    <NavLink
-      to={to}
-      title={sidebarCollapsed ? label : undefined}
-      style={sideItemStyle(active)}
-      className={sideItemCls(active)}
-      onMouseEnter={() => scheduleHoverPrefetch(to, prefetchCtx)}
-      onMouseLeave={() => cancelHoverPrefetch(to)}
-      onFocus={() => prefetchRouteWithData(to, prefetchCtx)}
-    >
-      <Icon className="h-[18px] w-[18px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
-      {!sidebarCollapsed && <span className="truncate">{label}</span>}
-    </NavLink>
-  );
-
-  const ToolIcon: React.FC<{
-    label: string;
-    onClick: () => void;
-    children: React.ReactNode;
-    color?: string;
-    disabled?: boolean;
-  }> = ({ label, onClick, children, color, disabled }) => (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      title={label}
-      aria-label={label}
-      className="press inline-flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40"
-      style={{ color: color ?? 'var(--text-secondary)' }}
-    >
-      {children}
-    </button>
-  );
 
   const accountSelect = (cls: string) => (
     <select
       aria-label="全局账户范围"
       value={accountScope}
       onChange={(e) => setAccountScope(e.target.value)}
-      className={`rounded-xl px-3 text-[12.5px] font-medium outline-none cursor-pointer ${cls}`}
-      style={{
-        backgroundColor: 'var(--surface-subtle)',
-        border: '1px solid var(--border)',
-        color: 'var(--text)',
-      }}
+      className={`field !w-auto !px-3 text-[12.5px] font-medium cursor-pointer ${cls}`}
+      style={{ backgroundColor: 'var(--surface-subtle)' }}
     >
       <option value="ALL">全部账户 ({acctOptions.length || fallbackAccounts.length || 1})</option>
       {acctOptions.length > 0
@@ -310,7 +324,7 @@ export const WorkstationShell: React.FC<{
     >
       {/* ================= Desktop Sidebar ================= */}
       <aside
-        className={`hidden md:flex flex-col shrink-0 sticky top-0 h-dvh z-30 relative ${
+        className={`hidden md:flex flex-col shrink-0 sticky top-0 h-dvh z-30 ${
           liveSidebarW === null ? 'transition-[width] duration-200' : ''
         }`}
         style={{
@@ -361,24 +375,48 @@ export const WorkstationShell: React.FC<{
               key={item.id}
               to={navTarget(item.id, item.to)}
               active={navActive(item.id, item.to)}
+              collapsed={sidebarCollapsed}
               icon={NAV_ICON_MAP[item.id] ?? Activity}
               label={item.label}
+              prefetchCtx={prefetchCtx}
             />
           ))}
           {!sidebarCollapsed && <div className="eyebrow px-3 pt-5 pb-2">工具</div>}
           {sidebarCollapsed && <div className="h-3" />}
-          <SideLink to="/lab" active={location.pathname.startsWith('/lab')} icon={FlaskConical} label="策略实验室" />
+          <SideLink
+            to="/lab"
+            active={location.pathname.startsWith('/lab')}
+            collapsed={sidebarCollapsed}
+            icon={FlaskConical}
+            label="策略实验室"
+            prefetchCtx={prefetchCtx}
+          />
+          <SideLink
+            to="/ai"
+            active={location.pathname.startsWith('/ai')}
+            collapsed={sidebarCollapsed}
+            icon={Bot}
+            label="AI 开放接口"
+            prefetchCtx={prefetchCtx}
+          />
           <button
             type="button"
             onClick={openFeatureManager}
             title="工作台尺寸与功能管理"
             style={sideItemStyle(false)}
-            className={`${sideItemCls(false)} w-full cursor-pointer`}
+            className={`${sideItemCls(false, sidebarCollapsed)} w-full cursor-pointer`}
           >
             <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" />
             {!sidebarCollapsed && <span className="truncate">布局与功能</span>}
           </button>
-          <SideLink to="/settings" active={location.pathname.startsWith('/settings')} icon={Settings} label="系统设置" />
+          <SideLink
+            to="/settings"
+            active={location.pathname.startsWith('/settings')}
+            collapsed={sidebarCollapsed}
+            icon={Settings}
+            label="系统设置"
+            prefetchCtx={prefetchCtx}
+          />
         </nav>
 
         <div className="p-3">
@@ -452,7 +490,7 @@ export const WorkstationShell: React.FC<{
         {!sidebarCollapsed && (
           <div
             onPointerDown={startSidebarResize}
-            onDoubleClick={() => updateAppearance({ sidebarWidth: 232 })}
+            onDoubleClick={() => updateAppearance({ sidebarWidth: 208 })}
             title="拖拽调整侧边栏宽度（双击恢复默认）"
             className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize hover:bg-[var(--accent-soft)] transition-colors z-40"
           />
@@ -489,7 +527,6 @@ export const WorkstationShell: React.FC<{
               {topBar.showMarketIndices && pulseItems.length > 0 && (
                 <div className="hidden lg:flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
                   {pulseItems.map((pt, idx) => {
-                    const up = pt.change_pct >= 0;
                     const hideOnCompactDesktop = idx >= 3;
                     return (
                       <div
@@ -503,7 +540,7 @@ export const WorkstationShell: React.FC<{
                         <span className="num font-medium">
                           {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
-                        <span className="num font-semibold" style={{ color: up ? 'var(--market-up)' : 'var(--market-down)' }}>
+                        <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
                           {fmtPct(pt.change_pct)}
                         </span>
                       </div>
@@ -633,9 +670,7 @@ export const WorkstationShell: React.FC<{
           {/* Mobile ticker strip (hidden on Portfolio & Research to keep first fold focused) */}
           {topBar.showMarketIndices && pulseItems.length > 0 && !hideMobileTickerStrip && (
             <div className="lg:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3.5 pb-1.5 -mt-0.5">
-              {pulseItems.map((pt) => {
-                const up = pt.change_pct >= 0;
-                return (
+              {pulseItems.map((pt) => (
                   <div key={pt.symbol} className="flex items-center gap-1.5 text-[11px] shrink-0">
                     <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
                       {pt.label || pt.symbol}
@@ -643,12 +678,11 @@ export const WorkstationShell: React.FC<{
                     <span className="num font-medium">
                       {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </span>
-                    <span className="num font-semibold" style={{ color: up ? 'var(--market-up)' : 'var(--market-down)' }}>
+                    <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
                       {fmtPct(pt.change_pct)}
                     </span>
                   </div>
-                );
-              })}
+              ))}
             </div>
           )}
         </header>
@@ -751,54 +785,47 @@ export const WorkstationShell: React.FC<{
       </nav>
 
       {/* ================= Mobile "More" sheet ================= */}
-      {moreOpen && (
-        <div
-          className="md:hidden anim-fade fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setMoreOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="更多功能"
-            className="anim-sheet popover-surface w-full rounded-t-[28px] max-h-[86dvh] overflow-y-auto"
-            style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}
-          >
-            <div className="flex justify-center pt-2.5">
-              <span className="h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
-            </div>
-            <div className="flex items-center justify-between px-5 pt-3 pb-2">
-              <div className="flex items-center gap-2.5">
-                <BrandMark size={32} />
-                <div>
-                  <div className="text-[15px] font-bold tracking-tight">Folio Workstation</div>
-                  <div className="text-[11.5px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                    {sseConnected ? (
-                      <>
-                        <span className="h-1.5 w-1.5 rounded-full pulse-dot" style={{ backgroundColor: 'var(--status-success)' }} />
-                        实时推送已连接
-                      </>
-                    ) : (
-                      <>
-                        <WifiOff className="h-3 w-3" /> 定时轮询刷新
-                      </>
-                    )}
-                  </div>
+      <Drawer
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        backdropClassName="md:hidden"
+        maxWidth="sm:max-w-[440px]"
+        mobileHeight="h-auto max-h-[86dvh]"
+        ariaLabel="更多功能"
+        bodyClassName="pb-[calc(env(safe-area-inset-bottom)+16px)]"
+        header={
+          <>
+            <div className="flex items-center gap-2.5">
+              <BrandMark size={32} />
+              <div>
+                <div className="text-[15px] font-bold tracking-tight">Folio Workstation</div>
+                <div className="text-[11.5px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                  {sseConnected ? (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full pulse-dot" style={{ backgroundColor: 'var(--status-success)' }} />
+                      实时推送已连接
+                    </>
+                  ) : (
+                    <>
+                      <WifiOff className="h-3 w-3" /> 定时轮询刷新
+                    </>
+                  )}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setMoreOpen(false)}
-                aria-label="关闭"
-                className="press inline-flex h-9 w-9 items-center justify-center rounded-full cursor-pointer"
-                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
             </div>
-
-            <div className="px-4 pt-2 grid grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={() => setMoreOpen(false)}
+              aria-label="关闭"
+              className="press inline-flex h-9 w-9 items-center justify-center rounded-full cursor-pointer"
+              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </>
+        }
+      >
+            <div className="px-4 pt-3 grid grid-cols-4 gap-2">
               {[
                 ...overflowItems.map((i) => ({
                   key: i.id,
@@ -808,6 +835,7 @@ export const WorkstationShell: React.FC<{
                   active: navActive(i.id, i.to),
                 })),
                 { key: 'lab', label: '实验室', icon: FlaskConical, to: '/lab', active: location.pathname.startsWith('/lab') },
+                { key: 'ai', label: 'AI 接口', icon: Bot, to: '/ai', active: location.pathname.startsWith('/ai') },
                 {
                   key: 'settings',
                   label: '设置',
@@ -840,7 +868,7 @@ export const WorkstationShell: React.FC<{
             {topBar.showAccountScope && (
               <div className="px-4 pt-4">
                 <div className="eyebrow px-1 pb-2">账户范围</div>
-                {accountSelect('w-full h-11 text-[14px]')}
+                {accountSelect('!w-full h-11 text-[14px]')}
               </div>
             )}
 
@@ -906,9 +934,7 @@ export const WorkstationShell: React.FC<{
                   })}
               </div>
             </div>
-          </div>
-        </div>
-      )}
+      </Drawer>
     </div>
   );
 };

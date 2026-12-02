@@ -258,6 +258,7 @@ func (s *Server) handleSaveAlert(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_alert", err.Error())
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusCreated, map[string]any{"rule": saved})
 }
 
@@ -272,6 +273,7 @@ func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "delete_error", "删除告警规则失败")
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -290,6 +292,7 @@ func (s *Server) handleEvaluateAlerts(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "alert_eval_error", "评估告警失败")
 		return
 	}
+	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, map[string]any{
 		"triggered": fired,
 		"count":     len(fired),

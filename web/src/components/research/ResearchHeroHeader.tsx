@@ -20,7 +20,15 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { AggregatedPosition, SymbolDetailResponse } from '../../types/api';
-import { directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
+import {
+  directionColor,
+  fmtCompactMoney,
+  fmtCompactNumber,
+  fmtMoney,
+  fmtPct,
+  fmtPrice,
+  fmtQty,
+} from '../../utils/format';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import { Badge, Button, DeltaPill } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
@@ -38,13 +46,7 @@ export const RESEARCH_SECTIONS: ResearchSection[] = [
 ];
 
 export function fmtShareCount(val?: number | null): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
-  const abs = Math.abs(val);
-  const sign = val < 0 ? '-' : '';
-  if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}${Math.round(abs).toLocaleString('en-US')}`;
+  return fmtCompactNumber(val);
 }
 
 interface TabDef {
@@ -454,7 +456,7 @@ export const ResearchHeroHeader: React.FC<{
                 className="press num inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
-                <span>持 {fmtQty(heldPos.quantity)}股</span>
+                <span>持 {fmtQty(heldPos.quantity, privacy)}股</span>
               </button>
             )}
             <button
@@ -776,7 +778,7 @@ export const ResearchHeroHeader: React.FC<{
                 <h1 className="num text-[24px] sm:text-[28px] font-extrabold tracking-[-0.03em] leading-none">
                   {symbol}
                 </h1>
-                <Badge tone={isETF ? 'info' : 'neutral'}>{isETF ? 'US ETF' : 'US EQUITY'}</Badge>
+                <Badge tone={isETF ? 'accent' : 'neutral'}>{isETF ? 'US ETF' : 'US EQUITY'}</Badge>
                 {fund?.is_htb ? (
                   <Badge tone="warning">HTB {fund.htb_rate || 0}%</Badge>
                 ) : fund?.is_shortable !== undefined ? (
@@ -794,7 +796,7 @@ export const ResearchHeroHeader: React.FC<{
                   >
                     <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="num">
-                      持仓 {fmtQty(heldPos.quantity)} 股
+                      持仓 {fmtQty(heldPos.quantity, privacy)} 股
                       {heldPos.unrealized_pct !== null && heldPos.unrealized_pct !== undefined
                         ? ` · ${fmtPct(heldPos.unrealized_pct)}`
                         : ''}
@@ -1027,8 +1029,27 @@ export const ResearchHeroHeader: React.FC<{
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               data-research-tab={t.value}
               onClick={() => onChangeSection(t.value)}
+              onKeyDown={(e) => {
+                const idx = tabs.findIndex((item) => item.value === t.value);
+                let nextIdx = -1;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = tabs.length - 1;
+                if (nextIdx >= 0) {
+                  e.preventDefault();
+                  const nextTab = tabs[nextIdx];
+                  onChangeSection(nextTab.value);
+                  const container = e.currentTarget.parentElement;
+                  const target = container?.querySelector<HTMLButtonElement>(
+                    `[data-research-tab="${nextTab.value}"]`
+                  );
+                  target?.focus();
+                }
+              }}
               className="research-tab-btn press relative inline-flex items-center gap-1.5 h-9 md:h-10 px-2.5 md:px-4 md:rounded-full text-[12.5px] md:text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

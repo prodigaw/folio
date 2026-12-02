@@ -172,6 +172,11 @@ func demoRateLimitMiddleware(authSvc *auth.Service, limiter *security.RequestRat
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Read-only AI REST data endpoints enforce their own dedicated Bearer auth + rate limiters.
+		if strings.HasPrefix(p, "/api/ai/v1/") && p != "/api/ai/v1/openapi.json" && p != "/api/ai/v1/catalog" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		id := GetIdentity(r)
 		// Rate limit unauthenticated/demo/anonymous API traffic per IP; authenticated owners & local mode are exempt.
 		if id.Mode == auth.ModeDemo || id.Mode == auth.ModeAnonymous || id.Mode == auth.ModeExpired {
@@ -224,6 +229,8 @@ func cacheHeadersMiddleware(next http.Handler) http.Handler {
 		switch {
 		case strings.HasPrefix(p, "/api/v1/logo/"):
 			// Handler sets explicit public cache headers for cached raster logos
+		case p == "/llms.txt" || p == "/api/ai/v1/openapi.json" || p == "/api/ai/v1/catalog":
+			w.Header().Set("Cache-Control", "public, max-age=300")
 		case strings.HasPrefix(p, "/api/") || p == "/mcp":
 			w.Header().Set("Cache-Control", "no-store")
 		case strings.HasPrefix(p, "/assets/"):

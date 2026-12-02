@@ -421,7 +421,7 @@ const WidgetEditorModal: React.FC = () => {
                     className="press num rounded-xl py-2 px-1 text-center text-xs font-semibold cursor-pointer transition-colors"
                     style={
                       active
-                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
                         : {
                             backgroundColor: 'var(--surface)',
                             color: 'var(--text-secondary)',
@@ -467,8 +467,8 @@ const WidgetEditorModal: React.FC = () => {
               <div className="flex items-center gap-2">
                 <input
                   type="number"
-                  min={180}
-                  max={920}
+                  min={160}
+                  max={960}
                   step={20}
                   value={customHeight}
                   onChange={(e) => setCustomHeight(e.target.value)}
@@ -508,7 +508,7 @@ const WidgetEditorModal: React.FC = () => {
                     className="press inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-xs font-semibold cursor-pointer transition-colors"
                     style={
                       active
-                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
                         : {
                             backgroundColor: 'var(--surface)',
                             color: 'var(--text-secondary)',
@@ -519,7 +519,7 @@ const WidgetEditorModal: React.FC = () => {
                     {dotColor && (
                       <span
                         className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: active ? '#fff' : dotColor }}
+                        style={{ backgroundColor: active ? 'var(--accent-contrast)' : dotColor }}
                       />
                     )}
                     <span>{lbl}</span>
@@ -591,15 +591,15 @@ const WidgetEditorModal: React.FC = () => {
             </div>
             <div className="px-4 py-3 flex items-center justify-between gap-3">
               <span>紧凑顶部总资产抬头（适合 8 列并排布局）</span>
-              <Switch checked={compactHero} onChange={setCompactHero} />
+              <Switch checked={compactHero} onChange={setCompactHero} label="紧凑顶部总资产抬头" />
             </div>
             <div className="px-4 py-3 flex items-center justify-between gap-3">
               <span>显示底部回撤 / 现金水位 / 月度归因副图</span>
-              <Switch checked={showSubChart} onChange={setShowSubChart} />
+              <Switch checked={showSubChart} onChange={setShowSubChart} label="显示底部副图" />
             </div>
             <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <span>显示底部 6 维绩效归因卡片矩阵</span>
-              <Switch checked={showAttribution} onChange={setShowAttribution} />
+              <span>显示底部 4 维绩效归因卡片矩阵</span>
+              <Switch checked={showAttribution} onChange={setShowAttribution} label="显示底部绩效归因卡片矩阵" />
             </div>
           </div>
         )}
@@ -865,8 +865,10 @@ const FeatureManagerModal: React.FC = () => {
     const a = document.createElement('a');
     a.href = url;
     a.download = 'folio-workspace-layout.json';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast('已下载工作台布局配置文件', 'success');
   };
 
@@ -1114,6 +1116,7 @@ const FeatureManagerModal: React.FC = () => {
                   <Switch
                     checked={layout.features.topBar.showMarketIndices}
                     onChange={(v) => updateTopBar({ showMarketIndices: v })}
+                    label="大盘实时指数脉冲条"
                   />
                 </div>
                 <div className="px-4 py-3.5 flex items-center justify-between gap-3">
@@ -1121,6 +1124,7 @@ const FeatureManagerModal: React.FC = () => {
                   <Switch
                     checked={layout.features.topBar.showAccountScope}
                     onChange={(v) => updateTopBar({ showAccountScope: v })}
+                    label="全局券商账户范围切换器"
                   />
                 </div>
                 <div className="px-4 py-3.5 flex items-center justify-between gap-3">
@@ -1128,6 +1132,7 @@ const FeatureManagerModal: React.FC = () => {
                   <Switch
                     checked={layout.features.topBar.showSseBadge}
                     onChange={(v) => updateTopBar({ showSseBadge: v })}
+                    label="SSE 实时推送状态指示徽标"
                   />
                 </div>
                 <div className="px-4 py-3.5 flex items-center justify-between gap-3">
@@ -1135,6 +1140,7 @@ const FeatureManagerModal: React.FC = () => {
                   <Switch
                     checked={layout.features.topBar.showQuickTrade}
                     onChange={(v) => updateTopBar({ showQuickTrade: v })}
+                    label="顶部下单快捷按钮"
                   />
                 </div>
               </div>

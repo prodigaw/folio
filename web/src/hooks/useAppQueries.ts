@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type BootstrapResponse } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
@@ -65,15 +66,21 @@ function readCachedState(isDemo: boolean): StateResponse | undefined {
   return readStoredSnapshot(isDemo)?.data;
 }
 
-function readCachedBootstrap(): BootstrapResponse | undefined {
+function readCachedBootstrap(curveRange: CurveRange, benchmark: string): BootstrapResponse | undefined {
   // Prefer owner tab-ephemeral 3-minute snapshot if present, else demo snapshot.
   const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
   if (!snap || !snap.session || !snap.data) return undefined;
+  const matchedCurve =
+    snap.equityCurve &&
+    snap.equityCurve.range === curveRange &&
+    snap.equityCurve.benchmark === benchmark
+      ? snap.equityCurve.data
+      : null;
   return {
     session: snap.session,
     state: snap.data,
     workspace_layout: snap.workspaceLayout ?? null,
-    equity_curve: snap.equityCurve?.data ?? null,
+    equity_curve: matchedCurve,
   };
 }
 
@@ -162,7 +169,7 @@ export function useBootstrapQuery(enabled = true) {
     enabled,
     staleTime: 30_000,
     retry: 1,
-    placeholderData: () => readCachedBootstrap(),
+    placeholderData: () => readCachedBootstrap(curveRange, effectiveBench),
     queryFn: async () => {
       const res = await api.bootstrap(true, curveRange, effectiveBench);
       qc.setQueryData(['session'], res.session);
@@ -240,17 +247,18 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
 }
 
 export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled = true) {
+  const normBench = benchmark || 'SPY';
   return useQuery({
-    queryKey: ['equity-curve', range, benchmark],
+    queryKey: ['equity-curve', range, normBench],
     enabled,
     placeholderData: (previousData) => {
       const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
-      if (snap?.equityCurve && snap.equityCurve.range === range && snap.equityCurve.benchmark === benchmark) {
+      if (snap?.equityCurve && snap.equityCurve.range === range && snap.equityCurve.benchmark === normBench) {
         return snap.equityCurve.data;
       }
       return previousData;
     },
-    queryFn: () => api.equityCurve(range, benchmark),
+    queryFn: () => api.equityCurve(range, normBench),
     staleTime: 60_000,
   });
 }
@@ -293,8 +301,6 @@ export function useKlinesQuery(
 ) {
   const qc = useQueryClient();
   const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
-  const session = qc.getQueryData<SessionInfo>(['session']);
-  const isDemo = Boolean(session?.is_demo);
   // When SSE live stream is active, last-bar ticks stream incrementally without full-history reloads;
   // relax background reconciliation interval to reduce bandwidth and server load.
   const pollMs = sseConnected
@@ -309,12 +315,15 @@ export function useKlinesQuery(
     enabled: enabled && Boolean(symbol),
     placeholderData: () => {
       if (endDate || !symbol) return undefined;
-      return readCachedKlines(symbol, ktype, extended, isDemo, num);
+      const curSession = qc.getQueryData<SessionInfo>(['session']);
+      if (!curSession) return undefined;
+      return readCachedKlines(symbol, ktype, extended, Boolean(curSession.is_demo), num);
     },
     queryFn: async () => {
       const res = await api.klines(symbol, ktype, num, extended, endDate);
-      if (!endDate && res?.bars?.length) {
-        writeCachedKlines(res, extended, isDemo);
+      const curSession = qc.getQueryData<SessionInfo>(['session']);
+      if (!endDate && res?.bars?.length && curSession) {
+        writeCachedKlines(res, extended, Boolean(curSession.is_demo));
       }
       return res;
     },
@@ -524,14 +533,19 @@ export function useAlertsQuery(enabled = true) {
 
 export function useInvalidatePortfolio() {
   const qc = useQueryClient();
-  return () => {
+  return useCallback(() => {
     void qc.invalidateQueries({ queryKey: ['state'] });
     void qc.invalidateQueries({ queryKey: ['equity-curve'] });
-    void qc.invalidateQueries({ queryKey: ['pulse'] });
+    void qc.invalidateQueries({ queryKey: ['xray'] });
+    void qc.invalidateQueries({ queryKey: ['research-executions'] });
     void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
     void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
     void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });
     void qc.invalidateQueries({ queryKey: ['trade-accounts'] });
     void qc.invalidateQueries({ queryKey: ['trade-orders'] });
-  };
+    void qc.invalidateQueries({ queryKey: ['lab-tax-harvest'] });
+    void qc.invalidateQueries({ queryKey: ['lab-stress-test'] });
+    void qc.invalidateQueries({ queryKey: ['lab-briefing'] });
+    void qc.invalidateQueries({ queryKey: ['alerts'] });
+  }, [qc]);
 }

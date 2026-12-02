@@ -17,10 +17,12 @@ import {
 import type { StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey, type WidgetInstance } from '../../context/WorkspaceLayoutContext';
+import { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
 import { fmtMoney, fmtPct, fmtPrice } from '../../utils/format';
+import { isValidTickerSyntax } from '../../utils/fuzzySearch';
 import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
-import { Badge, Button, Card, DeltaPill, IconButton } from '../ui/Primitives';
+import { Badge, Button, Card, DeltaPill, EmptyState, IconButton, ProgressBar } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
 
 interface ChecklistItem {
@@ -87,7 +89,9 @@ const CustomWatchlistWidget: React.FC<{
   onOpenTrade?: (draft?: TradeDraft) => void;
 }> = ({ page, widget, state, canTrade, onQuickPeek, onOpenTrade }) => {
   const navigate = useNavigate();
+  const { toast } = usePreferences();
   const { updateWidget } = useWorkspaceLayout();
+  const { getPrefetchHandlers } = useSymbolPrefetch(true, canTrade);
   const [input, setInput] = useState('');
 
   const symbols = useMemo<string[]>(() => {
@@ -107,6 +111,10 @@ const CustomWatchlistWidget: React.FC<{
   const addSymbol = (rawVal?: string) => {
     const sym = (rawVal ?? input).trim().toUpperCase().replace(/[^A-Z0-9.-]/g, '');
     if (!sym) return;
+    if (!isValidTickerSyntax(sym)) {
+      toast('请输入有效的美股/ETF 代码（如 NVDA、BRK.B）', 'warning');
+      return;
+    }
     if (!symbols.includes(sym)) {
       updateWidget(page, widget.id, { config: { symbols: [...symbols, sym] } });
     }
@@ -141,26 +149,27 @@ const CustomWatchlistWidget: React.FC<{
       }
     >
       {symbols.length === 0 ? (
-        <div
-          className="rounded-2xl py-6 px-4 text-center space-y-3"
-          style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-        >
-          <p className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-            输入美股代码（如 NVDA、QQQ）添加到你的专属监控板
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
-            {['NVDA', 'AAPL', 'VOO', 'QQQ'].map((quick) => (
-              <button
-                key={quick}
-                type="button"
-                onClick={() => addSymbol(quick)}
-                className="press num rounded-full px-3 py-1 text-xs font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-              >
-                + {quick}
-              </button>
-            ))}
-          </div>
+        <div className="subtle-surface rounded-2xl">
+          <EmptyState
+            compact
+            title="暂无自选监控标的"
+            description="输入美股代码（如 NVDA、QQQ）添加到你的专属监控板"
+            action={
+              <>
+                {['NVDA', 'AAPL', 'VOO', 'QQQ'].map((quick) => (
+                  <button
+                    key={quick}
+                    type="button"
+                    onClick={() => addSymbol(quick)}
+                    className="press num rounded-full px-3 py-1 text-xs font-semibold cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    + {quick}
+                  </button>
+                ))}
+              </>
+            }
+          />
         </div>
       ) : (
         <div className="space-y-2">
@@ -169,14 +178,14 @@ const CustomWatchlistWidget: React.FC<{
             return (
               <div
                 key={sym}
-                onClick={() => (onQuickPeek ? onQuickPeek(sym) : navigate(`/research/${encodeURIComponent(sym)}`))}
-                className="row-hover group flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  boxShadow: 'inset 0 0 0 1px var(--border)',
-                }}
+                className="subtle-surface row-hover group flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  {...getPrefetchHandlers(sym)}
+                  onClick={() => (onQuickPeek ? onQuickPeek(sym) : navigate(`/research/${encodeURIComponent(sym)}`))}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                >
                   <TickerBadge
                     symbol={sym}
                     isEtf={pos?.asset_type === 'ETF'}
@@ -194,9 +203,9 @@ const CustomWatchlistWidget: React.FC<{
                       </div>
                     )}
                   </div>
-                </div>
+                </button>
 
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                   {pos && (
                     <div className="text-right mr-0.5">
                       <div className="num text-[13.5px] font-semibold">{fmtPrice(pos.last_price)}</div>
@@ -349,7 +358,7 @@ const CustomChecklistWidget: React.FC<{
                   className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors"
                   style={
                     it.done
-                      ? { backgroundColor: 'var(--status-success)', color: '#fff' }
+                      ? { backgroundColor: 'var(--status-success)', color: 'var(--accent-contrast)' }
                       : {
                           backgroundColor: 'var(--surface-inset)',
                           boxShadow: 'inset 0 0 0 1.5px var(--border-strong)',
@@ -458,12 +467,13 @@ const CustomMemoWidget: React.FC<{
           </div>
         </div>
       ) : (
-        <div
+        <button
+          type="button"
           onClick={() => {
             setDraft(stored);
             setEditing(true);
           }}
-          className="row-hover rounded-2xl p-4 text-[13px] leading-relaxed whitespace-pre-wrap min-h-[104px] cursor-pointer"
+          className="row-hover w-full text-left rounded-2xl p-4 text-[13px] leading-relaxed whitespace-pre-wrap min-h-[104px] cursor-pointer"
           style={{
             backgroundColor: 'var(--surface-subtle)',
             boxShadow: stored
@@ -473,7 +483,7 @@ const CustomMemoWidget: React.FC<{
           }}
         >
           {stored || '点击此处或右上角「编辑笔记」记录你的投研观察与交易计划。'}
-        </div>
+        </button>
       )}
     </Card>
   );
@@ -544,15 +554,12 @@ const CustomGoalWidget: React.FC<{
         </div>
 
         <div className="space-y-2">
-          <div className="h-2.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{
-                width: `${pct}%`,
-                backgroundColor: reached ? 'var(--status-success)' : 'var(--accent)',
-              }}
-            />
-          </div>
+          <ProgressBar
+            value={pct}
+            max={100}
+            height="sm"
+            color={reached ? 'var(--status-success)' : 'var(--accent)'}
+          />
 
           <div className="flex items-center justify-between gap-2 num text-xs" style={{ color: 'var(--text-secondary)' }}>
             <span>已完成 {pct.toFixed(1)}%</span>
@@ -617,11 +624,8 @@ const CustomShortcutsWidget: React.FC<{
       icon={<Zap className="h-4 w-4" />}
     >
       {links.length === 0 ? (
-        <div
-          className="rounded-2xl py-6 px-4 text-center text-[12.5px]"
-          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-        >
-          可在布局编辑模式下点击调节按钮添加快捷入口
+        <div className="subtle-surface rounded-2xl">
+          <EmptyState compact title="暂无快捷功能入口" description="可在布局编辑模式下点击调节按钮添加快捷入口" />
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

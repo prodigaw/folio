@@ -134,11 +134,11 @@ export function writeCachedKlines(
 
   const existing = memCache.get(key);
   // Avoid shrinking a fuller cached slice with a tiny preview slice (e.g. QuickPeek 90-bar fetch)
-  // unless the existing entry is older than 5 minutes.
+  // while the existing entry is still within its cache TTL.
   if (
     existing &&
     existing.bars.length > cappedBars.length &&
-    Date.now() - existing.savedAt < 5 * 60 * 1000
+    Date.now() - existing.savedAt < entryTtlMs(res.ktype)
   ) {
     return;
   }

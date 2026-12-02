@@ -470,7 +470,7 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
       : fallback.appearance.fontScale;
   const sidebarWidth =
     typeof obj.appearance?.sidebarWidth === 'number' && Number.isFinite(obj.appearance.sidebarWidth)
-      ? Math.max(180, Math.min(280, Math.round(obj.appearance.sidebarWidth)))
+      ? Math.max(200, Math.min(300, Math.round(obj.appearance.sidebarWidth)))
       : fallback.appearance.sidebarWidth;
 
   // Merge nav items ensuring all 5 known routes exist
@@ -653,7 +653,10 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
   const [sessionScope, setSessionScope] = useState<'unknown' | 'owner' | 'demo'>('unknown');
   const cloudWritableRef = useRef(false);
   const hydratedRef = useRef(false);
+  const dirtyBeforeHydrateRef = useRef(false);
   const skipNextUploadRef = useRef(false);
+  const latestLayoutRef = useRef(layout);
+  latestLayoutRef.current = layout;
   const bootLayoutRef = useRef<{ synced: boolean; readonly: boolean; layout: unknown } | null>(null);
 
   // Strictly isolate Demo Mode vs Owner workspace layouts & cloud persistence.
@@ -700,6 +703,7 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
     }
 
     hydratedRef.current = false;
+    dirtyBeforeHydrateRef.current = false;
     skipNextUploadRef.current = true;
     setLayout(loadStoredLayout(false));
 
@@ -708,9 +712,11 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       const res = bootLayoutRef.current;
       bootLayoutRef.current = null;
       cloudWritableRef.current = !res.readonly;
-      if (res.synced && res.layout && typeof res.layout === 'object') {
+      if (res.synced && res.layout && typeof res.layout === 'object' && !dirtyBeforeHydrateRef.current) {
         skipNextUploadRef.current = true;
         setLayout(sanitizeState(res.layout));
+      } else {
+        skipNextUploadRef.current = false;
       }
       hydratedRef.current = true;
       return () => {
@@ -723,14 +729,26 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       .then((res) => {
         if (!active) return;
         cloudWritableRef.current = !res.readonly;
+        if (dirtyBeforeHydrateRef.current) {
+          hydratedRef.current = true;
+          if (cloudWritableRef.current) {
+            void api.saveWorkspaceLayout(latestLayoutRef.current).catch(() => {});
+          }
+          return;
+        }
         if (res.synced && res.layout && typeof res.layout === 'object') {
           skipNextUploadRef.current = true;
           setLayout(sanitizeState(res.layout));
+        } else {
+          skipNextUploadRef.current = false;
         }
         hydratedRef.current = true;
       })
       .catch(() => {
-        if (active) hydratedRef.current = true;
+        if (active) {
+          skipNextUploadRef.current = false;
+          hydratedRef.current = true;
+        }
       });
 
     return () => {
@@ -753,7 +771,18 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       document.documentElement.setAttribute('data-density', layout.appearance.density);
       document.documentElement.setAttribute('data-font-scale', layout.appearance.fontScale);
     }
-    if (sessionScope !== 'owner' || !hydratedRef.current || !cloudWritableRef.current || isTestEnv) {
+    if (sessionScope !== 'owner' || isTestEnv) {
+      return;
+    }
+    if (!hydratedRef.current) {
+      if (skipNextUploadRef.current) {
+        skipNextUploadRef.current = false;
+      } else {
+        dirtyBeforeHydrateRef.current = true;
+      }
+      return;
+    }
+    if (!cloudWritableRef.current) {
       return;
     }
     if (skipNextUploadRef.current) {
@@ -784,7 +813,7 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
         ...patch,
         sidebarWidth:
           patch.sidebarWidth !== undefined
-            ? Math.max(180, Math.min(280, Math.round(patch.sidebarWidth)))
+            ? Math.max(200, Math.min(300, Math.round(patch.sidebarWidth)))
             : prev.appearance.sidebarWidth,
       },
     }));

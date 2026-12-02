@@ -108,10 +108,10 @@ func (s *Service) accountLock(acctID string) *sync.Mutex {
 	return lk
 }
 
-func (s *Service) isAccountAllowed(acctID, acctLabel string) bool {
+func (s *Service) isAccountAllowed(broker, acctID, acctLabel string) bool {
 	cfg := s.cfgMgr.Current()
 	allowed := cfg.Trading.AllowedAccounts
-	if len(allowed) == 0 && s.Mode() != "mock" {
+	if len(allowed) == 0 && s.Mode() != "mock" && (broker == "" || strings.EqualFold(broker, "schwab")) {
 		allowed = cfg.Schwab.AccountHashes
 	}
 	if len(allowed) == 0 {
@@ -267,16 +267,11 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 			a.Positions[p.Symbol] += domain.Float64(p.Quantity, 4)
 		}
 		for _, a := range byAcct {
-			if s.isAccountAllowed(a.AccountID, a.Account) {
+			if s.isAccountAllowed(a.Broker, a.AccountID, a.Account) {
 				accounts = append(accounts, *a)
 			}
 		}
 	} else {
-		cfg := s.cfgMgr.Current()
-		allowed := cfg.Trading.AllowedAccounts
-		if len(allowed) == 0 {
-			allowed = cfg.Schwab.AccountHashes
-		}
 		adapters := s.activeAdapters()
 		var lastErr error
 		for _, ad := range adapters {
@@ -297,7 +292,7 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 				posMap[p.AccountID][p.Symbol] += domain.Float64(p.Quantity, 4)
 			}
 			for _, a := range bRes.Accounts {
-				if len(allowed) > 0 && !schwab.AccountMatchesFilter("", a.ID, a.AccountNumberMasked, allowed) {
+				if !s.isAccountAllowed(ad.ID(), a.ID, a.AccountNumberMasked) {
 					continue
 				}
 				cb := cashMap[a.ID]
@@ -716,7 +711,16 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			slog.Error("save live trade order failed", "order_id", order.OrderID, "err", saveErr)
 		}
 		s.invalidateAccountCache()
-		go s.engine.RefreshPositions(context.Background(), "trade")
+		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("post-trade position refresh panicked", "recover", rec)
+				}
+			}()
+			rCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			s.engine.RefreshPositions(rCtx, "trade")
+		}()
 	} else {
 		prefix := "MOCK-"
 		if mode == "dry_run" {
@@ -839,7 +843,7 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 		if accountHash != "" && o.AccountID != accountHash && o.Account != accountHash {
 			return domain.TradeOrder{}, &TradeError{Status: 403, Code: "account_mismatch", Message: "委托归属账户不匹配"}
 		}
-		if !s.isAccountAllowed(o.AccountID, o.Account) {
+		if !s.isAccountAllowed(o.Broker, o.AccountID, o.Account) {
 			return domain.TradeOrder{}, &TradeError{Status: 403, Code: "account_not_allowed", Message: "指定账户不在允许交易白名单内"}
 		}
 		if !domain.IsOrderActive(o.Status) {
@@ -938,7 +942,7 @@ func computeNotionalAndShares(spec domain.OrderSpec, refPrice float64) (shares f
 func (s *Service) computeHifoSellPreview(ctx context.Context, acct domain.TradeAccount, symbol string, qty, refPrice float64) *domain.HifoSellPreview {
 	var openLots []domain.OpenTaxLot
 	if s.ledgerSvc != nil {
-		openLots, _ = s.ledgerSvc.OpenLots(ctx, symbol, acct.AccountID, "hifo", false)
+		openLots, _ = s.ledgerSvc.OpenLots(ctx, symbol, acct.AccountID, "", false)
 	}
 	if len(openLots) == 0 {
 		if held := acct.Positions[symbol]; held > 0 {

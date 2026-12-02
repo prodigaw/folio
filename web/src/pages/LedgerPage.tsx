@@ -18,8 +18,10 @@ import {
   useLedgerTaxLotsQuery,
   useLedgerTransactionsQuery,
 } from '../hooks/useAppQueries';
+import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { BrokerTransaction, CostBasisMethod, StateResponse } from '../types/api';
-import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
+import { scopePortfolio } from '../utils/portfolioScope';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
@@ -31,6 +33,8 @@ import {
   DeltaPill,
   EmptyState,
   PageHeaderCard,
+  ProgressBar,
+  QueryErrorPanel,
   SectionHeader,
   SegmentedControl,
   Skeleton,
@@ -41,10 +45,6 @@ import { TickerBadge } from '../components/ui/TickerBadge';
 
 type LedgerTab = 'tax_lots' | 'dividends' | 'transactions';
 const LEDGER_TABS: LedgerTab[] = ['tax_lots', 'dividends', 'transactions'];
-
-const TickerChip: React.FC<{ symbol: string }> = ({ symbol }) => (
-  <TickerBadge symbol={symbol} size="sm" className="h-8 w-8 rounded-xl" />
-);
 
 function txBadgeTone(t: BrokerTransaction): 'up' | 'down' | 'accent' | 'info' | 'warning' | 'neutral' {
   if (t.side === 'BUY') return 'up';
@@ -67,6 +67,7 @@ export const LedgerPage: React.FC<{
   const { privacy, accountScope, ledgerMethod, setLedgerMethod, toast } = usePreferences();
   const { editMode } = useWorkspaceLayout();
   const invalidate = useInvalidatePortfolio();
+  const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
 
   const rawTab = searchParams.get('tab') as LedgerTab | null;
   const tab: LedgerTab = rawTab && LEDGER_TABS.includes(rawTab) ? rawTab : 'tax_lots';
@@ -83,17 +84,35 @@ export const LedgerPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
 
-  const { data: lotsData, isLoading: lotsLoading } = useLedgerTaxLotsQuery(
+  const {
+    data: lotsData,
+    isLoading: lotsLoading,
+    isError: lotsError,
+    error: lotsErrObj,
+    refetch: refetchLots,
+  } = useLedgerTaxLotsQuery(
     ledgerMethod,
     accountScope,
     days,
     tab === 'tax_lots' || editMode
   );
-  const { data: txData, isLoading: txLoading } = useLedgerTransactionsQuery(
+  const {
+    data: txData,
+    isLoading: txLoading,
+    isError: txError,
+    error: txErrObj,
+    refetch: refetchTx,
+  } = useLedgerTransactionsQuery(
     { type: txType, symbol: txSymbol, account: accountScope, days },
     tab === 'transactions' || editMode
   );
-  const { data: divData, isLoading: divLoading } = useLedgerDividendsQuery(
+  const {
+    data: divData,
+    isLoading: divLoading,
+    isError: divError,
+    error: divErrObj,
+    refetch: refetchDiv,
+  } = useLedgerDividendsQuery(
     accountScope,
     tab === 'dividends' || editMode
   );
@@ -233,18 +252,7 @@ export const LedgerPage: React.FC<{
                 {winRate !== null ? `${winRate.toFixed(1)}%` : '—'}
               </div>
               <div className="space-y-1.5">
-                <div
-                  className="h-1.5 w-full rounded-full overflow-hidden"
-                  style={{ backgroundColor: 'var(--surface-inset)' }}
-                >
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${winRate !== null ? Math.max(0, Math.min(100, winRate)) : 0}%`,
-                      backgroundColor: 'var(--accent)',
-                    }}
-                  />
-                </div>
+                <ProgressBar value={winRate !== null ? Math.max(0, Math.min(100, winRate)) : 0} height="xs" />
                 <div className="flex items-center justify-between text-[11.5px] num" style={{ color: 'var(--text-muted)' }}>
                   <span>均盈 {fmtMoney(summary?.avg_win ?? 0, privacy)}</span>
                   <span>均亏 {fmtMoney(summary?.avg_loss ?? 0, privacy)}</span>
@@ -277,7 +285,9 @@ export const LedgerPage: React.FC<{
             title={widget.title || '已实现交易配对明细'}
             subtitle={widget.subtitle || `按分账户隔离计算，当前配对算法：${ledgerMethod.toUpperCase()}（同价位优先旧仓）`}
           >
-            {lotsLoading ? (
+            {lotsError && !lotsData ? (
+              <QueryErrorPanel title="已实现交易加载失败" error={lotsErrObj} onRetry={refetchLots} />
+            ) : lotsLoading ? (
               <Skeleton className="h-56" />
             ) : realizedTrades.length === 0 ? (
               <EmptyState title="当前窗口暂无已平仓卖出记录" />
@@ -302,7 +312,14 @@ export const LedgerPage: React.FC<{
                         return (
                           <React.Fragment key={tr.tx_id}>
                             <tr
+                              tabIndex={0}
                               onClick={() => setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }));
+                                }
+                              }}
                               className="cursor-pointer"
                             >
                               <td>
@@ -313,9 +330,19 @@ export const LedgerPage: React.FC<{
                                   >
                                     {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                                   </span>
-                                  <TickerChip symbol={tr.symbol} />
+                                  <TickerBadge symbol={tr.symbol} size="sm" />
                                   <div>
-                                    <div className="num text-[13.5px] font-bold">{tr.symbol}</div>
+                                    <button
+                                      type="button"
+                                      {...getPrefetchHandlers(tr.symbol)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        navigate(`/research/${encodeURIComponent(tr.symbol)}`);
+                                      }}
+                                      className="num text-[13.5px] font-bold cursor-pointer hover:underline"
+                                    >
+                                      {tr.symbol}
+                                    </button>
                                     <div className="num text-xs whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
                                       {tr.trade_date}
                                     </div>
@@ -389,11 +416,12 @@ export const LedgerPage: React.FC<{
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <TickerChip symbol={tr.symbol} />
+                            <TickerBadge symbol={tr.symbol} size="sm" />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
+                                  {...getPrefetchHandlers(tr.symbol)}
                                   onClick={() => navigate(`/research/${encodeURIComponent(tr.symbol)}`)}
                                   className="num text-[15px] font-bold cursor-pointer hover:underline"
                                 >
@@ -533,12 +561,20 @@ export const LedgerPage: React.FC<{
                       {openLots.map((l) => (
                         <tr
                           key={l.lot_id}
+                          {...getPrefetchHandlers(l.symbol)}
                           onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              navigate(`/research/${encodeURIComponent(l.symbol)}`);
+                            }
+                          }}
                           className="cursor-pointer"
                         >
                           <td>
                             <div className="flex items-center gap-2.5">
-                              <TickerChip symbol={l.symbol} />
+                              <TickerBadge symbol={l.symbol} size="sm" />
                               <div className="min-w-0">
                                 <div className="num text-[13.5px] font-bold">{l.symbol}</div>
                                 <div className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
@@ -566,7 +602,16 @@ export const LedgerPage: React.FC<{
                   {openLots.map((l) => (
                     <div
                       key={l.lot_id}
+                      {...getPrefetchHandlers(l.symbol)}
                       onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          navigate(`/research/${encodeURIComponent(l.symbol)}`);
+                        }
+                      }}
                       className="rounded-2xl p-3.5 space-y-2.5 cursor-pointer"
                       style={{
                         backgroundColor: 'var(--surface-subtle)',
@@ -575,7 +620,7 @@ export const LedgerPage: React.FC<{
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <TickerChip symbol={l.symbol} />
+                          <TickerBadge symbol={l.symbol} size="sm" />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="num text-[14.5px] font-bold">{l.symbol}</span>
@@ -646,7 +691,9 @@ export const LedgerPage: React.FC<{
               </div>
             }
           >
-            {txLoading ? (
+            {txError && !txData ? (
+              <QueryErrorPanel title="成交流水加载失败" error={txErrObj} onRetry={refetchTx} />
+            ) : txLoading ? (
               <Skeleton className="h-60" />
             ) : items.length === 0 ? (
               <EmptyState title="暂无流水记录" />
@@ -680,6 +727,7 @@ export const LedgerPage: React.FC<{
                             {t.symbol ? (
                               <button
                                 type="button"
+                                {...getPrefetchHandlers(t.symbol)}
                                 onClick={() => navigate(`/research/${encodeURIComponent(t.symbol)}`)}
                                 className="inline-flex items-center gap-2 num font-bold text-[13.5px] cursor-pointer hover:underline"
                               >
@@ -691,7 +739,7 @@ export const LedgerPage: React.FC<{
                             )}
                           </td>
                           <td className="num text-right font-medium">
-                            {t.quantity > 0 ? `${fmtQty(t.quantity)} @ ${fmtPrice(t.price)}` : '—'}
+                            {t.quantity > 0 ? `${fmtQty(t.quantity, privacy)} @ ${fmtPrice(t.price)}` : '—'}
                           </td>
                           <td
                             className="num text-right font-semibold"
@@ -700,7 +748,7 @@ export const LedgerPage: React.FC<{
                             {fmtMoney(t.net_amount, privacy, true)}
                           </td>
                           <td className="text-xs truncate max-w-[280px]" style={{ color: 'var(--text-muted)' }}>
-                            {t.description}
+                            {maskMoneyInText(t.description, privacy)}
                           </td>
                         </tr>
                       ))}
@@ -721,13 +769,14 @@ export const LedgerPage: React.FC<{
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          {t.symbol && <TickerChip symbol={t.symbol} />}
+                          {t.symbol && <TickerBadge symbol={t.symbol} size="sm" />}
                           <div className="space-y-1 min-w-0">
                             <div className="flex items-center gap-2">
                               <Badge tone={txBadgeTone(t)}>{t.side || t.tx_type}</Badge>
                               {t.symbol ? (
                                 <button
                                   type="button"
+                                  {...getPrefetchHandlers(t.symbol)}
                                   onClick={() => navigate(`/research/${encodeURIComponent(t.symbol)}`)}
                                   className="num text-[14.5px] font-bold cursor-pointer hover:underline"
                                 >
@@ -754,7 +803,7 @@ export const LedgerPage: React.FC<{
                           </div>
                           {t.quantity > 0 && (
                             <div className="num text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                              {fmtQty(t.quantity)} @ {fmtPrice(t.price)}
+                              {fmtQty(t.quantity, privacy)} @ {fmtPrice(t.price)}
                             </div>
                           )}
                         </div>
@@ -765,7 +814,7 @@ export const LedgerPage: React.FC<{
                           className="pt-2 text-xs leading-snug"
                           style={{ borderTop: '1px solid var(--border)', color: 'var(--text-muted)' }}
                         >
-                          {t.description}
+                          {maskMoneyInText(t.description, privacy)}
                         </div>
                       )}
                     </div>
@@ -794,7 +843,7 @@ export const LedgerPage: React.FC<{
                     size="lg"
                     label="已真实入账股息"
                     value={fmtMoney(divData?.received_total ?? 0, privacy)}
-                    valueColor="var(--market-up)"
+                    valueColor="var(--accent)"
                     hint={`共 ${received.length} 笔入账记录`}
                   />
                 </div>
@@ -834,7 +883,9 @@ export const LedgerPage: React.FC<{
                 </div>
               </div>
 
-              {divLoading ? (
+              {divError && !divData ? (
+                <QueryErrorPanel title="股息账本加载失败" error={divErrObj} onRetry={refetchDiv} />
+              ) : divLoading ? (
                 <Skeleton className="h-48" />
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -853,14 +904,12 @@ export const LedgerPage: React.FC<{
                       <>
                         <div className="hidden md:block overflow-x-auto max-h-[340px] overflow-y-auto">
                           <table className="w-full dense-table text-left">
-                            <thead className="sticky top-0 z-10">
+                            <thead className="sticky top-0 z-10 [--table-head-bg:var(--surface-subtle)]">
                               <tr>
-                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>到账日</th>
-                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>标的</th>
-                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>账户</th>
-                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                                  净金额
-                                </th>
+                                <th>到账日</th>
+                                <th>标的</th>
+                                <th>账户</th>
+                                <th className="text-right">净金额</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -873,8 +922,9 @@ export const LedgerPage: React.FC<{
                                       {sym ? (
                                         <button
                                           type="button"
+                                          {...getPrefetchHandlers(sym)}
                                           onClick={() => navigate(`/research/${encodeURIComponent(sym)}`)}
-                                          title={d.description || sym}
+                                          title={maskMoneyInText(d.description || sym, privacy)}
                                           className="num font-bold cursor-pointer hover:underline"
                                         >
                                           {sym}
@@ -883,9 +933,9 @@ export const LedgerPage: React.FC<{
                                         <span
                                           className="text-xs font-medium"
                                           style={{ color: 'var(--text-secondary)' }}
-                                          title={d.description || undefined}
+                                          title={d.description ? maskMoneyInText(d.description, privacy) : undefined}
                                         >
-                                          {d.description || '—'}
+                                          {maskMoneyInText(d.description || '—', privacy)}
                                         </span>
                                       )}
                                     </td>
@@ -894,7 +944,7 @@ export const LedgerPage: React.FC<{
                                     </td>
                                     <td
                                       className="num text-right font-semibold"
-                                      style={{ color: directionColor(d.net_amount) }}
+                                      style={{ color: 'var(--accent)' }}
                                     >
                                       {fmtMoney(d.net_amount, privacy, true)}
                                     </td>
@@ -911,6 +961,7 @@ export const LedgerPage: React.FC<{
                             return (
                               <div
                                 key={d.tx_id}
+                                {...(sym ? getPrefetchHandlers(sym) : {})}
                                 onClick={sym ? () => navigate(`/research/${encodeURIComponent(sym)}`) : undefined}
                                 className={`rounded-xl p-3 flex items-center justify-between gap-2 ${sym ? 'cursor-pointer' : ''}`}
                                 style={{
@@ -919,10 +970,10 @@ export const LedgerPage: React.FC<{
                                 }}
                               >
                                 <div className="flex items-center gap-2.5 min-w-0">
-                                  {sym && <TickerChip symbol={sym} />}
+                                  {sym && <TickerBadge symbol={sym} size="sm" />}
                                   <div className="min-w-0">
                                     <div className="num text-[14px] font-bold truncate">
-                                      {sym || d.description || '现金股息'}
+                                      {sym || maskMoneyInText(d.description || '现金股息', privacy)}
                                     </div>
                                     <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                                       {d.date} · {d.account_label}
@@ -931,7 +982,7 @@ export const LedgerPage: React.FC<{
                                 </div>
                                 <div
                                   className="num text-[15px] font-semibold shrink-0"
-                                  style={{ color: directionColor(d.net_amount) }}
+                                  style={{ color: 'var(--accent)' }}
                                 >
                                   {fmtMoney(d.net_amount, privacy, true)}
                                 </div>
@@ -958,19 +1009,13 @@ export const LedgerPage: React.FC<{
                       <>
                         <div className="hidden md:block overflow-x-auto max-h-[340px] overflow-y-auto">
                           <table className="w-full dense-table text-left">
-                            <thead className="sticky top-0 z-10">
+                            <thead className="sticky top-0 z-10 [--table-head-bg:var(--surface-subtle)]">
                               <tr>
-                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>除息日</th>
-                                <th style={{ backgroundColor: 'var(--surface-subtle)' }}>标的</th>
-                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                                  持股数
-                                </th>
-                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                                  每股派息
-                                </th>
-                                <th className="text-right" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                                  预计到账
-                                </th>
+                                <th>除息日</th>
+                                <th>标的</th>
+                                <th className="text-right">持股数</th>
+                                <th className="text-right">每股派息</th>
+                                <th className="text-right">预计到账</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -981,6 +1026,7 @@ export const LedgerPage: React.FC<{
                                     <div className="flex items-center gap-1.5">
                                       <button
                                         type="button"
+                                        {...getPrefetchHandlers(u.symbol)}
                                         onClick={() => navigate(`/research/${encodeURIComponent(u.symbol)}`)}
                                         className="num font-bold cursor-pointer hover:underline"
                                       >
@@ -1004,6 +1050,7 @@ export const LedgerPage: React.FC<{
                           {upcoming.map((u, idx) => (
                             <div
                               key={`${u.symbol}-${u.ex_date}-${idx}`}
+                              {...getPrefetchHandlers(u.symbol)}
                               onClick={() => navigate(`/research/${encodeURIComponent(u.symbol)}`)}
                               className="rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
                               style={{
@@ -1012,7 +1059,7 @@ export const LedgerPage: React.FC<{
                               }}
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
-                                <TickerChip symbol={u.symbol} />
+                                <TickerBadge symbol={u.symbol} size="sm" />
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5">
                                     <span className="num text-[14px] font-bold">{u.symbol}</span>
@@ -1041,26 +1088,7 @@ export const LedgerPage: React.FC<{
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 190, lg: 250, xl: 310, auto: 184 });
-        const rawPos = state?.portfolio?.positions ?? [];
-        const scopedPos =
-          !accountScope || accountScope === 'ALL'
-            ? rawPos
-            : rawPos.flatMap((p) => {
-                const lots = (p.lots ?? []).filter(
-                  (l) => l.account === accountScope || l.account_id === accountScope
-                );
-                if (lots.length === 0) return [];
-                const lotQty = lots.reduce((s, l) => s + l.quantity, 0);
-                const ratio = p.quantity > 0 ? lotQty / p.quantity : 0;
-                return [
-                  {
-                    ...p,
-                    quantity: lotQty,
-                    annual_dividend: (p.annual_dividend ?? 0) * ratio,
-                    lots,
-                  },
-                ];
-              });
+        const scopedPos = scopePortfolio(state?.portfolio, { accountScope })?.positions ?? [];
         return (
           <Card
             icon={<Coins className="h-4 w-4" />}
@@ -1096,7 +1124,12 @@ export const LedgerPage: React.FC<{
                   {
                     label: '已实现总盈亏',
                     value: fmtMoney(summary.total_realized_pl ?? 0, privacy, true),
-                    tone: (summary.total_realized_pl ?? 0) >= 0 ? 'up' : 'down',
+                    tone:
+                      (summary.total_realized_pl ?? 0) > 0
+                        ? 'up'
+                        : (summary.total_realized_pl ?? 0) < 0
+                          ? 'down'
+                          : 'default',
                   },
                   {
                     label: '交易胜率',
@@ -1126,12 +1159,7 @@ export const LedgerPage: React.FC<{
                 aria-label="统计时间窗口"
                 value={days}
                 onChange={(e) => setDays(Number(e.target.value))}
-                className="h-9 rounded-full px-3.5 text-[12.5px] font-medium outline-none cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--surface-inset)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text)',
-                }}
+                className="field !h-9 !w-auto !rounded-full px-3.5 text-[12.5px] font-medium cursor-pointer"
               >
                 <option value={0}>全部历史</option>
                 <option value={30}>近 30 天</option>

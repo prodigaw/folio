@@ -37,17 +37,33 @@ export function fmtSignedDollar(val: number | null | undefined, decimals = 2, pr
  * Redacts absolute currency / USD amounts inside free-form briefing narrative text
  * when global privacy mode is enabled, while preserving percentages, Beta, and structure.
  */
-export function maskMoneyInText(text: string): string {
-  if (!text) return text;
+export function maskMoneyInText(text: string, privacy = true): string {
+  if (!privacy || !text) return text;
   return text
     .replace(/(?:[+-]\s*)?(?:US|HK|CN)?[$¥￥]\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:[KMBT]|万|亿))?/gi, '••••')
     .replace(/[+-]?\d[\d,]*(?:\.\d+)?\s*(?:USD|HKD|CNY|RMB)\b/gi, '••••');
 }
 
-export function fmtPct(val: number | null | undefined, signed = true): string {
+export function fmtPct(val: number | null | undefined, signed = true, decimals = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   const sign = signed && val > 0 ? '+' : '';
-  return `${sign}${val.toFixed(2)}%`;
+  return `${sign}${val.toFixed(decimals)}%`;
+}
+
+export function fmtInt(val: number | null | undefined, privacy = false): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (privacy) return '••••';
+  return Math.round(val).toLocaleString('en-US');
+}
+
+export function fmtCompactNumber(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  const abs = Math.abs(val);
+  const sign = val < 0 ? '-' : '';
+  if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}${Math.round(abs).toLocaleString('en-US')}`;
 }
 
 export function fmtQty(val: number | null | undefined, privacy = false): string {

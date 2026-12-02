@@ -159,7 +159,7 @@ func (s *Server) writeCachedEndpoint(
 		return
 	}
 	etag := computeWeakETag(etagScope, raw)
-	if !skipCache && ttl > 0 && s.respCache != nil {
+	if ttl > 0 && s.respCache != nil {
 		s.respCache.Set(cacheKey, respCacheEntry{
 			raw:       raw,
 			etag:      etag,

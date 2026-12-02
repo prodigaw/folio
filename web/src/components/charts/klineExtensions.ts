@@ -1,5 +1,7 @@
 import { registerIndicator, registerOverlay, type KLineData } from 'klinecharts';
 import type { KlineBar, SymbolExecutionsResponse } from '../../types/api';
+import { fmtCompactNumber } from '../../utils/format';
+import { colorWithAlpha } from '../../utils/themeTokens';
 
 let registered = false;
 
@@ -46,6 +48,7 @@ export interface MeasureExtendData {
   textColor: string;
   bgColor: string;
   borderColor: string;
+  fontFamily?: string;
 }
 
 export interface CompareExtendData {
@@ -478,7 +481,7 @@ function drawRefGuideLines(
   }
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 4]);
-  ctx.font = '600 9.5px Inter, system-ui, sans-serif';
+  ctx.font = '600 9.5px "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'bottom';
   for (const lv of levels) {
@@ -920,7 +923,7 @@ export function ensureKLineExtensionsRegistered(): void {
       const pct = p0.value !== 0 ? (delta / p0.value) * 100 : 0;
       const isUp = delta >= 0;
       const accent = isUp ? ext?.upColor || '#22d39a' : ext?.downColor || '#ff5c6c';
-      const fillTint = isUp ? 'rgba(34, 211, 154, 0.10)' : 'rgba(255, 92, 108, 0.10)';
+      const fillTint = colorWithAlpha(accent, 0.11);
 
       const dataList = chart.getDataList();
       const idx0 = p0.dataIndex ?? 0;
@@ -936,16 +939,9 @@ export function ensureKLineExtensionsRegistered(): void {
       const ts1 = p1.timestamp ?? dataList[endIdx]?.timestamp ?? ts0;
       const daySpan = Math.max(0, Math.round(Math.abs(ts1 - ts0) / 86_400_000));
 
-      const fmtVol = (v: number) => {
-        if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
-        if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
-        if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
-        return `${Math.round(v)}`;
-      };
-
       const sign = delta >= 0 ? '+' : '';
       const line1 = `${sign}${delta.toFixed(2)} (${sign}${pct.toFixed(2)}%)`;
-      const line2 = `${barSpan}根${daySpan > 0 ? ` · ${daySpan}天` : ''}${volSum > 0 ? ` · 量 ${fmtVol(volSum)}` : ''}`;
+      const line2 = `${barSpan}根${daySpan > 0 ? ` · ${daySpan}天` : ''}${volSum > 0 ? ` · 量 ${fmtCompactNumber(volSum)}` : ''}`;
 
       const rectX = Math.min(c0.x, c1.x);
       const rectY = Math.min(c0.y, c1.y);
@@ -992,6 +988,7 @@ export function ensureKLineExtensionsRegistered(): void {
             paddingRight: 8,
             paddingTop: 4,
             paddingBottom: 4,
+            family: ext?.fontFamily || '"Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
             size: 10.5,
             weight: 600,
           },

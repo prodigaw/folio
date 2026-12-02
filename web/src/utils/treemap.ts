@@ -27,7 +27,7 @@ export function layoutTreemap<T>(
   height: number,
   options?: TreemapOptions
 ): Array<TreemapRect<T>> {
-  const filtered = items.filter((it) => it.value > 0);
+  const filtered = items.filter((it) => Number.isFinite(it.value) && it.value > 0);
   const valid = options?.preserveOrder ? filtered : filtered.sort((a, b) => b.value - a.value);
   if (!valid.length || width <= 0 || height <= 0) return [];
 

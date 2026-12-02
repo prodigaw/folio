@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 
 const failedLogoCache = new Set<string>();
 const loadedLogoCache = new Set<string>();
@@ -31,13 +31,16 @@ export const TickerBadge: React.FC<{
   className?: string;
 }> = React.memo(({ symbol, isEtf = false, size = 'md', className = '' }) => {
   const sym = symbol.trim().toUpperCase();
+  const [prevSym, setPrevSym] = useState(sym);
   const [failed, setFailed] = useState<boolean>(() => !sym || failedLogoCache.has(sym));
   const [loaded, setLoaded] = useState<boolean>(() => Boolean(sym && loadedLogoCache.has(sym)));
 
-  useEffect(() => {
+  // Synchronously align state on symbol change before paint to prevent a 1-frame stale logo flash.
+  if (prevSym !== sym) {
+    setPrevSym(sym);
     setFailed(!sym || failedLogoCache.has(sym));
     setLoaded(Boolean(sym && loadedLogoCache.has(sym)));
-  }, [sym]);
+  }
 
   const showImage = Boolean(sym) && !failed;
   const src = `/api/v1/logo/${encodeURIComponent(sym)}?v=3`;
@@ -50,7 +53,7 @@ export const TickerBadge: React.FC<{
         loaded
           ? {
               fontWeight: 700,
-              backgroundColor: '#ffffff',
+              backgroundColor: 'var(--logo-plate)',
               boxShadow: 'inset 0 0 0 1px var(--border-strong)',
             }
           : isEtf

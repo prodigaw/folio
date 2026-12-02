@@ -472,3 +472,143 @@ func (s *Store) DeleteBrokerToken(ctx context.Context, broker string) error {
 		return err
 	})
 }
+
+// AITokenRecord represents a revocable read-only Bearer token for external AI clients (MCP & /api/ai/v1/*).
+// Plaintext tokens are never persisted; only SHA-256 hex hashes and display prefixes are stored.
+type AITokenRecord struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	TokenPrefix string `json:"token_prefix"`
+	TokenHash   string `json:"-"`
+	Scopes      string `json:"scopes"`
+	CreatedAt   string `json:"created_at"`
+	LastUsedAt  string `json:"last_used_at,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	RevokedAt   string `json:"revoked_at,omitempty"`
+	Expired     bool   `json:"expired"`
+	Active      bool   `json:"active"`
+}
+
+func hydrateAITokenStatus(rec *AITokenRecord, now time.Time) {
+	if rec.RevokedAt != "" {
+		rec.Active = false
+		return
+	}
+	if rec.ExpiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339, rec.ExpiresAt); err == nil && now.After(exp) {
+			rec.Expired = true
+			rec.Active = false
+			return
+		}
+	}
+	rec.Active = true
+}
+
+func (s *Store) CreateAIToken(ctx context.Context, rec AITokenRecord) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if rec.CreatedAt == "" {
+		rec.CreatedAt = nowISO
+	}
+	if rec.Scopes == "" {
+		rec.Scopes = "readonly"
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO ai_tokens (id, name, token_prefix, token_hash, scopes, created_at, last_used_at, expires_at, revoked_at)
+			VALUES (?, ?, ?, ?, ?, ?, '', ?, '')
+		`, rec.ID, rec.Name, rec.TokenPrefix, rec.TokenHash, rec.Scopes, rec.CreatedAt, rec.ExpiresAt)
+		return err
+	})
+}
+
+func (s *Store) ListAITokens(ctx context.Context) ([]AITokenRecord, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, name, token_prefix, token_hash, scopes, created_at, last_used_at, expires_at, revoked_at
+		FROM ai_tokens
+		ORDER BY CASE WHEN revoked_at = '' THEN 0 ELSE 1 END, created_at DESC
+		LIMIT 100
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	out := make([]AITokenRecord, 0)
+	for rows.Next() {
+		var rec AITokenRecord
+		if err := rows.Scan(&rec.ID, &rec.Name, &rec.TokenPrefix, &rec.TokenHash, &rec.Scopes, &rec.CreatedAt, &rec.LastUsedAt, &rec.ExpiresAt, &rec.RevokedAt); err != nil {
+			return nil, err
+		}
+		hydrateAITokenStatus(&rec, now)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CountActiveAITokens(ctx context.Context) (int, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT expires_at FROM ai_tokens WHERE revoked_at = ''`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	count := 0
+	for rows.Next() {
+		var expS string
+		if err := rows.Scan(&expS); err != nil {
+			return 0, err
+		}
+		if expS != "" {
+			if exp, err := time.Parse(time.RFC3339, expS); err == nil && now.After(exp) {
+				continue
+			}
+		}
+		count++
+	}
+	return count, rows.Err()
+}
+
+func (s *Store) FindActiveAITokenByHash(ctx context.Context, tokenHash string) (AITokenRecord, bool, error) {
+	var rec AITokenRecord
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT id, name, token_prefix, token_hash, scopes, created_at, last_used_at, expires_at, revoked_at
+		FROM ai_tokens WHERE token_hash = ?
+	`, tokenHash).Scan(&rec.ID, &rec.Name, &rec.TokenPrefix, &rec.TokenHash, &rec.Scopes, &rec.CreatedAt, &rec.LastUsedAt, &rec.ExpiresAt, &rec.RevokedAt)
+	if err == sql.ErrNoRows {
+		return AITokenRecord{}, false, nil
+	}
+	if err != nil {
+		return AITokenRecord{}, false, err
+	}
+	hydrateAITokenStatus(&rec, time.Now().UTC())
+	if !rec.Active {
+		return AITokenRecord{}, false, nil
+	}
+	return rec, true, nil
+}
+
+func (s *Store) TouchAITokenLastUsed(ctx context.Context, id string) {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	_ = s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE ai_tokens SET last_used_at = ? WHERE id = ? AND revoked_at = ''`, nowISO, id)
+		return err
+	})
+}
+
+func (s *Store) RevokeAIToken(ctx context.Context, id string) (bool, error) {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	var changed bool
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE ai_tokens SET revoked_at = ? WHERE id = ? AND revoked_at = ''`, nowISO, strings.TrimSpace(id))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		changed = n > 0
+		return nil
+	})
+	return changed, err
+}

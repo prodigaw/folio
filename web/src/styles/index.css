@@ -51,8 +51,26 @@
   /* Market Direction Tokens — Default US (Green Up / Red Down) */
   --market-up: #0b8756;
   --market-up-soft: rgba(11, 135, 86, 0.12);
+  --market-up-contrast: #ffffff;
   --market-down: #d9383e;
   --market-down-soft: rgba(217, 56, 62, 0.12);
+  --market-down-contrast: #ffffff;
+  --status-danger-contrast: #ffffff;
+
+  /* Overlay, Plate & Table Tokens */
+  --backdrop-scrim: rgba(7, 8, 11, 0.52);
+  --logo-plate: #ffffff;
+  --sticky-col-shadow: rgba(15, 18, 30, 0.14);
+  --table-head-bg: var(--surface);
+
+  /* Categorical Chart Palette */
+  --chart-1: #5b4dff;
+  --chart-2: #2563eb;
+  --chart-3: #0b8756;
+  --chart-4: #b26a00;
+  --chart-5: #db2777;
+  --chart-6: #0891b2;
+  --chart-7: #7c3aed;
 
   /* Radius tokens */
   --radius-card: 20px;
@@ -108,8 +126,20 @@ html[data-theme="dark"] {
 
   --market-up: #22d39a;
   --market-up-soft: rgba(34, 211, 154, 0.14);
+  --market-up-contrast: #061b12;
   --market-down: #ff5c6c;
   --market-down-soft: rgba(255, 92, 108, 0.14);
+  --market-down-contrast: #ffffff;
+  --status-danger-contrast: #ffffff;
+  --backdrop-scrim: rgba(0, 0, 0, 0.66);
+  --sticky-col-shadow: rgba(0, 0, 0, 0.45);
+  --chart-1: #8b7dff;
+  --chart-2: #5eb0ff;
+  --chart-3: #22d39a;
+  --chart-4: #ffb224;
+  --chart-5: #f472b6;
+  --chart-6: #22d3ee;
+  --chart-7: #a78bfa;
 
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px -12px rgba(0, 0, 0, 0.6);
   --shadow-popover: 0 32px 72px -16px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -193,8 +223,10 @@ html[data-updown="cn"] {
 html[data-theme="dark"][data-updown="cn"] {
   --market-up: #ff5c6c;
   --market-up-soft: rgba(255, 92, 108, 0.14);
+  --market-up-contrast: #ffffff;
   --market-down: #22d39a;
   --market-down-soft: rgba(34, 211, 154, 0.14);
+  --market-down-contrast: #061b12;
 }
 
 @layer base {
@@ -286,6 +318,11 @@ html[data-theme="dark"][data-updown="cn"] {
     background-color: var(--surface-raised);
     border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-popover);
+  }
+
+  .subtle-surface {
+    background-color: var(--surface-subtle);
+    box-shadow: inset 0 0 0 1px var(--border);
   }
 
   /* Interactive list row / nav item */
@@ -382,7 +419,7 @@ textarea:focus-visible {
 }
 
 .dense-table thead.sticky th {
-  background-color: var(--surface);
+  background-color: var(--table-head-bg, var(--surface));
 }
 
 .dense-table td {
@@ -440,6 +477,11 @@ textarea:focus-visible {
   to { transform: translateY(0); opacity: 1; }
 }
 
+@keyframes drawerInRight {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
 @keyframes popIn {
   from { transform: translateY(6px) scale(0.98); opacity: 0; }
   to { transform: translateY(0) scale(1); opacity: 1; }
@@ -447,12 +489,16 @@ textarea:focus-visible {
 
 .anim-fade { animation: fadeIn 180ms ease-out both; }
 .anim-sheet { animation: sheetUp 260ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+.anim-drawer { animation: sheetUp 260ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+@media (min-width: 640px) {
+  .anim-drawer { animation: drawerInRight 240ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+}
 .anim-pop { animation: popIn 200ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
 /* Opacity-only page transition: avoids leaving a transform containing block on <main> that traps fixed drawers/bars */
 .anim-page { animation: fadeIn 180ms ease-out; }
 
 @media (prefers-reduced-motion: reduce) {
-  .anim-fade, .anim-sheet, .anim-pop, .anim-page, .pulse-dot { animation: none !important; }
+  .anim-fade, .anim-sheet, .anim-drawer, .anim-pop, .anim-page, .pulse-dot { animation: none !important; }
 }
 
 /* Subtle scrollbars */

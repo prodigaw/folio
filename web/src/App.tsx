@@ -20,6 +20,7 @@ import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import {
   isConstrainedNetwork,
+  loadAiConnectPage,
   loadCockpitPage,
   loadLabPage,
   loadLedgerPage,
@@ -41,6 +42,7 @@ const ResearchPage = lazy(() => loadResearchPage().then((m) => ({ default: m.Res
 const LedgerPage = lazy(() => loadLedgerPage().then((m) => ({ default: m.LedgerPage })));
 const RadarPage = lazy(() => loadRadarPage().then((m) => ({ default: m.RadarPage })));
 const LabPage = lazy(() => loadLabPage().then((m) => ({ default: m.LabPage })));
+const AiConnectPage = lazy(() => loadAiConnectPage().then((m) => ({ default: m.AiConnectPage })));
 const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
 const LoginPage = lazy(() => loadLoginPage().then((m) => ({ default: m.LoginPage })));
 
@@ -131,6 +133,7 @@ export const App: React.FC = () => {
         prefetchSymbolResearch(topSym, {
           qc,
           enabled: true,
+          isDemo: Boolean(session?.is_demo || state.is_demo),
           accountScope,
           curveRange,
           benchmark,
@@ -216,6 +219,8 @@ export const App: React.FC = () => {
       document.title = '市场雷达 · Folio';
     } else if (p.startsWith('/lab')) {
       document.title = '策略与风控实验室 · Folio';
+    } else if (p.startsWith('/ai')) {
+      document.title = 'AI 开放接口与 MCP · Folio';
     } else if (p.startsWith('/settings')) {
       document.title = '系统设置 · Folio';
     } else if (p === '/login') {
@@ -225,12 +230,14 @@ export const App: React.FC = () => {
     }
   }, [location.pathname]);
 
+  const isDemoMode = Boolean(session?.is_demo || state?.is_demo);
+  const topHoldingSym = state?.portfolio?.positions?.[0]?.symbol || 'NVDA';
+
   useGlobalHotkeys(
     useCallback(() => setPaletteOpen((o) => !o), []),
-    paletteOpen || importOpen || tradeOpen
+    paletteOpen || importOpen || tradeOpen,
+    topHoldingSym
   );
-
-  const isDemoMode = Boolean(session?.is_demo || state?.is_demo);
 
   const handleSync = useCallback(
     async (what: 'full' | 'positions' | 'quotes' | 'watchlist' | 'transactions' | 'benchmarks' = 'full') => {
@@ -342,7 +349,7 @@ export const App: React.FC = () => {
   const positions = state?.portfolio?.positions ?? [];
 
   return (
-    <ErrorBoundary>
+    <ErrorBoundary resetKeys={[location.pathname]}>
       <WorkstationShell
         session={session}
         state={state}
@@ -443,6 +450,16 @@ export const App: React.FC = () => {
                   isDemo={isDemo}
                   canTrade={canTrade}
                   onOpenTrade={handleOpenTrade}
+                />
+              }
+            />
+            <Route
+              path="/ai"
+              element={
+                <AiConnectPage
+                  session={session}
+                  state={state}
+                  isDemo={isDemo}
                 />
               }
             />

@@ -251,8 +251,18 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
 
     const onSyncComplete = () => {
       void qc.invalidateQueries({ queryKey: ['state'] });
-      void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
       void qc.invalidateQueries({ queryKey: ['equity-curve'] });
+      void qc.invalidateQueries({ queryKey: ['xray'] });
+      void qc.invalidateQueries({ queryKey: ['research-executions'] });
+      void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
+      void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
+      void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });
+      void qc.invalidateQueries({ queryKey: ['trade-accounts'] });
+      void qc.invalidateQueries({ queryKey: ['trade-orders'] });
+      void qc.invalidateQueries({ queryKey: ['lab-tax-harvest'] });
+      void qc.invalidateQueries({ queryKey: ['lab-stress-test'] });
+      void qc.invalidateQueries({ queryKey: ['lab-briefing'] });
+      void qc.invalidateQueries({ queryKey: ['alerts'] });
     };
 
     const onAlertTriggered = (e: MessageEvent) => {
@@ -267,7 +277,18 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
       }
     };
 
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
     const closeStream = () => {
+      clearReconnectTimer();
       if (tickFlushTimer !== null) {
         window.clearTimeout(tickFlushTimer);
         tickFlushTimer = null;
@@ -287,15 +308,31 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
 
     const openStream = () => {
       if (es || (typeof document !== 'undefined' && document.hidden)) return;
+      clearReconnectTimer();
       const cur = new EventSource('/api/v1/stream');
-      cur.onopen = () => setConnected(true);
+      cur.onopen = () => {
+        if (es !== cur) return;
+        reconnectAttempt = 0;
+        setConnected(true);
+      };
       cur.onerror = () => {
+        if (es !== cur) return;
         setConnected(false);
         if (cur.readyState === EventSource.CLOSED) {
           const now = Date.now();
           if (now - lastSessionCheckAt > 10_000) {
             lastSessionCheckAt = now;
             void qc.invalidateQueries({ queryKey: ['session'] });
+          }
+          // Close permanent CLOSED handle and schedule exponential backoff reconnect while tab is visible
+          closeStream();
+          if (typeof document === 'undefined' || !document.hidden) {
+            const delay = Math.min(30_000, 3_000 * Math.pow(2, Math.min(4, reconnectAttempt)));
+            reconnectAttempt += 1;
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = null;
+              openStream();
+            }, delay);
           }
         }
       };

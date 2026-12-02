@@ -1,7 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { CostBasisMethod, CurveRange } from '../types/api';
+import type { CostBasisMethod, CurveRange, SessionInfo } from '../types/api';
 import type { BenchmarkSymbol, KlineRange } from '../context/PreferencesContext';
+import { writeCachedKlines } from './klineCache';
 import { safeDecodeURIComponent } from './url';
 
 // Route-level chunk loaders shared between React.lazy and eager/hover prefetching.
@@ -12,6 +13,7 @@ export const loadResearchPage = () => import('../pages/ResearchPage');
 export const loadLedgerPage = () => import('../pages/LedgerPage');
 export const loadRadarPage = () => import('../pages/RadarPage');
 export const loadLabPage = () => import('../pages/LabPage');
+export const loadAiConnectPage = () => import('../pages/AiConnectPage');
 export const loadSettingsPage = () => import('../pages/SettingsPage');
 export const loadLoginPage = () => import('../pages/LoginPage');
 export const loadKlineChartsEngine = () => import('klinecharts');
@@ -49,6 +51,7 @@ const INTRADAY_KLINE_RANGES = new Set<KlineRange>(['intraday', '1m', '5m', '15m'
 export interface RoutePrefetchContext {
   qc: QueryClient;
   enabled: boolean;
+  isDemo?: boolean;
   accountScope: string;
   curveRange: CurveRange;
   benchmark: BenchmarkSymbol;
@@ -83,6 +86,8 @@ export function prefetchRoute(path: string): void {
     runOnce('radar', loadRadarPage);
   } else if (p.startsWith('/lab')) {
     runOnce('lab', loadLabPage);
+  } else if (p.startsWith('/ai')) {
+    runOnce('ai', loadAiConnectPage);
   } else if (p.startsWith('/settings')) {
     runOnce('settings', loadSettingsPage);
   } else if (p === '/login') {
@@ -141,7 +146,15 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
     });
     void qc.prefetchQuery({
       queryKey: ['klines', sym, ktype, ext ? 'ext' : 'reg', stage1Num > 0 ? stage1Num : 'all', 'latest'],
-      queryFn: () => api.klines(sym, ktype, stage1Num, ext, ''),
+      queryFn: async () => {
+        const res = await api.klines(sym, ktype, stage1Num, ext, '');
+        const sess = qc.getQueryData<SessionInfo>(['session']);
+        const demoFlag = ctx.isDemo ?? sess?.is_demo;
+        if (res?.bars?.length && demoFlag !== undefined) {
+          writeCachedKlines(res, ext, Boolean(demoFlag));
+        }
+        return res;
+      },
       staleTime: isLongHorizon ? 60_000 : 15_000,
     });
     void qc.prefetchQuery({
@@ -186,6 +199,12 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
       queryKey: ['lab-tax-harvest', 35, 15, accountScope],
       queryFn: () => api.labTaxHarvest(35, 15, accountScope),
       staleTime: 60_000,
+    });
+  } else if (p.startsWith('/ai')) {
+    void qc.prefetchQuery({
+      queryKey: ['ai-overview', ctx.isDemo ? 'demo' : 'owner'],
+      queryFn: () => api.aiOverview(),
+      staleTime: 20_000,
     });
   } else if (p.startsWith('/settings')) {
     void qc.prefetchQuery({
