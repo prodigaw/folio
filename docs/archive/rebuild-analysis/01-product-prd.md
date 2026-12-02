@@ -25,7 +25,7 @@
 | **未登录访问行为** | `docs/DEPLOY-HK.md` 与 `docs/PROJECT.md` 声称未登录一律 `302` 跳 `/login` 或返 `401` | 没有任何认证凭据的访客会自动进入**只读访客演示模式（Demo Overlay）**：允许 `GET` 访问 `/` 与 12 组白名单只读 API，返回 8 持仓示例资产并叠加实时行情 | `schwab_sync/web/server.py`、`schwab_sync/web/security.py`、`schwab_sync/web/demo_service.py` |
 | **后端模块与数据库** | `README.md`、`PROJECT.md`、`data/README.md` 描述单体 `store.py`（7–8 表）、单体 `server.py`（31 路由） | `store/` 已拆包为 `db.py` + `repositories.py`，含 **10 张物理表**（`SCHEMA_VERSION = 4`）+ 12+ 个 `kv` 隐式文档实体；`web/` 拆为 **7 个路由模块共 42 个 HTTP 路由** | `schwab_sync/store/db.py`、`schwab_sync/web/routers/*.py` |
 | **密码哈希算法** | `DEPLOY-HK.md` 与 `PROJECT.md` 记载使用 64 位 `SHA-256` 摘要 | 已升级为带 128 位随机盐的 **PBKDF2-HMAC-SHA256（600,000 次迭代）**，同时向后兼容旧 64 位 `SHA-256` 格式 | `schwab_sync/passwords.py` |
-| **传输链路安全** | `docs/PROJECT.md` §13 宣称“Cloudflare 终结 TLS，回源仅在本机回环” | `docs/DEPLOY-HK.md` §5 实为 Cloudflare **Flexible SSL**，Cloudflare 边缘至香港 Azure VPS 公网回源段走**明文 HTTP `:80`**（因 `:443` 被其它服务占用），登录口令与 Cookie 在回源段明文传输 | `docs/DEPLOY-HK.md`、`scripts/deploy.py` |
+| **传输链路安全** | `docs/PROJECT.md` §13 宣称“Cloudflare 终结 TLS，回源仅在本机回环” | `docs/DEPLOY-HK.md` §5 实为 Cloudflare **Flexible SSL**，Cloudflare 边缘至 VPS 公网回源段走**明文 HTTP `:80`**（因 `:443` 被其它服务占用），登录口令与 Cookie 在回源段明文传输 | `docs/DEPLOY-HK.md`、`scripts/deploy.py` |
 | **数据来源与测试数** | 部分描述提及 160–210 测试及旧 CDP 巡检脚本 `web_check.py`/`ui_test.py` | CDP 脚本已删除；实际自动化测试共 **263 项**（后端 `pytest` 228 项 + 前端 `Vitest` 35 项）；行情兜底只用新浪美股，**不存在 `yfinance`** | `tests/*.py`、`frontend/tests/*.spec.ts`、`schwab_sync/services/quotes.py` |
 
 ---
@@ -146,5 +146,5 @@
    - **moomoo OpenAPI REST**：非标并发限流返回 HTTP `439` / `ret=-12009`，要求 `0.55s–1.0s` 节流与退避；财报日历单次跨度不得超过 `7 天`（超限返 `ret=-3`）；生产未订阅 F10 异动包会返回 `403` / `-12006`；无 IP 白名单的 AppKey 每 30 天过期（且中国内地直连 `webapi.moomoo.com` TLS 握手失败）；无法通过 API 创建自选分组，必须先在 App 内手动创建。
 3. **部署资源与网络拓扑约束**：
    - 香港 Azure VPS 资源极度受限（2 vCPU / ~1 GB 内存 + swap，因此移除占 104MB 内存与 972MB 磁盘的 OpenD 改用 REST）。
-   - VPS 的 `:443` 端口被其它服务占用，Caddy 被迫监听 `http://folio.example.com:80` 并关闭 Auto-HTTPS，依赖 Cloudflare Flexible 回源。
+   - VPS 的 `:443` 端口被其它服务占用，Caddy 被迫监听 `:80` 并关闭 Auto-HTTPS，依赖 Cloudflare Flexible 回源。
    - **币种局限**：系统在 `Position.currency` 字段记录了币种（CSV 导入硬编码为 `USD`），但全系统**没有任何外汇汇率表或汇率换算逻辑**，所有市值与总资产直接数值相加。

@@ -387,7 +387,11 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("Contact: mailto:security@example.com\nPreferred-Languages: zh, en\nCanonical: https://folio.example.com/.well-known/security.txt\n"))
+		host := strings.TrimSpace(r.Host)
+		if host == "" {
+			host = "folio.example.com"
+		}
+		_, _ = w.Write([]byte("Contact: mailto:security@example.com\nPreferred-Languages: zh, en\nCanonical: https://" + host + "/.well-known/security.txt\n"))
 	})
 
 	// Android APK / downloads static mount

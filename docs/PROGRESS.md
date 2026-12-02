@@ -7,7 +7,7 @@
 
 | 阶段 / 日期 | 核心交付内容 | 状态 | 验收门禁与结果 |
 | :--- | :--- | :---: | :--- |
-| **v4.0 核心重建与首版上线**<br>`2026-11-23` | Go 1.26 + SQLite WAL + React 19 全新架构落地：Schwab + IBKR 双券商适配、HIFO/FIFO/AVG 税务批次引擎、SSE 实时推送、Moomoo -> Schwab 行情容灾、零期权/零新浪/零 `/api/v1/unusual`、中英/拼音容错搜索、香港 VPS 数据库无损迁移与原子上线 | 已上线 | `go test ./...`、`vitest`、`verify-live.ps1` 与公网 `https://folio.example.com` 全绿 |
+| **v4.0 核心重建与首版上线**<br>`2026-11-23` | Go 1.26 + SQLite WAL + React 19 全新架构落地：Schwab + IBKR 双券商适配、HIFO/FIFO/AVG 税务批次引擎、SSE 实时推送、Moomoo -> Schwab 行情容灾、零期权/零新浪/零 `/api/v1/unusual`、中英/拼音容错搜索、生产数据库无损迁移与原子上线 | 已上线 | `go test ./...`、`vitest`、`verify-live.ps1` 与公网验收全绿 |
 | **v4.1–4.3 全栈性能、实验室与 MCP**<br>`2026-11-24 ~ 11-25` | P1–P4 全栈升级：WSS 报价 3s `Coalescer` 批量写库、对象池化 GZip、Prometheus 遥测（`/api/v1/metrics`）、SQLite 升至 **Schema v3（25 表）**、云端工作台布局同步、**策略与风控实验室（`/lab`）**、多通道告警（含抗 DNS 重绑定 SSRF 防护）与只读远程 MCP 服务端（`POST /mcp`） | 已上线 | 后端安全/MCP/实验室单测与前端组件安全测试全通过 |
 | **v4.4–4.5 Nova 视觉重构与移动端精修**<br>`2026-11-25 ~ 11-26` | Nova 双主题设计系统与顶栏日夜一键切换；移动端驾驶舱流式卡片、持仓组合固定首列 + 横滑 + 自定义列序高密矩阵（含市值与成本价列、表头排序、中文名展示）、`QuickPeekDrawer` Portal 半屏速览、投研底栏交易条；全量持仓热力图（微仓纯色块展示）；1D 净值曲线初始点百分比放大对比与 5 区间（`1D/1W/1M/6M/YTD`）精简 | 已上线 | `npm run typecheck`、`vitest` 23/23、`vite build` 与线上验收通过 |
 | **股票 Logo 同源代理与工程规范化整理**<br>`2026-11-26` | 新增 `/api/v1/logo/{symbol}` 同源磁盘缓存代理及纯白透明单色 PNG 自动着色修正；接入跨项目 `SHARED_INFRA.md` 硬链接与本地 `PERSONAL_TAX_RULES.md` 税务规则；开启前端 `noUnusedLocals`/`noUnusedParameters` 严格门禁、清零测试 `act` 警告、补充 `deploy.py` 本地发版包自动轮转并统一全仓文档 | 已上线 | 前后端门禁零警告全绿、`verify-live.ps1` 37 项接口与风控流全通过、生产环境同步部署 |
@@ -27,7 +27,7 @@
 
 ## 2. 生产运行与运维基线（香港 VPS）
 
-- **公网域名**：`https://folio.example.com`（Cloudflare Edge -> Caddy `:80` -> 本机回环 `127.0.0.1:8787`）
+- **公网访问架构**：Cloudflare Edge -> Caddy 反向代理 -> 本机回环 `127.0.0.1:8787`（具体目标主机与公网域名通过本地 `.env.deploy` 配置）
 - **服务单元**：`folio-v3.service`（`active`，旧版 `stockpanel.service` 保持 `disabled` 仅作应急回滚，严禁并跑以免冲突单次 Schwab `refresh_token`）
 - **部署拓扑**：`/opt/folio-v3/current -> /opt/folio-v3/releases/<YYYYMMDD-HHMMSS>`
 - **自动备份与留存**：

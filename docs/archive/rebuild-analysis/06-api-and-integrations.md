@@ -105,7 +105,7 @@ Starlette 按后进先出（LIFO）包裹中间件，实际请求穿过顺序如
 
 ### 4.1 生产网络拓扑与 `socks5_proxy.py` 澄清
 - **线上链路**：`浏览器/Android → Cloudflare (Flexible SSL) → [公网明文 HTTP :80] → Caddy (反向代理 / gzip / 7天缓存 /static/*) → 127.0.0.1:8787 Uvicorn (stockpanel.service)`。
-- **`scripts/socks5_proxy.py` 真实用途**：代码层面没有任何业务或券商适配器调用它。它仅作为开发机本地运行 `deploy.py` 时连接香港 VPS SSH（`203.0.113.10:22`）的 Windows 兼容型 `SOCKS5 ProxyCommand` 跳板脚本（默认连接本机 `127.0.0.1:7897`）。
+- **`scripts/socks5_proxy.py` 真实用途**：代码层面没有任何业务或券商适配器调用它。它仅作为开发机本地运行 `deploy.py` 时连接远端 VPS SSH 的 Windows 兼容型 `SOCKS5 ProxyCommand` 跳板脚本（默认连接本机 `127.0.0.1:7897`）。
 
 ### 4.2 Android 壳桥接与自更新元数据契约
 - **JS Bridge (`window.FolioApp`)**：

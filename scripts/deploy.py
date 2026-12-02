@@ -36,15 +36,15 @@ def _load_dotenv_deploy() -> None:
 
 _load_dotenv_deploy()
 
-HOST = os.environ.get("DEPLOY_HOST", "203.0.113.10")
+HOST = os.environ.get("DEPLOY_HOST", "")
 PORT = os.environ.get("DEPLOY_PORT", "22")
 USER = os.environ.get("DEPLOY_USER", "folio")
-KEY = os.environ.get("DEPLOY_KEY", r"/path/to/vps-key.pem")
-JP_HOST = os.environ.get("DEPLOY_JP_HOST", "203.0.113.20")
+KEY = os.environ.get("DEPLOY_KEY", "")
+JP_HOST = os.environ.get("DEPLOY_JP_HOST", "")
 JP_USER = os.environ.get("DEPLOY_JP_USER", "ubuntu")
-JP_KEY = os.environ.get("DEPLOY_JP_KEY", r"/path/to/jump-key.key")
+JP_KEY = os.environ.get("DEPLOY_JP_KEY", "")
 REMOTE_DIR = os.environ.get("DEPLOY_DIR", "/opt/folio-v3")
-PUBLIC_URL = os.environ.get("DEPLOY_PUBLIC_URL", "https://folio.example.com")
+PUBLIC_URL = os.environ.get("DEPLOY_PUBLIC_URL", "")
 KEEP_RELEASES = int(os.environ.get("DEPLOY_KEEP_RELEASES", "5"))
 KEEP_BACKUPS = int(os.environ.get("DEPLOY_KEEP_BACKUPS", "10"))
 KEEP_LOCAL_BUNDLES = int(os.environ.get("DEPLOY_KEEP_LOCAL_BUNDLES", "3"))
@@ -114,17 +114,20 @@ def _run_killable(
 
 
 def _jp_proxy_cmd() -> str:
-    jp_key_posix = Path(JP_KEY).as_posix()
+    key_part = f"-i {Path(JP_KEY).as_posix()} " if JP_KEY else ""
     return (
-        f"ssh -i {jp_key_posix} -o BatchMode=yes -o ConnectTimeout=15 "
+        f"ssh {key_part}-o BatchMode=yes -o ConnectTimeout=15 "
         f"-o ServerAliveInterval=15 -o ServerAliveCountMax=4 "
         f"-o StrictHostKeyChecking=accept-new {JP_USER}@{JP_HOST} -W %h:%p"
     )
 
 
 def _base_ssh(proxy: str) -> list[str]:
-    cmd = [
-        "ssh", "-i", KEY, "-p", PORT,
+    cmd = ["ssh"]
+    if KEY:
+        cmd += ["-i", KEY]
+    cmd += [
+        "-p", PORT,
         "-o", "BatchMode=yes",
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", "ConnectTimeout=15",
@@ -140,6 +143,8 @@ def _base_ssh(proxy: str) -> list[str]:
 
 def _probe_channel(mode: str) -> tuple[bool, bool, str]:
     """Return (reachable, is_hairpin, src_ip) for the given SSH channel."""
+    if mode == "jp" and not JP_HOST:
+        return False, False, ""
     try:
         r = _run_killable(
             _base_ssh(mode) + [f"{USER}@{HOST}", "echo ok; echo CONN=$SSH_CONNECTION"],
@@ -579,8 +584,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=folio
-Group=folio
+User={USER}
+Group={USER}
 WorkingDirectory={REMOTE_DIR}
 ExecStart={REMOTE_DIR}/current/folio serve --config {REMOTE_DIR}/config.yaml
 Restart=always
@@ -681,8 +686,11 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
         print("STDERR:\n", r.stderr)
         return r.returncode
 
-    # Verify external public HTTPS URL via Cloudflare + Caddy!
+    # Verify external public HTTPS URL via reverse proxy if configured
     base_url = PUBLIC_URL.rstrip("/")
+    if not base_url:
+        print("[INFO] DEPLOY_PUBLIC_URL not set; skipping external HTTPS check.", flush=True)
+        return 0
     print(f"[INFO] Verifying public HTTPS endpoint {base_url} ...", flush=True)
     pub_cmd = (
         "echo PUB_COCKPIT=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/cockpit); "
@@ -763,6 +771,11 @@ def main() -> int:
     ap.add_argument("--proxy", choices=["auto", "none", "socks5", "jp"], default="auto")
     ap.add_argument("--skip-tests", action="store_true")
     args = ap.parse_args()
+    if not HOST:
+        raise SystemExit(
+            "[FAIL] DEPLOY_HOST is not set. Create a local .env.deploy file (ignored by Git) "
+            "or export DEPLOY_HOST / DEPLOY_PORT / DEPLOY_USER / DEPLOY_KEY."
+        )
     return {
         "inspect": cmd_inspect,
         "deploy": cmd_deploy,
