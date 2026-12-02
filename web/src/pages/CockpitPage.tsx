@@ -912,7 +912,7 @@ export const CockpitPage: React.FC<{
                 </div>
 
                 {/* Desktop high-clarity table with hover quick actions */}
-                <div className="hidden md:block overflow-x-auto max-h-[380px] overflow-y-auto">
+                <div className="hidden md:block overflow-x-auto max-h-[460px] overflow-y-auto">
                   <table className="w-full dense-table text-left">
                     <thead className="sticky top-0 z-10">
                       <tr>
@@ -922,9 +922,9 @@ export const CockpitPage: React.FC<{
                         <th className="text-right">今日</th>
                         <th className="text-right">市值</th>
                         <th className="text-right">总浮盈</th>
-                        <th className="text-right hidden xl:table-cell">52W 区间</th>
+                        <th className="text-right hidden @[880px]:table-cell">52W 区间</th>
                         <th className="text-right">权重</th>
-                        <th className="text-right w-[76px]">操作</th>
+                        <th className="text-right whitespace-nowrap">操作</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -943,11 +943,14 @@ export const CockpitPage: React.FC<{
                           className="cursor-pointer"
                         >
                           <td>
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex items-center gap-2">
                               <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
                               <span className="num text-[13.5px] font-bold">{p.symbol}</span>
                               {(p.cn_name || p.description) && (
-                                <span className="text-xs truncate max-w-[150px]" style={{ color: 'var(--text-muted)' }}>
+                                <span
+                                  className="hidden @[640px]:inline text-xs truncate max-w-[96px] @[980px]:max-w-[140px]"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
                                   {p.cn_name || p.description}
                                 </span>
                               )}
@@ -969,16 +972,16 @@ export const CockpitPage: React.FC<{
                           >
                             {fmtMoney(p.unrealized_pl, privacy, true)}
                           </td>
-                          <td className="text-right hidden xl:table-cell">
-                            <Range52WBar price={p.last_price} low={p.fund?.w52l} high={p.fund?.w52h} />
+                          <td className="text-right hidden @[880px]:table-cell">
+                            <Range52WBar price={p.last_price} low={p.fund?.w52l} high={p.fund?.w52h} className="w-14" />
                           </td>
                           <td className="num text-right">
                             {p.weight !== null ? (
-                              <div className="inline-flex items-center justify-end gap-2 min-w-[84px]">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <ProgressBar
                                   value={Math.min(100, Math.max(6, p.weight))}
                                   height="xs"
-                                  className="w-10 hidden lg:block"
+                                  className="w-9 hidden @[740px]:block"
                                 />
                                 <span className="font-semibold">{p.weight.toFixed(1)}%</span>
                               </div>
@@ -986,7 +989,7 @@ export const CockpitPage: React.FC<{
                               '—'
                             )}
                           </td>
-                          <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                          <td className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                             <div className="row-actions inline-flex items-center gap-1">
                               <IconButton
                                 size="sm"

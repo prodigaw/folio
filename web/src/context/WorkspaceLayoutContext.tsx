@@ -271,18 +271,18 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     { id: 'pf-orders', type: 'portfolio_orders', span: 12, size: 'auto' },
   ];
 
-  // Research: 8+4 (or 9+3) equal-height terminal | 5+7 | 12
+  // Research: 12 full-width K-line | 12 compact NBBO orderbook strip below | 5+7 | 12
   const baseResearch: WidgetInstance[] = [
     {
       id: 'res-chart',
       type: 'research_chart',
-      span: preset === 'chart_focus' ? 9 : 8,
+      span: 12,
       size: preset === 'chart_focus' ? 'xl' : 'lg',
     },
     {
       id: 'res-book',
       type: 'research_orderbook',
-      span: preset === 'chart_focus' ? 3 : 4,
+      span: 12,
       size: 'auto',
     },
     { id: 'res-pos', type: 'research_position', span: 5, size: 'auto' },
@@ -293,7 +293,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
   // Radar: 6+6 | 12 | 7+5
   const baseRadar: WidgetInstance[] = [
     { id: 'rad-movers', type: 'radar_movers', span: 6, size: 'auto', config: { itemLimit: 8 } },
-    { id: 'rad-spx', type: 'radar_spx', span: 6, size: 'auto', config: { itemLimit: 5 } },
+    { id: 'rad-spx', type: 'radar_spx', span: 6, size: 'auto', config: { itemLimit: 4 } },
     { id: 'rad-watch', type: 'radar_watchlist', span: 12, size: 'auto' },
     { id: 'rad-news', type: 'radar_news', span: 7, size: 'auto', config: { itemLimit: 6 } },
     { id: 'rad-cal', type: 'radar_calendar', span: 5, size: 'auto' },
@@ -407,12 +407,12 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
 
 export const LAYOUT_PRESETS: Array<{ id: LayoutPresetId; label: string; desc: string; density: DensityMode }> = [
   { id: 'balanced', label: '均衡全景', desc: '纯净总资产净值曲线 + Bento 全景热力图、重仓与组合脉搏', density: 'comfortable' },
-  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值曲线 + 放大版热力图与 9/3 宽幅 K 线', density: 'comfortable' },
+  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值曲线 + 放大版热力图与全宽交互 K 线', density: 'comfortable' },
   { id: 'compact_trader', label: '高密盯盘', desc: '8/4 净值与异动首屏 + 紧凑间距、热力图、重仓与委托', density: 'compact' },
   { id: 'income_dividend', label: '股息现金流', desc: '突出总资产净值曲线、12 个月派息柱图、配置与除息日历', density: 'comfortable' },
 ];
 
-const LAYOUT_SCHEMA_VERSION = 5;
+const LAYOUT_SCHEMA_VERSION = 6;
 
 export function buildDefaultState(): WorkspaceLayoutState {
   return {
@@ -606,7 +606,19 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
           .slice(0, 30)
           .map((w) => {
             const wType = w.type as WidgetType;
-            const rawSpan = validSpans.has(w.span) ? w.span : 6;
+            let rawSpan = validSpans.has(w.span) ? w.span : 6;
+            let cfg = sanitizeWidgetConfig(wType, w.config);
+            if (savedVersion < 6) {
+              if (pk === 'radar' && wType === 'radar_spx' && cfg?.itemLimit === 5) {
+                cfg = { ...cfg, itemLimit: 4 };
+              }
+              if (pk === 'research' && wType === 'research_chart' && (rawSpan === 8 || rawSpan === 9)) {
+                rawSpan = 12;
+              }
+              if (pk === 'research' && wType === 'research_orderbook' && (rawSpan === 3 || rawSpan === 4)) {
+                rawSpan = 12;
+              }
+            }
             return {
               id: w.id.slice(0, 64),
               type: wType,
@@ -620,7 +632,7 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
                   : null,
               collapsed: Boolean(w.collapsed),
               accent: w.accent && ['none', 'blue', 'emerald', 'amber', 'rose'].includes(w.accent) ? w.accent : 'none',
-              config: sanitizeWidgetConfig(wType, w.config),
+              config: cfg,
             };
           });
       }

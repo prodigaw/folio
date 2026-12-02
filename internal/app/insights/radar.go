@@ -3,6 +3,7 @@ package insights
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -14,7 +15,46 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-const radarCacheTTL = 10 * time.Minute
+const (
+	radarCacheKey = "radar_feed_v2"
+	radarCacheTTL = 10 * time.Minute
+)
+
+var spxBellwethers = []struct {
+	Symbol string
+	Name   string
+}{
+	{"AAPL", "APPLE INC"},
+	{"MSFT", "MICROSOFT CORP"},
+	{"NVDA", "NVIDIA CORP"},
+	{"AMZN", "AMAZON.COM INC"},
+	{"GOOGL", "ALPHABET INC"},
+	{"META", "META PLATFORMS INC"},
+	{"TSLA", "TESLA INC"},
+	{"AVGO", "BROADCOM INC"},
+	{"JPM", "JPMORGAN CHASE & CO"},
+	{"LLY", "ELI LILLY & CO"},
+	{"V", "VISA INC"},
+	{"XOM", "EXXON MOBIL CORP"},
+	{"UNH", "UNITEDHEALTH GROUP"},
+	{"WMT", "WALMART INC"},
+	{"MA", "MASTERCARD INC"},
+	{"COST", "COSTCO WHOLESALE"},
+	{"HD", "HOME DEPOT INC"},
+	{"PG", "PROCTER & GAMBLE"},
+	{"ORCL", "ORACLE CORP"},
+	{"NFLX", "NETFLIX INC"},
+	{"AMD", "ADVANCED MICRO DEVICES"},
+	{"INTC", "INTEL CORP"},
+	{"MU", "MICRON TECHNOLOGY"},
+	{"CRM", "SALESFORCE INC"},
+	{"CVX", "CHEVRON CORP"},
+	{"ABBV", "ABBVIE INC"},
+	{"KO", "COCA-COLA CO"},
+	{"PEP", "PEPSICO INC"},
+	{"MRK", "MERCK & CO INC"},
+	{"PLTR", "PALANTIR TECHNOLOGIES"},
+}
 
 var (
 	watchMembersMu    sync.RWMutex
@@ -34,7 +74,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 	}
 
 	if !force {
-		if raw, _, expired, ok := s.store.LoadInsightCache(ctx, "radar_feed"); ok && !expired {
+		if raw, _, expired, ok := s.store.LoadInsightCache(ctx, radarCacheKey); ok && !expired {
 			var cached map[string]any
 			if json.Unmarshal(raw, &cached) == nil {
 				return cached
@@ -156,10 +196,33 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 	if movers == nil {
 		movers = map[string]any{}
 	}
-	if len(spxGainers) > 0 || len(spxLosers) > 0 {
-		movers["spx_movers"] = map[string]any{
-			"gainers": normalizeSchwabScreener(spxGainers),
-			"losers":  normalizeSchwabScreener(spxLosers),
+	if len(spxGainers) > 0 || len(spxLosers) > 0 || (s.schwabCli != nil && s.schwabCli.Enabled()) {
+		gainers, losers := partitionSPXMovers(normalizeSchwabScreener(spxGainers), normalizeSchwabScreener(spxLosers), nil)
+		note := "Schwab Market Data API 实时筛选"
+		// During pre-market / after-hours, Schwab's /movers/$SPX often falls back to volume-sorted actives
+		// (returning identical lists for UP & DOWN or only one side). Supplement missing gainers/losers from
+		// live Schwab quotes of major S&P 500 constituents so both sides remain authentic & strictly disjoint.
+		if (len(gainers) < 4 || len(losers) < 4) && s.schwabCli != nil && s.schwabCli.Enabled() {
+			bellSyms := make([]string, 0, len(spxBellwethers))
+			bellNames := make(map[string]string, len(spxBellwethers))
+			for _, b := range spxBellwethers {
+				bellSyms = append(bellSyms, b.Symbol)
+				bellNames[b.Symbol] = b.Name
+			}
+			if qs, err := s.schwabCli.GetMarketQuotes(ctx, bellSyms); err == nil && len(qs) > 0 {
+				supp := buildSPXQuoteSupplement(qs, bellNames)
+				if len(supp) > 0 {
+					gainers, losers = partitionSPXMovers(gainers, losers, supp)
+					note = "Schwab S&P 500 实时广度（盘前/盘后含核心权重股补充）"
+				}
+			}
+		}
+		if len(gainers) > 0 || len(losers) > 0 {
+			movers["spx_movers"] = map[string]any{
+				"gainers": gainers,
+				"losers":  losers,
+				"note":    note,
+			}
 		}
 	}
 
@@ -171,7 +234,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		"symbols":     symbols,
 		"updated_at":  time.Now().UTC().Format(time.RFC3339),
 	}
-	_ = s.store.SaveInsightCache(ctx, "radar_feed", payload, radarCacheTTL)
+	_ = s.store.SaveInsightCache(ctx, radarCacheKey, payload, radarCacheTTL)
 	return payload
 }
 
@@ -377,6 +440,36 @@ func pickRadarSymbols(summary domain.PortfolioSummary, watchlist []string, limit
 	return out
 }
 
+func extractSchwabScreenerPct(r map[string]any) float64 {
+	raw, _ := domain.D(r["netPercentChange"]).Float64()
+	last, _ := domain.D(r["lastPrice"]).Float64()
+	netChgD := domain.D(r["netChange"])
+	if netChgD.IsZero() {
+		netChgD = domain.D(r["change"])
+	}
+	netChg, _ := netChgD.Float64()
+
+	if last > 0 && netChg != 0 {
+		prev := last - netChg
+		if prev > 0 {
+			derived := (netChg / prev) * 100
+			if raw == 0 {
+				return math.Round(derived*100) / 100
+			}
+			// Disambiguate Schwab's fractional ratio (e.g. -0.0808 -> -8.08%) vs percentage points (-8.08)
+			if math.Abs(raw*100-derived) < math.Abs(raw-derived) {
+				return math.Round(raw*100*100) / 100
+			}
+			return math.Round(raw*100) / 100
+		}
+	}
+	// Schwab /marketdata/v1/movers returns netPercentChange as a decimal fraction (e.g. -0.08 == -8.00%).
+	if raw != 0 && math.Abs(raw) < 0.5 {
+		return math.Round(raw*100*100) / 100
+	}
+	return math.Round(raw*100) / 100
+}
+
 func normalizeSchwabScreener(rows []map[string]any) []map[string]any {
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
@@ -384,16 +477,157 @@ func normalizeSchwabScreener(rows []map[string]any) []map[string]any {
 		if sym == "" {
 			continue
 		}
+		vol := domain.Float64(domain.D(r["volume"]), 0)
+		if vol == 0 {
+			vol = domain.Float64(domain.D(r["totalVolume"]), 0)
+		}
 		out = append(out, map[string]any{
 			"symbol":      sym,
 			"description": cleanStr(r["description"]),
-			"pct":         domain.Float64(domain.D(r["netPercentChange"]), 2),
+			"pct":         extractSchwabScreenerPct(r),
 			"last":        domain.Float64(domain.D(r["lastPrice"]), 2),
-			"volume":      domain.Float64(domain.D(r["volume"]), 0),
+			"volume":      vol,
 		})
-		if len(out) >= 8 {
-			break
-		}
 	}
 	return out
+}
+
+func buildSPXQuoteSupplement(quotes map[string]domain.Quote, names map[string]string) []map[string]any {
+	out := make([]map[string]any, 0, len(quotes))
+	for sym, q := range quotes {
+		if q.PrevClose == nil || !q.PrevClose.GreaterThan(domain.Zero) {
+			continue
+		}
+		px := q.LastPrice
+		if q.PrePrice != nil && q.PrePrice.GreaterThan(domain.Zero) {
+			px = q.PrePrice
+		} else if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+			px = q.PostPrice
+		}
+		if px == nil || !px.GreaterThan(domain.Zero) {
+			continue
+		}
+		prevF, _ := q.PrevClose.Float64()
+		pxF, _ := px.Float64()
+		if prevF <= 0 {
+			continue
+		}
+		pct := math.Round(((pxF-prevF)/prevF)*100*100) / 100
+		if pct == 0 {
+			continue
+		}
+		desc := names[sym]
+		if strings.TrimSpace(q.Name) != "" {
+			desc = strings.TrimSpace(q.Name)
+		}
+		vol := domain.Float64(domain.D(q.Metrics["vol"]), 0)
+		out = append(out, map[string]any{
+			"symbol":      strings.ToUpper(sym),
+			"description": desc,
+			"pct":         pct,
+			"last":        math.Round(pxF*100) / 100,
+			"volume":      vol,
+		})
+	}
+	return out
+}
+
+// partitionSPXMovers merges screener candidates and strictly separates gainers (pct > 0, sorted desc)
+// from losers (pct < 0, sorted asc), guaranteeing zero symbol overlap between left & right columns.
+func partitionSPXMovers(rawGainers, rawLosers, supplement []map[string]any) ([]map[string]any, []map[string]any) {
+	bySym := map[string]map[string]any{}
+	ingest := func(rows []map[string]any, overwrite bool) {
+		for _, r := range rows {
+			sym := strings.ToUpper(cleanStr(r["symbol"]))
+			if sym == "" {
+				continue
+			}
+			if _, exists := bySym[sym]; !exists || overwrite {
+				bySym[sym] = r
+			}
+		}
+	}
+	ingest(rawGainers, true)
+	ingest(rawLosers, false)
+
+	gainers := make([]map[string]any, 0, 8)
+	losers := make([]map[string]any, 0, 8)
+	seen := map[string]bool{}
+	collect := func(pool map[string]map[string]any) {
+		for sym, r := range pool {
+			if seen[sym] {
+				continue
+			}
+			pct, _ := domain.D(r["pct"]).Float64()
+			if pct > 0 {
+				seen[sym] = true
+				gainers = append(gainers, r)
+			} else if pct < 0 {
+				seen[sym] = true
+				losers = append(losers, r)
+			}
+		}
+	}
+	collect(bySym)
+
+	if len(supplement) > 0 && (len(gainers) < 4 || len(losers) < 4) {
+		suppMap := map[string]map[string]any{}
+		for _, r := range supplement {
+			sym := strings.ToUpper(cleanStr(r["symbol"]))
+			if sym == "" || seen[sym] {
+				continue
+			}
+			pct, _ := domain.D(r["pct"]).Float64()
+			if pct > 0 && len(gainers) < 4 {
+				suppMap[sym] = r
+			} else if pct < 0 && len(losers) < 4 {
+				suppMap[sym] = r
+			}
+		}
+		for sym, r := range suppMap {
+			pct, _ := domain.D(r["pct"]).Float64()
+			if pct > 0 {
+				seen[sym] = true
+				gainers = append(gainers, r)
+			} else if pct < 0 {
+				seen[sym] = true
+				losers = append(losers, r)
+			}
+		}
+	}
+
+	sort.Slice(gainers, func(i, j int) bool {
+		pi, _ := domain.D(gainers[i]["pct"]).Float64()
+		pj, _ := domain.D(gainers[j]["pct"]).Float64()
+		if pi != pj {
+			return pi > pj
+		}
+		vi, _ := domain.D(gainers[i]["volume"]).Float64()
+		vj, _ := domain.D(gainers[j]["volume"]).Float64()
+		if vi != vj {
+			return vi > vj
+		}
+		return cleanStr(gainers[i]["symbol"]) < cleanStr(gainers[j]["symbol"])
+	})
+	sort.Slice(losers, func(i, j int) bool {
+		pi, _ := domain.D(losers[i]["pct"]).Float64()
+		pj, _ := domain.D(losers[j]["pct"]).Float64()
+		if pi != pj {
+			return pi < pj
+		}
+		vi, _ := domain.D(losers[i]["volume"]).Float64()
+		vj, _ := domain.D(losers[j]["volume"]).Float64()
+		if vi != vj {
+			return vi > vj
+		}
+		return cleanStr(losers[i]["symbol"]) < cleanStr(losers[j]["symbol"])
+	})
+
+	if len(gainers) > 8 {
+		gainers = gainers[:8]
+	}
+	if len(losers) > 8 {
+		losers = losers[:8]
+	}
+	return gainers, losers
 }

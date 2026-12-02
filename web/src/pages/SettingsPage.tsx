@@ -361,7 +361,7 @@ export const SettingsPage: React.FC<{
         ]}
       />
 
-      <div className="max-w-6xl mx-auto space-y-4">
+      <div className="space-y-4">
       {/* ==================== Tab 1: Local Workstation Preferences ==================== */}
       {tab === 'prefs' && (
         <div className="space-y-4">

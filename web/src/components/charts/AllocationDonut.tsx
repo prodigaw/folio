@@ -38,7 +38,7 @@ export const AllocationDonut: React.FC<{
       const sorted = [...portfolio.positions]
         .filter((p) => (p.market_value ?? 0) > 0)
         .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0));
-      for (const p of sorted.slice(0, 6)) {
+      for (const p of sorted.slice(0, 5)) {
         raw.push({
           key: p.symbol,
           label: p.symbol,
@@ -46,7 +46,7 @@ export const AllocationDonut: React.FC<{
           link: `/research/${encodeURIComponent(p.symbol)}`,
         });
       }
-      const rest = sorted.slice(6).reduce((s, p) => s + (p.market_value ?? 0), 0);
+      const rest = sorted.slice(5).reduce((s, p) => s + (p.market_value ?? 0), 0);
       if (rest > 0) raw.push({ key: 'other', label: '其他标的', value: rest });
     } else if (mode === 'type') {
       const byType: Record<string, number> = {};
@@ -95,7 +95,7 @@ export const AllocationDonut: React.FC<{
   const activeSlice = slices.find((s) => s.key === hovered);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <SegmentedControl<DonutMode>
           size="xs"
@@ -120,8 +120,8 @@ export const AllocationDonut: React.FC<{
           <EmptyState compact icon={<PieChart className="h-4 w-4" />} title="暂无资产分布数据" />
         </div>
       ) : (
-        <div className="flex flex-col @[460px]:flex-row items-center gap-5">
-          <div className="relative h-[160px] w-[160px] shrink-0">
+        <div className="flex flex-col @[440px]:flex-row items-center gap-3.5">
+          <div className="relative h-[144px] w-[144px] shrink-0">
             <svg viewBox="0 0 160 160" className="h-full w-full -rotate-90">
               <circle cx="80" cy="80" r={radius} fill="none" stroke="var(--surface-subtle)" strokeWidth="18" />
               {slices.map((s) => {
@@ -150,19 +150,19 @@ export const AllocationDonut: React.FC<{
               })}
             </svg>
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-              <span className="text-[11px] font-medium truncate max-w-[96px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="text-[11px] font-medium truncate max-w-[90px]" style={{ color: 'var(--text-muted)' }}>
                 {activeSlice ? activeSlice.label : mode === 'symbol' ? '持仓分布' : mode === 'type' ? '资产大类' : '分账户'}
               </span>
-              <span className="num text-[20px] font-bold tracking-tight leading-tight mt-0.5">
+              <span className="num text-[18px] font-bold tracking-tight leading-tight mt-0.5">
                 {activeSlice ? `${activeSlice.pct.toFixed(1)}%` : `${portfolio.count} 只`}
               </span>
-              <span className="num text-[11px] truncate max-w-[100px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              <span className="num text-[11px] truncate max-w-[92px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                 {activeSlice ? fmtCompactMoney(activeSlice.value, privacy) : fmtCompactMoney(totalValue, privacy)}
               </span>
             </div>
           </div>
 
-          <ul className="w-full min-w-0 space-y-1.5 text-xs">
+          <ul className="w-full min-w-0 space-y-1 text-xs">
             {slices.map((s) => {
               const isHovered = hovered === s.key;
               return (
@@ -176,20 +176,20 @@ export const AllocationDonut: React.FC<{
                       backgroundColor: isHovered ? 'var(--surface-hover)' : 'var(--surface-subtle)',
                       boxShadow: isHovered ? 'inset 0 0 0 1px var(--border-strong)' : 'inset 0 0 0 1px var(--border)',
                     }}
-                    className={`press flex w-full items-center justify-between gap-3 rounded-xl px-3 min-h-[40px] py-2 transition-all ${
+                    className={`press flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 min-h-[32px] py-1.5 transition-all ${
                       s.link ? 'cursor-pointer' : 'cursor-default'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span className="flex items-center gap-2 min-w-0 flex-1">
                       <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: s.color }} />
-                      <span className="text-[13px] font-semibold truncate">{s.label}</span>
+                      <span className="text-[12.5px] font-semibold truncate">{s.label}</span>
                     </span>
-                    <span className="num shrink-0 flex items-center gap-2.5">
+                    <span className="num shrink-0 flex items-center gap-2">
                       <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
                         {fmtMoney(s.value, privacy)}
                       </span>
                       <span
-                        className="rounded-full px-2 py-0.5 text-xs font-semibold min-w-[50px] text-right"
+                        className="rounded-full px-2 py-0.5 text-[11.5px] font-semibold min-w-[46px] text-right"
                         style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
                       >
                         {s.pct.toFixed(1)}%

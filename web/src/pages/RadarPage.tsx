@@ -437,16 +437,20 @@ export const RadarPage: React.FC<{
       }
 
       case 'radar_spx': {
-        const limit = Number(widget.config?.itemLimit ?? 5);
-        const gainers = spx?.gainers?.slice(0, limit) ?? [];
-        const losers = spx?.losers?.slice(0, limit) ?? [];
+        const limit = Number(widget.config?.itemLimit ?? 4);
+        const gainers = (spx?.gainers ?? []).filter((g) => g.pct > 0).slice(0, limit);
+        const gainerSyms = new Set(gainers.map((g) => g.symbol));
+        const losers = (spx?.losers ?? []).filter((l) => l.pct < 0 && !gainerSyms.has(l.symbol)).slice(0, limit);
         const avgGain = gainers.length
           ? gainers.reduce((sum, g) => sum + Math.abs(g.pct), 0) / gainers.length
-          : 1;
+          : 0;
         const avgLoss = losers.length
           ? losers.reduce((sum, l) => sum + Math.abs(l.pct), 0) / losers.length
-          : 1;
-        const gainRatio = Math.min(85, Math.max(15, Math.round((avgGain / (avgGain + avgLoss)) * 100)));
+          : 0;
+        const gainRatio =
+          avgGain + avgLoss > 0
+            ? Math.min(85, Math.max(15, Math.round((avgGain / (avgGain + avgLoss)) * 100)))
+            : 50;
 
         return (
           <Card
@@ -483,81 +487,107 @@ export const RadarPage: React.FC<{
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-2">
-                    {gainers.map((g, idx) => (
-                      <button
-                        key={g.symbol}
-                        type="button"
-                        {...getPrefetchHandlers(g.symbol)}
-                        onClick={() => navigate(`/research/${encodeURIComponent(g.symbol)}`)}
-                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
+                    {gainers.length === 0 ? (
+                      <div
+                        className="rounded-xl px-3 py-6 text-center text-xs"
                         style={{
                           backgroundColor: 'var(--surface-subtle)',
+                          color: 'var(--text-muted)',
                           boxShadow: 'inset 0 0 0 1px var(--border)',
                         }}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
-                            {idx + 1}
-                          </span>
-                          <TickerBadge symbol={g.symbol} size="xs" />
-                          <div className="text-left min-w-0">
-                            <div className="num text-[13.5px] font-bold tracking-tight">{g.symbol}</div>
-                            {g.description && (
-                              <div className="text-[11.5px] truncate max-w-[100px]" style={{ color: 'var(--text-muted)' }}>
-                                {g.description}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                        <div className="text-right shrink-0 flex items-center gap-2">
-                          {g.last > 0 && (
-                            <span className="num text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              {fmtPrice(g.last)}
+                        当前时段暂无上涨领涨标的
+                      </div>
+                    ) : (
+                      gainers.map((g, idx) => (
+                        <button
+                          key={g.symbol}
+                          type="button"
+                          {...getPrefetchHandlers(g.symbol)}
+                          onClick={() => navigate(`/research/${encodeURIComponent(g.symbol)}`)}
+                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
+                          style={{
+                            backgroundColor: 'var(--surface-subtle)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
+                              {idx + 1}
                             </span>
-                          )}
-                          <DeltaPill value={g.pct} text={fmtPct(g.pct)} />
-                        </div>
-                      </button>
-                    ))}
+                            <TickerBadge symbol={g.symbol} size="xs" />
+                            <div className="text-left min-w-0">
+                              <div className="num text-[13.5px] font-bold tracking-tight">{g.symbol}</div>
+                              {g.description && (
+                                <div className="text-[11.5px] truncate max-w-[100px]" style={{ color: 'var(--text-muted)' }}>
+                                  {g.description}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 flex items-center gap-2">
+                            {g.last > 0 && (
+                              <span className="num text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                {fmtPrice(g.last)}
+                              </span>
+                            )}
+                            <DeltaPill value={g.pct} text={fmtPct(g.pct)} />
+                          </div>
+                        </button>
+                      ))
+                    )}
                   </div>
 
                   <div className="space-y-2">
-                    {losers.map((l, idx) => (
-                      <button
-                        key={l.symbol}
-                        type="button"
-                        {...getPrefetchHandlers(l.symbol)}
-                        onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
-                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
+                    {losers.length === 0 ? (
+                      <div
+                        className="rounded-xl px-3 py-6 text-center text-xs"
                         style={{
                           backgroundColor: 'var(--surface-subtle)',
+                          color: 'var(--text-muted)',
                           boxShadow: 'inset 0 0 0 1px var(--border)',
                         }}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
-                            {idx + 1}
-                          </span>
-                          <TickerBadge symbol={l.symbol} size="xs" />
-                          <div className="text-left min-w-0">
-                            <div className="num text-[13.5px] font-bold tracking-tight">{l.symbol}</div>
-                            {l.description && (
-                              <div className="text-[11.5px] truncate max-w-[100px]" style={{ color: 'var(--text-muted)' }}>
-                                {l.description}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                        <div className="text-right shrink-0 flex items-center gap-2">
-                          {l.last > 0 && (
-                            <span className="num text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              {fmtPrice(l.last)}
+                        当前时段暂无下跌领跌标的
+                      </div>
+                    ) : (
+                      losers.map((l, idx) => (
+                        <button
+                          key={l.symbol}
+                          type="button"
+                          {...getPrefetchHandlers(l.symbol)}
+                          onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
+                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
+                          style={{
+                            backgroundColor: 'var(--surface-subtle)',
+                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
+                              {idx + 1}
                             </span>
-                          )}
-                          <DeltaPill value={l.pct} text={fmtPct(l.pct)} />
-                        </div>
-                      </button>
-                    ))}
+                            <TickerBadge symbol={l.symbol} size="xs" />
+                            <div className="text-left min-w-0">
+                              <div className="num text-[13.5px] font-bold tracking-tight">{l.symbol}</div>
+                              {l.description && (
+                                <div className="text-[11.5px] truncate max-w-[100px]" style={{ color: 'var(--text-muted)' }}>
+                                  {l.description}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 flex items-center gap-2">
+                            {l.last > 0 && (
+                              <span className="num text-[12.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                {fmtPrice(l.last)}
+                              </span>
+                            )}
+                            <DeltaPill value={l.pct} text={fmtPct(l.pct)} />
+                          </div>
+                        </button>
+                      ))
+                    )}
                   </div>
                 </div>
               </div>
