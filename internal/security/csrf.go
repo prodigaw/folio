@@ -23,21 +23,24 @@ func ApplySecurityHeadersForRequest(w http.ResponseWriter, r *http.Request, trus
 	h.Set("X-Permitted-Cross-Domain-Policies", "none")
 	h.Set("X-Robots-Tag", "noindex, nofollow")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
-	h.Set("Content-Security-Policy",
-		"default-src 'self'; "+
-			"script-src 'self' 'sha256-1PhhnWYPqB5LpBSSMe6fwSOzUd6H2VlvcyV3mBJxMAU=' 'sha256-JyPId4iBEkH0Odwj7t0nfD83BkThM8Zoc/22aPA0MO0=' 'sha256-/XqC9b5zLE06tAcufEYTX1+G2eTcQfko23bmB6i/CjU=' https://static.cloudflareinsights.com; "+
-			"style-src 'self' 'unsafe-inline'; "+
-			"img-src 'self' data: blob:; "+
-			"font-src 'self' data:; "+
-			"connect-src 'self' https://cloudflareinsights.com; "+
-			"object-src 'none'; "+
-			"frame-src 'none'; "+
-			"frame-ancestors 'self'; "+
-			"base-uri 'self'; "+
-			"form-action 'self'")
+	csp := "default-src 'self'; " +
+		"script-src 'self' 'sha256-1PhhnWYPqB5LpBSSMe6fwSOzUd6H2VlvcyV3mBJxMAU=' 'sha256-JyPId4iBEkH0Odwj7t0nfD83BkThM8Zoc/22aPA0MO0=' 'sha256-/XqC9b5zLE06tAcufEYTX1+G2eTcQfko23bmB6i/CjU=' https://static.cloudflareinsights.com; " +
+		"style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: blob:; " +
+		"font-src 'self' data:; " +
+		"connect-src 'self' https://cloudflareinsights.com; " +
+		"worker-src 'self'; " +
+		"manifest-src 'self'; " +
+		"object-src 'none'; " +
+		"frame-src 'none'; " +
+		"frame-ancestors 'self'; " +
+		"base-uri 'self'; " +
+		"form-action 'self'"
 	if r != nil && IsSecureRequest(r, trustedProxies) {
+		csp += "; upgrade-insecure-requests"
 		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}
+	h.Set("Content-Security-Policy", csp)
 }
 
 // ValidateCSRFOrigin protects state-mutating HTTP methods (POST/PUT/PATCH/DELETE)
@@ -73,6 +76,9 @@ func ValidateCSRFOriginForRequest(r *http.Request, allowedOrigins, trustedProxie
 
 	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
 		if sfs == "same-origin" {
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				return isOriginAllowed(origin, r, expectedScheme, allowedOrigins)
+			}
 			return true
 		}
 		if sfs == "none" {

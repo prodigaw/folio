@@ -2,6 +2,7 @@ package schwab
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"folio/internal/security"
 	"github.com/gorilla/websocket"
 )
 
@@ -106,9 +108,32 @@ func (s *Streamer) Run(ctx context.Context) {
 	}
 }
 
+func validateSchwabSocketURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 512 || strings.ContainsAny(s, " \t\r\n") {
+		return fmt.Errorf("invalid schwab streamer socket url")
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "wss") || u.Host == "" || u.User != nil {
+		return fmt.Errorf("schwab streamer socket url must use wss:// without embedded credentials")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host != "schwab.com" && !strings.HasSuffix(host, ".schwab.com") &&
+		host != "schwabapi.com" && !strings.HasSuffix(host, ".schwabapi.com") {
+		return fmt.Errorf("untrusted schwab streamer host %q", host)
+	}
+	if _, err := security.ValidateSafeExternalURL("https://" + u.Host + u.Path); err != nil {
+		return fmt.Errorf("unsafe schwab streamer host: %w", err)
+	}
+	return nil
+}
+
 func (s *Streamer) connectOnce(ctx context.Context) error {
 	pref, err := s.cli.GetUserPreference(ctx)
 	if err != nil {
+		return err
+	}
+	if err := validateSchwabSocketURL(pref.SocketURL); err != nil {
 		return err
 	}
 	access, err := s.cli.EnsureAccess(ctx)
@@ -119,9 +144,14 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 12 * time.Second,
 		Proxy:            http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
 	}
 	if s.cli != nil && s.cli.cfgMgr != nil {
-		if proxyRaw := strings.TrimSpace(s.cli.cfgMgr.Current().Schwab.Proxy); proxyRaw != "" {
+		scfg := s.cli.cfgMgr.Current().Schwab
+		dialer.TLSClientConfig.InsecureSkipVerify = !scfg.VerifySSL
+		if proxyRaw := strings.TrimSpace(scfg.Proxy); proxyRaw != "" {
 			if pu, pErr := url.Parse(proxyRaw); pErr == nil {
 				dialer.Proxy = http.ProxyURL(pu)
 			}
@@ -132,6 +162,7 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 		return fmt.Errorf("wss dial: %w", err)
 	}
 	defer conn.Close()
+	conn.SetReadLimit(2 << 20)
 
 	// Send ADMIN LOGIN
 	reqID := 1

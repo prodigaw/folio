@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,9 +14,31 @@ import (
 	"folio/internal/security"
 )
 
+const maxSchwabOAuthPending = 16
+
 type schwabOAuthPending struct {
 	SessionID string
 	ExpiresAt time.Time
+}
+
+func sanitizeOAuthErrorParam(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if maxRunes > 0 {
+		if runes := []rune(s); len(runes) > maxRunes {
+			s = string(runes[:maxRunes])
+		}
+	}
+	return s
 }
 
 func (s *Server) issueSchwabOAuthState(sessionID string) (string, error) {
@@ -34,8 +57,22 @@ func (s *Server) issueSchwabOAuthState(sessionID string) (string, error) {
 			delete(s.schwabOAuthStates, k)
 		}
 	}
+	for len(s.schwabOAuthStates) >= maxSchwabOAuthPending {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range s.schwabOAuthStates {
+			if oldestKey == "" || v.ExpiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.schwabOAuthStates, oldestKey)
+	}
 	s.schwabOAuthStates[state] = schwabOAuthPending{
-		SessionID: sessionID,
+		SessionID: strings.TrimSpace(sessionID),
 		ExpiresAt: now.Add(15 * time.Minute),
 	}
 	return state, nil
@@ -49,17 +86,25 @@ func (s *Server) consumeSchwabOAuthState(state, sessionID string) bool {
 	now := time.Now()
 	s.schwabOAuthMu.Lock()
 	defer s.schwabOAuthMu.Unlock()
-	pend, ok := s.schwabOAuthStates[state]
-	if !ok {
+	var matchedKey string
+	var pend schwabOAuthPending
+	for k, v := range s.schwabOAuthStates {
+		if now.After(v.ExpiresAt) {
+			delete(s.schwabOAuthStates, k)
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(k), []byte(state)) == 1 {
+			matchedKey = k
+			pend = v
+		}
+	}
+	if matchedKey == "" {
 		return false
 	}
-	delete(s.schwabOAuthStates, state)
-	if now.After(pend.ExpiresAt) {
+	if pend.SessionID != "" && subtle.ConstantTimeCompare([]byte(pend.SessionID), []byte(strings.TrimSpace(sessionID))) != 1 {
 		return false
 	}
-	if pend.SessionID != "" && sessionID != "" && pend.SessionID != sessionID {
-		return false
-	}
+	delete(s.schwabOAuthStates, matchedKey)
 	return true
 }
 
@@ -194,8 +239,8 @@ func (s *Server) handleSchwabOAuthCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	q := r.URL.Query()
-	if errCode := strings.TrimSpace(q.Get("error")); errCode != "" {
-		desc := strings.TrimSpace(q.Get("error_description"))
+	if errCode := sanitizeOAuthErrorParam(q.Get("error"), 64); errCode != "" {
+		desc := sanitizeOAuthErrorParam(q.Get("error_description"), 120)
 		msg := errCode
 		if desc != "" {
 			msg = errCode + ": " + desc

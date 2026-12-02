@@ -46,28 +46,30 @@ type mfaChallenge struct {
 }
 
 type Service struct {
-	cfgMgr           *config.Manager
-	store            *sqlite.Store
-	limiter          *security.LoginRateLimiter
-	accountLimiter   *security.LoginRateLimiter
-	challengeLimiter *security.RequestRateLimiter
-	kdfSem           chan struct{}
-	keys             *security.KeyRing
-	mfaMu            sync.Mutex
-	challenges       map[string]*mfaChallenge
+	cfgMgr            *config.Manager
+	store             *sqlite.Store
+	limiter           *security.LoginRateLimiter
+	accountLimiter    *security.LoginRateLimiter
+	mfaAccountLimiter *security.LoginRateLimiter
+	challengeLimiter  *security.RequestRateLimiter
+	kdfSem            chan struct{}
+	keys              *security.KeyRing
+	mfaMu             sync.Mutex
+	challenges        map[string]*mfaChallenge
 }
 
 func NewService(cfgMgr *config.Manager, store *sqlite.Store) *Service {
 	cfg := cfgMgr.Current()
 	return &Service{
-		cfgMgr:           cfgMgr,
-		store:            store,
-		limiter:          security.NewLoginRateLimiter(8, 300*time.Second, cfg.App.TrustedProxies),
-		accountLimiter:   security.NewLoginRateLimiter(24, 600*time.Second, cfg.App.TrustedProxies),
-		challengeLimiter: security.NewRequestRateLimiter(12, 300*time.Second, 1024),
-		kdfSem:           make(chan struct{}, 2),
-		keys:             security.NewEphemeralKeyRing(),
-		challenges:       map[string]*mfaChallenge{},
+		cfgMgr:            cfgMgr,
+		store:             store,
+		limiter:           security.NewLoginRateLimiter(8, 300*time.Second, cfg.App.TrustedProxies),
+		accountLimiter:    security.NewLoginRateLimiter(24, 600*time.Second, cfg.App.TrustedProxies),
+		mfaAccountLimiter: security.NewLoginRateLimiter(15, 600*time.Second, cfg.App.TrustedProxies),
+		challengeLimiter:  security.NewRequestRateLimiter(12, 300*time.Second, 1024),
+		kdfSem:            make(chan struct{}, 2),
+		keys:              security.NewEphemeralKeyRing(),
+		challenges:        map[string]*mfaChallenge{},
 	}
 }
 
@@ -299,8 +301,17 @@ func (s *Service) LoginWithCode(ctx context.Context, r *http.Request, username, 
 
 	// Two-factor authentication gate when owner has enabled TOTP MFA.
 	if s.IsMFAEnabled(ctx, canonUser) {
+		mfaAcctKey := "mfa:" + canonUser
 		code := strings.TrimSpace(mfaCode)
 		if code == "" {
+			if okMfa, mfaRetry := s.mfaAccountLimiter.Allow(mfaAcctKey); !okMfa {
+				return LoginResult{}, &AuthError{
+					Status:     http.StatusTooManyRequests,
+					Code:       "rate_limited",
+					Message:    "二步验证保护已触发，请稍后再试",
+					RetryAfter: mfaRetry,
+				}
+			}
 			if okCh, chRetry := s.challengeLimiter.AllowAndRecord(ip); !okCh {
 				return LoginResult{}, &AuthError{
 					Status:     http.StatusTooManyRequests,
@@ -321,17 +332,31 @@ func (s *Service) LoginWithCode(ctx context.Context, r *http.Request, username, 
 				MFAExpiresIn: 300,
 			}, nil
 		}
+		finishMFA, allowedMFA, retryMFA := s.mfaAccountLimiter.TryBeginAttempt(mfaAcctKey)
+		if !allowedMFA {
+			return LoginResult{}, &AuthError{
+				Status:     http.StatusTooManyRequests,
+				Code:       "rate_limited",
+				Message:    "二步验证失败次数过多，请稍后再试",
+				RetryAfter: retryMFA,
+			}
+		}
+		defer finishMFA(false)
+
 		usedRecovery, remCodes, err := s.verifyUserMFACode(ctx, canonUser, code, true)
 		if err != nil {
 			finishIP(true)
 			finishAcct(true)
+			finishMFA(true)
 			s.store.AddSystemEvent(ctx, "warn", "auth", "二步验证码校验失败", map[string]any{"user": canonUser, "ip": ip})
 			return LoginResult{}, err
 		}
 		finishIP(false)
 		finishAcct(false)
+		finishMFA(false)
 		s.limiter.Clear(ip)
 		s.accountLimiter.Clear(acctKey)
+		s.mfaAccountLimiter.Clear(mfaAcctKey)
 		return s.issueSession(ctx, r, canonUser, ip, true, usedRecovery, remCodes)
 	}
 
@@ -405,6 +430,23 @@ func (s *Service) VerifyMFAChallenge(ctx context.Context, r *http.Request, chall
 	username := ch.Username
 	s.mfaMu.Unlock()
 
+	mfaAcctKey := "mfa:" + strings.ToLower(strings.TrimSpace(username))
+	finishMFA, allowedMFA, retryMFA := s.mfaAccountLimiter.TryBeginAttempt(mfaAcctKey)
+	if !allowedMFA {
+		s.mfaMu.Lock()
+		if cur, ok := s.challenges[chHash]; ok {
+			cur.inFlight = false
+		}
+		s.mfaMu.Unlock()
+		return LoginResult{}, &AuthError{
+			Status:     http.StatusTooManyRequests,
+			Code:       "rate_limited",
+			Message:    "二步验证失败次数过多，请稍后再试",
+			RetryAfter: retryMFA,
+		}
+	}
+	defer finishMFA(false)
+
 	usedRecovery, remCodes, err := s.verifyUserMFACode(ctx, username, rawCode, true)
 	if err != nil {
 		s.mfaMu.Lock()
@@ -416,6 +458,7 @@ func (s *Service) VerifyMFAChallenge(ctx context.Context, r *http.Request, chall
 		}
 		s.mfaMu.Unlock()
 		finishIP(true)
+		finishMFA(true)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "MFA 二步验证码错误", map[string]any{"user": username, "ip": ip})
 		return LoginResult{}, err
 	}
@@ -425,8 +468,10 @@ func (s *Service) VerifyMFAChallenge(ctx context.Context, r *http.Request, chall
 	s.mfaMu.Unlock()
 
 	finishIP(false)
+	finishMFA(false)
 	s.limiter.Clear(ip)
 	s.accountLimiter.Clear("owner:" + strings.ToLower(strings.TrimSpace(username)))
+	s.mfaAccountLimiter.Clear(mfaAcctKey)
 	return s.issueSession(ctx, r, username, ip, true, usedRecovery, remCodes)
 }
 

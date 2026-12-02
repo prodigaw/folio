@@ -2,7 +2,9 @@ package sec
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"folio/internal/security"
 )
 
 const (
@@ -49,6 +53,22 @@ func NewClient() *Client {
 	return &Client{
 		httpCli: &http.Client{
 			Timeout: 8 * time.Second,
+			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+				TLSClientConfig: &tls.Config{
+					MinVersion: tls.VersionTLS12,
+				},
+			},
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 {
+					return errors.New("too many redirects")
+				}
+				if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+					return errors.New("non-https redirect rejected")
+				}
+				_, err := security.ValidateSafeExternalURL(req.URL.String())
+				return err
+			},
 		},
 		tickersURL:     defaultTickersURL,
 		submissionsFmt: defaultSubmissionsFmt,
@@ -154,10 +174,11 @@ func (c *Client) RecentFilings(ctx context.Context, symbol string, limit int) ([
 			repDate = strings.TrimSpace(rec.ReportDate[i])
 		}
 		filingURL := fmt.Sprintf("%s/%s/%s/%s-index.htm", strings.TrimRight(c.archivesBase, "/"), cikTrimmed, accNoDash, acc)
-		if doc != "" && !strings.Contains(doc, "..") && !strings.HasPrefix(doc, "/") {
+		if doc != "" && !strings.Contains(doc, "..") && !strings.HasPrefix(doc, "/") && !strings.ContainsAny(doc, "\\ \t\r\n") {
 			// Strip optional XSL prefix (e.g. xslF345X05/doc.xml -> raw link works directly on sec.gov)
 			filingURL = fmt.Sprintf("%s/%s/%s/%s", strings.TrimRight(c.archivesBase, "/"), cikTrimmed, accNoDash, doc)
 		}
+		filingURL = security.SanitizePublicURL(filingURL)
 
 		out = append(out, Filing{
 			Form:            form,

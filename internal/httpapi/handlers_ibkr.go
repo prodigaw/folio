@@ -29,9 +29,14 @@ func (s *Server) handleIBKROAuthStart(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "ibkr_mode_mismatch", "当前 IBKR 配置为 gateway 模式，请切换为 mode: mcp 后再使用远程 OAuth 连接")
 		return
 	}
-	redirectURI := strings.TrimSpace(s.cfgMgr.Current().IBKR.OAuthRedirectURI)
+	cfg := s.cfgMgr.Current()
+	redirectURI := strings.TrimSpace(cfg.IBKR.OAuthRedirectURI)
 	if redirectURI == "" {
-		redirectURI = deriveIBKRCallbackURL(r, s.cfgMgr.Current().App.TrustedProxies)
+		if pubOrigin := normalizedPublicOrigin(cfg.App.PublicURL); pubOrigin != "" {
+			redirectURI = pubOrigin + "/api/v1/ibkr/oauth/callback"
+		} else {
+			redirectURI = deriveIBKRCallbackURL(r, cfg.App.TrustedProxies)
+		}
 	}
 	res, err := s.ibkrCli.StartMCPOAuthWithSession(r.Context(), redirectURI, GetIdentity(r).SessionID)
 	if err != nil {
@@ -48,8 +53,8 @@ func (s *Server) handleIBKROAuthCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	q := r.URL.Query()
-	if errCode := strings.TrimSpace(q.Get("error")); errCode != "" {
-		desc := strings.TrimSpace(q.Get("error_description"))
+	if errCode := sanitizeOAuthErrorParam(q.Get("error"), 64); errCode != "" {
+		desc := sanitizeOAuthErrorParam(q.Get("error_description"), 120)
 		msg := errCode
 		if desc != "" {
 			msg = errCode + ": " + desc
@@ -229,7 +234,7 @@ func (s *Server) handleIBKRFlexDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func isValidCallbackHost(raw string) bool {
-	if raw == "" || strings.ContainsAny(raw, " \t\r\n/@\\?#,") {
+	if raw == "" || len(raw) > 253 || strings.ContainsAny(raw, " \t\r\n/@\\?#,") {
 		return false
 	}
 	u, err := url.Parse("http://" + raw)

@@ -87,9 +87,18 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	if dbPath != ":memory:" {
-		_ = os.Chmod(dbPath, 0o600)
+		restrictSQLiteFileModes(dbPath)
 	}
 	return s, nil
+}
+
+func restrictSQLiteFileModes(dbPath string) {
+	if dbPath == "" || dbPath == ":memory:" {
+		return
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+	}
 }
 
 func (s *Store) Path() string {
@@ -333,5 +342,6 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_, err := s.writer.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	restrictSQLiteFileModes(s.path)
 	return err
 }

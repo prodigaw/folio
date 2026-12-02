@@ -134,6 +134,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	engine.SetMetrics(col)
 	tradeSvc := trading.NewService(cfgMgr, store, registry, schwabCli, quoteSvc, engine, ledgerSvc, hub)
 	alertSvc := alerts.NewService(store, hub, col)
+	alertSvc.AttachKeyRing(keys)
 	labSvc := lab.NewService(store, clock, demoSvc, engine, ledgerSvc)
 	coalescer := quotes.NewCoalescer(store, col, 3*time.Second, func() {
 		engine.InvalidateCache()

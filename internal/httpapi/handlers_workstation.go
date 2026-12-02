@@ -107,9 +107,14 @@ func (s *Server) handlePulse(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	method := strings.TrimSpace(r.URL.Query().Get("method"))
-	acct := strings.TrimSpace(r.URL.Query().Get("account"))
+	method := clampQueryStr(r.URL.Query().Get("method"), 16)
+	acct := clampQueryStr(r.URL.Query().Get("account"), 128)
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days < 0 {
+		days = 0
+	} else if days > 3650 {
+		days = 3650
+	}
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
@@ -132,9 +137,14 @@ func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	method := strings.TrimSpace(r.URL.Query().Get("method"))
-	acct := strings.TrimSpace(r.URL.Query().Get("account"))
+	method := clampQueryStr(r.URL.Query().Get("method"), 16)
+	acct := clampQueryStr(r.URL.Query().Get("account"), 128)
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days < 0 {
+		days = 0
+	} else if days > 3650 {
+		days = 3650
+	}
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
@@ -150,10 +160,15 @@ func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	txType := strings.TrimSpace(r.URL.Query().Get("type"))
-	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
-	acct := strings.TrimSpace(r.URL.Query().Get("account"))
+	txType := clampQueryStr(r.URL.Query().Get("type"), 32)
+	sym := clampQueryStr(r.URL.Query().Get("symbol"), 24)
+	acct := clampQueryStr(r.URL.Query().Get("account"), 128)
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days < 0 {
+		days = 0
+	} else if days > 3650 {
+		days = 3650
+	}
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
@@ -174,7 +189,7 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	ctx := r.Context()
-	acct := strings.TrimSpace(r.URL.Query().Get("account"))
+	acct := clampQueryStr(r.URL.Query().Get("account"), 128)
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second

@@ -33,6 +33,7 @@ import type {
   StateResponse,
 } from '../types/api';
 import { fmtRelativeTime } from '../utils/format';
+import { safeExternalUrl } from '../utils/url';
 import {
   AlertBanner,
   Badge,
@@ -330,7 +331,10 @@ export const AiConnectPage: React.FC<{
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => window.open(llmsUrl, '_blank', 'noopener,noreferrer')}
+              onClick={() => {
+                const safe = safeExternalUrl(llmsUrl);
+                if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
+              }}
             >
               <FileText className="h-3.5 w-3.5" /> 查看 llms.txt
               <ExternalLink className="h-3 w-3 opacity-70" />
@@ -375,7 +379,7 @@ export const AiConnectPage: React.FC<{
         ]}
       />
 
-      <div className="max-w-6xl mx-auto space-y-4">
+      <div className="space-y-4">
         {isLoading && !overview && (
           <div className="space-y-4">
             <Skeleton className="h-32 w-full rounded-2xl" />
@@ -1312,8 +1316,15 @@ const UrlCopyRow: React.FC<{
         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
         {copied ? '已复制' : '复制'}
       </Button>
-      {openable && (
-        <Button variant="ghost" size="xs" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>
+      {openable && safeExternalUrl(url) && (
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => {
+            const safe = safeExternalUrl(url);
+            if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
+          }}
+        >
           <ExternalLink className="h-3.5 w-3.5" /> 打开
         </Button>
       )}

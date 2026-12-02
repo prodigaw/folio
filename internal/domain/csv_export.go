@@ -7,18 +7,24 @@ import (
 	"strings"
 )
 
-// sanitizeCSVCell prevents Excel/WPS CSV formula injection across ALL text columns
-// (including symbol & asset_type, fixing the legacy omission).
+// sanitizeCSVCell prevents Excel/WPS/LibreOffice CSV formula injection across ALL text columns
+// (including symbol, asset_type, and leading-whitespace/newline-prefixed formula payloads).
 func sanitizeCSVCell(s string) string {
 	if s == "" {
 		return s
 	}
 	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	case '=', '+', '-', '@', '\t', '\r', '\n':
 		return "'" + s
-	default:
-		return s
 	}
+	trimmed := strings.TrimLeft(s, " \t\r\n")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + s
+		}
+	}
+	return s
 }
 
 // ExportPositionsCSV renders UTF-8 BOM + CRLF 16-column CSV matching confirmed business requirements,

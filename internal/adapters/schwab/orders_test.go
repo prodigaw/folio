@@ -176,3 +176,25 @@ func TestSearchInstrumentsByDesc(t *testing.T) {
 		t.Fatalf("expected single equity hit TXN, got %+v", hits)
 	}
 }
+
+func TestValidateSchwabSocketURL(t *testing.T) {
+	if err := validateSchwabSocketURL("wss://streamer-api.schwab.com/ws"); err != nil {
+		t.Fatalf("expected official schwab wss URL to pass, got %v", err)
+	}
+	if err := validateSchwabSocketURL("wss://stream.schwabapi.com/ws"); err != nil {
+		t.Fatalf("expected official schwabapi wss URL to pass, got %v", err)
+	}
+	bad := []string{
+		"",
+		"ws://streamer-api.schwab.com/ws",
+		"https://streamer-api.schwab.com/ws",
+		"wss://evil.example.com/ws",
+		"wss://127.0.0.1:8443/ws",
+		"wss://user:pass@streamer-api.schwab.com/ws",
+	}
+	for _, u := range bad {
+		if err := validateSchwabSocketURL(u); err == nil {
+			t.Fatalf("expected unsafe schwab socket URL %q to be rejected", u)
+		}
+	}
+}

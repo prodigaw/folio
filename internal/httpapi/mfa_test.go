@@ -247,3 +247,77 @@ func TestMFALoginEnrollmentAndRecoveryLifecycle(t *testing.T) {
 		t.Fatalf("expected direct login after disable, got %+v", afterDisableEnv.Data)
 	}
 }
+
+func TestMFAAccountRateLimitAcrossDistributedIPs(t *testing.T) {
+	handler, _, _ := buildTestServer(t, true, true)
+
+	doJSONFromIP := func(ip, method, target string, body any, cookie *http.Cookie) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, target, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "Folio")
+		req.RemoteAddr = ip + ":42000"
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Enable MFA on owner account
+	rrLogin := doJSONFromIP("198.51.100.1", http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "owner",
+		"password": "test-pass-123",
+	}, nil)
+	var ownerCookie *http.Cookie
+	for _, c := range rrLogin.Result().Cookies() {
+		if c.Name == "folio_session" {
+			ownerCookie = c
+		}
+	}
+	if ownerCookie == nil {
+		t.Fatal("expected owner session cookie")
+	}
+	rrSetup := doJSONFromIP("198.51.100.1", http.MethodPost, "/api/v1/auth/mfa/setup", map[string]any{}, ownerCookie)
+	var setupEnv struct {
+		Data struct {
+			Secret string `json:"secret"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rrSetup.Body.Bytes(), &setupEnv)
+	validCode, err := security.TOTPCode(setupEnv.Data.Secret, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rrEn := doJSONFromIP("198.51.100.1", http.MethodPost, "/api/v1/auth/mfa/enable", map[string]string{
+		"password": "test-pass-123",
+		"code":     validCode,
+	}, ownerCookie); rrEn.Code != http.StatusOK {
+		t.Fatalf("mfa enable failed: %d %s", rrEn.Code, rrEn.Body.String())
+	}
+
+	// Simulate distributed-IP brute-force of MFA codes using 16 distinct IPs; per-account MFA limiter must trip 429!
+	got429 := false
+	for i := 1; i <= 18; i++ {
+		ip := "203.0.113." + string(rune('1'+(i%9)))
+		if i > 9 {
+			ip = "198.51.100." + string(rune('2'+(i%8)))
+		}
+		rr := doJSONFromIP(ip, http.MethodPost, "/api/v1/auth/login", map[string]string{
+			"username":  "owner",
+			"password":  "test-pass-123",
+			"totp_code": "000000",
+		}, nil)
+		if rr.Code == http.StatusTooManyRequests {
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatal("expected distributed-IP MFA brute force to trigger per-account 429 rate limit")
+	}
+}

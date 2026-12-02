@@ -160,3 +160,60 @@ func TestSaveLoadAndClearEncryptedFlexCredentials(t *testing.T) {
 		t.Fatal("expected FlexConfigured=false after clear")
 	}
 }
+
+func TestFlexSecuritySSRFAndTokenRedaction(t *testing.T) {
+	// 1. validateFlexStatementURL accepts official IBKR HTTPS subdomains and rejects cross-host / downgrade / userinfo.
+	if got, err := validateFlexStatementURL(defaultFlexBaseURL, "https://gdcdyn.interactivebrokers.com/Universal/servlet/FlexStatementService.GetStatement"); err != nil || !strings.HasPrefix(got, "https://gdcdyn.interactivebrokers.com/") {
+		t.Fatalf("expected official IBKR HTTPS URL to pass, got %q err=%v", got, err)
+	}
+	badURLs := []string{
+		"http://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement",
+		"https://evil.example.com/GetStatement",
+		"http://169.254.169.254/latest/meta-data/",
+		"https://user:pass@ndcdyn.interactivebrokers.com/GetStatement",
+		"https://ndcdyn.interactivebrokers.com/GetStatement?extra=1",
+	}
+	for _, u := range badURLs {
+		if _, err := validateFlexStatementURL(defaultFlexBaseURL, u); err == nil {
+			t.Fatalf("expected untrusted Flex statement URL %q to be rejected", u)
+		}
+	}
+
+	// 2. End-to-end: malicious XML <Url> pointing to attacker host must be blocked without sending token.
+	attackerHit := false
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer attacker.Close()
+
+	maliciousSend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<FlexStatementResponse><Status>Success</Status><ReferenceCode>REF-1</ReferenceCode><Url>` + attacker.URL + `/GetStatement</Url></FlexStatementResponse>`))
+	}))
+	defer maliciousSend.Close()
+
+	cfg := config.Default()
+	cfg.IBKR.Enabled = true
+	cli := NewClient(config.NewManager(cfg, false))
+	secretTok := "SUPER_SECRET_FLEX_TOKEN_XYZ"
+	_, err := cli.fetchFlexTransactionsFromBase(context.Background(), maliciousSend.URL, secretTok, "123456", "", time.Millisecond)
+	if err == nil {
+		t.Fatal("expected cross-host Flex <Url> to fail")
+	}
+	if attackerHit {
+		t.Fatal("SSRF/exfiltration triggered: attacker server received Flex request!")
+	}
+	if strings.Contains(err.Error(), secretTok) {
+		t.Fatalf("error leaked Flex token: %v", err)
+	}
+
+	// 3. Network error during SendRequest must never leak the Flex token in error text.
+	_, netErr := cli.fetchFlexTransactionsFromBase(context.Background(), "http://127.0.0.1:1", secretTok, "123456", "", time.Millisecond)
+	if netErr == nil {
+		t.Fatal("expected network error against closed port")
+	}
+	if strings.Contains(netErr.Error(), secretTok) {
+		t.Fatalf("network error leaked raw Flex token: %v", netErr)
+	}
+}

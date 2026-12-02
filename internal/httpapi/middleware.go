@@ -54,7 +54,7 @@ func ChainMiddleware(cfgMgr *config.Manager, authSvc *auth.Service, next http.Ha
 	h = demoRateLimitMiddleware(authSvc, demoLimiter, h)
 	h = identityMiddleware(authSvc, h)
 	h = csrfMiddleware(cfgMgr, h)
-	h = cacheHeadersMiddleware(h)
+	h = cacheHeadersMiddleware(cfgMgr, h)
 	h = gzipMiddleware(h)
 	h = corsMiddleware(cfgMgr, h)
 	h = securityHeadersMiddleware(cfgMgr, h)
@@ -156,8 +156,8 @@ func bodyLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			limit := int64(2 << 20)
-			if strings.Contains(r.URL.Path, "/import") {
-				limit = 20 << 20
+			if r.URL.Path == "/api/v1/import/csv" || r.URL.Path == "/api/v1/import/csv/preview" {
+				limit = 4 << 20
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
@@ -223,14 +223,20 @@ func corsMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	})
 }
 
-func cacheHeadersMiddleware(next http.Handler) http.Handler {
+func cacheHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case strings.HasPrefix(p, "/api/v1/logo/"):
 			// Handler sets explicit public cache headers for cached raster logos
 		case p == "/llms.txt" || p == "/api/ai/v1/openapi.json" || p == "/api/ai/v1/catalog":
-			w.Header().Set("Cache-Control", "public, max-age=300")
+			if cfgMgr != nil && normalizedPublicOrigin(cfgMgr.Current().App.PublicURL) != "" {
+				w.Header().Set("Cache-Control", "public, max-age=300")
+			} else {
+				// Avoid shared proxy/CDN cache poisoning when base URL is derived from request Host.
+				w.Header().Set("Cache-Control", "private, no-cache")
+				w.Header().Add("Vary", "Host")
+			}
 		case strings.HasPrefix(p, "/api/") || p == "/mcp":
 			w.Header().Set("Cache-Control", "no-store")
 		case strings.HasPrefix(p, "/assets/"):

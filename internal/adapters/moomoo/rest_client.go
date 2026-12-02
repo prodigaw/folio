@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -65,6 +66,9 @@ func NewRestClient(cfgMgr *config.Manager) *RestClient {
 		httpCli: &http.Client{
 			Timeout: 25 * time.Second,
 			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					MinVersion: tls.VersionTLS12,
+				},
 				MaxIdleConns:        12,
 				MaxIdleConnsPerHost: 6,
 				IdleConnTimeout:     60 * time.Second,

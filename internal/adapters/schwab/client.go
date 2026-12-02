@@ -201,7 +201,10 @@ func (c *Client) httpClient() *http.Client {
 	}
 	scfg := c.cfgMgr.Current().Schwab
 	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: !scfg.VerifySSL},
+		TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: !scfg.VerifySSL,
+		},
 	}
 	if scfg.Proxy != "" {
 		if pu, err := url.Parse(scfg.Proxy); err == nil {

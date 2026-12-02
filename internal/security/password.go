@@ -62,15 +62,16 @@ func HashPassword(password string) (string, error) {
 func VerifyCredentials(expectedUser, expectedHash, inputUser, inputPassword string) bool {
 	expU := strings.ToLower(strings.TrimSpace(expectedUser))
 	inU := strings.ToLower(strings.TrimSpace(inputUser))
-	userOK := subtle.ConstantTimeCompare([]byte(expU), []byte(inU)) == 1
+	userOK := expU != "" && subtle.ConstantTimeCompare([]byte(expU), []byte(inU)) == 1
 
 	hashToCheck := strings.TrimSpace(expectedHash)
-	if !userOK && hashToCheck == "" && dummyHash != "" {
+	hasStoredHash := hashToCheck != ""
+	if (!userOK || !hasStoredHash) && hashToCheck == "" && dummyHash != "" {
 		// Run dummy hash when stored hash is empty so response latency stays constant
 		hashToCheck = dummyHash
 	}
 	passOK := VerifyPassword(hashToCheck, inputPassword)
-	return userOK && passOK
+	return userOK && hasStoredHash && passOK
 }
 
 // VerifyPassword verifies a plaintext password against:
@@ -99,20 +100,25 @@ func verifyArgon2id(encoded, password string) bool {
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false
 	}
+	var ver int
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &ver); err != nil || ver != argon2.Version {
+		return false
+	}
 	var mem, t uint32
 	var p uint8
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &mem, &t, &p); err != nil {
 		return false
 	}
-	if mem == 0 || t == 0 || p == 0 {
+	// Bound Argon2id cost parameters so corrupted hashes cannot OOM or CPU-starve the server.
+	if mem < 8*1024 || mem > 512*1024 || t == 0 || t > 16 || p == 0 || p > 16 {
 		return false
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil {
+	if err != nil || len(salt) < 8 || len(salt) > 64 {
 		return false
 	}
 	expectedDK, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil || len(expectedDK) == 0 {
+	if err != nil || len(expectedDK) < 16 || len(expectedDK) > 64 {
 		return false
 	}
 	argonSem <- struct{}{}

@@ -150,7 +150,7 @@ func readCachedLogo(cacheDir, sym string) ([]byte, string, bool) {
 }
 
 func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return
 	}
 	// Clean any older format for the same symbol
@@ -161,7 +161,7 @@ func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
 	}
 	target := filepath.Join(cacheDir, sym+ext)
 	tmp := fmt.Sprintf("%s.%d.tmp", target, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		_ = os.Remove(tmp)
 		return
 	}

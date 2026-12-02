@@ -238,7 +238,15 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, account string, isD
 	for _, m := range margins {
 		if m.IsInCall || (m.MaintenanceReq > 0 && m.CushionPct < 30) {
 			riskSeverity = "danger"
-			riskBullets = append(riskBullets, fmt.Sprintf("账户 %s 保证金安全缓冲偏低（%.1f%%），请优先关注极端行情下的维持保证金缺口。", m.AccountID, m.CushionPct))
+			acctDisp := strings.TrimSpace(m.AccountLabel)
+			if acctDisp == "" {
+				if rawID := strings.TrimSpace(m.AccountID); len(rawID) >= 4 {
+					acctDisp = "****" + rawID[len(rawID)-4:]
+				} else {
+					acctDisp = "保证金账户"
+				}
+			}
+			riskBullets = append(riskBullets, fmt.Sprintf("账户 %s 保证金安全缓冲偏低（%.1f%%），请优先关注极端行情下的维持保证金缺口。", acctDisp, m.CushionPct))
 		}
 	}
 

@@ -3,12 +3,14 @@ package alerts
 import (
 	"context"
 	"errors"
+	"math"
 	"net/url"
 	"strings"
 	"testing"
 
 	"folio/internal/app/metrics"
 	"folio/internal/domain"
+	"folio/internal/security"
 	"folio/internal/storage/sqlite"
 )
 
@@ -159,5 +161,80 @@ func TestWebhookMaskingAndSanitizeErr(t *testing.T) {
 	})
 	if strings.Contains(sanitized, "SUPERSECRET") || !strings.Contains(sanitized, "dial tcp timeout") {
 		t.Fatalf("sanitizeWebhookErr leaked secret or dropped cause: %q", sanitized)
+	}
+}
+
+func TestWebhookEncryptionAtRestAndValidation(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := NewService(st, nil, metrics.New())
+	svc.AttachKeyRing(security.NewEphemeralKeyRing())
+
+	rawURL := "https://api.telegram.org/bot999:TOP_SECRET_BOT_KEY/sendMessage"
+	saved, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
+		Symbol:      "AAPL",
+		Kind:        "PRICE_BELOW",
+		Threshold:   180,
+		Channel:     "telegram",
+		WebhookURL:  rawURL,
+		Enabled:     true,
+		CooldownSec: 600,
+	})
+	if err != nil {
+		t.Fatalf("SaveRule failed: %v", err)
+	}
+	if saved.WebhookURL != "https://api.telegram.org/••••" {
+		t.Fatalf("expected masked URL returned, got %q", saved.WebhookURL)
+	}
+
+	// Verify SQLite row stores AES-256-GCM ciphertext, NOT plaintext secret!
+	rawRows, err := st.ListAlertRules(ctx)
+	if err != nil || len(rawRows) != 1 {
+		t.Fatalf("ListAlertRules failed: %v", err)
+	}
+	if !strings.HasPrefix(rawRows[0].WebhookURL, webhookEncPrefix) || strings.Contains(rawRows[0].WebhookURL, "TOP_SECRET_BOT_KEY") {
+		t.Fatalf("webhook URL was not encrypted at rest in SQLite: %q", rawRows[0].WebhookURL)
+	}
+
+	// Verify round-trip masked update preserves encrypted secret and decrypts identically.
+	if _, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
+		ID:          saved.ID,
+		Symbol:      "AAPL",
+		Kind:        "PRICE_BELOW",
+		Threshold:   175,
+		Channel:     "telegram",
+		WebhookURL:  "https://api.telegram.org/••••",
+		Enabled:     true,
+		CooldownSec: 600,
+	}); err != nil {
+		t.Fatalf("SaveRule masked update failed: %v", err)
+	}
+	rawRows2, _ := st.ListAlertRules(ctx)
+	dec, err := svc.decryptWebhookURL(rawRows2[0].WebhookURL)
+	if err != nil || dec != rawURL {
+		t.Fatalf("decryptWebhookURL mismatch: got %q err=%v", dec, err)
+	}
+
+	// Verify NaN threshold and invalid symbol are rejected.
+	if _, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
+		Symbol:    "AAPL",
+		Kind:      "PRICE_ABOVE",
+		Threshold: math.NaN(),
+		Channel:   "in_app",
+	}); err == nil {
+		t.Fatal("expected NaN threshold to be rejected")
+	}
+	if _, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
+		Symbol:    "INVALID SYMBOL!!",
+		Kind:      "PRICE_ABOVE",
+		Threshold: 100,
+		Channel:   "in_app",
+	}); err == nil {
+		t.Fatal("expected invalid symbol to be rejected")
 	}
 }

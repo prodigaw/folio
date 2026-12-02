@@ -570,10 +570,35 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 	}, nil
 }
 
+func clampQueryStr(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if maxRunes > 0 {
+		if runes := []rune(s); len(runes) > maxRunes {
+			return string(runes[:maxRunes])
+		}
+	}
+	return s
+}
+
+func clampIntRange(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
 func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	rangeKey := normalizeCurveRange(r.URL.Query().Get("range"))
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days < 0 {
+		days = 0
+	} else if days > 3650 {
+		days = 3650
+	}
 	bench := normalizeCurveBenchmark(r.URL.Query().Get("benchmark"))
 
 	ttl := 30 * time.Second
@@ -593,9 +618,14 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
-	if sym == "" {
+	rawSym := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	if rawSym == "" {
 		WriteError(w, http.StatusBadRequest, "missing_symbol", "缺少 symbol 参数")
+		return
+	}
+	sym, symErr := domain.ValidateSymbol(rawSym)
+	if symErr != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", symErr.Error())
 		return
 	}
 	ktype, err := strconv.Atoi(r.URL.Query().Get("ktype"))
@@ -608,7 +638,7 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	if !allHistory && numStr != "" {
 		parsedNum, parseErr := strconv.Atoi(numStr)
 		if parseErr == nil && parsedNum > 0 {
-			num = parsedNum
+			num = clampIntRange(parsedNum, 1, 5000)
 		}
 	}
 	extended := r.URL.Query().Get("extended") == "1"
@@ -674,7 +704,7 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	acctFilter := strings.TrimSpace(r.URL.Query().Get("account"))
+	acctFilter := clampQueryStr(r.URL.Query().Get("account"), 128)
 	ttl := 60 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 180 * time.Second
@@ -727,6 +757,8 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	if days <= 0 {
 		days = 14
+	} else if days > 365 {
+		days = 365
 	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 60 * time.Second

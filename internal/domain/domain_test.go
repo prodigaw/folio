@@ -138,6 +138,16 @@ func TestBuildPortfolioAndXRayAndCSVFormulaProtection(t *testing.T) {
 	if !strings.Contains(csvOut, "CASH,Cash & Cash Investments,CASH") || !strings.Contains(csvOut, "-500.00") {
 		t.Fatalf("CSV missing negative margin CASH row: %s", csvOut)
 	}
+	// Leading-whitespace and newline-prefixed formula payloads must also be neutralized.
+	pfInject := domain.PortfolioSummary{
+		Positions: []domain.AggregatedPosition{
+			{Symbol: "NVDA", Description: "  =HYPERLINK(\"http://evil\")", AssetType: "EQUITY", Account: "\n+1+1", Currency: "USD", QuantityText: "1"},
+		},
+	}
+	csvInject := string(domain.ExportPositionsCSV(pfInject))
+	if !strings.Contains(csvInject, "'  =HYPERLINK") || !strings.Contains(csvInject, "'\r\n+1+1") {
+		t.Fatalf("CSV did not neutralize leading-whitespace/newline formula payloads: %q", csvInject)
+	}
 }
 
 func TestOrderCrossFieldValidation(t *testing.T) {

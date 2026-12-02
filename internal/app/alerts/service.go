@@ -3,10 +3,12 @@ package alerts
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +20,11 @@ import (
 	"folio/internal/domain"
 	"folio/internal/security"
 	"folio/internal/storage/sqlite"
+)
+
+const (
+	webhookEncPrefix = "enc:v1:"
+	maxAlertRules    = 100
 )
 
 var ValidKinds = map[string]bool{
@@ -41,6 +48,7 @@ type Service struct {
 	hub     *stream.Hub
 	metrics *metrics.Collector
 	httpCli *http.Client
+	keys    *security.KeyRing
 	evalMu  sync.Mutex
 }
 
@@ -51,6 +59,47 @@ func NewService(store *sqlite.Store, hub *stream.Hub, m *metrics.Collector) *Ser
 		metrics: m,
 		httpCli: security.NewSSRFProtectedHTTPClient(8 * time.Second),
 	}
+}
+
+// AttachKeyRing binds the persistent AES-256-GCM master key ring used to encrypt webhook URLs at rest.
+func (s *Service) AttachKeyRing(keys *security.KeyRing) {
+	if keys != nil {
+		s.keys = keys
+	}
+}
+
+func (s *Service) encryptWebhookURL(raw string) (string, error) {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || s.keys == nil {
+		return clean, nil
+	}
+	if strings.HasPrefix(clean, webhookEncPrefix) {
+		return clean, nil
+	}
+	enc, err := s.keys.Encrypt([]byte(clean))
+	if err != nil {
+		return "", fmt.Errorf("加密 Webhook 地址失败: %w", err)
+	}
+	return webhookEncPrefix + base64.StdEncoding.EncodeToString(enc), nil
+}
+
+func (s *Service) decryptWebhookURL(stored string) (string, error) {
+	clean := strings.TrimSpace(stored)
+	if clean == "" || !strings.HasPrefix(clean, webhookEncPrefix) {
+		return clean, nil
+	}
+	if s.keys == nil {
+		return "", errors.New("webhook key ring unavailable")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(clean, webhookEncPrefix))
+	if err != nil {
+		return "", fmt.Errorf("decode encrypted webhook: %w", err)
+	}
+	plain, err := s.keys.Decrypt(raw)
+	if err != nil {
+		return "", fmt.Errorf("decrypt webhook: %w", err)
+	}
+	return strings.TrimSpace(string(plain)), nil
 }
 
 // MaskWebhookURL hides secret webhook tokens/paths while preserving scheme and host for UI display.
@@ -86,7 +135,11 @@ func (s *Service) ListRules(ctx context.Context, isDemo bool) ([]sqlite.AlertRul
 		return nil, err
 	}
 	for i := range rules {
-		rules[i].WebhookURL = MaskWebhookURL(rules[i].WebhookURL)
+		if plain, decErr := s.decryptWebhookURL(rules[i].WebhookURL); decErr == nil {
+			rules[i].WebhookURL = MaskWebhookURL(plain)
+		} else if strings.TrimSpace(rules[i].WebhookURL) != "" {
+			rules[i].WebhookURL = "••••"
+		}
 	}
 	return rules, nil
 }
@@ -103,9 +156,29 @@ func (s *Service) SaveRule(ctx context.Context, r sqlite.AlertRuleRecord) (sqlit
 	if !ValidKinds[r.Kind] {
 		return sqlite.AlertRuleRecord{}, fmt.Errorf("不支持的告警类型: %s", r.Kind)
 	}
+	if math.IsNaN(r.Threshold) || math.IsInf(r.Threshold, 0) {
+		return sqlite.AlertRuleRecord{}, fmt.Errorf("告警阈值必须为有效数字")
+	}
 	r.Symbol = strings.ToUpper(strings.TrimSpace(r.Symbol))
-	if r.Kind != "DRAWDOWN_EXCEEDS" && r.Kind != "MARGIN_BUFFER_BELOW" && r.Symbol == "" {
-		return sqlite.AlertRuleRecord{}, fmt.Errorf("个股价格/涨跌幅告警必须指定标的代码")
+	if r.Kind != "DRAWDOWN_EXCEEDS" && r.Kind != "MARGIN_BUFFER_BELOW" {
+		if r.Symbol == "" {
+			return sqlite.AlertRuleRecord{}, fmt.Errorf("个股价格/涨跌幅告警必须指定标的代码")
+		}
+		validSym, err := domain.ValidateSymbol(r.Symbol)
+		if err != nil {
+			return sqlite.AlertRuleRecord{}, fmt.Errorf("标的代码格式无效: %w", err)
+		}
+		r.Symbol = validSym
+	} else {
+		r.Symbol = ""
+	}
+	r.Note = strings.TrimSpace(r.Note)
+	if len([]rune(r.Note)) > 500 {
+		return sqlite.AlertRuleRecord{}, fmt.Errorf("告警备注不能超过 500 个字符")
+	}
+	r.ID = strings.TrimSpace(r.ID)
+	if len(r.ID) > 64 || strings.ContainsAny(r.ID, " \t\r\n/\\") {
+		return sqlite.AlertRuleRecord{}, fmt.Errorf("告警规则 ID 格式无效")
 	}
 	r.Channel = strings.ToLower(strings.TrimSpace(r.Channel))
 	if r.Channel == "" {
@@ -114,22 +187,43 @@ func (s *Service) SaveRule(ctx context.Context, r sqlite.AlertRuleRecord) (sqlit
 	if !ValidChannels[r.Channel] {
 		return sqlite.AlertRuleRecord{}, fmt.Errorf("不支持的推送渠道: %s", r.Channel)
 	}
-	if r.Channel != "in_app" {
-		if r.ID != "" && strings.Contains(r.WebhookURL, "••••") {
-			existing, err := s.store.ListAlertRules(ctx)
-			if err != nil {
-				return sqlite.AlertRuleRecord{}, err
-			}
-			for _, ex := range existing {
-				if ex.ID == r.ID {
-					r.WebhookURL = ex.WebhookURL
-					break
-				}
-			}
+
+	existing, err := s.store.ListAlertRules(ctx)
+	if err != nil {
+		return sqlite.AlertRuleRecord{}, err
+	}
+	var matchedExisting *sqlite.AlertRuleRecord
+	for i := range existing {
+		if r.ID != "" && existing[i].ID == r.ID {
+			matchedExisting = &existing[i]
+			break
 		}
-		if err := validateWebhookURL(r.WebhookURL); err != nil {
+	}
+	if matchedExisting == nil && len(existing) >= maxAlertRules {
+		return sqlite.AlertRuleRecord{}, fmt.Errorf("最多可配置 %d 条告警规则，请先删除不再使用的旧规则", maxAlertRules)
+	}
+
+	plainWebhook := ""
+	if r.Channel != "in_app" {
+		if matchedExisting != nil && strings.Contains(r.WebhookURL, "••••") {
+			dec, decErr := s.decryptWebhookURL(matchedExisting.WebhookURL)
+			if decErr != nil {
+				return sqlite.AlertRuleRecord{}, fmt.Errorf("无法读取原 Webhook 配置，请重新填写完整地址")
+			}
+			plainWebhook = dec
+		} else {
+			plainWebhook = strings.TrimSpace(r.WebhookURL)
+		}
+		if err := validateWebhookURL(plainWebhook); err != nil {
 			return sqlite.AlertRuleRecord{}, err
 		}
+		encWebhook, err := s.encryptWebhookURL(plainWebhook)
+		if err != nil {
+			return sqlite.AlertRuleRecord{}, err
+		}
+		r.WebhookURL = encWebhook
+	} else {
+		r.WebhookURL = ""
 	}
 	if r.ID == "" {
 		tok, err := security.RandomTokenHex(8)
@@ -140,11 +234,13 @@ func (s *Service) SaveRule(ctx context.Context, r sqlite.AlertRuleRecord) (sqlit
 	}
 	if r.CooldownSec < 60 {
 		r.CooldownSec = 1800
+	} else if r.CooldownSec > 30*86400 {
+		r.CooldownSec = 30 * 86400
 	}
 	if err := s.store.UpsertAlertRule(ctx, r); err != nil {
 		return sqlite.AlertRuleRecord{}, err
 	}
-	r.WebhookURL = MaskWebhookURL(r.WebhookURL)
+	r.WebhookURL = MaskWebhookURL(plainWebhook)
 	return r, nil
 }
 
@@ -269,7 +365,7 @@ func evaluateSingleRule(
 			if m.IsInCall || (m.MaintenanceReq > 0 && m.CushionPct <= r.Threshold) {
 				lbl := strings.TrimSpace(m.AccountLabel)
 				if lbl == "" {
-					lbl = m.AccountID
+					lbl = maskAccountFallback(m.AccountID)
 				}
 				return true, m.CushionPct, fmt.Sprintf("保证金安全垫告警：账户 %s 缓冲率 %.1f%% ≤ 阈值 %.1f%%", lbl, m.CushionPct, r.Threshold)
 			}
@@ -278,8 +374,23 @@ func evaluateSingleRule(
 	return false, 0, ""
 }
 
+func maskAccountFallback(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 4 {
+		return "****" + s[len(s)-4:]
+	}
+	if s == "" {
+		return "主账户"
+	}
+	return "****"
+}
+
 func (s *Service) dispatchWebhook(ctx context.Context, r sqlite.AlertRuleRecord, message string, val float64) error {
-	if _, err := security.ValidateSafeExternalURL(r.WebhookURL); err != nil {
+	targetURL, err := s.decryptWebhookURL(r.WebhookURL)
+	if err != nil {
+		return err
+	}
+	if _, err := security.ValidateSafeExternalURL(targetURL); err != nil {
 		return err
 	}
 	payload := map[string]any{
@@ -298,7 +409,7 @@ func (s *Service) dispatchWebhook(ctx context.Context, r sqlite.AlertRuleRecord,
 		payload = map[string]any{"text": "⚠️ Folio 风控告警\n" + message}
 	}
 	b, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(r.WebhookURL), bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}

@@ -196,6 +196,9 @@ func (s *Server) requestBaseURL(r *http.Request) string {
 		if origin := normalizedPublicOrigin(appCfg.PublicURL); origin != "" {
 			return origin
 		}
+		if origin := s.canonicalOriginForSecurityTxt(r); origin != "" {
+			return origin
+		}
 		return deriveRequestBaseURL(r, appCfg.TrustedProxies)
 	}
 	return deriveRequestBaseURL(r, nil)

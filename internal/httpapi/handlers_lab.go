@@ -66,18 +66,33 @@ func (s *Server) handleGetWorkspaceLayout(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleSaveWorkspaceLayout(w http.ResponseWriter, r *http.Request) {
+	const maxLayoutBytes = 128 * 1024
 	var body struct {
 		Layout json.RawMessage `json:"layout"`
 	}
-	if err := DecodeJSON(r, 512*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+	if err := DecodeJSON(r, maxLayoutBytes+4096, &body); err != nil {
+		status := http.StatusBadRequest
+		if err == ErrBodyTooLarge {
+			status = http.StatusRequestEntityTooLarge
+		}
+		WriteError(w, status, "bad_request", err.Error())
 		return
 	}
-	if len(body.Layout) == 0 || string(body.Layout) == "null" {
+	trimmed := strings.TrimSpace(string(body.Layout))
+	if trimmed == "" || trimmed == "null" {
 		WriteError(w, http.StatusBadRequest, "empty_layout", "layout 不能为空")
 		return
 	}
-	upd, err := s.store.SaveWorkspaceLayout(r.Context(), "default", string(body.Layout))
+	if len(trimmed) > maxLayoutBytes {
+		WriteError(w, http.StatusRequestEntityTooLarge, "layout_too_large", "工作台布局体积不能超过 128 KB")
+		return
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		WriteError(w, http.StatusBadRequest, "invalid_layout", "layout 必须为合法的 JSON 对象")
+		return
+	}
+	upd, err := s.store.SaveWorkspaceLayout(r.Context(), "default", trimmed)
 	if err != nil {
 		slog.Error("workspace layout save error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "layout_save_error", "保存工作台布局失败")

@@ -274,3 +274,56 @@ func TestDeriveRequestBaseURLUsesTrustedCFVisitorOnly(t *testing.T) {
 		t.Fatalf("Cloudflare edge IP with CF-Visitor https should resolve https, got %q", got)
 	}
 }
+
+func TestSchwabOAuthStateSessionBindingAndCachePoisoningGuard(t *testing.T) {
+	// 1. Schwab OAuth state must fail closed on missing or mismatched sessionID.
+	srv := &Server{cfgMgr: config.NewManager(config.Default(), false)}
+	st, err := srv.issueSchwabOAuthState("sess-owner-1")
+	if err != nil || st == "" {
+		t.Fatalf("issueSchwabOAuthState failed: %v", err)
+	}
+	if srv.consumeSchwabOAuthState(st, "") {
+		t.Fatal("expected Schwab OAuth state to reject empty sessionID when bound to a session")
+	}
+	if srv.consumeSchwabOAuthState(st, "sess-other-2") {
+		t.Fatal("expected Schwab OAuth state to reject mismatched sessionID")
+	}
+	if !srv.consumeSchwabOAuthState(st, "sess-owner-1") {
+		t.Fatal("expected Schwab OAuth state to succeed for matching sessionID")
+	}
+	if srv.consumeSchwabOAuthState(st, "sess-owner-1") {
+		t.Fatal("expected Schwab OAuth state to be single-use")
+	}
+
+	// 2. AI discovery endpoints must NOT emit public Cache-Control when app.public_url is unset (anti-cache-poisoning).
+	noPubCfg := config.Default()
+	noPubMgr := config.NewManager(noPubCfg, false)
+	hNoPub := cacheHeadersMiddleware(noPubMgr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, p := range []string{"/llms.txt", "/api/ai/v1/openapi.json", "/api/ai/v1/catalog"} {
+		req := httptest.NewRequest(http.MethodGet, "http://evil.host"+p, nil)
+		rec := httptest.NewRecorder()
+		hNoPub.ServeHTTP(rec, req)
+		cc := rec.Header().Get("Cache-Control")
+		if strings.Contains(cc, "public") || !strings.Contains(cc, "private") {
+			t.Fatalf("%s without public_url must not be publicly cacheable, got Cache-Control=%q", p, cc)
+		}
+		if !headerContainsVary(rec.Header(), "Host") {
+			t.Fatalf("%s without public_url must set Vary: Host, got Vary=%v", p, rec.Header().Values("Vary"))
+		}
+	}
+
+	// With app.public_url configured, public caching is safe.
+	pubCfg := config.Default()
+	pubCfg.App.PublicURL = "https://folio.trusted.test"
+	pubMgr := config.NewManager(pubCfg, false)
+	hPub := cacheHeadersMiddleware(pubMgr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	recPub := httptest.NewRecorder()
+	hPub.ServeHTTP(recPub, httptest.NewRequest(http.MethodGet, "https://folio.trusted.test/llms.txt", nil))
+	if recPub.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("expected public, max-age=300 when public_url configured, got %q", recPub.Header().Get("Cache-Control"))
+	}
+}

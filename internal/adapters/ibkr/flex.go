@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -153,6 +154,67 @@ func (c *Client) resolveFlexCredentials(ctx context.Context) (token, queryID, so
 	return "", "", "", ""
 }
 
+func validateFlexCredentialInputs(token, queryID string) error {
+	if len(token) > 256 || strings.ContainsAny(token, " \t\r\n") {
+		return fmt.Errorf("IBKR Flex Token 格式无效或长度超限")
+	}
+	if len(queryID) > 64 || strings.ContainsAny(queryID, " \t\r\n") {
+		return fmt.Errorf("IBKR Flex Query ID 格式无效或长度超限")
+	}
+	return nil
+}
+
+// validateFlexStatementURL verifies that the XML-supplied GetStatement URL stays on the
+// same origin as baseURL (or an official HTTPS *.interactivebrokers.com host when using IBKR),
+// preventing SSRF and Flex token exfiltration to untrusted hosts.
+func validateFlexStatementURL(baseURL, candidate string) (string, error) {
+	baseU, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || baseU.Host == "" {
+		return "", fmt.Errorf("invalid flex base URL")
+	}
+	cand := strings.TrimRight(strings.TrimSpace(candidate), "/")
+	if cand == "" {
+		return strings.TrimRight(baseURL, "/") + "/GetStatement", nil
+	}
+	if len(cand) > 512 || strings.ContainsAny(cand, " \t\r\n") {
+		return "", fmt.Errorf("untrusted flex statement URL")
+	}
+	u, err := url.Parse(cand)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("untrusted flex statement URL")
+	}
+	if !strings.EqualFold(u.Scheme, baseU.Scheme) {
+		return "", fmt.Errorf("flex statement URL scheme mismatch")
+	}
+	if strings.EqualFold(baseU.Scheme, "https") && !strings.EqualFold(u.Scheme, "https") {
+		return "", fmt.Errorf("flex statement URL must use https")
+	}
+	baseHost := strings.ToLower(baseU.Hostname())
+	candHost := strings.ToLower(u.Hostname())
+	isOfficialBase := baseHost == "interactivebrokers.com" || strings.HasSuffix(baseHost, ".interactivebrokers.com")
+	isOfficialCand := candHost == "interactivebrokers.com" || strings.HasSuffix(candHost, ".interactivebrokers.com")
+	if !strings.EqualFold(u.Host, baseU.Host) {
+		if !(isOfficialBase && isOfficialCand && strings.EqualFold(u.Scheme, "https") && u.Port() == "") {
+			return "", fmt.Errorf("flex statement URL host %q rejected", u.Hostname())
+		}
+	}
+	if !strings.HasSuffix(strings.ToLower(u.Path), "/getstatement") {
+		u.Path = strings.TrimRight(u.Path, "/") + "/GetStatement"
+	}
+	return u.String(), nil
+}
+
+func sanitizeFlexRequestErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var uErr *url.Error
+	if errors.As(err, &uErr) && uErr.Err != nil {
+		return fmt.Errorf("%s failed: %v", uErr.Op, uErr.Err)
+	}
+	return errors.New("network request failed")
+}
+
 // SaveFlexCredentials encrypts (AES-256-GCM) and persists IBKR Flex credentials in SQLite broker_tokens.
 // If token is empty but a web-saved token already exists, it preserves the existing token while updating queryID.
 func (c *Client) SaveFlexCredentials(ctx context.Context, token, queryID string) error {
@@ -170,6 +232,9 @@ func (c *Client) SaveFlexCredentials(ctx context.Context, token, queryID string)
 	}
 	if t == "" {
 		return fmt.Errorf("请填写 IBKR Flex Token")
+	}
+	if err := validateFlexCredentialInputs(t, q); err != nil {
+		return err
 	}
 	payload := flexStoredCredentials{
 		Token:     t,
@@ -231,6 +296,9 @@ func (c *Client) TestFlexCredentials(ctx context.Context, token, queryID string)
 	}
 	if t == "" || q == "" {
 		return nil, fmt.Errorf("请填写 Flex Token 和 Flex Query ID")
+	}
+	if err := validateFlexCredentialInputs(t, q); err != nil {
+		return nil, err
 	}
 	txs, err := c.fetchFlexTransactionsFromBase(ctx, defaultFlexBaseURL, t, q, "", 400*time.Millisecond)
 	if err != nil {
@@ -300,11 +368,9 @@ func (c *Client) fetchFlexTransactionsFromBase(
 		return nil, fmt.Errorf("IBKR Flex SendRequest 失败 [%s]: %s", strings.TrimSpace(sendResp.ErrorCode), strings.TrimSpace(sendResp.ErrorMessage))
 	}
 
-	getBase := strings.TrimRight(strings.TrimSpace(sendResp.URL), "/")
-	if getBase == "" {
-		getBase = baseURL + "/GetStatement"
-	} else if !strings.HasSuffix(strings.ToLower(getBase), "/getstatement") {
-		getBase = getBase + "/GetStatement"
+	getBase, err := validateFlexStatementURL(baseURL, sendResp.URL)
+	if err != nil {
+		return nil, fmt.Errorf("IBKR Flex GetStatement URL 校验失败: %w", err)
 	}
 	getURL := fmt.Sprintf("%s?t=%s&q=%s&v=3", getBase, url.QueryEscape(token), url.QueryEscape(sendResp.ReferenceCode))
 
@@ -349,15 +415,18 @@ func (c *Client) fetchFlexTransactionsFromBase(
 func (c *Client) doFlexGet(ctx context.Context, targetURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("invalid flex request URL")
 	}
 	req.Header.Set("User-Agent", "FolioWorkstation/4.0")
 	req.Header.Set("Accept", "application/xml, text/xml, */*")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeFlexRequestErr(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, fmt.Errorf("HTTP %d: unexpected redirect rejected", resp.StatusCode)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return nil, err

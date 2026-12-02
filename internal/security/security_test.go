@@ -122,6 +122,22 @@ func TestCSRFProtection(t *testing.T) {
 	if security.ValidateCSRFOrigin(reqNull, nil) {
 		t.Fatal("Origin: null POST must be blocked")
 	}
+
+	// Sec-Fetch-Site: same-origin paired with a mismatched Origin must still be blocked
+	reqMismatch := httptest.NewRequest(http.MethodPost, "http://localhost:8787/api/v1/sync", nil)
+	reqMismatch.Header.Set("Sec-Fetch-Site", "same-origin")
+	reqMismatch.Header.Set("Origin", "https://evil.example.com")
+	if security.ValidateCSRFOrigin(reqMismatch, nil) {
+		t.Fatal("Sec-Fetch-Site same-origin with mismatched Origin must be blocked")
+	}
+
+	// Oversized Argon2id parameters or wrong version must be rejected safely without OOM
+	if security.VerifyPassword("$argon2id$v=19$m=99999999,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "pass") {
+		t.Fatal("oversized Argon2id memory parameter must be rejected")
+	}
+	if security.VerifyPassword("$argon2id$v=18$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "pass") {
+		t.Fatal("unsupported Argon2id version must be rejected")
+	}
 }
 
 func TestSSRFProtectionAndURLSanitization(t *testing.T) {

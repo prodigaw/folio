@@ -2,6 +2,7 @@ package insights
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -22,7 +23,18 @@ type searchCacheEntry struct {
 	items []domain.SearchResult
 }
 
-var eastmoneyHTTP = &http.Client{Timeout: 2500 * time.Millisecond}
+var eastmoneyHTTP = &http.Client{
+	Timeout: 2500 * time.Millisecond,
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // SearchSymbols provides fast, bilingual (Chinese + English + Pinyin) and typo-tolerant fuzzy search
 // strictly scoped to US Equities & ETFs, combining Portfolio holdings, local SQLite instruments,
