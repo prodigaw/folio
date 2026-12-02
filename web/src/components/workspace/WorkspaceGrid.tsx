@@ -11,10 +11,11 @@ import {
   Plus,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
+  clampWidgetSpan,
+  getWidgetMinSpan,
   LAYOUT_PRESETS,
   useWorkspaceLayout,
   type CanvasWidthMode,
@@ -101,8 +102,9 @@ export const WorkspaceGrid: React.FC<{
   renderWidget: (widget: WidgetInstance) => React.ReactNode;
   filterWidget?: (widget: WidgetInstance) => boolean;
   resolveWidgetSpan?: (widget: WidgetInstance) => WidgetSpan;
+  getWidgetClassName?: (widget: WidgetInstance) => string | undefined;
   headerSlot?: React.ReactNode;
-}> = ({ page, renderWidget, filterWidget, resolveWidgetSpan, headerSlot }) => {
+}> = ({ page, renderWidget, filterWidget, resolveWidgetSpan, getWidgetClassName, headerSlot }) => {
   const {
     layout,
     editMode,
@@ -145,94 +147,55 @@ export const WorkspaceGrid: React.FC<{
 
   return (
     <div className="space-y-4">
-      {/* Studio Toolbar — Floating glass studio bar pinned below var(--topbar-h)=56px */}
+      {/* Studio Toolbar — Compact floating glass capsule */}
       {editMode && (
         <div
           data-testid="layout-studio-toolbar"
-          className="anim-pop sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top)+8px)] z-[25] rounded-[22px] p-3.5 sm:p-4 space-y-3 glass-dock"
+          className="anim-pop sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top)+8px)] z-[25] rounded-2xl px-3.5 py-2.5 glass-dock"
           style={{
-            boxShadow: 'inset 0 0 0 1px var(--accent), var(--shadow-popover)',
+            boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--border-strong)), var(--shadow-popover)',
           }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
               <span
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 h-7 text-[11.5px] font-semibold shrink-0"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
-                <span>布局与组件工作室 · {PAGE_LABELS[page]}</span>
+                <span>{PAGE_LABELS[page]}编辑</span>
               </span>
-              <span className="text-xs hidden lg:inline" style={{ color: 'var(--text-muted)' }}>
-                拖拽组件排序 · 拉动右/下边缘调整宽高 · 点击调节按钮修改组件与功能
-              </span>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="soft" size="sm" onClick={() => openCatalog(page)}>
-                <Plus className="h-3.5 w-3.5" /> 添加组件
-              </Button>
-              <Button variant="secondary" size="sm" onClick={openFeatureManager}>
-                <SlidersHorizontal className="h-3.5 w-3.5" /> 功能与导航
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  resetPageLayout(page);
-                  toast(`已恢复「${PAGE_LABELS[page]}」默认布局`, 'info');
-                }}
-              >
-                <RotateCcw className="h-3.5 w-3.5" /> 重置本页
-              </Button>
-              <Button variant="primary" size="sm" onClick={() => setEditMode(false)}>
-                <Check className="h-3.5 w-3.5" /> 完成布局
-              </Button>
-            </div>
-          </div>
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {LAYOUT_PRESETS.map((pr) => {
+                  const active = layout.activePreset === pr.id;
+                  return (
+                    <button
+                      key={pr.id}
+                      type="button"
+                      onClick={() => {
+                        applyPreset(pr.id);
+                        toast(`已切换至「${pr.label}」布局预设`, 'success');
+                      }}
+                      title={pr.desc}
+                      className="press rounded-full px-2.5 h-7 text-[11.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      style={
+                        active
+                          ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
+                          : {
+                              backgroundColor: 'var(--surface-subtle)',
+                              color: 'var(--text-secondary)',
+                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                            }
+                      }
+                    >
+                      {pr.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-          {/* Quick Presets, Density & Canvas Width Row */}
-          <div
-            className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2.5 text-xs"
-            style={{ borderTop: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
-              <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold shrink-0 pr-1" style={{ color: 'var(--text-muted)' }}>
-                <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> 预设
-              </span>
-              {LAYOUT_PRESETS.map((pr) => {
-                const active = layout.activePreset === pr.id;
-                return (
-                  <button
-                    key={pr.id}
-                    type="button"
-                    onClick={() => {
-                      applyPreset(pr.id);
-                      toast(`已切换至「${pr.label}」布局预设`, 'success');
-                    }}
-                    title={pr.desc}
-                    className="press rounded-full px-3 h-7 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                    style={
-                      active
-                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                        : {
-                            backgroundColor: 'var(--surface-subtle)',
-                            color: 'var(--text-secondary)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }
-                    }
-                  >
-                    {pr.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
-              <div className="inline-flex items-center gap-1.5 shrink-0">
-                <span className="text-[11px] font-medium pl-1" style={{ color: 'var(--text-muted)' }}>
-                  密度
-                </span>
+              <div className="hidden xl:inline-flex items-center gap-1.5 pl-1 shrink-0" style={{ borderLeft: '1px solid var(--border)' }}>
                 <SegmentedControl<DensityMode>
                   size="xs"
                   ariaLabel="界面信息密度"
@@ -244,12 +207,6 @@ export const WorkspaceGrid: React.FC<{
                     { value: 'spacious', label: '宽松' },
                   ]}
                 />
-              </div>
-
-              <div className="hidden md:inline-flex items-center gap-1.5 shrink-0">
-                <span className="text-[11px] font-medium pl-1" style={{ color: 'var(--text-muted)' }}>
-                  画布
-                </span>
                 <SegmentedControl<CanvasWidthMode>
                   size="xs"
                   ariaLabel="画布最大宽度"
@@ -262,6 +219,29 @@ export const WorkspaceGrid: React.FC<{
                   ]}
                 />
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <Button variant="soft" size="xs" className="h-7 rounded-full px-2.5" onClick={() => openCatalog(page)}>
+                <Plus className="h-3.5 w-3.5" /> 添加组件
+              </Button>
+              <Button variant="secondary" size="xs" className="h-7 rounded-full px-2.5" onClick={openFeatureManager}>
+                <SlidersHorizontal className="h-3.5 w-3.5" /> 功能与导航
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="h-7 rounded-full px-2"
+                onClick={() => {
+                  resetPageLayout(page);
+                  toast(`已恢复「${PAGE_LABELS[page]}」默认布局`, 'info');
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> 重置
+              </Button>
+              <Button variant="primary" size="xs" className="h-7 rounded-full px-3" onClick={() => setEditMode(false)}>
+                <Check className="h-3.5 w-3.5" /> 完成
+              </Button>
             </div>
           </div>
         </div>
@@ -290,7 +270,15 @@ export const WorkspaceGrid: React.FC<{
       ) : (
         <div className="workspace-grid">
           {widgets.map((widget, idx) => {
-            const effectiveSpan = !editMode && resolveWidgetSpan ? resolveWidgetSpan(widget) : widget.span;
+            const rawEffectiveSpan = !editMode
+              ? widgets.length === 1
+                ? 12
+                : resolveWidgetSpan
+                ? resolveWidgetSpan(widget)
+                : widget.span
+              : widget.span;
+            const effectiveSpan = clampWidgetSpan(widget.type, rawEffectiveSpan);
+            const extraClass = !editMode && getWidgetClassName ? getWidgetClassName(widget) : undefined;
             return (
               <WidgetFrame
                 key={widget.id}
@@ -298,6 +286,7 @@ export const WorkspaceGrid: React.FC<{
                 widget={widget}
                 catalogName={catalogNames?.[widget.type]}
                 effectiveSpan={effectiveSpan}
+                extraClass={extraClass}
                 index={idx}
                 total={widgets.length}
                 editMode={editMode}
@@ -341,6 +330,7 @@ const WidgetFrame: React.FC<{
   widget: WidgetInstance;
   catalogName?: string;
   effectiveSpan: WidgetSpan;
+  extraClass?: string;
   index: number;
   total: number;
   editMode: boolean;
@@ -359,6 +349,7 @@ const WidgetFrame: React.FC<{
   widget,
   catalogName,
   effectiveSpan,
+  extraClass,
   index,
   total,
   editMode,
@@ -388,7 +379,9 @@ const WidgetFrame: React.FC<{
   }, []);
 
   const displayName = widget.title || catalogName || widget.type;
-  const activeSpan = liveSpan ?? effectiveSpan;
+  const minSpan = getWidgetMinSpan(widget.type);
+  const allowedSpanChoices = SPAN_CHOICES.filter((sp) => sp >= minSpan);
+  const activeSpan = clampWidgetSpan(widget.type, liveSpan ?? effectiveSpan);
   const activeHeight = liveHeight ?? widget.customHeight ?? null;
 
   // Vertical edge drag resize handler
@@ -435,10 +428,11 @@ const WidgetFrame: React.FC<{
 
     const onMoveEvt = (ev: PointerEvent) => {
       const deltaCols = Math.round((ev.clientX - startX) / Math.max(40, colW));
-      const raw = startSpan + deltaCols;
-      let best: WidgetSpan = startSpan;
+      const raw = Math.max(minSpan, startSpan + deltaCols);
+      let best: WidgetSpan = Math.max(minSpan, startSpan) as WidgetSpan;
       let minDist = Infinity;
       for (const s of ALL_SPANS) {
+        if (s < minSpan) continue;
         const d = Math.abs(s - raw);
         if (d < minDist) {
           minDist = d;
@@ -502,32 +496,32 @@ const WidgetFrame: React.FC<{
       }}
       className={`workspace-widget-container relative min-w-0 flex flex-col transition-all ${getSpanClass(activeSpan)} ${
         editMode ? 'workspace-widget-editing p-1.5' : ''
-      } ${isDropTarget ? 'workspace-widget-drop-target' : ''} ${isDragging ? 'opacity-50 scale-[0.99]' : ''}`}
+      } ${isDropTarget ? 'workspace-widget-drop-target' : ''} ${isDragging ? 'opacity-50 scale-[0.99]' : ''} ${extraClass ?? ''}`}
     >
-      {/* Edit Mode Floating Control Chrome */}
+      {/* Edit Mode Slim Floating Control Chrome */}
       {editMode && (
         <div
-          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2 text-xs"
+          className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 rounded-xl px-2.5 py-1 text-xs"
           style={{
             backgroundColor: 'var(--surface-raised)',
-            boxShadow: 'inset 0 0 0 1px var(--border-strong), var(--shadow-card)',
+            boxShadow: 'inset 0 0 0 1px var(--border-strong)',
           }}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-grab active:cursor-grabbing"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md cursor-grab active:cursor-grabbing"
               title="拖拽移动顺序"
               style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
             >
-              <GripVertical className="h-4 w-4" />
+              <GripVertical className="h-3.5 w-3.5" />
             </span>
-            <span className="font-semibold text-[13px] truncate max-w-[160px] sm:max-w-[200px]">{displayName}</span>
-            <Badge tone="neutral" className="num">
-              {activeSpan}/12列{activeHeight ? ` · ${activeHeight}px` : ''}
-            </Badge>
+            <span className="font-semibold text-[12px] truncate max-w-[140px] sm:max-w-[190px]">{displayName}</span>
+            <span className="num text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              {activeSpan}/12{activeHeight ? ` · ${activeHeight}px` : ''}
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 max-w-full">
+          <div className="flex flex-wrap items-center gap-1 max-w-full">
             {/* Reorder Left/Right */}
             <div
               className="inline-flex items-center rounded-full p-0.5"
@@ -539,10 +533,10 @@ const WidgetFrame: React.FC<{
                 onClick={() => onMove(-1)}
                 title="前移组件"
                 aria-label="前移组件"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <ArrowLeft className="h-3 w-3" />
               </button>
               <button
                 type="button"
@@ -550,35 +544,37 @@ const WidgetFrame: React.FC<{
                 onClick={() => onMove(1)}
                 title="后移组件"
                 aria-label="后移组件"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] disabled:opacity-30 cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <ArrowRight className="h-3.5 w-3.5" />
+                <ArrowRight className="h-3 w-3" />
               </button>
             </div>
 
-            {/* Width Span Picker (Desktop & Tablet) */}
-            <div
-              className="hidden sm:inline-flex items-center rounded-full p-0.5 gap-0.5"
-              style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
-              {SPAN_CHOICES.map((sp) => (
-                <button
-                  key={sp}
-                  type="button"
-                  onClick={() => onUpdate({ span: sp })}
-                  title={`宽度 ${sp}/12 列`}
-                  className="num rounded-full px-2 h-6 text-[11px] font-semibold cursor-pointer transition-colors"
-                  style={
-                    activeSpan === sp
-                      ? { backgroundColor: 'var(--accent)', color: '#fff' }
-                      : { color: 'var(--text-muted)' }
-                  }
-                >
-                  {sp}
-                </button>
-              ))}
-            </div>
+            {/* Width Span Picker (Desktop & Tablet, hides spans below widget minSpan) */}
+            {allowedSpanChoices.length > 1 && (
+              <div
+                className="hidden sm:inline-flex items-center rounded-full p-0.5 gap-0.5"
+                style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+              >
+                {allowedSpanChoices.map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    onClick={() => onUpdate({ span: sp })}
+                    title={`宽度 ${sp}/12 列`}
+                    className="num rounded-full px-1.5 h-5 text-[10.5px] font-semibold cursor-pointer transition-colors"
+                    style={
+                      activeSpan === sp
+                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        : { color: 'var(--text-muted)' }
+                    }
+                  >
+                    {sp}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Height Preset Picker */}
             <div
@@ -593,7 +589,7 @@ const WidgetFrame: React.FC<{
                     type="button"
                     onClick={() => onUpdate({ size: sz.key, customHeight: null })}
                     title={`尺寸 ${sz.label}`}
-                    className="rounded-full px-2 h-6 text-[11px] font-semibold cursor-pointer transition-colors"
+                    className="rounded-full px-1.5 h-5 text-[10.5px] font-semibold cursor-pointer transition-colors"
                     style={
                       active
                         ? {
@@ -610,16 +606,16 @@ const WidgetFrame: React.FC<{
               })}
             </div>
 
-            {/* Widget Action Buttons (touch-friendly >= 32px) */}
+            {/* Compact Widget Action Buttons */}
             <button
               type="button"
               onClick={onEdit}
               title="修改组件标题、尺寸与功能参数"
               aria-label="修改组件标题、尺寸与功能参数"
-              className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:brightness-110 cursor-pointer"
+              className="press inline-flex h-6 w-6 items-center justify-center rounded-lg hover:brightness-110 cursor-pointer"
               style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <SlidersHorizontal className="h-3 w-3" />
             </button>
 
             {widget.type.startsWith('custom_') && (
@@ -628,10 +624,10 @@ const WidgetFrame: React.FC<{
                 onClick={onDuplicate}
                 title="复制组件"
                 aria-label="复制组件"
-                className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:bg-[var(--surface-hover)] cursor-pointer"
+                className="press inline-flex h-6 w-6 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer"
                 style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
               >
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-3 w-3" />
               </button>
             )}
 
@@ -640,10 +636,10 @@ const WidgetFrame: React.FC<{
               onClick={() => onUpdate({ collapsed: !widget.collapsed })}
               title={widget.collapsed ? '展开组件' : '折叠组件'}
               aria-label={widget.collapsed ? '展开组件' : '折叠组件'}
-              className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:bg-[var(--surface-hover)] cursor-pointer"
+              className="press inline-flex h-6 w-6 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer"
               style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
             >
-              {widget.collapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+              {widget.collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
             </button>
 
             <button
@@ -651,10 +647,10 @@ const WidgetFrame: React.FC<{
               onClick={onRemove}
               title="删除此组件"
               aria-label="删除此组件"
-              className="press inline-flex h-8 w-8 items-center justify-center rounded-xl hover:bg-[var(--status-danger-soft)] cursor-pointer"
+              className="press inline-flex h-6 w-6 items-center justify-center rounded-lg hover:bg-[var(--status-danger-soft)] cursor-pointer"
               style={{ color: 'var(--status-danger)' }}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3 w-3" />
             </button>
           </div>
         </div>
@@ -705,16 +701,18 @@ const WidgetFrame: React.FC<{
       {/* Live Drag-to-Resize Handles (Edit Mode Only) */}
       {editMode && !widget.collapsed && (
         <>
-          <div
-            onPointerDown={startHorizontalResize}
-            title="左右拖拽调整组件列宽"
-            className="hidden lg:flex absolute top-14 bottom-4 -right-2 w-4 items-center justify-center cursor-ew-resize group z-10"
-          >
-            <span
-              className="h-12 w-1.5 rounded-full opacity-45 group-hover:opacity-100 transition-opacity"
-              style={{ backgroundColor: 'var(--accent)' }}
-            />
-          </div>
+          {minSpan < 12 && (
+            <div
+              onPointerDown={startHorizontalResize}
+              title="左右拖拽调整组件列宽"
+              className="hidden lg:flex absolute top-14 bottom-4 -right-2 w-4 items-center justify-center cursor-ew-resize group z-10"
+            >
+              <span
+                className="h-12 w-1.5 rounded-full opacity-45 group-hover:opacity-100 transition-opacity"
+                style={{ backgroundColor: 'var(--accent)' }}
+              />
+            </div>
+          )}
 
           <div
             onPointerDown={startVerticalResize}

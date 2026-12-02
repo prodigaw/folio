@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  getWidgetMinSpan,
   LAYOUT_PRESETS,
   useWorkspaceLayout,
   type CanvasWidthMode,
@@ -407,18 +408,26 @@ const WidgetEditorModal: React.FC = () => {
           style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
         >
           <div>
-            <div className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
-              组件列宽（12 列响应式栅格）
+            <div className="text-xs font-semibold mb-2 flex items-center justify-between gap-2" style={{ color: 'var(--text-secondary)' }}>
+              <span>组件列宽（12 列响应式栅格）</span>
+              {getWidgetMinSpan(widget.type) > 3 && (
+                <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                  最低 {getWidgetMinSpan(widget.type)}/12 列以保证可读性
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
               {([3, 4, 5, 6, 7, 8, 9, 12] as WidgetSpan[]).map((sp) => {
                 const active = span === sp;
+                const lockedBelowMin = sp < getWidgetMinSpan(widget.type);
                 return (
                   <button
                     key={sp}
                     type="button"
+                    disabled={lockedBelowMin}
+                    title={lockedBelowMin ? `该组件最低需要 ${getWidgetMinSpan(widget.type)}/12 列` : `设为 ${sp}/12 列`}
                     onClick={() => setSpan(sp)}
-                    className="press num rounded-xl py-2 px-1 text-center text-xs font-semibold cursor-pointer transition-colors"
+                    className="press num rounded-xl py-2 px-1 text-center text-xs font-semibold cursor-pointer transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
                     style={
                       active
                         ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }

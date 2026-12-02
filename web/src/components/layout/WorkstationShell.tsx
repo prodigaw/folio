@@ -25,7 +25,6 @@ import {
   Settings,
   SlidersHorizontal,
   Sun,
-  Wifi,
   WifiOff,
   X,
   type LucideIcon,
@@ -399,16 +398,6 @@ export const WorkstationShell: React.FC<{
             label="AI 开放接口"
             prefetchCtx={prefetchCtx}
           />
-          <button
-            type="button"
-            onClick={openFeatureManager}
-            title="工作台尺寸与功能管理"
-            style={sideItemStyle(false)}
-            className={`${sideItemCls(false, sidebarCollapsed)} w-full cursor-pointer`}
-          >
-            <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" />
-            {!sidebarCollapsed && <span className="truncate">布局与功能</span>}
-          </button>
           <SideLink
             to="/settings"
             active={location.pathname.startsWith('/settings')}
@@ -428,6 +417,9 @@ export const WorkstationShell: React.FC<{
               <>
                 <ToolIcon label={privacy ? '显示金额' : '隐藏金额'} onClick={togglePrivacy} color={privacy ? 'var(--accent)' : undefined}>
                   {privacy ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </ToolIcon>
+                <ToolIcon label="布局与功能管理" onClick={openFeatureManager}>
+                  <SlidersHorizontal className="h-4 w-4" />
                 </ToolIcon>
                 {!isDemo && (
                   <ToolIcon label="全量同步" onClick={onSync} disabled={syncing}>
@@ -460,6 +452,9 @@ export const WorkstationShell: React.FC<{
                   {privacy ? <EyeOff className="h-3.5 w-3.5 shrink-0" /> : <Eye className="h-3.5 w-3.5 shrink-0" />}
                   <span className="truncate">{privacy ? '已隐藏' : '隐藏金额'}</span>
                 </button>
+                <ToolIcon label="布局与功能管理" onClick={openFeatureManager}>
+                  <SlidersHorizontal className="h-4 w-4" />
+                </ToolIcon>
                 {!isDemo && (
                   <ToolIcon label="全量同步" onClick={onSync} disabled={syncing}>
                     <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
@@ -471,7 +466,7 @@ export const WorkstationShell: React.FC<{
                     onClick={() => navigate('/login')}
                     aria-label="登录管理员账号"
                     title="登录管理员账号"
-                    className="press flex-1 inline-flex h-8 items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                    className="press inline-flex h-8 items-center justify-center gap-1 rounded-xl px-2 text-[12px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
                     style={{ color: 'var(--accent)' }}
                   >
                     <LogIn className="h-3.5 w-3.5 shrink-0" />
@@ -517,24 +512,51 @@ export const WorkstationShell: React.FC<{
                 <span className="text-[14.5px] font-bold tracking-tight">{mobileRouteTitle}</span>
               </button>
               <span
-                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-2 md:px-2.5 h-6 md:h-7 text-[11px] md:text-[11.5px] font-semibold"
+                title={
+                  topBar.showSseBadge
+                    ? `${marketLabel} · ${sseConnected ? 'SSE 实时推送已连接' : '定时轮询刷新'}`
+                    : marketLabel
+                }
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-2.5 h-6 md:h-7 text-[11px] md:text-[11.5px] font-semibold"
                 style={{ backgroundColor: sessionTone.bg, color: sessionTone.color }}
               >
-                <span className={`h-1.5 w-1.5 rounded-full bg-current ${sessionKey === 'regular' ? 'pulse-dot' : ''}`} />
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    topBar.showSseBadge && sseConnected
+                      ? 'pulse-dot'
+                      : sessionKey === 'regular'
+                      ? 'pulse-dot'
+                      : ''
+                  }`}
+                  style={{
+                    backgroundColor:
+                      topBar.showSseBadge && sseConnected ? 'var(--status-success)' : 'currentColor',
+                  }}
+                />
                 <span className="truncate max-w-[92px] sm:max-w-none">{marketLabel}</span>
+                {topBar.showSseBadge && (
+                  <span
+                    className="hidden xl:inline text-[10px] font-medium opacity-75 pl-0.5"
+                    style={{ color: sseConnected ? 'var(--status-success)' : 'var(--text-muted)' }}
+                  >
+                    · {sseConnected ? '实时' : '轮询'}
+                  </span>
+                )}
               </span>
 
               {topBar.showMarketIndices && pulseItems.length > 0 && (
-                <div className="hidden lg:flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+                <div className="hidden lg:flex items-center min-w-0 overflow-x-auto no-scrollbar">
                   {pulseItems.map((pt, idx) => {
                     const hideOnCompactDesktop = idx >= 3;
                     return (
                       <div
                         key={pt.symbol}
-                        className={`${hideOnCompactDesktop ? 'hidden 2xl:flex' : 'flex'} items-center gap-1 rounded-full px-2 h-7 text-[11px] shrink-0`}
-                        style={{ backgroundColor: 'var(--surface-subtle)' }}
+                        className={`${hideOnCompactDesktop ? 'hidden 2xl:flex' : 'flex'} items-center gap-1.5 px-2.5 h-6 text-[11.5px] shrink-0`}
+                        style={{
+                          borderLeft: idx > 0 ? '1px solid var(--border)' : undefined,
+                        }}
                       >
-                        <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
                           {pt.label || pt.symbol}
                         </span>
                         <span className="num font-medium">
@@ -558,7 +580,7 @@ export const WorkstationShell: React.FC<{
                 onClick={onOpenPalette}
                 title={`命令面板 (${PALETTE_SHORTCUT_LABEL})`}
                 aria-label="搜索与命令面板"
-                className="press inline-flex items-center gap-1.5 rounded-xl h-9 cursor-pointer hover:bg-[var(--surface-hover)] w-9 justify-center md:w-auto md:justify-start md:px-2.5 lg:min-w-[148px] 2xl:min-w-[208px]"
+                className="press inline-flex items-center gap-1.5 rounded-xl h-9 cursor-pointer hover:bg-[var(--surface-hover)] w-9 justify-center md:w-auto md:justify-start md:px-2.5 lg:min-w-[156px] 2xl:min-w-[216px]"
                 style={{
                   backgroundColor: 'var(--surface-subtle)',
                   border: '1px solid var(--border)',
@@ -579,20 +601,6 @@ export const WorkstationShell: React.FC<{
               </button>
 
               {topBar.showAccountScope && accountSelect('hidden md:block h-9 max-w-[148px] 2xl:max-w-[180px]')}
-
-              {topBar.showSseBadge && (
-                <span
-                  title={sseConnected ? 'SSE 实时推送已连接' : '使用定时轮询刷新'}
-                  className="hidden xl:inline-flex items-center gap-1.5 rounded-xl px-2 h-9 text-[12px] font-medium"
-                  style={{
-                    backgroundColor: sseConnected ? 'var(--status-success-soft)' : 'var(--surface-subtle)',
-                    color: sseConnected ? 'var(--status-success)' : 'var(--text-muted)',
-                  }}
-                >
-                  {sseConnected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-                  <span>{sseConnected ? '实时' : '轮询'}</span>
-                </span>
-              )}
 
               {isCustomizableRoute && (
                 <button

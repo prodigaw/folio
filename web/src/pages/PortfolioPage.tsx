@@ -11,7 +11,6 @@ import {
   Coins,
   Layers,
   PieChart,
-  Plus,
   ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -537,14 +536,15 @@ export const PortfolioPage: React.FC<{
   const resolveWidgetSpan = (widget: WidgetInstance): WidgetSpan => {
     if (tab === 'holdings' && widget.type === 'portfolio_holdings') return 12;
     if (tab === 'xray') {
-      if (widget.type === 'portfolio_allocation' || widget.type === 'portfolio_sectors' || widget.type === 'allocation_donut') {
+      if (widget.type === 'portfolio_xray_stocks') return 12;
+      if (
+        (widget.type === 'portfolio_allocation' || widget.type === 'portfolio_sectors' || widget.type === 'allocation_donut') &&
+        widget.span === 4
+      ) {
         return 6;
       }
-      if (widget.type === 'portfolio_xray_stocks') return 12;
     }
-    if (tab === 'dividends' && (widget.type === 'dividend_bars' || widget.type === 'heatmap')) {
-      return 12;
-    }
+    if (tab === 'dividends' && (widget.type === 'dividend_bars' || widget.type === 'heatmap')) return 12;
     if (tab === 'orders' && widget.type === 'portfolio_orders') return 12;
     return widget.span;
   };
@@ -1264,11 +1264,10 @@ export const PortfolioPage: React.FC<{
                               )}
 
                               <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                                <div className="inline-flex items-center gap-1.5">
+                                <div className="row-actions inline-flex items-center gap-1.5">
                                   <IconButton
                                     size="sm"
                                     label="深度投研"
-                                    active
                                     onClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
                                   >
                                     <CandlestickChart className="h-3.5 w-3.5" />
@@ -2111,32 +2110,29 @@ export const PortfolioPage: React.FC<{
               <Badge tone="neutral">{scopedPositions.length} 只标的</Badge>
             )
           }
-          metrics={[
-            { label: '持仓市值', value: fmtMoney(scopedView?.mv ?? 0, privacy) },
-            {
-              label: '累计浮盈',
-              value: `${fmtMoney(headerUnPl, privacy, true)}${
-                headerUnPct !== null && headerUnPct !== undefined ? ` (${fmtPct(headerUnPct)})` : ''
-              }`,
-              tone:
-                headerUnPl !== null && headerUnPl > 0
-                  ? 'up'
-                  : headerUnPl !== null && headerUnPl < 0
-                    ? 'down'
-                    : 'default',
-            },
-            { label: '预计年化股息', value: fmtMoney(scopedView?.annualDiv ?? 0, privacy), tone: 'accent' },
-            {
-              label: '组合股息率',
-              value: scopedView?.yieldPct ? `${scopedView.yieldPct.toFixed(2)}%` : '0.00%',
-            },
-          ]}
-          action={
-            canTrade ? (
-              <Button variant="primary" size="md" className="h-9 rounded-full px-4" onClick={() => onOpenTrade()}>
-                <Plus className="h-4 w-4" /> 新建美股/碎股委托
-              </Button>
-            ) : undefined
+          metrics={
+            tab === 'holdings'
+              ? undefined
+              : [
+                  { label: '持仓市值', value: fmtMoney(scopedView?.mv ?? 0, privacy) },
+                  {
+                    label: '累计浮盈',
+                    value: `${fmtMoney(headerUnPl, privacy, true)}${
+                      headerUnPct !== null && headerUnPct !== undefined ? ` (${fmtPct(headerUnPct)})` : ''
+                    }`,
+                    tone:
+                      headerUnPl !== null && headerUnPl > 0
+                        ? 'up'
+                        : headerUnPl !== null && headerUnPl < 0
+                          ? 'down'
+                          : 'default',
+                  },
+                  { label: '预计年化股息', value: fmtMoney(scopedView?.annualDiv ?? 0, privacy), tone: 'accent' },
+                  {
+                    label: '组合股息率',
+                    value: scopedView?.yieldPct ? `${scopedView.yieldPct.toFixed(2)}%` : '0.00%',
+                  },
+                ]
           }
           activeTab={tab}
           onTabChange={changeTab}

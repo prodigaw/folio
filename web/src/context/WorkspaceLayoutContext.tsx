@@ -58,6 +58,63 @@ export type CustomWidgetType =
 
 export type WidgetType = BuiltinWidgetType | CustomWidgetType;
 
+const VALID_SPAN_LIST: WidgetSpan[] = [3, 4, 5, 6, 7, 8, 9, 12];
+
+const WIDGET_MIN_SPAN: Partial<Record<WidgetType, WidgetSpan>> = {
+  // Multi-column full-width tables & flagship panels must never be crushed into narrow columns
+  portfolio_holdings: 12,
+  portfolio_xray_stocks: 12,
+  portfolio_orders: 12,
+  radar_watchlist: 12,
+  ledger_kpis: 12,
+  ledger_realized: 12,
+  ledger_open_lots: 12,
+  ledger_transactions: 12,
+  research_analysis: 12,
+  kpi_ribbon: 12,
+  // Wide chart & primary table widgets
+  equity_curve: 8,
+  research_chart: 6,
+  top_holdings: 6,
+  radar_news: 6,
+  ledger_dividends: 6,
+  research_profile: 5,
+  // Compact Bento cards
+  research_position: 4,
+  heatmap: 4,
+  movers: 4,
+  radar_movers: 4,
+  radar_spx: 4,
+  allocation_donut: 4,
+  portfolio_allocation: 4,
+  portfolio_sectors: 4,
+  dividend_bars: 4,
+  margin_health: 4,
+  catalysts: 4,
+  recent_orders: 4,
+  radar_calendar: 4,
+};
+
+export function getWidgetMinSpan(type: WidgetType): WidgetSpan {
+  return WIDGET_MIN_SPAN[type] ?? 3;
+}
+
+export function clampWidgetSpan(type: WidgetType, span: number): WidgetSpan {
+  const minSpan = getWidgetMinSpan(type);
+  const clampedRaw = Math.max(minSpan, Math.min(12, Math.round(span)));
+  let best: WidgetSpan = minSpan;
+  let minDist = Infinity;
+  for (const s of VALID_SPAN_LIST) {
+    if (s < minSpan) continue;
+    const d = Math.abs(s - clampedRaw);
+    if (d < minDist) {
+      minDist = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
 export interface WidgetInstance {
   id: string;
   type: WidgetType;
@@ -201,17 +258,17 @@ export const DEFAULT_FEATURES: WorkspaceFeatures = {
 };
 
 export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, WidgetInstance[]> {
-  // Portfolio: 12 | 4+4+4 | 12 | 12 — zero crushed tables or orphan gaps
+  // Portfolio: 12 | 6+6 | 12 | 12 | 12 — aligned equal-height Bento rows without forced span overrides
   const basePortfolio: WidgetInstance[] = [
     { id: 'pf-holdings', type: 'portfolio_holdings', span: 12, size: 'auto' },
-    { id: 'pf-alloc', type: 'portfolio_allocation', span: 4, size: 'auto' },
-    { id: 'pf-sectors', type: 'portfolio_sectors', span: 4, size: 'auto', config: { itemLimit: 10 } },
-    { id: 'pf-div', type: 'dividend_bars', span: 4, size: 'md' },
+    { id: 'pf-alloc', type: 'portfolio_allocation', span: 6, size: 'auto' },
+    { id: 'pf-sectors', type: 'portfolio_sectors', span: 6, size: 'auto', config: { itemLimit: 10 } },
     { id: 'pf-xray', type: 'portfolio_xray_stocks', span: 12, size: 'auto', config: { itemLimit: 20 } },
+    { id: 'pf-div', type: 'dividend_bars', span: 12, size: 'md' },
     { id: 'pf-orders', type: 'portfolio_orders', span: 12, size: 'auto' },
   ];
 
-  // Research: 8+4 (or 9+3) | 5+7 | 12 — eliminates orphaned 4-col profile card
+  // Research: 8+4 (or 9+3) equal-height terminal | 5+7 | 12
   const baseResearch: WidgetInstance[] = [
     {
       id: 'res-chart',
@@ -230,7 +287,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     { id: 'res-analysis', type: 'research_analysis', span: 12, size: 'auto' },
   ];
 
-  // Radar: 6+6 | 12 | 7+5 — gives 8-column watchlist table full breathing room
+  // Radar: 6+6 | 12 | 7+5
   const baseRadar: WidgetInstance[] = [
     { id: 'rad-movers', type: 'radar_movers', span: 6, size: 'auto', config: { itemLimit: 8 } },
     { id: 'rad-spx', type: 'radar_spx', span: 6, size: 'auto', config: { itemLimit: 5 } },
@@ -239,26 +296,25 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     { id: 'rad-cal', type: 'radar_calendar', span: 5, size: 'auto' },
   ];
 
-  // Ledger: full-width stacked tables prevent column clipping at 1280px desktop viewports
+  // Ledger: 12 | 12 | 12 | 7+5 | 12 — side-by-side dividend ledger + 12M cashflow bar chart
   const baseLedger: WidgetInstance[] = [
     { id: 'led-kpis', type: 'ledger_kpis', span: 12, size: 'auto' },
     { id: 'led-realized', type: 'ledger_realized', span: 12, size: 'auto' },
     { id: 'led-lots', type: 'ledger_open_lots', span: 12, size: 'auto' },
-    { id: 'led-div', type: 'ledger_dividends', span: 12, size: 'auto' },
-    { id: 'led-divbars', type: 'dividend_bars', span: 12, size: 'sm' },
+    { id: 'led-div', type: 'ledger_dividends', span: 7, size: 'auto' },
+    { id: 'led-divbars', type: 'dividend_bars', span: 5, size: 'md' },
     { id: 'led-tx', type: 'ledger_transactions', span: 12, size: 'auto' },
   ];
 
   if (preset === 'chart_focus') {
     return {
       cockpit: [
-        { id: 'ck-kpi', type: 'kpi_ribbon', span: 12, size: 'auto' },
         {
           id: 'ck-curve',
           type: 'equity_curve',
           span: 12,
           size: 'xl',
-          config: { compactHero: false, showSubChart: true, showAttribution: true },
+          config: { unifiedHero: true, compactHero: true, showSubChart: true, showAttribution: true },
         },
         { id: 'ck-heatmap', type: 'heatmap', span: 8, size: 'lg' },
         { id: 'ck-movers', type: 'movers', span: 4, size: 'auto', config: { itemLimit: 6 } },
@@ -276,19 +332,18 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
   if (preset === 'compact_trader') {
     return {
       cockpit: [
-        { id: 'ck-kpi', type: 'kpi_ribbon', span: 12, size: 'auto' },
-        { id: 'ck-heatmap', type: 'heatmap', span: 6, size: 'md' },
-        { id: 'ck-movers', type: 'movers', span: 6, size: 'auto', config: { itemLimit: 6 } },
         {
           id: 'ck-curve',
           type: 'equity_curve',
           span: 8,
           size: 'md',
-          config: { compactHero: true, showSubChart: false, showAttribution: false },
+          config: { unifiedHero: true, compactHero: true, showSubChart: false, showAttribution: false },
         },
-        { id: 'ck-margin', type: 'margin_health', span: 4, size: 'auto' },
-        { id: 'ck-top', type: 'top_holdings', span: 7, size: 'auto', config: { itemLimit: 8 } },
-        { id: 'ck-orders', type: 'recent_orders', span: 5, size: 'auto', config: { itemLimit: 6 } },
+        { id: 'ck-movers', type: 'movers', span: 4, size: 'auto', config: { itemLimit: 6 } },
+        { id: 'ck-heatmap', type: 'heatmap', span: 6, size: 'md' },
+        { id: 'ck-top', type: 'top_holdings', span: 6, size: 'auto', config: { itemLimit: 8 } },
+        { id: 'ck-margin', type: 'margin_health', span: 6, size: 'auto' },
+        { id: 'ck-orders', type: 'recent_orders', span: 6, size: 'auto', config: { itemLimit: 6 } },
       ],
       portfolio: basePortfolio,
       research: baseResearch,
@@ -300,19 +355,19 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
   if (preset === 'income_dividend') {
     return {
       cockpit: [
-        { id: 'ck-kpi', type: 'kpi_ribbon', span: 12, size: 'auto' },
+        {
+          id: 'ck-curve',
+          type: 'equity_curve',
+          span: 12,
+          size: 'md',
+          config: { unifiedHero: true, compactHero: true, showSubChart: false, showAttribution: false },
+        },
         { id: 'ck-div', type: 'dividend_bars', span: 7, size: 'lg' },
         { id: 'ck-alloc', type: 'allocation_donut', span: 5, size: 'auto' },
         { id: 'ck-top', type: 'top_holdings', span: 8, size: 'auto', config: { itemLimit: 8 } },
         { id: 'ck-cat', type: 'catalysts', span: 4, size: 'auto', config: { itemLimit: 8 } },
-        {
-          id: 'ck-curve',
-          type: 'equity_curve',
-          span: 8,
-          size: 'md',
-          config: { compactHero: true, showSubChart: false, showAttribution: false },
-        },
-        { id: 'ck-margin', type: 'margin_health', span: 4, size: 'auto' },
+        { id: 'ck-margin', type: 'margin_health', span: 6, size: 'auto' },
+        { id: 'ck-orders', type: 'recent_orders', span: 6, size: 'auto', config: { itemLimit: 5 } },
       ],
       portfolio: basePortfolio,
       research: baseResearch,
@@ -321,24 +376,23 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     };
   }
 
-  // Default: 'balanced' — 12 | 12 (streamlined compact hero) | 7+5 | 4+4+4 | 7+5
+  // Default: 'balanced' — Nova Bento Panoramic Cockpit: 12 (Unified Hero + Curve) | 7+5 | 8+4 | 4+4+4
   return {
     cockpit: [
-      { id: 'ck-kpi', type: 'kpi_ribbon', span: 12, size: 'auto' },
       {
         id: 'ck-curve',
         type: 'equity_curve',
         span: 12,
         size: 'md',
-        config: { compactHero: true, showSubChart: true, showAttribution: true },
+        config: { unifiedHero: true, compactHero: true, showSubChart: true, showAttribution: true },
       },
       { id: 'ck-heatmap', type: 'heatmap', span: 7, size: 'md' },
       { id: 'ck-movers', type: 'movers', span: 5, size: 'auto', config: { itemLimit: 6 } },
-      { id: 'ck-margin', type: 'margin_health', span: 4, size: 'auto' },
+      { id: 'ck-top', type: 'top_holdings', span: 8, size: 'auto', config: { itemLimit: 8 } },
       { id: 'ck-alloc', type: 'allocation_donut', span: 4, size: 'auto' },
+      { id: 'ck-margin', type: 'margin_health', span: 4, size: 'auto' },
       { id: 'ck-cat', type: 'catalysts', span: 4, size: 'auto', config: { itemLimit: 6 } },
-      { id: 'ck-top', type: 'top_holdings', span: 7, size: 'auto', config: { itemLimit: 8 } },
-      { id: 'ck-orders', type: 'recent_orders', span: 5, size: 'auto', config: { itemLimit: 5 } },
+      { id: 'ck-orders', type: 'recent_orders', span: 4, size: 'auto', config: { itemLimit: 5 } },
     ],
     portfolio: basePortfolio,
     research: baseResearch,
@@ -348,13 +402,13 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
 }
 
 export const LAYOUT_PRESETS: Array<{ id: LayoutPresetId; label: string; desc: string; density: DensityMode }> = [
-  { id: 'balanced', label: '均衡全景', desc: '全宽紧凑净值曲线 + 热力图异动 + 三栏洞察与重仓委托', density: 'comfortable' },
-  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值曲线 + 放大版热力图与 9/3 宽幅 K 线', density: 'comfortable' },
-  { id: 'compact_trader', label: '高密盯盘', desc: '紧凑间距，前置热力图、实时异动、重仓与快捷委托', density: 'compact' },
-  { id: 'income_dividend', label: '股息现金流', desc: '突出 12 个月派息柱图、资产占比与除息催化日历', density: 'comfortable' },
+  { id: 'balanced', label: '均衡全景', desc: '三合一资产净值画布 + Bento 全景热力图、重仓与三栏洞察', density: 'comfortable' },
+  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值画布 + 放大版热力图与 9/3 宽幅 K 线', density: 'comfortable' },
+  { id: 'compact_trader', label: '高密盯盘', desc: '8/4 净值与异动首屏 + 紧凑间距、热力图、重仓与委托', density: 'compact' },
+  { id: 'income_dividend', label: '股息现金流', desc: '突出资产净值画布、12 个月派息柱图、配置与除息日历', density: 'comfortable' },
 ];
 
-const LAYOUT_SCHEMA_VERSION = 2;
+const LAYOUT_SCHEMA_VERSION = 3;
 
 export function buildDefaultState(): WorkspaceLayoutState {
   return {
@@ -546,21 +600,25 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
         pages[pk] = arr
           .filter((w) => w && typeof w.id === 'string' && typeof w.type === 'string' && VALID_WIDGET_TYPES.has(w.type as WidgetType))
           .slice(0, 30)
-          .map((w) => ({
-            id: w.id.slice(0, 64),
-            type: w.type as WidgetType,
-            title: typeof w.title === 'string' ? w.title.slice(0, 80) : undefined,
-            subtitle: typeof w.subtitle === 'string' ? w.subtitle.slice(0, 160) : undefined,
-            span: (validSpans.has(w.span) ? w.span : 6) as WidgetSpan,
-            size: (validSizes.has(w.size) ? w.size : 'auto') as WidgetSizePreset,
-            customHeight:
-              typeof w.customHeight === 'number' && Number.isFinite(w.customHeight)
-                ? Math.max(160, Math.min(960, Math.round(w.customHeight)))
-                : null,
-            collapsed: Boolean(w.collapsed),
-            accent: w.accent && ['none', 'blue', 'emerald', 'amber', 'rose'].includes(w.accent) ? w.accent : 'none',
-            config: sanitizeWidgetConfig(w.type as WidgetType, w.config),
-          }));
+          .map((w) => {
+            const wType = w.type as WidgetType;
+            const rawSpan = validSpans.has(w.span) ? w.span : 6;
+            return {
+              id: w.id.slice(0, 64),
+              type: wType,
+              title: typeof w.title === 'string' ? w.title.slice(0, 80) : undefined,
+              subtitle: typeof w.subtitle === 'string' ? w.subtitle.slice(0, 160) : undefined,
+              span: clampWidgetSpan(wType, rawSpan),
+              size: (validSizes.has(w.size) ? w.size : 'auto') as WidgetSizePreset,
+              customHeight:
+                typeof w.customHeight === 'number' && Number.isFinite(w.customHeight)
+                  ? Math.max(160, Math.min(960, Math.round(w.customHeight)))
+                  : null,
+              collapsed: Boolean(w.collapsed),
+              accent: w.accent && ['none', 'blue', 'emerald', 'amber', 'rose'].includes(w.accent) ? w.accent : 'none',
+              config: sanitizeWidgetConfig(wType, w.config),
+            };
+          });
       }
     });
   }
@@ -925,7 +983,7 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
         type,
         title: overrides?.title,
         subtitle: overrides?.subtitle,
-        span: overrides?.span ?? 6,
+        span: clampWidgetSpan(type, overrides?.span ?? 6),
         size: overrides?.size ?? 'auto',
         accent: overrides?.accent ?? 'none',
         customHeight: null,
@@ -967,9 +1025,11 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
           if (w.id !== widgetId) return w;
           const mergedConfig =
             patch.config !== undefined ? sanitizeWidgetConfig(w.type as WidgetType, { ...(w.config ?? {}), ...patch.config }) : w.config;
+          const nextSpan = patch.span !== undefined ? clampWidgetSpan(w.type, patch.span) : clampWidgetSpan(w.type, w.span);
           return {
             ...w,
             ...patch,
+            span: nextSpan,
             config: mergedConfig,
           };
         }),

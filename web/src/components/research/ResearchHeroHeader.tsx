@@ -762,27 +762,41 @@ export const ResearchHeroHeader: React.FC<{
         />
       </div>
 
-      {/* Row 2: Robinhood-Inspired Directional Stock Hero (Desktop >= md) */}
+      {/* Row 2: Compact Directional Stock Hero (Desktop >= md) */}
       <section
         className="hidden md:block hero-surface"
         style={{
           background: `radial-gradient(110% 145% at 0% 0%, ${ambientGlow}, transparent 58%), linear-gradient(180deg, var(--surface-raised), var(--surface))`,
         }}
       >
-        <div className="px-4 py-4 sm:px-6 sm:py-5 space-y-4">
+        <div className="px-5 py-3.5 space-y-2.5">
           {/* Sub-row A: Ticker Identity, Badges & Trade Action Cluster */}
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <TickerBadge symbol={symbol} isEtf={isETF} size="lg" />
-                <h1 className="num text-[24px] sm:text-[28px] font-extrabold tracking-[-0.03em] leading-none">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 flex items-center gap-3 flex-wrap">
+              <TickerBadge symbol={symbol} isEtf={isETF} size="md" />
+              <div className="min-w-0 flex items-baseline gap-2 flex-wrap">
+                <h1 className="num text-[22px] sm:text-[24px] font-extrabold tracking-[-0.03em] leading-none">
                   {symbol}
                 </h1>
+                {companyDisplayName && (
+                  <span className="text-[13px] font-medium truncate max-w-[260px] lg:max-w-sm" style={{ color: 'var(--text-secondary)' }}>
+                    {companyDisplayName}
+                  </span>
+                )}
+                {sectorLabel && (
+                  <span className="hidden lg:inline text-xs" style={{ color: 'var(--text-muted)' }}>
+                    · {sectorLabel}
+                    {industryLabel && industryLabel !== sectorLabel ? ` / ${industryLabel}` : ''}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <Badge tone={isETF ? 'accent' : 'neutral'}>{isETF ? 'US ETF' : 'US EQUITY'}</Badge>
                 {fund?.is_htb ? (
                   <Badge tone="warning">HTB {fund.htb_rate || 0}%</Badge>
                 ) : fund?.is_shortable !== undefined ? (
-                  <Badge tone={fund.is_shortable ? 'success' : 'neutral'} className="hidden sm:inline-flex">
+                  <Badge tone={fund.is_shortable ? 'success' : 'neutral'} className="hidden xl:inline-flex">
                     {fund.is_shortable ? '可融券' : '不可融券'}
                   </Badge>
                 ) : null}
@@ -791,10 +805,10 @@ export const ResearchHeroHeader: React.FC<{
                     type="button"
                     onClick={() => onChangeSection('position')}
                     title="查看我的持仓与 HIFO 税批明细"
-                    className="press inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    className="press inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                     style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
-                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="num">
                       持仓 {fmtQty(heldPos.quantity, privacy)} 股
                       {heldPos.unrealized_pct !== null && heldPos.unrealized_pct !== undefined
@@ -804,18 +818,6 @@ export const ResearchHeroHeader: React.FC<{
                   </button>
                 )}
               </div>
-
-              {(companyDisplayName || sectorLabel) && (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
-                  {companyDisplayName && <span className="font-medium truncate max-w-full sm:max-w-md">{companyDisplayName}</span>}
-                  {sectorLabel && (
-                    <span className="hidden sm:inline text-xs" style={{ color: 'var(--text-muted)' }}>
-                      · {sectorLabel}
-                      {industryLabel && industryLabel !== sectorLabel ? ` / ${industryLabel}` : ''}
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
 
             {canTrade && (
@@ -823,7 +825,7 @@ export const ResearchHeroHeader: React.FC<{
                 <Button
                   variant="market-buy"
                   size="sm"
-                  className="h-9 sm:h-10 px-4 sm:px-5 rounded-full text-[13px] sm:text-sm shadow-sm"
+                  className="h-8 px-4 rounded-full text-[12.5px] shadow-sm"
                   onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
                 >
                   买入
@@ -831,7 +833,7 @@ export const ResearchHeroHeader: React.FC<{
                 <Button
                   variant="market-sell"
                   size="sm"
-                  className="h-9 sm:h-10 px-4 sm:px-5 rounded-full text-[13px] sm:text-sm shadow-sm"
+                  className="h-8 px-4 rounded-full text-[12.5px] shadow-sm"
                   onClick={() => onOpenTrade({ symbol, side: 'SELL', price: lastPx ?? undefined })}
                 >
                   卖出
@@ -840,66 +842,67 @@ export const ResearchHeroHeader: React.FC<{
             )}
           </div>
 
-          {/* Sub-row B: Robinhood Giant Live Price + Colored Delta + Desktop 52W Range */}
-          <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-baseline gap-3 flex-wrap">
-                <span className="num text-[36px] sm:text-[44px] font-bold tracking-[-0.03em] leading-none">
-                  {fmtPrice(lastPx)}
+          {/* Sub-row B: Crisp Live Price + Colored Delta + Extended Hours + Right Hairline Stats & 52W Gauge */}
+          <div
+            className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 pt-2"
+            style={{ borderTop: '1px solid var(--border)' }}
+          >
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+              <span className="num text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-none">
+                {fmtPrice(lastPx)}
+              </span>
+              {headlineSessionTag && (
+                <span
+                  data-testid="headline-session-badge-desktop"
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold leading-none"
+                  style={
+                    headlineSessionTag.live
+                      ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : {
+                          backgroundColor: 'var(--surface-subtle)',
+                          color: 'var(--text-muted)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }
+                  }
+                >
+                  {headlineSessionTag.live && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: 'var(--status-success)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {headlineSessionTag.label}
                 </span>
-                {headlineSessionTag && (
+              )}
+
+              <div className="inline-flex items-center gap-1.5 flex-wrap">
+                {signedDayAmtText && (
                   <span
-                    data-testid="headline-session-badge-desktop"
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-semibold leading-none"
-                    style={
-                      headlineSessionTag.live
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : {
-                            backgroundColor: 'var(--surface-subtle)',
-                            color: 'var(--text-muted)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }
-                    }
+                    className="num inline-flex items-center gap-0.5 text-[14.5px] font-semibold leading-none"
+                    style={{ color: directionColor(dayPct) }}
                   >
-                    {headlineSessionTag.live && (
-                      <span
-                        className="h-1.5 w-1.5 rounded-full shrink-0"
-                        style={{ backgroundColor: 'var(--status-success)' }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {headlineSessionTag.label}
+                    {dayPct !== null && dayPct > 0 ? (
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : dayPct !== null && dayPct < 0 ? (
+                      <ArrowDownRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : null}
+                    {signedDayAmtText}
                   </span>
                 )}
-
-                <div className="inline-flex items-center gap-2 flex-wrap">
-                  {signedDayAmtText && (
-                    <span
-                      className="num inline-flex items-center gap-0.5 text-[15px] sm:text-[17px] font-semibold leading-none"
-                      style={{ color: directionColor(dayPct) }}
-                    >
-                      {dayPct !== null && dayPct > 0 ? (
-                        <ArrowUpRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      ) : dayPct !== null && dayPct < 0 ? (
-                        <ArrowDownRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      ) : null}
-                      {signedDayAmtText}
-                    </span>
-                  )}
-                  <DeltaPill
-                    value={dayPct}
-                    text={fmtPct(dayPct)}
-                    className="px-2.5 py-1 text-[12.5px] sm:text-[13px]"
-                  />
-                </div>
+                <DeltaPill
+                  value={dayPct}
+                  text={fmtPct(dayPct)}
+                  className="px-2 py-0.5 text-[12px]"
+                />
               </div>
 
-              {/* Extended Hours Strip (Active/Latest Session Primary, Others Collapsible) */}
+              {/* Extended Hours Strip inline on desktop */}
               {hasExtendedQuotes && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="desktop-extended-sessions">
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="desktop-extended-sessions">
                   {primaryExtendedPill && (
                     <span
-                      className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0"
+                      className="num inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] shrink-0"
                       style={{
                         backgroundColor: 'var(--surface-subtle)',
                         boxShadow: 'inset 0 0 0 1px var(--border)',
@@ -921,7 +924,7 @@ export const ResearchHeroHeader: React.FC<{
                     secondaryExtendedPills.map((pill) => (
                       <span
                         key={pill.key}
-                        className="num inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs shrink-0 anim-fade"
+                        className="num inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] shrink-0 anim-fade"
                         style={{
                           backgroundColor: 'var(--surface-subtle)',
                           boxShadow: 'inset 0 0 0 1px var(--border)',
@@ -944,7 +947,7 @@ export const ResearchHeroHeader: React.FC<{
                       type="button"
                       onClick={() => setOtherSessionsOpen((v) => !v)}
                       aria-expanded={otherSessionsOpen}
-                      className="press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer shrink-0"
+                      className="press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer shrink-0"
                       style={{
                         backgroundColor: 'transparent',
                         color: 'var(--text-muted)',
@@ -953,9 +956,9 @@ export const ResearchHeroHeader: React.FC<{
                     >
                       <span>{otherSessionsOpen ? '收起' : '其他时段'}</span>
                       {otherSessionsOpen ? (
-                        <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
                       ) : (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
                       )}
                     </button>
                   )}
@@ -963,35 +966,42 @@ export const ResearchHeroHeader: React.FC<{
               )}
             </div>
 
-            {/* Right cluster on desktop: Key Stats + 52W Range Gauge */}
-            <div className="hidden sm:flex flex-wrap items-center gap-3 md:justify-end">
-              {headlineStats.map((st) => (
+            {/* Right cluster on desktop: Unified Hairline Stats + Compact 52W Gauge */}
+            <div className="hidden sm:flex items-center gap-3 lg:justify-end shrink-0">
+              {headlineStats.length > 0 && (
                 <div
-                  key={st.label}
-                  className="rounded-2xl px-3.5 py-2 min-w-[104px]"
+                  className="flex items-center rounded-xl overflow-hidden"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 80%, transparent)',
+                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 72%, transparent)',
                     boxShadow: 'inset 0 0 0 1px var(--border)',
                   }}
                 >
-                  <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    {st.label}
-                  </div>
-                  <div className="num text-[14px] font-semibold mt-0.5 truncate">{st.value}</div>
+                  {headlineStats.map((st, idx) => (
+                    <div
+                      key={st.label}
+                      className="px-3 py-1.5 min-w-[82px]"
+                      style={{ borderLeft: idx > 0 ? '1px solid var(--border)' : undefined }}
+                    >
+                      <div className="text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {st.label}
+                      </div>
+                      <div className="num text-[13px] font-semibold mt-0.5 truncate">{st.value}</div>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
 
               {w52Pct !== null && (
                 <div
-                  className="w-52 rounded-2xl px-3.5 py-2 shrink-0"
+                  className="w-44 rounded-xl px-3 py-1.5 shrink-0"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 80%, transparent)',
+                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 72%, transparent)',
                     boxShadow: 'inset 0 0 0 1px var(--border)',
                   }}
                 >
-                  <div className="flex justify-between num text-[11px] mb-1.5" style={{ color: 'var(--text-muted)' }}>
-                    <span>52W 低 {fmtPrice(w52L)}</span>
-                    <span>高 {fmtPrice(w52H)}</span>
+                  <div className="flex justify-between num text-[10.5px] mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                    <span>52W {fmtPrice(w52L)}</span>
+                    <span>{fmtPrice(w52H)}</span>
                   </div>
                   <div className="h-1.5 rounded-full relative" style={{ backgroundColor: 'var(--surface-inset)' }}>
                     <div
@@ -999,9 +1009,9 @@ export const ResearchHeroHeader: React.FC<{
                       style={{ width: `${w52Pct}%`, backgroundColor: 'var(--accent)' }}
                     />
                     <span
-                      className="absolute top-1/2 -translate-y-1/2 h-3 w-3 rounded-full shadow-sm"
+                      className="absolute top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full shadow-sm"
                       style={{
-                        left: `calc(${w52Pct}% - 6px)`,
+                        left: `calc(${w52Pct}% - 5px)`,
                         backgroundColor: 'var(--text)',
                         border: '2px solid var(--surface-raised)',
                       }}
@@ -1014,11 +1024,11 @@ export const ResearchHeroHeader: React.FC<{
         </div>
       </section>
 
-      {/* Row 3: Responsive Sticky Section Tabs (Underline on Mobile < md, Pill on Desktop >= md) */}
+      {/* Row 3: Responsive Section Tabs (Sticky Underline on Mobile < md, Static Inline Pills on Desktop >= md) */}
       <div
         role="tablist"
         aria-label="个股视图切换"
-        className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 md:mx-0 px-3 md:px-0 py-0 md:py-1 flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar glass-topbar border-b border-[var(--border)] md:border-b-0"
+        className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] md:static z-20 -mx-3 md:mx-0 px-3 md:px-0 py-0 flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar glass-topbar md:!bg-transparent md:!backdrop-blur-none border-b border-[var(--border)] md:border-b-0"
       >
         {tabs.map((t) => {
           const Icon = t.icon;
@@ -1050,7 +1060,7 @@ export const ResearchHeroHeader: React.FC<{
                   target?.focus();
                 }
               }}
-              className="research-tab-btn press relative inline-flex items-center gap-1.5 h-9 md:h-10 px-2.5 md:px-4 md:rounded-full text-[12.5px] md:text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+              className="research-tab-btn press relative inline-flex items-center gap-1.5 h-9 px-2.5 md:px-3.5 md:rounded-full text-[12.5px] md:text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{t.label}</span>

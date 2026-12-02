@@ -147,7 +147,6 @@ export const LedgerPage: React.FC<{
 
   const resolveWidgetSpan = (widget: WidgetInstance): WidgetSpan => {
     if (tab === 'transactions' && widget.type === 'ledger_transactions') return 12;
-    if (tab === 'dividends' && (widget.type === 'ledger_dividends' || widget.type === 'dividend_bars')) return 12;
     return widget.span;
   };
 
@@ -1119,7 +1118,7 @@ export const LedgerPage: React.FC<{
             </Badge>
           }
           metrics={
-            summary
+            summary && tab !== 'tax_lots'
               ? [
                   {
                     label: '已实现总盈亏',

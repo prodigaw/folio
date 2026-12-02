@@ -291,10 +291,22 @@ export const Card: React.FC<{
   subtitle?: string;
   action?: React.ReactNode;
   icon?: React.ReactNode;
+  accentIcon?: boolean;
+  headerDivider?: boolean;
   className?: string;
   bodyClassName?: string;
   children: React.ReactNode;
-}> = ({ title, subtitle, action, icon, className = '', bodyClassName = '', children }) => (
+}> = ({
+  title,
+  subtitle,
+  action,
+  icon,
+  accentIcon = false,
+  headerDivider = false,
+  className = '',
+  bodyClassName = '',
+  children,
+}) => (
   <section className={`card-surface h-full flex flex-col overflow-hidden ${className}`}>
     {(title || action) && (
       <header
@@ -302,22 +314,29 @@ export const Card: React.FC<{
         style={{
           paddingInline: 'var(--ws-card-pad)',
           paddingTop: 'var(--ws-card-header-py)',
-          paddingBottom: 'calc(var(--ws-card-header-py) * 0.6)',
+          paddingBottom: headerDivider ? 'calc(var(--ws-card-header-py) * 0.78)' : 'calc(var(--ws-card-header-py) * 0.55)',
+          borderBottom: headerDivider ? '1px solid var(--border)' : undefined,
         }}
       >
-        <div className="min-w-0 flex items-center gap-2.5">
+        <div className="min-w-0 flex items-center gap-2">
           {icon && (
             <span
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              className={`inline-flex shrink-0 items-center justify-center ${
+                accentIcon ? 'h-7 w-7 rounded-[9px]' : 'h-5 w-5'
+              }`}
+              style={
+                accentIcon
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                  : { color: 'var(--text-muted)' }
+              }
             >
               {icon}
             </span>
           )}
           <div className="min-w-0">
-            {title && <h2 className="text-[14px] font-semibold tracking-tight leading-snug truncate">{title}</h2>}
+            {title && <h2 className="text-[14px] font-semibold tracking-[-0.01em] leading-snug truncate">{title}</h2>}
             {subtitle && (
-              <p className="text-[11.5px] mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-[11.5px] mt-0.5 leading-snug truncate" style={{ color: 'var(--text-muted)' }}>
                 {subtitle}
               </p>
             )}
@@ -333,7 +352,7 @@ export const Card: React.FC<{
           : {
               paddingInline: 'var(--ws-card-pad)',
               paddingBottom: 'var(--ws-card-pad)',
-              paddingTop: title || action ? 'calc(var(--ws-card-pad) * 0.4)' : 'var(--ws-card-pad)',
+              paddingTop: title || action ? 'calc(var(--ws-card-pad) * 0.45)' : 'var(--ws-card-pad)',
             }
       }
       className={`flex-1 min-h-0 overflow-y-auto ${bodyClassName}`}
@@ -1044,20 +1063,20 @@ export function PageHeaderCard<T extends string = string>({
   };
 
   return (
-    <>
-      <section className={compactMobile ? 'hidden md:block space-y-2 md:space-y-4' : 'space-y-3 md:space-y-4'}>
+    <div className="space-y-2.5 md:space-y-3">
+      <section className={compactMobile ? 'hidden md:block space-y-2.5' : 'space-y-2.5'}>
         <div
           className={`${
             compactMobile ? 'hidden md:flex' : 'flex'
-          } flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5 md:gap-3 pt-2.5 md:pt-1`}
+          } flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 md:pt-0`}
         >
-          <div className="space-y-1 md:space-y-1.5 min-w-0 flex-1">
+          <div className="space-y-0.5 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-[22px] sm:text-[28px] font-bold tracking-[-0.02em] leading-tight">{title}</h1>
+              <h1 className="text-[21px] sm:text-[24px] font-bold tracking-[-0.025em] leading-tight">{title}</h1>
               {badge}
             </div>
             {subtitle && (
-              <p className="text-[12.5px] md:text-[13px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-[12.5px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-muted)' }}>
                 {subtitle}
               </p>
             )}
@@ -1068,16 +1087,18 @@ export function PageHeaderCard<T extends string = string>({
         {metrics && metrics.length > 0 && (
           <div
             className={`${
-              compactMobile ? 'hidden md:flex' : 'flex'
-            } gap-2 overflow-x-auto no-scrollbar -mx-1 px-1`}
+              compactMobile ? 'hidden md:grid' : 'grid'
+            } metric-ribbon grid-cols-2 sm:flex sm:items-stretch overflow-x-auto no-scrollbar`}
           >
-            {metrics.map((m) => (
+            {metrics.map((m, idx) => (
               <div
                 key={m.label}
-                className="shrink-0 rounded-2xl px-3 md:px-3.5 py-2 md:py-2.5 min-w-[110px] md:min-w-[118px]"
-                style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                className="min-w-0 sm:flex-1 px-3.5 py-2.5 flex flex-col justify-center"
+                style={{
+                  borderLeft: idx > 0 ? '1px solid var(--border)' : undefined,
+                }}
               >
-                <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
                   {m.label}
                 </div>
                 <div className="num text-[14px] md:text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
@@ -1103,9 +1124,9 @@ export function PageHeaderCard<T extends string = string>({
               '[role="tab"]'
             )
           }
-          className={`sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 sm:-mx-5 lg:-mx-6 px-3 sm:px-5 lg:px-6 ${
-            tabSize === 'lg' ? 'py-2.5 gap-2' : 'py-2 gap-1.5'
-          } flex items-center overflow-x-auto no-scrollbar`}
+          className={`sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] md:static z-20 -mx-3 sm:-mx-5 lg:-mx-6 md:mx-0 px-3 sm:px-5 lg:px-6 md:px-0 ${
+            tabSize === 'lg' ? 'py-2.5 md:py-0 gap-2 md:gap-1.5' : 'py-2 md:py-0 gap-1.5'
+          } flex items-center overflow-x-auto no-scrollbar md:!bg-transparent md:!backdrop-blur-none md:!border-b-0`}
           style={{
             backgroundColor: 'color-mix(in srgb, var(--bg) 97%, transparent)',
             backdropFilter: 'saturate(150%) blur(16px)',
@@ -1126,7 +1147,7 @@ export function PageHeaderCard<T extends string = string>({
                 onClick={() => onTabChange(t.value)}
                 className={`press relative inline-flex items-center rounded-full font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                   tabSize === 'lg'
-                    ? 'gap-2 h-[42px] px-4 text-[14px] md:text-[14.5px]'
+                    ? 'gap-2 md:gap-1.5 h-[42px] md:h-9 px-4 md:px-3.5 text-[14px] md:text-[13px]'
                     : 'gap-1.5 h-8 md:h-9 px-3 md:px-3.5 text-[12px] md:text-[13px]'
                 }`}
                 style={
@@ -1142,7 +1163,7 @@ export function PageHeaderCard<T extends string = string>({
                 {t.icon && (
                   <span
                     className={`shrink-0 inline-flex items-center ${
-                      tabSize === 'lg' ? '[&>svg]:h-4 [&>svg]:w-4' : '[&>svg]:h-3.5 [&>svg]:w-3.5'
+                      tabSize === 'lg' ? '[&>svg]:h-4 [&>svg]:w-4 md:[&>svg]:h-3.5 md:[&>svg]:w-3.5' : '[&>svg]:h-3.5 [&>svg]:w-3.5'
                     }`}
                   >
                     {t.icon}
@@ -1152,7 +1173,7 @@ export function PageHeaderCard<T extends string = string>({
                 {t.badge !== undefined && (
                   <span
                     className={`num rounded-full font-bold ${
-                      tabSize === 'lg' ? 'px-2 text-[11.5px] leading-[19px]' : 'px-1.5 text-[10px] leading-[16px]'
+                      tabSize === 'lg' ? 'px-2 md:px-1.5 text-[11.5px] md:text-[10.5px] leading-[19px] md:leading-[16px]' : 'px-1.5 text-[10px] leading-[16px]'
                     }`}
                     style={
                       active
@@ -1170,6 +1191,6 @@ export function PageHeaderCard<T extends string = string>({
           })}
         </div>
       )}
-    </>
+    </div>
   );
 }

@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CalendarClock,
+  CandlestickChart,
   ChevronRight,
   Coins,
   Flame,
@@ -15,7 +16,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { usePreferences } from '../context/PreferencesContext';
-import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
+import { useWorkspaceLayout, type WidgetInstance } from '../context/WorkspaceLayoutContext';
 import {
   useCalendarQuery,
   useEquityCurveQuery,
@@ -39,7 +40,7 @@ import {
   Card,
   DeltaPill,
   EmptyState,
-  PageHeaderCard,
+  IconButton,
   ProgressBar,
   QueryErrorPanel,
   StatTile,
@@ -126,17 +127,17 @@ export const CockpitPage: React.FC<{
   } = useEquityCurveQuery(
     curveRange,
     benchmark || 'SPY',
-    Boolean(portfolio) && (tab === 'overview' || editMode)
+    Boolean(portfolio)
   );
   const { data: ledgerData } = useLedgerTaxLotsQuery(
     ledgerMethod,
     accountScope,
     0,
-    Boolean(portfolio) && (tab === 'overview' || editMode)
+    Boolean(portfolio)
   );
-  const { data: calData } = useCalendarQuery(14, Boolean(portfolio) && (tab === 'activity' || editMode));
-  const { data: moversData } = useMoversQuery(Boolean(portfolio) && (tab === 'holdings' || editMode));
-  const { data: ordersData } = useTradeOrdersQuery(14, Boolean(portfolio && canTrade && (tab === 'activity' || editMode)));
+  const { data: calData } = useCalendarQuery(14, Boolean(portfolio));
+  const { data: moversData } = useMoversQuery(Boolean(portfolio));
+  const { data: ordersData } = useTradeOrdersQuery(14, Boolean(portfolio && canTrade));
 
   const margins = useMemo(() => {
     const all = state?.margin_snapshots ?? [];
@@ -223,7 +224,10 @@ export const CockpitPage: React.FC<{
     switch (widget.type) {
       case 'kpi_ribbon': {
         const heroKpi = activeKpis.find((k) => k.key === 'total_assets');
-        const secondaryKpis = heroKpi ? activeKpis.filter((k) => k.key !== 'total_assets') : activeKpis;
+        // When heroKpi is shown, it already displays today's P&L + cash cushion; omit duplicate day_pl tile for a cleaner Bento ribbon
+        const secondaryKpis = heroKpi
+          ? activeKpis.filter((k) => k.key !== 'total_assets' && k.key !== 'day_pl')
+          : activeKpis;
 
         const secondaryColsClass =
           secondaryKpis.length <= 2
@@ -231,11 +235,13 @@ export const CockpitPage: React.FC<{
             : secondaryKpis.length === 3
             ? 'grid-cols-1 @[480px]:grid-cols-3'
             : secondaryKpis.length === 4
-            ? 'grid-cols-2 @[760px]:grid-cols-4'
+            ? 'grid-cols-2 @[720px]:grid-cols-4'
             : 'grid-cols-2 @[560px]:grid-cols-3 @[980px]:grid-cols-5';
 
-        const renderKpiCard = (kpi: (typeof activeKpis)[number]) => {
-          const tileCls = 'card-surface rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-w-0';
+        const renderKpiCard = (kpi: (typeof activeKpis)[number], idx: number) => {
+          const tileCls = `px-4 sm:px-5 py-3 flex flex-col justify-between min-w-0 ${
+            idx > 0 ? 'border-t @[720px]:border-t-0 @[720px]:border-l' : ''
+          }`;
 
           if (kpi.key === 'day_pl') {
             return (
@@ -373,15 +379,129 @@ export const CockpitPage: React.FC<{
 
         const isMobileOverviewReplaced = !editMode && tab === 'overview';
         return (
-          <div className={isMobileOverviewReplaced ? 'hidden md:block space-y-3' : 'space-y-3'}>
-            {heroKpi && (
-              <div className="hero-surface p-4 sm:p-5">
-                <div className="flex flex-col @[680px]:flex-row @[680px]:items-end justify-between gap-4">
+          <div className={isMobileOverviewReplaced ? 'hidden md:block' : ''}>
+            <section className="bento-hero">
+              {heroKpi && (
+                <div className="px-4 sm:px-6 pt-5 pb-4">
+                  <div className="flex flex-col @[680px]:flex-row @[680px]:items-end justify-between gap-4">
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="eyebrow">{heroKpi.label}</span>
+                        {accountScope !== 'ALL' ? (
+                          <Badge tone="accent" dot>
+                            {accountScope}
+                          </Badge>
+                        ) : (
+                          <Badge tone="neutral">{scoped.positions.length} 只美股与 ETF</Badge>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
+                        <div className="num text-[32px] sm:text-[40px] font-bold tracking-[-0.025em] leading-none">
+                          {fmtMoney(scoped.total, privacy)}
+                        </div>
+                        <div
+                          className="flex items-center gap-2"
+                          title={
+                            scoped.total - scoped.dayChg > 0
+                              ? `持仓日涨跌幅 ${fmtPct(scoped.dayPct)}（含现金总资产口径 ${fmtPct((scoped.dayChg / (scoped.total - scoped.dayChg)) * 100)}）`
+                              : undefined
+                          }
+                        >
+                          <span
+                            className="num text-sm sm:text-[15px] font-semibold"
+                            style={{ color: directionColor(scoped.dayChg) }}
+                          >
+                            今日持仓 {fmtMoney(scoped.dayChg, privacy, true)}
+                          </span>
+                          <DeltaPill value={scoped.dayPct} text={fmtPct(scoped.dayPct)} />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 shrink-0">
+                      <div
+                        className="rounded-xl px-3.5 py-2 min-w-[126px]"
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--surface) 76%, transparent)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          证券持仓市值
+                        </div>
+                        <div className="num text-sm font-semibold mt-0.5">{fmtMoney(scoped.mv, privacy)}</div>
+                      </div>
+
+                      <div
+                        className="rounded-xl px-3.5 py-2 min-w-[126px]"
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--surface) 76%, transparent)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }}
+                      >
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          现金安全垫 ({cashRatioPct.toFixed(1)}%)
+                        </div>
+                        <div className="num text-sm font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
+                          {fmtMoney(scoped.cash, privacy)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {secondaryKpis.length > 0 && (
+                <div
+                  className={`grid ${secondaryColsClass}`}
+                  style={{
+                    borderTop: heroKpi ? '1px solid var(--border)' : undefined,
+                    borderColor: 'var(--border)',
+                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 45%, transparent)',
+                  }}
+                >
+                  {secondaryKpis.map((kpi, idx) => renderKpiCard(kpi, idx))}
+                </div>
+              )}
+            </section>
+          </div>
+        );
+      }
+
+      case 'equity_curve': {
+        const chartHeight = resolveWidgetChartHeight(widget, {
+          sm: 220,
+          md: 270,
+          lg: 335,
+          xl: 410,
+          auto: 280,
+        });
+        const hasStandaloneKpiRibbon = (layout.pages.cockpit ?? []).some((w) => w.type === 'kpi_ribbon');
+        const unifiedHero =
+          widget.config?.unifiedHero !== undefined ? Boolean(widget.config.unifiedHero) : !hasStandaloneKpiRibbon;
+        const compactHero = unifiedHero
+          ? true
+          : widget.config?.compactHero !== undefined
+          ? Boolean(widget.config.compactHero)
+          : widget.span < 12;
+        const showSubChart = widget.config?.showSubChart !== false;
+        const showAttribution = widget.config?.showAttribution !== false;
+        const isMobileOverviewReplaced = !editMode && tab === 'overview';
+        const realizedVal = ledgerData?.summary?.total_realized_pl ?? 0;
+
+        if (unifiedHero) {
+          return (
+            <div className={isMobileOverviewReplaced ? 'hidden md:block h-full' : 'h-full'}>
+              <section
+                data-testid="cockpit-unified-hero"
+                className="bento-hero h-full flex flex-col"
+              >
+                {/* Top Hero Header: Net Worth + Day Delta + Composition Pills */}
+                <div className="px-4 sm:px-6 pt-5 pb-4 flex flex-col @[760px]:flex-row @[760px]:items-end justify-between gap-4">
                   <div className="min-w-0 space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="eyebrow">
-                        {heroKpi.label}
-                      </span>
+                      <span className="eyebrow">含现金总净资产</span>
                       {accountScope !== 'ALL' ? (
                         <Badge tone="accent" dot>
                           {accountScope}
@@ -392,7 +512,7 @@ export const CockpitPage: React.FC<{
                     </div>
 
                     <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
-                      <div className="num text-[32px] sm:text-[40px] font-bold tracking-[-0.025em] leading-none">
+                      <div className="num text-[34px] sm:text-[42px] font-bold tracking-[-0.03em] leading-none">
                         {fmtMoney(scoped.total, privacy)}
                       </div>
                       <div
@@ -407,94 +527,195 @@ export const CockpitPage: React.FC<{
                           className="num text-sm sm:text-[15px] font-semibold"
                           style={{ color: directionColor(scoped.dayChg) }}
                         >
-                          今日持仓 {fmtMoney(scoped.dayChg, privacy, true)}
+                          今日 {fmtMoney(scoped.dayChg, privacy, true)}
                         </span>
                         <DeltaPill value={scoped.dayPct} text={fmtPct(scoped.dayPct)} />
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 shrink-0">
+                  {/* Right Composition Strip */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <div
                       className="rounded-xl px-3.5 py-2 min-w-[126px]"
                       style={{
-                        backgroundColor: 'color-mix(in srgb, var(--surface) 76%, transparent)',
+                        backgroundColor: 'color-mix(in srgb, var(--surface) 78%, transparent)',
                         boxShadow: 'inset 0 0 0 1px var(--border)',
                       }}
                     >
                       <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                         证券持仓市值
                       </div>
-                      <div className="num text-sm font-semibold mt-0.5">{fmtMoney(scoped.mv, privacy)}</div>
+                      <div className="num text-[14.5px] font-semibold mt-0.5">{fmtMoney(scoped.mv, privacy)}</div>
                     </div>
 
                     <div
                       className="rounded-xl px-3.5 py-2 min-w-[126px]"
                       style={{
-                        backgroundColor: 'color-mix(in srgb, var(--surface) 76%, transparent)',
+                        backgroundColor: 'color-mix(in srgb, var(--surface) 78%, transparent)',
                         boxShadow: 'inset 0 0 0 1px var(--border)',
                       }}
                     >
                       <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                         现金安全垫 ({cashRatioPct.toFixed(1)}%)
                       </div>
-                      <div className="num text-sm font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
+                      <div className="num text-[14.5px] font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
                         {fmtMoney(scoped.cash, privacy)}
                       </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
 
-            {secondaryKpis.length > 0 && (
-              <div className={`grid ${secondaryColsClass} gap-2.5 sm:gap-3`}>
-                {secondaryKpis.map(renderKpiCard)}
-              </div>
-            )}
-          </div>
-        );
-      }
+                {/* Hairline-Divided 4-Column Non-Redundant KPI Strip */}
+                <div
+                  className="grid grid-cols-2 @[720px]:grid-cols-4"
+                  style={{
+                    borderTop: '1px solid var(--border)',
+                    borderBottom: '1px solid var(--border)',
+                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 45%, transparent)',
+                  }}
+                >
+                  <div className="px-4 sm:px-6 py-3 min-w-0">
+                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                      未实现浮盈
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
+                      <span
+                        className="num text-[17px] sm:text-[18px] font-semibold tracking-tight"
+                        style={{ color: directionColor(scoped.unPl) }}
+                      >
+                        {fmtMoney(scoped.unPl, privacy, true)}
+                      </span>
+                      <DeltaPill value={scoped.unPct} text={fmtPct(scoped.unPct)} />
+                    </div>
+                  </div>
 
-      case 'equity_curve': {
-        const chartHeight = resolveWidgetChartHeight(widget, {
-          sm: 220,
-          md: 275,
-          lg: 335,
-          xl: 410,
-          auto: 285,
-        });
-        const compactHero = widget.config?.compactHero !== undefined ? Boolean(widget.config.compactHero) : widget.span < 12;
-        const showSubChart = widget.config?.showSubChart !== false;
-        const showAttribution = widget.config?.showAttribution !== false;
-        const isMobileOverviewReplaced = !editMode && tab === 'overview';
+                  <button
+                    type="button"
+                    onClick={() => navigate('/ledger')}
+                    className="press row-hover px-4 sm:px-6 py-3 min-w-0 text-left cursor-pointer"
+                    style={{ borderLeft: '1px solid var(--border)' }}
+                  >
+                    <div className="text-[11px] font-medium flex items-center justify-between gap-1" style={{ color: 'var(--text-muted)' }}>
+                      <span className="truncate">已实现 ({ledgerMethod.toUpperCase()})</span>
+                      <ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
+                      <span
+                        className="num text-[17px] sm:text-[18px] font-semibold tracking-tight"
+                        style={{ color: directionColor(realizedVal) }}
+                      >
+                        {fmtMoney(realizedVal, privacy, true)}
+                      </span>
+                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        胜率{' '}
+                        {ledgerData?.summary?.win_rate_pct !== null && ledgerData?.summary?.win_rate_pct !== undefined
+                          ? `${ledgerData.summary.win_rate_pct.toFixed(0)}%`
+                          : '—'}
+                      </span>
+                    </div>
+                  </button>
+
+                  <div
+                    className="px-4 sm:px-6 py-3 min-w-0 border-t @[720px]:border-t-0 @[720px]:border-l"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                      可用购买力 (BP)
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
+                      <span className="num text-[17px] sm:text-[18px] font-semibold tracking-tight">
+                        {fmtMoney(totalBP > 0 ? totalBP : scoped.cash, privacy)}
+                      </span>
+                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        仓位 {(100 - cashRatioPct).toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    className="px-4 sm:px-6 py-3 min-w-0 border-t border-l @[720px]:border-t-0"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                      组合 Beta / 股息率
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
+                      <span className="num text-[17px] sm:text-[18px] font-semibold tracking-tight">
+                        {scoped.weightedBeta !== null ? scoped.weightedBeta.toFixed(2) : '—'}
+                      </span>
+                      <span className="num text-[11px]" style={{ color: 'var(--accent)' }}>
+                        {scoped.yieldPct ? `${scoped.yieldPct.toFixed(2)}%` : '0.00%'} · 年{' '}
+                        {fmtCompactMoney(scoped.annualDiv, privacy)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Seamless Embedded Equity Curve Canvas */}
+                <div className="flex-1 min-h-0 px-4 sm:px-6 py-4">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <span className="text-[13px] font-semibold tracking-tight" style={{ color: 'var(--text-secondary)' }}>
+                      {widget.title || '含现金总资产曲线与净值归因'}
+                    </span>
+                    {widget.subtitle && (
+                      <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        {widget.subtitle}
+                      </span>
+                    )}
+                  </div>
+                  {curveError && !curveData ? (
+                    <QueryErrorPanel title="净值曲线加载失败" error={curveErrObj} onRetry={refetchCurve} />
+                  ) : (
+                    <EquityCurveChart
+                      rows={curveData?.rows ?? []}
+                      metrics={metrics}
+                      range={curveRange}
+                      onRangeChange={setCurveRange}
+                      benchmark={benchmark}
+                      onBenchmarkChange={setBenchmark}
+                      privacy={privacy}
+                      loading={curveLoading}
+                      chartHeight={chartHeight}
+                      compactHero={compactHero}
+                      showSubChart={showSubChart}
+                      showAttribution={showAttribution}
+                      liveSummary={liveSummary}
+                    />
+                  )}
+                </div>
+              </section>
+            </div>
+          );
+        }
+
         return (
           <div className={isMobileOverviewReplaced ? 'hidden md:block h-full' : 'h-full'}>
-          <Card
-            title={widget.title || '含现金总资产曲线与净值归因'}
-            subtitle={widget.subtitle}
-            icon={<Activity className="h-4 w-4" />}
-          >
-            {curveError && !curveData ? (
-              <QueryErrorPanel title="净值曲线加载失败" error={curveErrObj} onRetry={refetchCurve} />
-            ) : (
-              <EquityCurveChart
-                rows={curveData?.rows ?? []}
-                metrics={metrics}
-                range={curveRange}
-                onRangeChange={setCurveRange}
-                benchmark={benchmark}
-                onBenchmarkChange={setBenchmark}
-                privacy={privacy}
-                loading={curveLoading}
-                chartHeight={chartHeight}
-                compactHero={compactHero}
-                showSubChart={showSubChart}
-                showAttribution={showAttribution}
-                liveSummary={liveSummary}
-              />
-            )}
-          </Card>
+            <Card
+              title={widget.title || '含现金总资产曲线与净值归因'}
+              subtitle={widget.subtitle}
+              icon={<Activity className="h-4 w-4" />}
+            >
+              {curveError && !curveData ? (
+                <QueryErrorPanel title="净值曲线加载失败" error={curveErrObj} onRetry={refetchCurve} />
+              ) : (
+                <EquityCurveChart
+                  rows={curveData?.rows ?? []}
+                  metrics={metrics}
+                  range={curveRange}
+                  onRangeChange={setCurveRange}
+                  benchmark={benchmark}
+                  onBenchmarkChange={setBenchmark}
+                  privacy={privacy}
+                  loading={curveLoading}
+                  chartHeight={chartHeight}
+                  compactHero={compactHero}
+                  showSubChart={showSubChart}
+                  showAttribution={showAttribution}
+                  liveSummary={liveSummary}
+                />
+              )}
+            </Card>
           </div>
         );
       }
@@ -505,24 +726,20 @@ export const CockpitPage: React.FC<{
             title={widget.title || '多券商账户与保证金健康'}
             subtitle={widget.subtitle || 'Schwab 整股 · IBKR 碎股规则已对齐'}
             icon={<ShieldCheck className="h-4 w-4" />}
+            headerDivider
           >
-            <div className="space-y-3 text-xs">
+            <div className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
               {margins.length === 0 ? (
                 <EmptyState compact title="当前无保证金快照" description="CSV 模式或未关联券商账户" />
               ) : (
-                margins.map((m) => {
+                margins.map((m, idx) => {
                   const cap = portfolio?.account_details?.find((a) => a.account_id === m.account_id)?.capabilities;
                   const cushionHealthy = m.cushion_pct > 30;
                   return (
                     <div
                       key={m.account_id}
-                      className="rounded-2xl p-4 space-y-3"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: m.is_in_call
-                          ? 'inset 0 0 0 1px var(--status-danger)'
-                          : 'inset 0 0 0 1px var(--border)',
-                      }}
+                      className={`${idx === 0 ? 'pt-0.5 pb-3.5' : 'py-3.5'} space-y-2.5`}
+                      style={{ borderColor: 'var(--border)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[13.5px] font-semibold tracking-tight truncate">
@@ -545,7 +762,7 @@ export const CockpitPage: React.FC<{
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             净值
                           </div>
-                          <div className="text-[14px] sm:text-[15px] font-semibold mt-0.5 truncate">
+                          <div className="text-[14px] font-semibold mt-0.5 truncate">
                             {fmtMoney(m.equity, privacy)}
                           </div>
                         </div>
@@ -553,16 +770,16 @@ export const CockpitPage: React.FC<{
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             购买力
                           </div>
-                          <div className="text-[14px] sm:text-[15px] font-semibold mt-0.5 truncate">
+                          <div className="text-[14px] font-semibold mt-0.5 truncate">
                             {fmtMoney(m.buying_power, privacy)}
                           </div>
                         </div>
-                        <div>
+                        <div className="text-right">
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             缓冲率
                           </div>
                           <div
-                            className="text-[14px] sm:text-[15px] font-semibold mt-0.5"
+                            className="text-[14px] font-semibold mt-0.5"
                             style={{ color: cushionHealthy ? 'var(--status-success)' : 'var(--status-warning)' }}
                           >
                             {m.cushion_pct.toFixed(1)}%
@@ -573,7 +790,7 @@ export const CockpitPage: React.FC<{
                       <ProgressBar
                         value={Math.max(4, Math.min(100, m.cushion_pct))}
                         color={cushionHealthy ? 'var(--status-success)' : 'var(--status-warning)'}
-                        height="sm"
+                        height="xs"
                       />
                     </div>
                   );
@@ -591,6 +808,7 @@ export const CockpitPage: React.FC<{
             title={widget.title || '近期财报与除息催化'}
             subtitle={widget.subtitle}
             icon={<CalendarClock className="h-4 w-4" />}
+            headerDivider
             action={
               <Button variant="ghost" size="xs" onClick={() => navigate('/radar')}>
                 全部雷达 →
@@ -600,34 +818,29 @@ export const CockpitPage: React.FC<{
             {list.length === 0 ? (
               <EmptyState compact title="未来 14 天暂无持仓财报/除息事件" />
             ) : (
-              <ul className="space-y-2 text-xs">
+              <ul className="divide-y text-xs -mx-1" style={{ borderColor: 'var(--border)' }}>
                 {list.map((c, idx) => (
-                  <li key={`${c.symbol}-${c.date}-${idx}`}>
+                  <li key={`${c.symbol}-${c.date}-${idx}`} style={{ borderColor: 'var(--border)' }}>
                     <button
                       type="button"
                       {...getPrefetchHandlers(c.symbol)}
                       onClick={() => onQuickPeek(c.symbol)}
-                      className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 min-h-[44px] py-2.5 cursor-pointer text-left"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
+                      className="press row-hover w-full flex items-center justify-between gap-2.5 rounded-xl px-2 py-2.5 cursor-pointer text-left"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                          style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                        >
-                          <CalendarClock className="h-3.5 w-3.5" />
-                        </span>
-                        <span className="num text-[13px] font-bold shrink-0">{c.symbol}</span>
-                        <span className="text-[12.5px] truncate" style={{ color: 'var(--text-secondary)' }}>
-                          {c.detail || c.title}
-                        </span>
+                        <TickerBadge symbol={c.symbol} size="xs" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="num text-[13px] font-bold shrink-0">{c.symbol}</span>
+                            <span className="text-[12px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                              {c.detail || c.title}
+                            </span>
+                          </div>
+                        </div>
                       </div>
                       <span
-                        className="num rounded-full px-2.5 py-1 text-[11px] font-medium shrink-0"
-                        style={{ backgroundColor: 'var(--surface)', color: 'var(--text-muted)' }}
+                        className="num rounded-full px-2 py-0.5 text-[11px] font-medium shrink-0"
+                        style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
                       >
                         {c.date}
                       </span>
@@ -667,10 +880,11 @@ export const CockpitPage: React.FC<{
             title={widget.title || '今日领涨 / 领跌持仓'}
             subtitle={widget.subtitle || `当前盘别：${moversData?.label || state?.status?.market_label || '美股'}`}
             icon={<TrendingUp className="h-4 w-4" />}
+            headerDivider
           >
-            <div className="grid grid-cols-1 @[380px]:grid-cols-2 gap-3.5 text-xs">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between px-0.5">
+            <div className="grid grid-cols-1 @[380px]:grid-cols-2 gap-4 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between px-1 pb-1">
                   <Badge tone="up" dot>
                     涨幅前列
                   </Badge>
@@ -678,7 +892,7 @@ export const CockpitPage: React.FC<{
                     {topGainers.length} 只
                   </span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {topGainers.length === 0 ? (
                     <EmptyState compact title="暂无上涨标的" />
                   ) : (
@@ -688,18 +902,15 @@ export const CockpitPage: React.FC<{
                         type="button"
                         {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
-                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 min-h-[42px] py-2 cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-lg px-1.5 py-2 cursor-pointer"
+                        style={{ borderColor: 'var(--border)' }}
                       >
                         <div className="min-w-0 text-left flex items-center gap-2">
                           <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="xs" />
                           <div className="min-w-0 flex items-baseline gap-1.5">
                             <span className="num text-[13px] font-bold">{p.symbol}</span>
                             {p.last_price !== null && (
-                              <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                              <span className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                                 {fmtPrice(p.last_price)}
                               </span>
                             )}
@@ -712,8 +923,8 @@ export const CockpitPage: React.FC<{
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between px-0.5">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between px-1 pb-1">
                   <Badge tone="down" dot>
                     回调前列
                   </Badge>
@@ -721,7 +932,7 @@ export const CockpitPage: React.FC<{
                     {topLosers.length} 只
                   </span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {topLosers.length === 0 ? (
                     <EmptyState compact title="暂无回调标的" />
                   ) : (
@@ -731,18 +942,15 @@ export const CockpitPage: React.FC<{
                         type="button"
                         {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
-                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 min-h-[42px] py-2 cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-lg px-1.5 py-2 cursor-pointer"
+                        style={{ borderColor: 'var(--border)' }}
                       >
                         <div className="min-w-0 text-left flex items-center gap-2">
                           <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="xs" />
                           <div className="min-w-0 flex items-baseline gap-1.5">
                             <span className="num text-[13px] font-bold">{p.symbol}</span>
                             {p.last_price !== null && (
-                              <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                              <span className="num text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                                 {fmtPrice(p.last_price)}
                               </span>
                             )}
@@ -766,9 +974,10 @@ export const CockpitPage: React.FC<{
             title={widget.title || '最近委托与交易通道'}
             subtitle={widget.subtitle}
             icon={<Layers className="h-4 w-4" />}
+            headerDivider
             action={
               canTrade ? (
-                <Button variant="primary" size="xs" onClick={() => onOpenTrade()}>
+                <Button variant="soft" size="xs" onClick={() => onOpenTrade()}>
                   <Plus className="h-3.5 w-3.5" /> 新建委托
                 </Button>
               ) : (
@@ -779,14 +988,7 @@ export const CockpitPage: React.FC<{
             }
           >
             {!canTrade ? (
-              <div
-                className="rounded-2xl p-4 text-xs space-y-3"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  boxShadow: 'inset 0 0 0 1px var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
+              <div className="py-2 text-xs space-y-3" style={{ color: 'var(--text-secondary)' }}>
                 <p className="leading-relaxed">{state?.status?.trading?.reason || '当前模式下暂未开放下单功能'}</p>
                 <Button variant="secondary" size="sm" onClick={() => navigate('/ledger')}>
                   <Layers className="h-3.5 w-3.5" /> 查看 120 天模拟交易与 HIFO 账本
@@ -795,17 +997,14 @@ export const CockpitPage: React.FC<{
             ) : (ordersData?.orders ?? []).length === 0 ? (
               <EmptyState compact title="最近 14 天暂无活动或历史委托" />
             ) : (
-              <ul className="space-y-2 text-xs">
+              <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
                 {(ordersData?.orders ?? []).slice(0, limit).map((o) => (
                   <li
                     key={o.order_id}
-                    className="flex items-center justify-between gap-3 rounded-xl px-3.5 min-h-[44px] py-2.5"
-                    style={{
-                      backgroundColor: 'var(--surface-subtle)',
-                      boxShadow: 'inset 0 0 0 1px var(--border)',
-                    }}
+                    className="flex items-center justify-between gap-2.5 py-2.5"
+                    style={{ borderColor: 'var(--border)' }}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
                       <span className="num text-[13px] font-bold">{o.symbol}</span>
                       <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
@@ -920,7 +1119,7 @@ export const CockpitPage: React.FC<{
                   ))}
                 </div>
 
-                {/* Desktop high-clarity table */}
+                {/* Desktop high-clarity table with hover quick actions */}
                 <div className="hidden md:block overflow-x-auto max-h-[380px] overflow-y-auto">
                   <table className="w-full dense-table text-left">
                     <thead className="sticky top-0 z-10">
@@ -932,6 +1131,7 @@ export const CockpitPage: React.FC<{
                         <th className="text-right">市值</th>
                         <th className="text-right">总浮盈</th>
                         <th className="text-right">权重</th>
+                        <th className="text-right w-[76px]">操作</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -953,9 +1153,9 @@ export const CockpitPage: React.FC<{
                             <div className="flex items-center gap-2.5">
                               <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
                               <span className="num text-[13.5px] font-bold">{p.symbol}</span>
-                              {p.description && (
-                                <span className="text-xs truncate max-w-[160px]" style={{ color: 'var(--text-muted)' }}>
-                                  {p.description}
+                              {(p.cn_name || p.description) && (
+                                <span className="text-xs truncate max-w-[150px]" style={{ color: 'var(--text-muted)' }}>
+                                  {p.cn_name || p.description}
                                 </span>
                               )}
                             </div>
@@ -988,6 +1188,29 @@ export const CockpitPage: React.FC<{
                               '—'
                             )}
                           </td>
+                          <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="row-actions inline-flex items-center gap-1">
+                              <IconButton
+                                size="sm"
+                                label={`进入 ${p.symbol} 投研`}
+                                onClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
+                              >
+                                <CandlestickChart className="h-3.5 w-3.5" />
+                              </IconButton>
+                              {canTrade && (
+                                <Button
+                                  variant="soft"
+                                  size="xs"
+                                  className="rounded-full px-2.5 h-6 text-[11px]"
+                                  onClick={() =>
+                                    onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
+                                  }
+                                >
+                                  交易
+                                </Button>
+                              )}
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1004,113 +1227,98 @@ export const CockpitPage: React.FC<{
     }
   };
 
-  const filterWidget = (widget: WidgetInstance): boolean => {
-    if (tab === 'overview') {
-      return ['kpi_ribbon', 'equity_curve'].includes(widget.type) || widget.type.startsWith('custom_');
-    }
-    if (tab === 'holdings') {
-      return ['heatmap', 'movers', 'top_holdings'].includes(widget.type);
-    }
-    if (tab === 'accounts') {
-      return ['margin_health', 'allocation_donut', 'dividend_bars'].includes(widget.type);
-    }
-    if (tab === 'activity') {
-      return ['catalysts', 'recent_orders'].includes(widget.type);
-    }
-    return true;
-  };
-
-  const resolveWidgetSpan = (widget: WidgetInstance): WidgetSpan => {
-    if (tab === 'overview' && (widget.type === 'kpi_ribbon' || widget.type === 'equity_curve')) {
-      return 12;
-    }
-    if (tab === 'holdings') {
-      if (widget.type === 'heatmap') return 7;
-      if (widget.type === 'movers') return 5;
-      if (widget.type === 'top_holdings') return 12;
-    }
-    if (tab === 'accounts') {
-      if (widget.type === 'margin_health' || widget.type === 'allocation_donut') return 6;
-      if (widget.type === 'dividend_bars') return 12;
-    }
-    if (tab === 'activity') {
-      if (widget.type === 'catalysts' || widget.type === 'recent_orders') return 6;
-    }
-    return widget.span;
+  // Desktop (>= md): True Nova Bento Panoramic Grid (all widgets visible, honoring user custom spans).
+  // Mobile (< md): Focused tab filtering paired with Scheme A native mobile stream.
+  const getWidgetClassName = (widget: WidgetInstance): string | undefined => {
+    const mobileMatch =
+      tab === 'overview'
+        ? ['kpi_ribbon', 'equity_curve'].includes(widget.type) || widget.type.startsWith('custom_')
+        : tab === 'holdings'
+        ? ['heatmap', 'movers', 'top_holdings'].includes(widget.type)
+        : tab === 'accounts'
+        ? ['margin_health', 'allocation_donut', 'dividend_bars'].includes(widget.type)
+        : tab === 'activity'
+        ? ['catalysts', 'recent_orders'].includes(widget.type)
+        : true;
+    return mobileMatch ? undefined : 'hidden md:flex';
   };
 
   const realizedVal = ledgerData?.summary?.total_realized_pl ?? 0;
   const mobileCorePositions = sortedByWeight.slice(0, 6);
 
+  const mobileTabs: Array<{ value: CockpitTab; label: string; icon: React.ReactNode; badge?: number }> = [
+    { value: 'overview', label: '净值总览', icon: <Activity className="h-3.5 w-3.5" /> },
+    {
+      value: 'holdings',
+      label: '持仓热度',
+      icon: <Flame className="h-3.5 w-3.5" />,
+      badge: scoped.positions.length || undefined,
+    },
+    { value: 'accounts', label: '账户配置', icon: <PieChart className="h-3.5 w-3.5" /> },
+    {
+      value: 'activity',
+      label: '催化委托',
+      icon: <CalendarClock className="h-3.5 w-3.5" />,
+      badge: allCatalysts.length > 0 ? allCatalysts.length : undefined,
+    },
+  ];
+
   return (
     <WorkspaceGrid
       page="cockpit"
-      filterWidget={filterWidget}
-      resolveWidgetSpan={resolveWidgetSpan}
+      getWidgetClassName={getWidgetClassName}
       headerSlot={
-        <div className="space-y-2 md:space-y-4">
-          <PageHeaderCard<CockpitTab>
-            compactMobile={!editMode}
-            title="资产驾驶舱"
-            badge={
-              accountScope !== 'ALL' ? (
-                <Badge tone="accent" dot>
-                  {accountScope}
-                </Badge>
-              ) : (
-                <Badge tone="neutral">{scoped.positions.length} 只持仓</Badge>
-              )
-            }
-            metrics={
-              tab === 'overview'
-                ? undefined
-                : [
-                    { label: '含现金总资产', value: fmtMoney(scoped.total, privacy) },
-                    {
-                      label: '今日盈亏',
-                      value: `${fmtMoney(scoped.dayChg, privacy, true)}${scoped.dayPct !== null ? ` (${fmtPct(scoped.dayPct)})` : ''}`,
-                      tone: scoped.dayChg > 0 ? 'up' : scoped.dayChg < 0 ? 'down' : 'default',
-                    },
-                    {
-                      label: '浮动盈亏',
-                      value: fmtMoney(scoped.unPl, privacy, true),
-                      tone:
-                        scoped.unPl !== null && scoped.unPl > 0
-                          ? 'up'
-                          : scoped.unPl !== null && scoped.unPl < 0
-                            ? 'down'
-                            : 'default',
-                    },
-                    { label: '现金安全垫', value: `${cashRatioPct.toFixed(1)}%`, tone: 'accent' },
-                  ]
-            }
-            action={
-              canTrade ? (
-                <Button variant="primary" size="sm" onClick={() => onOpenTrade()}>
-                  <Plus className="h-4 w-4" /> 快捷下单
-                </Button>
-              ) : undefined
-            }
-            activeTab={tab}
-            onTabChange={changeTab}
-            tabAriaLabel="驾驶舱视图切换"
-            tabs={[
-              { value: 'overview', label: '净值总览', icon: <Activity className="h-3.5 w-3.5" /> },
-              {
-                value: 'holdings',
-                label: '持仓热度',
-                icon: <Flame className="h-3.5 w-3.5" />,
-                badge: scoped.positions.length || undefined,
-              },
-              { value: 'accounts', label: '账户配置', icon: <PieChart className="h-3.5 w-3.5" /> },
-              {
-                value: 'activity',
-                label: '催化委托',
-                icon: <CalendarClock className="h-3.5 w-3.5" />,
-                badge: allCatalysts.length > 0 ? allCatalysts.length : undefined,
-              },
-            ]}
-          />
+        <div className="md:hidden space-y-2">
+          {/* Mobile-only compact sticky tab bar */}
+          <div
+            role="tablist"
+            aria-label="驾驶舱视图切换"
+            className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--bg) 97%, transparent)',
+              backdropFilter: 'saturate(150%) blur(16px)',
+              WebkitBackdropFilter: 'saturate(150%) blur(16px)',
+              borderBottom: '1px solid var(--border)',
+            }}
+          >
+            {mobileTabs.map((t) => {
+              const active = tab === t.value;
+              return (
+                <button
+                  key={t.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => changeTab(t.value)}
+                  className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-[12px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                  style={
+                    active
+                      ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
+                      : {
+                          color: 'var(--text-secondary)',
+                          backgroundColor: 'var(--surface)',
+                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                        }
+                  }
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                  {t.badge !== undefined && (
+                    <span
+                      className="num rounded-full px-1.5 text-[10px] leading-[16px] font-bold"
+                      style={
+                        active
+                          ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
+                          : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }
+                      }
+                    >
+                      {t.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
           {/* Scheme A Mobile Native Stream First Screen (< md, Overview Tab) */}
           {!editMode && tab === 'overview' && (

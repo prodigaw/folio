@@ -306,6 +306,42 @@ html[data-theme="dark"][data-updown="cn"] {
     overflow: hidden;
   }
 
+  /* Unified Bento flagship canvas: elevated subtle ambient halo + seamless internal sections */
+  .bento-hero {
+    position: relative;
+    background:
+      radial-gradient(90% 120% at 0% 0%, color-mix(in srgb, var(--accent-soft) 85%, transparent), transparent 52%),
+      linear-gradient(180deg, var(--surface-raised) 0%, var(--surface) 100%);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  /* Unified single-surface hairline-divided KPI ribbon (replaces redundant box-in-box clusters) */
+  .metric-ribbon {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow-card);
+  }
+
+  /* Hover-revealed row actions on desktop pointer devices; always visible on touch / keyboard focus */
+  .row-actions {
+    transition: opacity 140ms ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .row-actions {
+      opacity: 0.35;
+    }
+    tr:hover .row-actions,
+    tr:focus-within .row-actions,
+    .group:hover .row-actions,
+    .group:focus-within .row-actions {
+      opacity: 1;
+    }
+  }
+
   .glass-dock {
     background-color: color-mix(in srgb, var(--surface-raised) 96%, transparent);
     backdrop-filter: saturate(180%) blur(22px);

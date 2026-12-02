@@ -33,7 +33,7 @@ import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Button, Card, EmptyState, ProgressBar } from '../components/ui/Primitives';
+import { Badge, Button, Card, EmptyState, ProgressBar, SegmentedControl } from '../components/ui/Primitives';
 import {
   fmtShareCount,
   RESEARCH_SECTIONS,
@@ -81,6 +81,7 @@ export const ResearchPage: React.FC<{
   const [descExpanded, setDescExpanded] = useState(false);
   const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
   const [mobileFullDepth, setMobileFullDepth] = useState(false);
+  const [dockTab, setDockTab] = useState<'book' | 'position' | 'valuation'>('book');
 
   const changeSection = useCallback(
     (next: ResearchSection) => {
@@ -482,17 +483,26 @@ export const ResearchPage: React.FC<{
                 )}
 
                 {coreQuoteStats.length > 0 && (
-                  <div className="grid grid-cols-3 lg:grid-cols-6 gap-2 md:gap-2.5 num">
-                    {coreQuoteStats.map((st) => (
+                  <div
+                    className="grid grid-cols-3 lg:grid-cols-6 rounded-xl overflow-hidden num"
+                    style={{
+                      backgroundColor: 'var(--surface-subtle)',
+                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                    }}
+                  >
+                    {coreQuoteStats.map((st, idx) => (
                       <div
                         key={st.label}
-                        className="rounded-xl md:rounded-2xl px-2.5 py-2 md:px-3.5 md:py-2.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)' }}
+                        className="px-3 py-2"
+                        style={{
+                          borderLeft: idx > 0 ? '1px solid var(--border)' : undefined,
+                          borderTop: idx >= 3 ? '1px solid var(--border)' : undefined,
+                        }}
                       >
-                        <div className="text-[11px] md:text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                           {st.label}
                         </div>
-                        <div className="text-[13.5px] md:text-[15px] font-semibold tracking-tight mt-0.5 truncate">{st.value}</div>
+                        <div className="text-[13.5px] md:text-[14px] font-semibold tracking-tight mt-0.5 truncate">{st.value}</div>
                       </div>
                     ))}
                   </div>
@@ -576,144 +586,339 @@ export const ResearchPage: React.FC<{
         );
       }
 
-      case 'research_orderbook':
+      case 'research_orderbook': {
+        const dockTitle =
+          dockTab === 'book'
+            ? widget.title || '实时十档盘口 / NBBO 深度阶梯'
+            : dockTab === 'position'
+            ? `${symbol} 持仓与 HIFO`
+            : `${symbol} 估值与动量快照`;
+        const dockSubtitle =
+          dockTab === 'book'
+            ? widget.subtitle || '点击买/卖档位带入限价单'
+            : dockTab === 'position'
+            ? '跨券商持仓成本与首抵税批'
+            : '关键估值指标、分析师目标价与区间表现';
+        const mcapVal = isETF ? fund?.aum : fund?.mcap || fund?.mv;
+        const peVal = overview?.valuation?.current ?? (fund?.pe ? Number(fund.pe) : null);
+        const divyVal = fund?.divy ? Number(fund.divy) : heldPos?.dividend_yield ?? null;
+        const targetAvg = overview?.analyst?.avg ?? null;
+        const upsidePct =
+          targetAvg && lastPx && lastPx > 0 ? ((targetAvg - lastPx) / lastPx) * 100 : null;
+        const hifoNext = execData?.hifo_next_cost ?? heldPos?.hifo_next_cost ?? null;
+
         return (
           <Card
-            title={widget.title || '实时十档盘口 / NBBO 深度阶梯'}
-            subtitle={widget.subtitle || '点击任意买/卖档位价格自动带入限价单'}
+            title={dockTitle}
+            subtitle={dockSubtitle}
+            headerDivider
+            action={
+              <SegmentedControl<'book' | 'position' | 'valuation'>
+                size="xs"
+                ariaLabel="投研侧栏切换"
+                value={dockTab}
+                onChange={setDockTab}
+                options={[
+                  { value: 'book', label: '盘口' },
+                  { value: 'position', label: '持仓', badge: heldPos ? fmtQty(heldPos.quantity, privacy) : undefined },
+                  { value: 'valuation', label: '估值' },
+                ]}
+              />
+            }
           >
-            {!bookMetrics ? (
-              <EmptyState compact title="当前暂无盘口报价" />
-            ) : (
-              <div className="space-y-3.5 text-xs">
-                {/* Imbalance & Spread Header Box */}
-                <div
-                  className="rounded-2xl p-3.5 space-y-2.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
-                  <div className="flex items-center justify-between gap-2 num text-xs">
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      价差 Spread：
-                      <strong className="font-semibold" style={{ color: 'var(--text)' }}>
-                        {bookMetrics.spread !== null ? fmtPrice(bookMetrics.spread) : '—'}
-                      </strong>
-                      {bookMetrics.spreadBps !== null ? ` (${bookMetrics.spreadBps.toFixed(1)} bps)` : ''}
+            {dockTab === 'book' ? (
+              !bookMetrics ? (
+                <EmptyState compact title="当前暂无盘口报价" />
+              ) : (
+                <div className="space-y-3 text-xs">
+                  {/* Imbalance & Spread Compact Strip */}
+                  <div className="space-y-2 pb-2.5" style={{ borderBottom: '1px solid var(--border)' }}>
+                    <div className="flex items-center justify-between gap-2 num text-xs">
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        价差：
+                        <strong className="font-semibold" style={{ color: 'var(--text)' }}>
+                          {bookMetrics.spread !== null ? fmtPrice(bookMetrics.spread) : '—'}
+                        </strong>
+                        {bookMetrics.spreadBps !== null ? ` (${bookMetrics.spreadBps.toFixed(1)} bps)` : ''}
+                      </span>
+                      <Badge tone="neutral">{bookData?.source || 'NBBO'}</Badge>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between num text-[11.5px] font-semibold">
+                        <span style={{ color: 'var(--market-up)' }}>
+                          买 {bookMetrics.bidRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalBidVol)})
+                        </span>
+                        <span style={{ color: 'var(--market-down)' }}>
+                          卖 {bookMetrics.askRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalAskVol)})
+                        </span>
+                      </div>
+                      <div
+                        className="h-2 rounded-full overflow-hidden flex gap-0.5"
+                        style={{ backgroundColor: 'var(--surface-inset)' }}
+                      >
+                        <div
+                          className="h-full rounded-l-full transition-all"
+                          style={{ width: `${bookMetrics.bidRatioPct}%`, backgroundColor: 'var(--market-up)' }}
+                        />
+                        <div
+                          className="h-full flex-1 rounded-r-full transition-all"
+                          style={{ backgroundColor: 'var(--market-down)' }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Column Headers */}
+                  <div className="grid grid-cols-2 gap-2 px-0.5 text-[11px] font-semibold">
+                    <span style={{ color: 'var(--market-up)' }}>买盘 BID</span>
+                    <span className="text-right" style={{ color: 'var(--market-down)' }}>
+                      卖盘 ASK
                     </span>
-                    <Badge tone="neutral">通道 {bookData?.source || 'NBBO'}</Badge>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between num text-xs font-semibold">
-                      <span style={{ color: 'var(--market-up)' }}>
-                        买盘力道 {bookMetrics.bidRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalBidVol)})
-                      </span>
-                      <span style={{ color: 'var(--market-down)' }}>
-                        卖盘力道 {bookMetrics.askRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalAskVol)})
-                      </span>
+                  {/* Interactive Depth Ladder */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div className="space-y-1">
+                      {bookMetrics.bids.map((b, i) => {
+                        const depthPct = Math.min(100, Math.max(8, (b.volume / bookMetrics.maxVol) * 100));
+                        return (
+                          <button
+                            key={`bid-${i}`}
+                            type="button"
+                            disabled={!canTrade}
+                            onClick={() => onOpenTrade({ symbol, side: 'BUY', order_type: 'LIMIT', price: b.price })}
+                            className={`press relative overflow-hidden w-full min-h-[30px] md:min-h-[32px] items-center justify-between gap-1 rounded-lg px-2 py-1 num text-[11.5px] cursor-pointer hover:brightness-110 disabled:cursor-default ${
+                              i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
+                            }`}
+                            style={{ backgroundColor: 'var(--surface-subtle)' }}
+                          >
+                            <div
+                              className="absolute inset-y-0 right-0 pointer-events-none rounded-l-md"
+                              style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-up-soft)' }}
+                            />
+                            <span className="relative z-10 font-semibold" style={{ color: 'var(--market-up)' }}>
+                              {fmtPrice(b.price)}
+                            </span>
+                            <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtInt(b.volume)}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    <div
-                      className="h-2.5 rounded-full overflow-hidden flex gap-0.5"
-                      style={{ backgroundColor: 'var(--surface-inset)' }}
+                    <div className="space-y-1">
+                      {bookMetrics.asks.map((a, i) => {
+                        const depthPct = Math.min(100, Math.max(8, (a.volume / bookMetrics.maxVol) * 100));
+                        return (
+                          <button
+                            key={`ask-${i}`}
+                            type="button"
+                            disabled={!canTrade}
+                            onClick={() => onOpenTrade({ symbol, side: 'SELL', order_type: 'LIMIT', price: a.price })}
+                            className={`press relative overflow-hidden w-full min-h-[30px] md:min-h-[32px] items-center justify-between gap-1 rounded-lg px-2 py-1 num text-[11.5px] cursor-pointer hover:brightness-110 disabled:cursor-default ${
+                              i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
+                            }`}
+                            style={{ backgroundColor: 'var(--surface-subtle)' }}
+                          >
+                            <div
+                              className="absolute inset-y-0 left-0 pointer-events-none rounded-r-md"
+                              style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-down-soft)' }}
+                            />
+                            <span className="relative z-10 font-semibold" style={{ color: 'var(--market-down)' }}>
+                              {fmtPrice(a.price)}
+                            </span>
+                            <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtInt(a.volume)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {(bookMetrics.bids.length > 5 || bookMetrics.asks.length > 5) && (
+                    <button
+                      type="button"
+                      onClick={() => setMobileFullDepth((v) => !v)}
+                      className="md:hidden press w-full h-8 rounded-full text-[11.5px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        color: 'var(--text-secondary)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
                     >
-                      <div
-                        className="h-full rounded-l-full transition-all"
-                        style={{ width: `${bookMetrics.bidRatioPct}%`, backgroundColor: 'var(--market-up)' }}
-                      />
-                      <div
-                        className="h-full flex-1 rounded-r-full transition-all"
-                        style={{ backgroundColor: 'var(--market-down)' }}
-                      />
+                      {mobileFullDepth ? '收起至五档盘口' : '展开全部十档盘口'}
+                    </button>
+                  )}
+                </div>
+              )
+            ) : dockTab === 'position' ? (
+              !heldPos ? (
+                <EmptyState
+                  compact
+                  icon={<Briefcase className="h-5 w-5" />}
+                  title={`暂未持有 ${symbol}`}
+                  description="建仓后可在此实时查看成本价、浮盈与 HIFO 首抵税批。"
+                  action={
+                    canTrade ? (
+                      <Button
+                        variant="market-buy"
+                        size="sm"
+                        className="rounded-full px-4"
+                        onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
+                      >
+                        买入 {symbol}
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-2.5 num">
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>持有数量</div>
+                      <div className="text-[15px] font-bold mt-0.5">{fmtQty(heldPos.quantity, privacy)} 股</div>
+                    </div>
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>持仓市值</div>
+                      <div className="text-[15px] font-bold mt-0.5">{fmtMoney(heldPos.market_value, privacy)}</div>
+                    </div>
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>综合成本</div>
+                      <div className="text-[15px] font-semibold mt-0.5">{fmtPrice(heldPos.avg_cost, privacy)}</div>
+                    </div>
+                    <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>HIFO 首抵成本</div>
+                      <div className="text-[15px] font-semibold mt-0.5" style={{ color: 'var(--status-warning)' }}>
+                        {hifoNext !== null ? fmtPrice(hifoNext, privacy) : '—'}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* Column Headers */}
-                <div className="grid grid-cols-2 gap-2.5 px-1 text-xs font-semibold">
-                  <span style={{ color: 'var(--market-up)' }}>买盘 BID (价格 / 量)</span>
-                  <span className="text-right" style={{ color: 'var(--market-down)' }}>
-                    卖盘 ASK (价格 / 量)
-                  </span>
-                </div>
-
-                {/* Interactive Depth Ladder */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1.5">
-                    {bookMetrics.bids.map((b, i) => {
-                      const depthPct = Math.min(100, Math.max(8, (b.volume / bookMetrics.maxVol) * 100));
-                      return (
-                        <button
-                          key={`bid-${i}`}
-                          type="button"
-                          disabled={!canTrade}
-                          onClick={() => onOpenTrade({ symbol, side: 'BUY', order_type: 'LIMIT', price: b.price })}
-                          className={`press relative overflow-hidden w-full min-h-[32px] md:min-h-[36px] items-center justify-between gap-1 rounded-xl px-2 md:px-2.5 py-1 md:py-1.5 num text-[11.5px] md:text-xs cursor-pointer hover:brightness-110 disabled:cursor-default ${
-                            i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
-                          }`}
-                          style={{ backgroundColor: 'var(--surface-subtle)' }}
-                        >
-                          <div
-                            className="absolute inset-y-0 right-0 pointer-events-none rounded-l-md"
-                            style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-up-soft)' }}
-                          />
-                          <span className="relative z-10 font-semibold" style={{ color: 'var(--market-up)' }}>
-                            {fmtPrice(b.price)}
-                          </span>
-                          <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
-                            {fmtInt(b.volume)}
-                            {b.orders > 0 ? ` · ${b.orders}笔` : ''}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="space-y-1.5">
-                    {bookMetrics.asks.map((a, i) => {
-                      const depthPct = Math.min(100, Math.max(8, (a.volume / bookMetrics.maxVol) * 100));
-                      return (
-                        <button
-                          key={`ask-${i}`}
-                          type="button"
-                          disabled={!canTrade}
-                          onClick={() => onOpenTrade({ symbol, side: 'SELL', order_type: 'LIMIT', price: a.price })}
-                          className={`press relative overflow-hidden w-full min-h-[32px] md:min-h-[36px] items-center justify-between gap-1 rounded-xl px-2 md:px-2.5 py-1 md:py-1.5 num text-[11.5px] md:text-xs cursor-pointer hover:brightness-110 disabled:cursor-default ${
-                            i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
-                          }`}
-                          style={{ backgroundColor: 'var(--surface-subtle)' }}
-                        >
-                          <div
-                            className="absolute inset-y-0 left-0 pointer-events-none rounded-r-md"
-                            style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-down-soft)' }}
-                          />
-                          <span className="relative z-10 font-semibold" style={{ color: 'var(--market-down)' }}>
-                            {fmtPrice(a.price)}
-                          </span>
-                          <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
-                            {fmtInt(a.volume)}
-                            {a.orders > 0 ? ` · ${a.orders}笔` : ''}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                {(bookMetrics.bids.length > 5 || bookMetrics.asks.length > 5) && (
-                  <button
-                    type="button"
-                    onClick={() => setMobileFullDepth((v) => !v)}
-                    className="md:hidden press w-full h-8 rounded-full text-[11.5px] font-semibold cursor-pointer"
+                  <div
+                    className="rounded-xl p-3 flex items-center justify-between gap-2 num"
                     style={{
-                      backgroundColor: 'var(--surface-subtle)',
-                      color: 'var(--text-secondary)',
-                      boxShadow: 'inset 0 0 0 1px var(--border)',
+                      backgroundColor: directionBg(heldPos.unrealized_pl),
                     }}
                   >
-                    {mobileFullDepth ? '收起至五档盘口' : '展开全部十档盘口'}
-                  </button>
+                    <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      未实现浮盈 ({heldPos.weight !== null ? `权重 ${heldPos.weight.toFixed(1)}%` : '—'})
+                    </span>
+                    <span className="text-[14px] font-bold" style={{ color: directionColor(heldPos.unrealized_pl) }}>
+                      {fmtMoney(heldPos.unrealized_pl, privacy, true)} ({fmtPct(heldPos.unrealized_pct)})
+                    </span>
+                  </div>
+
+                  {heldPos.lots.length > 0 && (
+                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                      {heldPos.lots.map((lot) => (
+                        <div
+                          key={lot.account_id}
+                          className="py-2 flex items-center justify-between gap-2 num"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Badge tone={lot.broker === 'ibkr' ? 'info' : 'neutral'}>
+                              {(lot.broker || 'schwab').toUpperCase()}
+                            </Badge>
+                            <span className="truncate font-medium">{lot.account}</span>
+                          </div>
+                          <span className="shrink-0 font-semibold">
+                            {fmtQty(lot.quantity, privacy)} 股 · {fmtPrice(lot.avg_cost, privacy)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <Button variant="ghost" size="xs" block onClick={() => changeSection('position')}>
+                    查看完整 HIFO 税批与成交明细 →
+                  </Button>
+                </div>
+              )
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2.5 num">
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {isETF ? '基金规模 (AUM)' : '总市值'}
+                    </div>
+                    <div className="text-[14.5px] font-semibold mt-0.5">
+                      {mcapVal ? fmtCompactMoney(Number(mcapVal), false) : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {isETF ? '投资风格' : 'PE (TTM) / PB'}
+                    </div>
+                    <div className="text-[14.5px] font-semibold mt-0.5 truncate">
+                      {isETF
+                        ? fund?.style || '—'
+                        : `${peVal && Number.isFinite(peVal) && peVal > 0 ? `${peVal.toFixed(1)}x` : '—'}${
+                            fund?.pb ? ` / ${Number(fund.pb).toFixed(1)}` : ''
+                          }`}
+                    </div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>股息率</div>
+                    <div className="text-[14.5px] font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
+                      {divyVal !== null && Number.isFinite(divyVal) && divyVal > 0 ? `${divyVal.toFixed(2)}%` : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>分析师均价</div>
+                    <div className="text-[14.5px] font-semibold mt-0.5">
+                      {targetAvg ? fmtPrice(targetAvg) : '—'}
+                      {upsidePct !== null && (
+                        <span className="ml-1 text-[11px]" style={{ color: directionColor(upsidePct) }}>
+                          {fmtPct(upsidePct)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {w52Pct !== null && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex justify-between num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      <span>52W 低 {fmtPrice(w52L)}</span>
+                      <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                        当前分位 {w52Pct.toFixed(0)}%
+                      </span>
+                      <span>高 {fmtPrice(w52H)}</span>
+                    </div>
+                    <ProgressBar value={w52Pct} height="xs" />
+                  </div>
                 )}
+
+                {momentumItems.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="eyebrow">多周期动量</div>
+                    <div className="grid grid-cols-2 gap-1.5 num">
+                      {momentumItems.slice(0, 6).map((m) => (
+                        <div
+                          key={m.label}
+                          className="flex items-center justify-between rounded-lg px-2.5 py-1.5"
+                          style={{ backgroundColor: 'var(--surface-subtle)' }}
+                        >
+                          <span style={{ color: 'var(--text-muted)' }}>{m.label}</span>
+                          <span className="font-semibold" style={{ color: directionColor(m.val) }}>
+                            {fmtPct(m.val)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <Button variant="ghost" size="xs" block onClick={() => changeSection('fundamentals')}>
+                  查看完整{isETF ? ' ETF 穿透与持仓' : '财报与估值模型'} →
+                </Button>
               </div>
             )}
           </Card>
         );
+      }
 
       case 'research_position':
         return (

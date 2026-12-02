@@ -953,6 +953,58 @@ describe('Modular Workspace Layout & Component Studio', () => {
     expect(screen.getByTestId('nav-cockpit-label').textContent).toBe('主控台');
   });
 
+  it('heals stale narrow custom spans for wide tables and keeps Portfolio holdings matrix full 12-column width', () => {
+    localStorage.clear();
+    localStorage.setItem(
+      'folio.workspace.layout.v1',
+      JSON.stringify({
+        version: 2,
+        activePreset: 'custom',
+        pages: {
+          cockpit: [{ id: 'ck-curve', type: 'equity_curve', span: 3, size: 'md' }],
+          portfolio: [
+            { id: 'pf-holdings', type: 'portfolio_holdings', span: 3, size: 'auto' },
+            { id: 'pf-alloc', type: 'portfolio_allocation', span: 4, size: 'auto' },
+          ],
+          research: [{ id: 'res-chart', type: 'research_chart', span: 3, size: 'lg' }],
+          ledger: [{ id: 'led-tx', type: 'ledger_transactions', span: 3, size: 'auto' }],
+          radar: [{ id: 'rad-watch', type: 'radar_watchlist', span: 3, size: 'auto' }],
+        },
+      })
+    );
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let capturedLayout: ReturnType<typeof useWorkspaceLayout>['layout'] | null = null;
+    const Probe: React.FC = () => {
+      capturedLayout = useWorkspaceLayout().layout;
+      return null;
+    };
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/portfolio']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <Probe />
+              <PortfolioPage canTrade={false} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // Corrupted narrow spans are healed to readable minimums on hydration
+    expect(capturedLayout!.pages.portfolio[0].span).toBe(12);
+    expect(capturedLayout!.pages.cockpit[0].span).toBe(8);
+    expect(capturedLayout!.pages.research[0].span).toBe(6);
+    expect(capturedLayout!.pages.ledger[0].span).toBe(12);
+    expect(capturedLayout!.pages.radar[0].span).toBe(12);
+
+    const holdingsFrame = container.querySelector('[data-widget-type="portfolio_holdings"]');
+    expect(holdingsFrame?.className).toContain('col-span-12');
+    expect(holdingsFrame?.className).not.toContain('lg:col-span-3');
+  });
+
   it('keeps all layout presets aligned to complete 12-column rows without orphan slots', () => {
     const pageKeys: PageKey[] = ['cockpit', 'portfolio', 'research', 'ledger', 'radar'];
     for (const preset of LAYOUT_PRESETS) {
@@ -1051,6 +1103,13 @@ describe('ResearchPage tabbed stock view', () => {
     expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '完成并应用' }));
     expect(screen.getByText('实时十档盘口 / NBBO 深度阶梯')).toBeInTheDocument();
+    // Proposal B Research Right Dock Panel switches seamlessly across 盘口 / 持仓 / 估值
+    fireEvent.click(screen.getByRole('radio', { name: '估值' }));
+    expect(screen.getByText('NVDA 估值与动量快照')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '持仓' }));
+    expect(screen.getByText('NVDA 持仓与 HIFO')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '盘口' }));
+    expect(screen.getByText('实时十档盘口 / NBBO 深度阶梯')).toBeInTheDocument();
     expect(screen.queryByText('公司与证券基本档案')).not.toBeInTheDocument();
     expect(screen.queryByText('NVDA 实时舆情与资讯快讯')).not.toBeInTheDocument();
 
@@ -1120,7 +1179,7 @@ describe('ResearchPage tabbed stock view', () => {
     vi.restoreAllMocks();
   });
 
-  it('applies focused tabbed navigation to CockpitPage and RadarPage without dumping all panels at once', () => {
+  it('renders Nova Bento panoramic Cockpit on desktop with mobile tab switching and focused RadarPage tabs', () => {
     localStorage.clear();
     vi.spyOn(api, 'equityCurve').mockResolvedValue({ range: '1m', rows: [], metrics: null });
     vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
@@ -1170,7 +1229,7 @@ describe('ResearchPage tabbed stock view', () => {
     vi.spyOn(api, 'usWatchlist').mockResolvedValue({ count: 0, items: [], updated_at: '' });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { unmount } = render(
+    const { container, unmount } = render(
       <QueryClientProvider client={qc}>
         <MemoryRouter initialEntries={['/cockpit']}>
           <PreferencesProvider>
@@ -1182,13 +1241,20 @@ describe('ResearchPage tabbed stock view', () => {
       </QueryClientProvider>
     );
 
+    // Desktop Bento panoramic grid mounts unified asset hero + curve AND heatmap together,
+    // while mobile tab state controls responsive visibility (`hidden md:flex`) on small viewports.
     expect(screen.getByRole('tab', { name: '净值总览' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('cockpit-unified-hero')).toBeInTheDocument();
     expect(screen.getByText('含现金总资产曲线与净值归因')).toBeInTheDocument();
-    expect(screen.queryByText('持仓市值热力图')).not.toBeInTheDocument();
+    expect(screen.getByText('持仓市值热力图')).toBeInTheDocument();
+    const heatmapFrame = container.querySelector('[data-widget-type="heatmap"]');
+    const curveFrame = container.querySelector('[data-widget-type="equity_curve"]');
+    expect(heatmapFrame?.className).toContain('hidden md:flex');
+    expect(curveFrame?.className).not.toContain('hidden md:flex');
 
     fireEvent.click(screen.getByRole('tab', { name: '持仓热度' }));
-    expect(screen.getByText('持仓市值热力图')).toBeInTheDocument();
-    expect(screen.queryByText('含现金总资产曲线与净值归因')).not.toBeInTheDocument();
+    expect(heatmapFrame?.className).not.toContain('hidden md:flex');
+    expect(curveFrame?.className).toContain('hidden md:flex');
     unmount();
 
     render(

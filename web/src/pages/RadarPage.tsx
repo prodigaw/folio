@@ -918,80 +918,78 @@ export const RadarPage: React.FC<{
             {gainers.length === 0 && losers.length === 0 ? (
               <EmptyState compact title="暂无持仓日内涨跌分化" description="待行情推送更新后展示组合内部领涨与回调标的" />
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--market-up)' }}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 px-1 pb-1 text-[11.5px] font-semibold" style={{ color: 'var(--market-up)' }}>
                     <TrendingUp className="h-3.5 w-3.5" /> 领涨先锋 ({gainers.length})
                   </div>
                   {gainers.length === 0 ? (
                     <EmptyState compact title="今日暂无上涨持仓" />
                   ) : (
-                    gainers.map((p) => (
-                      <button
-                        key={p.symbol}
-                        type="button"
-                        {...getPrefetchHandlers(p.symbol)}
-                        onClick={() => onQuickPeek(p.symbol)}
-                        className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 cursor-pointer min-h-[46px]"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
-                      >
-                        <div className="text-left min-w-0">
-                          <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
-                          {p.cn_name || p.description ? (
-                            <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
-                              {p.cn_name || p.description}
+                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                      {gainers.map((p) => (
+                        <button
+                          key={p.symbol}
+                          type="button"
+                          {...getPrefetchHandlers(p.symbol)}
+                          onClick={() => onQuickPeek(p.symbol)}
+                          className="press row-hover w-full flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 cursor-pointer"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <div className="text-left min-w-0">
+                            <span className="num text-[13.5px] font-bold tracking-tight">{p.symbol}</span>
+                            {p.cn_name || p.description ? (
+                              <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                {p.cn_name || p.description}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span className="num text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtPrice(p.last_price)}
                             </span>
-                          ) : null}
-                        </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="num text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            {fmtPrice(p.last_price)}
-                          </span>
-                          <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
-                        </div>
-                      </button>
-                    ))
+                            <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
+                          </div>
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--market-down)' }}>
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 px-1 pb-1 text-[11.5px] font-semibold" style={{ color: 'var(--market-down)' }}>
                     <TrendingDown className="h-3.5 w-3.5" /> 回调拖累 ({losers.length})
                   </div>
                   {losers.length === 0 ? (
                     <EmptyState compact title="今日暂无下跌持仓" />
                   ) : (
-                    losers.map((p) => (
-                      <button
-                        key={p.symbol}
-                        type="button"
-                        {...getPrefetchHandlers(p.symbol)}
-                        onClick={() => onQuickPeek(p.symbol)}
-                        className="press row-hover w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 cursor-pointer min-h-[46px]"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
-                      >
-                        <div className="text-left min-w-0">
-                          <span className="num text-[14px] font-bold tracking-tight">{p.symbol}</span>
-                          {p.cn_name || p.description ? (
-                            <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
-                              {p.cn_name || p.description}
+                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                      {losers.map((p) => (
+                        <button
+                          key={p.symbol}
+                          type="button"
+                          {...getPrefetchHandlers(p.symbol)}
+                          onClick={() => onQuickPeek(p.symbol)}
+                          className="press row-hover w-full flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 cursor-pointer"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <div className="text-left min-w-0">
+                            <span className="num text-[13.5px] font-bold tracking-tight">{p.symbol}</span>
+                            {p.cn_name || p.description ? (
+                              <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                {p.cn_name || p.description}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span className="num text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtPrice(p.last_price)}
                             </span>
-                          ) : null}
-                        </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="num text-[13px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            {fmtPrice(p.last_price)}
-                          </span>
-                          <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
-                        </div>
-                      </button>
-                    ))
+                            <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
+                          </div>
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
               </div>
@@ -1022,10 +1020,6 @@ export const RadarPage: React.FC<{
   };
 
   const resolveWidgetSpan = (widget: WidgetInstance): WidgetSpan => {
-    if (tab === 'movers') {
-      if (widget.type === 'radar_movers' || widget.type === 'radar_spx') return 6;
-      if (widget.type === 'movers') return 12;
-    }
     if (tab === 'watchlist' && widget.type === 'radar_watchlist') return 12;
     if (tab === 'news' && widget.type === 'radar_news') return 12;
     if (tab === 'calendar' && widget.type === 'radar_calendar') return 12;
