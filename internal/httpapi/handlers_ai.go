@@ -175,49 +175,30 @@ func deriveRequestBaseURL(r *http.Request, trustedProxies []string) string {
 	if host == "" {
 		host = "127.0.0.1:8787"
 	}
-	scheme := ""
-	if trusted {
-		// Cloudflare Flexible SSL terminates TLS at edge and sends CF-Visitor: {"scheme":"https"}
-		// even while Caddy forwards X-Forwarded-Proto: http on port 80.
-		if cfv := strings.ToLower(strings.TrimSpace(r.Header.Get("CF-Visitor"))); strings.Contains(cfv, `"https"`) {
-			scheme = "https"
+	scheme := "http"
+	if security.IsSecureRequest(r, trustedProxies) {
+		scheme = "https"
+	} else {
+		hOnly := host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			hOnly = h
 		}
-		if scheme == "" {
-			cand := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
-			if idx := strings.Index(cand, ","); idx >= 0 {
-				cand = strings.TrimSpace(cand[:idx])
-			}
-			if cand == "https" {
-				scheme = "https"
-			} else if cand == "http" {
-				hOnly := host
-				if h, _, err := net.SplitHostPort(host); err == nil {
-					hOnly = h
-				}
-				if hOnly == "127.0.0.1" || hOnly == "localhost" || hOnly == "::1" || net.ParseIP(hOnly) != nil {
-					scheme = "http"
-				} else {
-					scheme = "https"
-				}
-			}
-		}
-	}
-	if scheme == "" {
-		if r.TLS != nil || (trusted && security.IsSecureRequest(r, trustedProxies)) {
+		if hOnly != "127.0.0.1" && hOnly != "localhost" && hOnly != "::1" && net.ParseIP(hOnly) == nil {
 			scheme = "https"
-		} else {
-			hOnly := host
-			if h, _, err := net.SplitHostPort(host); err == nil {
-				hOnly = h
-			}
-			if hOnly == "127.0.0.1" || hOnly == "localhost" || hOnly == "::1" {
-				scheme = "http"
-			} else {
-				scheme = "https"
-			}
 		}
 	}
 	return scheme + "://" + host
+}
+
+func (s *Server) requestBaseURL(r *http.Request) string {
+	if s.cfgMgr != nil {
+		appCfg := s.cfgMgr.Current().App
+		if origin := normalizedPublicOrigin(appCfg.PublicURL); origin != "" {
+			return origin
+		}
+		return deriveRequestBaseURL(r, appCfg.TrustedProxies)
+	}
+	return deriveRequestBaseURL(r, nil)
 }
 
 // --- AI Endpoint & Tool Catalog (Single Source of Truth) ---
@@ -411,7 +392,7 @@ func aiEndpointCatalog() []aiEndpointSpec {
 // --- Public AI Discovery & Docs Endpoints ---
 
 func (s *Server) handleLLMsTxt(w http.ResponseWriter, r *http.Request) {
-	baseURL := deriveRequestBaseURL(r, s.cfgMgr.Current().App.TrustedProxies)
+	baseURL := s.requestBaseURL(r)
 	catalog := aiEndpointCatalog()
 
 	var b strings.Builder
@@ -477,7 +458,7 @@ func (s *Server) handleLLMsTxt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAIOpenAPI(w http.ResponseWriter, r *http.Request) {
-	baseURL := deriveRequestBaseURL(r, s.cfgMgr.Current().App.TrustedProxies)
+	baseURL := s.requestBaseURL(r)
 	catalog := aiEndpointCatalog()
 
 	paths := make(map[string]any, len(catalog))
@@ -591,7 +572,7 @@ func (s *Server) handleAIOpenAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAICatalog(w http.ResponseWriter, r *http.Request) {
-	baseURL := deriveRequestBaseURL(r, s.cfgMgr.Current().App.TrustedProxies)
+	baseURL := s.requestBaseURL(r)
 	WriteOK(w, http.StatusOK, map[string]any{
 		"server":       "folio-workstation",
 		"version":      "4.2.0",
@@ -783,7 +764,7 @@ func (s *Server) handleAIDividends(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAIOverview(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	baseURL := deriveRequestBaseURL(r, s.cfgMgr.Current().App.TrustedProxies)
+	baseURL := s.requestBaseURL(r)
 	catalog := aiEndpointCatalog()
 	tools := mcpReadOnlyTools()
 
@@ -928,6 +909,9 @@ func (s *Server) handleRevokeAIToken(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusNotFound, "not_found", "该密钥不存在或已被吊销")
 		return
 	}
+	s.aiTokenTouchMu.Lock()
+	delete(s.aiTokenLastTouch, id)
+	s.aiTokenTouchMu.Unlock()
 	s.store.AddSystemEvent(r.Context(), "warn", "ai_api", fmt.Sprintf("已吊销只读 AI 访问密钥 %s", id), map[string]any{"token_id": id})
 	WriteOK(w, http.StatusOK, map[string]any{
 		"revoked": true,

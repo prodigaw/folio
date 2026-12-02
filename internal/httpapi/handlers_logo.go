@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"folio/internal/domain"
@@ -31,9 +32,10 @@ const (
 	logoFetchTimeout = 6 * time.Second
 	logoDiskMaxFiles = 1000
 	logoDiskMaxBytes = 50 << 20
-	logoMaxDimension = 1024
-	logoMaxPixels    = 512 * 512
-	logoMaxMissCache = 1024
+	logoMaxDimension  = 1024
+	logoMaxPixels     = 512 * 512
+	logoMaxMissCache  = 1024
+	logoPruneInterval = 20
 )
 
 var validLogoSymbolRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.-]{0,9}$`)
@@ -59,6 +61,8 @@ type logoProxy struct {
 	mu          sync.Mutex
 	misses      map[string]time.Time
 	inflight    map[string]*logoInflightCall
+	writes      atomic.Uint64
+	pruning     atomic.Bool
 }
 
 func newLogoProxy() *logoProxy {
@@ -165,7 +169,6 @@ func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
 		_ = os.Remove(tmp)
 		return
 	}
-	pruneLogoCache(cacheDir, logoDiskMaxFiles, logoDiskMaxBytes)
 }
 
 // PurgeExpiredLogos removes expired cached logo files older than logoCacheTTL.
@@ -407,6 +410,12 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 		cancel()
 		if ok {
 			writeCachedLogo(cacheDir, sym, ext, data)
+			if lp.writes.Add(1)%logoPruneInterval == 0 && lp.pruning.CompareAndSwap(false, true) {
+				s.goBackground("logo-cache-prune", func(context.Context) {
+					defer lp.pruning.Store(false)
+					pruneLogoCache(cacheDir, logoDiskMaxFiles, logoDiskMaxBytes)
+				})
+			}
 		}
 	}
 

@@ -130,24 +130,42 @@ type StreamerInfo struct {
 
 // Client implements Charles Schwab Trader & Market Data API v1 + broker.Adapter.
 type Client struct {
-	cfgMgr  *config.Manager
-	store   *sqlite.Store
-	keys    *security.KeyRing
-	limiter *RateLimiter
-	tokenMu sync.Mutex
-	httpMu  sync.Mutex
-	httpCli *http.Client
+	cfgMgr         *config.Manager
+	store          *sqlite.Store
+	keys           *security.KeyRing
+	limiter        *RateLimiter
+	tokenMu        sync.Mutex
+	httpMu         sync.Mutex
+	httpCli        *http.Client
+	retryBaseDelay time.Duration
 }
 
 var _ broker.Adapter = (*Client)(nil)
 
 func NewClient(cfgMgr *config.Manager, store *sqlite.Store, keys *security.KeyRing) *Client {
 	return &Client{
-		cfgMgr:  cfgMgr,
-		store:   store,
-		keys:    keys,
-		limiter: NewRateLimiter(110, 60*time.Second),
+		cfgMgr:         cfgMgr,
+		store:          store,
+		keys:           keys,
+		limiter:        NewRateLimiter(110, 60*time.Second),
+		retryBaseDelay: time.Second,
 	}
+}
+
+// SetRetryBaseDelay overrides the base exponential backoff delay used between retries (primarily for tests).
+func (c *Client) SetRetryBaseDelay(d time.Duration) {
+	if d <= 0 {
+		d = time.Millisecond
+	}
+	c.retryBaseDelay = d
+}
+
+func (c *Client) retryDelay(attempt int) time.Duration {
+	base := c.retryBaseDelay
+	if base <= 0 {
+		base = time.Second
+	}
+	return time.Duration(minInt(1<<attempt, 8)) * base
 }
 
 func (c *Client) ID() string    { return "schwab" }
@@ -476,7 +494,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 		if err != nil {
 			lastErr = &APIError{Status: 502, Message: err.Error()}
 			if allowRetry && attempt < maxRetries {
-				sleepCtx(ctx, time.Duration(minInt(1<<attempt, 8))*time.Second)
+				sleepCtx(ctx, c.retryDelay(attempt))
 				continue
 			}
 			return nil, nil, lastErr
@@ -495,7 +513,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 			return nil, nil, fmt.Errorf("%w: Schwab 返回 401", ErrAuthRequired)
 		}
 		if resp.StatusCode == 429 {
-			ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Duration(1<<attempt)*time.Second)
+			ra := parseRetryAfter(resp.Header.Get("Retry-After"), c.retryDelay(attempt))
 			if allowRetry && attempt < maxRetries {
 				sleepCtx(ctx, ra)
 				continue
@@ -503,7 +521,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 			return nil, nil, &APIError{Status: 429, Message: "触发 Schwab 限流（429）", RetryAfter: ra}
 		}
 		if resp.StatusCode >= 500 && resp.StatusCode < 600 && allowRetry && attempt < maxRetries {
-			sleepCtx(ctx, time.Duration(minInt(1<<attempt, 8))*time.Second)
+			sleepCtx(ctx, c.retryDelay(attempt))
 			continue
 		}
 		if resp.StatusCode >= 400 {
@@ -1184,7 +1202,7 @@ func parseRetryAfter(val string, fallback time.Duration) time.Duration {
 		}
 		return time.Duration(secs * float64(time.Second))
 	}
-	if fallback < 500*time.Millisecond {
+	if fallback <= 0 {
 		return 500 * time.Millisecond
 	}
 	if fallback > 30*time.Second {

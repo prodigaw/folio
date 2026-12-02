@@ -44,17 +44,19 @@ func (e *Error) Error() string {
 // RestClient speaks moomoo OpenAPI REST with native Go Ed25519 signing
 // plus a bounded concurrency semaphore to prevent 439 rate limiting on 1GB VPS.
 type RestClient struct {
-	cfgMgr        *config.Manager
-	httpCli       *http.Client
-	keyMu         sync.Mutex
-	privKey       ed25519.PrivateKey
-	loadedPath    string
-	loadedModTime time.Time
-	modMu         sync.Mutex
-	lastModify    time.Time
-	resSem        chan struct{}
-	resSpaceMu    sync.Mutex
-	lastResAt     time.Time
+	cfgMgr          *config.Manager
+	httpCli         *http.Client
+	keyMu           sync.Mutex
+	privKey         ed25519.PrivateKey
+	loadedPath      string
+	loadedModTime   time.Time
+	modMu           sync.Mutex
+	lastModify      time.Time
+	resSem          chan struct{}
+	resSpaceMu      sync.Mutex
+	lastResAt       time.Time
+	retryBaseDelay  time.Duration
+	researchSpacing time.Duration
 }
 
 func NewRestClient(cfgMgr *config.Manager) *RestClient {
@@ -71,8 +73,31 @@ func NewRestClient(cfgMgr *config.Manager) *RestClient {
 				return http.ErrUseLastResponse
 			},
 		},
-		resSem: make(chan struct{}, 2),
+		resSem:          make(chan struct{}, 2),
+		retryBaseDelay:  time.Second,
+		researchSpacing: 280 * time.Millisecond,
 	}
+}
+
+// SetTimings overrides retry backoff base delay and research request spacing (primarily for tests).
+func (c *RestClient) SetTimings(retryBase, researchSpacing time.Duration) {
+	if retryBase > 0 {
+		c.retryBaseDelay = retryBase
+	}
+	if researchSpacing >= 0 {
+		c.researchSpacing = researchSpacing
+	}
+}
+
+func (c *RestClient) retryWait(msPerAttempt, attempt int) time.Duration {
+	base := c.retryBaseDelay
+	if base <= 0 {
+		base = time.Second
+	}
+	if base == time.Second {
+		return time.Duration((attempt+1)*msPerAttempt) * time.Millisecond
+	}
+	return time.Duration(attempt+1) * base
 }
 
 func (c *RestClient) Enabled() bool {
@@ -200,7 +225,7 @@ func (c *RestClient) RequestJSON(ctx context.Context, method, path string, param
 				select {
 				case <-ctx.Done():
 					return nil, ctx.Err()
-				case <-time.After(time.Duration((attempt+1)*1200) * time.Millisecond):
+				case <-time.After(c.retryWait(1200, attempt)):
 					continue
 				}
 			}
@@ -214,7 +239,7 @@ func (c *RestClient) RequestJSON(ctx context.Context, method, path string, param
 				select {
 				case <-ctx.Done():
 					return nil, ctx.Err()
-				case <-time.After(time.Duration((attempt+1)*2500) * time.Millisecond):
+				case <-time.After(c.retryWait(2500, attempt)):
 					continue
 				}
 			}
@@ -238,7 +263,7 @@ func (c *RestClient) RequestJSON(ctx context.Context, method, path string, param
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(time.Duration((attempt+1)*2000) * time.Millisecond):
+			case <-time.After(c.retryWait(2000, attempt)):
 				continue
 			}
 		}
@@ -688,8 +713,10 @@ func (c *RestClient) acquireResearchSlot(ctx context.Context) error {
 	c.resSpaceMu.Lock()
 	now := time.Now()
 	slotAt := now
-	if next := c.lastResAt.Add(280 * time.Millisecond); next.After(now) {
-		slotAt = next
+	if c.researchSpacing > 0 {
+		if next := c.lastResAt.Add(c.researchSpacing); next.After(now) {
+			slotAt = next
+		}
 	}
 	c.lastResAt = slotAt
 	wait := slotAt.Sub(now)

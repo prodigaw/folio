@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -43,6 +44,7 @@ KEY = os.environ.get("DEPLOY_KEY", "")
 JP_HOST = os.environ.get("DEPLOY_JP_HOST", "")
 JP_USER = os.environ.get("DEPLOY_JP_USER", "ubuntu")
 JP_KEY = os.environ.get("DEPLOY_JP_KEY", "")
+KNOWN_HOSTS = os.environ.get("DEPLOY_KNOWN_HOSTS", "").strip()
 REMOTE_DIR = os.environ.get("DEPLOY_DIR", "/opt/folio-v3")
 PUBLIC_URL = os.environ.get("DEPLOY_PUBLIC_URL", "")
 KEEP_RELEASES = int(os.environ.get("DEPLOY_KEEP_RELEASES", "5"))
@@ -113,13 +115,32 @@ def _run_killable(
     )
 
 
+def _quote_proxy_arg(value: str) -> str:
+    if os.name == "nt":
+        escaped = value.replace('"', '\\"')
+        return f'"{escaped}"'
+    return shlex.quote(value)
+
+
 def _jp_proxy_cmd() -> str:
-    key_part = f"-i {Path(JP_KEY).as_posix()} " if JP_KEY else ""
-    return (
-        f"ssh {key_part}-o BatchMode=yes -o ConnectTimeout=15 "
-        f"-o ServerAliveInterval=15 -o ServerAliveCountMax=4 "
-        f"-o StrictHostKeyChecking=accept-new {JP_USER}@{JP_HOST} -W %h:%p"
-    )
+    parts = ["ssh"]
+    if JP_KEY:
+        parts += ["-i", _quote_proxy_arg(Path(JP_KEY).as_posix())]
+    parts += [
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=15",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=4",
+    ]
+    if KNOWN_HOSTS:
+        parts += [
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={_quote_proxy_arg(Path(KNOWN_HOSTS).as_posix())}",
+        ]
+    else:
+        parts += ["-o", "StrictHostKeyChecking=accept-new"]
+    parts += [f"{JP_USER}@{JP_HOST}", "-W", "%h:%p"]
+    return " ".join(parts)
 
 
 def _base_ssh(proxy: str) -> list[str]:
@@ -129,13 +150,15 @@ def _base_ssh(proxy: str) -> list[str]:
     cmd += [
         "-p", PORT,
         "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", f"StrictHostKeyChecking={'yes' if KNOWN_HOSTS else 'accept-new'}",
         "-o", "ConnectTimeout=15",
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=4",
     ]
+    if KNOWN_HOSTS:
+        cmd += ["-o", f"UserKnownHostsFile={Path(KNOWN_HOSTS).as_posix()}"]
     if proxy == "socks5":
-        cmd += ["-o", f"ProxyCommand={PYTHON_POSIX} {SOCKS_HELPER} %h %p"]
+        cmd += ["-o", f"ProxyCommand={_quote_proxy_arg(PYTHON_POSIX)} {_quote_proxy_arg(SOCKS_HELPER)} %h %p"]
     elif proxy == "jp":
         cmd += ["-o", f"ProxyCommand={_jp_proxy_cmd()}"]
     return cmd

@@ -33,6 +33,8 @@ type AppConfig struct {
 	DisplayTimezone string   `yaml:"display_timezone" json:"display_timezone"`
 	MarketTimezone  string   `yaml:"market_timezone" json:"market_timezone"`
 	DataDir         string   `yaml:"data_dir" json:"data_dir"`
+	PublicURL       string   `yaml:"public_url" json:"public_url"`
+	SecurityContact string   `yaml:"security_contact" json:"security_contact"`
 	CORSOrigins     []string `yaml:"cors_origins" json:"cors_origins"`
 	TrustedProxies  []string `yaml:"trusted_proxies" json:"trusted_proxies"`
 }
@@ -257,6 +259,12 @@ func applyEnv(cfg *Config) {
 	if v := envStr("APP_DISPLAY_TIMEZONE"); v != "" {
 		cfg.App.DisplayTimezone = v
 	}
+	if v := envStr("APP_PUBLIC_URL"); v != "" {
+		cfg.App.PublicURL = v
+	}
+	if v := envStr("APP_SECURITY_CONTACT"); v != "" {
+		cfg.App.SecurityContact = v
+	}
 	if v := envStr("SCHWAB_MODE"); v != "" {
 		cfg.Schwab.Mode = strings.ToLower(v)
 	}
@@ -365,6 +373,8 @@ func applyEnv(cfg *Config) {
 }
 
 func normalize(cfg *Config, mockMode bool) {
+	cfg.App.PublicURL = strings.TrimRight(strings.TrimSpace(cfg.App.PublicURL), "/")
+	cfg.App.SecurityContact = strings.TrimSpace(cfg.App.SecurityContact)
 	cfg.Schwab.Mode = strings.ToLower(strings.TrimSpace(cfg.Schwab.Mode))
 	if cfg.Schwab.Mode != "api" && cfg.Schwab.Mode != "csv" {
 		cfg.Schwab.Mode = "csv"

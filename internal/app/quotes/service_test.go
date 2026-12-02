@@ -101,6 +101,7 @@ func TestKlinesUsesSchwabPrimaryAndFallsBackToMoomoo(t *testing.T) {
 	keys := security.NewEphemeralKeyRing()
 
 	sc := schwab.NewClient(cfgMgr, store, keys)
+	sc.SetRetryBaseDelay(time.Millisecond)
 	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
 		AccessToken:      "tok",
 		RefreshToken:     "ref",
@@ -110,6 +111,7 @@ func TestKlinesUsesSchwabPrimaryAndFallsBackToMoomoo(t *testing.T) {
 		t.Fatalf("save tokens: %v", err)
 	}
 	mm := moomoo.NewRestClient(cfgMgr)
+	mm.SetTimings(time.Millisecond, 0)
 	svc := NewService(cfgMgr, store, domain.NewMarketClock(), mm, sc, nil)
 
 	// 1. Primary path: Schwab succeeds -> returns full 450 bars without calling moomoo
@@ -592,6 +594,7 @@ func TestRecordLiveBenchmarkETFIntradaySkipsStaleRegularCloseDuringOvernight(t *
 	t.Cleanup(func() { _ = store.Close() })
 	keys := security.NewEphemeralKeyRing()
 	sc := schwab.NewClient(cfgMgr, store, keys)
+	sc.SetRetryBaseDelay(time.Millisecond)
 	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
 		AccessToken: "tok", RefreshToken: "ref",
 		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
@@ -600,7 +603,9 @@ func TestRecordLiveBenchmarkETFIntradaySkipsStaleRegularCloseDuringOvernight(t *
 		t.Fatal(err)
 	}
 
-	svc := NewService(cfgMgr, store, domain.NewMarketClock(), moomoo.NewRestClient(cfgMgr), sc, nil)
+	mm := moomoo.NewRestClient(cfgMgr)
+	mm.SetTimings(time.Millisecond, 0)
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), mm, sc, nil)
 	svc.recordLiveBenchmarkETFIntraday(context.Background(), "overnight")
 
 	if schwabCalls != 0 {
@@ -738,6 +743,7 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	keys := security.NewEphemeralKeyRing()
 	sc := schwab.NewClient(cfgMgr, store, keys)
+	sc.SetRetryBaseDelay(time.Millisecond)
 	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
 		AccessToken: "tok", RefreshToken: "ref",
 		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
@@ -746,7 +752,9 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewService(cfgMgr, store, domain.NewMarketClock(), moomoo.NewRestClient(cfgMgr), sc, nil)
+	mm := moomoo.NewRestClient(cfgMgr)
+	mm.SetTimings(time.Millisecond, 0)
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), mm, sc, nil)
 
 	// 1. Extended 5m intraday (primary Schwab + moomoo overnight merge):
 	//    must preserve Schwab's 04:00/10:00/16:55 bars untouched AND append Sunday 20:05 + Monday 02:30 overnight bars.

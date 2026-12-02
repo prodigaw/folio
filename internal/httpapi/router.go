@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -89,6 +90,29 @@ type Server struct {
 	spaGz       []byte
 }
 
+// ServerOption configures optional dependencies on Server without redundant allocations.
+type ServerOption func(*Server)
+
+func WithIBKR(cli *ibkr.Client) ServerOption {
+	return func(s *Server) {
+		s.ibkrCli = cli
+	}
+}
+
+func WithServices(col *metrics.Collector, labSvc *lab.Service, alertSvc *alerts.Service) ServerOption {
+	return func(s *Server) {
+		if col != nil {
+			s.metrics = col
+		}
+		if labSvc != nil {
+			s.labSvc = labSvc
+		}
+		if alertSvc != nil {
+			s.alertSvc = alertSvc
+		}
+	}
+}
+
 func NewServer(
 	cfgMgr *config.Manager,
 	store *sqlite.Store,
@@ -104,13 +128,10 @@ func NewServer(
 	tradeSvc *trading.Service,
 	sched *scheduler.Scheduler,
 	schwabCli *schwab.Client,
+	opts ...ServerOption,
 ) *Server {
-	col := metrics.New()
-	if engine != nil {
-		engine.SetMetrics(col)
-	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	return &Server{
+	s := &Server{
 		cfgMgr:           cfgMgr,
 		store:            store,
 		clock:            clock,
@@ -125,9 +146,6 @@ func NewServer(
 		tradeSvc:         tradeSvc,
 		sched:            sched,
 		schwabCli:        schwabCli,
-		metrics:          col,
-		labSvc:           lab.NewService(store, clock, demoSvc, engine, ledgerSvc),
-		alertSvc:         alerts.NewService(store, hub, col),
 		mcpLimiter:       security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
 		mcpReqLimiter:    security.NewRequestRateLimiter(120, time.Minute, 1024),
 		aiTokenLastTouch: map[string]time.Time{},
@@ -138,6 +156,24 @@ func NewServer(
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	if s.metrics == nil {
+		s.metrics = metrics.New()
+	}
+	if engine != nil {
+		engine.SetMetrics(s.metrics)
+	}
+	if s.labSvc == nil {
+		s.labSvc = lab.NewService(store, clock, demoSvc, engine, ledgerSvc)
+	}
+	if s.alertSvc == nil {
+		s.alertSvc = alerts.NewService(store, hub, s.metrics)
+	}
+	return s
 }
 
 func (s *Server) goBackground(name string, fn func(context.Context)) {
@@ -383,16 +419,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/ai/markdown-snapshot", requireOwnerOrDemo(s.handleAIMarkdownSnapshot))
 
 	// RFC 9116 security.txt
-	mux.HandleFunc("GET /.well-known/security.txt", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.WriteHeader(http.StatusOK)
-		host := strings.TrimSpace(r.Host)
-		if host == "" {
-			host = "folio.example.com"
-		}
-		_, _ = w.Write([]byte("Contact: mailto:security@example.com\nPreferred-Languages: zh, en\nCanonical: https://" + host + "/.well-known/security.txt\n"))
-	})
+	mux.HandleFunc("GET /.well-known/security.txt", s.handleSecurityTxt)
 
 	// Android APK / downloads static mount
 	mux.HandleFunc("GET /static/download/", s.handleDownloads)
@@ -413,6 +440,86 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /", s.handleSPA)
 
 	return ChainMiddleware(s.cfgMgr, s.authSvc, mux, s.metrics)
+}
+
+func sanitizeSecurityContact(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, "\r\n") {
+		return "mailto:security@example.com"
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "tel:") {
+		return s
+	}
+	if strings.Contains(s, "@") && !strings.ContainsAny(s, " \t") {
+		return "mailto:" + s
+	}
+	return "mailto:security@example.com"
+}
+
+func normalizedPublicOrigin(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if s == "" || strings.ContainsAny(s, "\r\n \t") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	if !isValidCallbackHost(u.Host) {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + u.Host
+}
+
+func (s *Server) canonicalOriginForSecurityTxt(r *http.Request) string {
+	if s.cfgMgr == nil {
+		return ""
+	}
+	appCfg := s.cfgMgr.Current().App
+	if origin := normalizedPublicOrigin(appCfg.PublicURL); origin != "" {
+		return origin
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if reqHost == "" || !isValidCallbackHost(reqHost) {
+		return ""
+	}
+	for _, allowed := range appCfg.CORSOrigins {
+		origin := normalizedPublicOrigin(allowed)
+		if origin == "" {
+			continue
+		}
+		if u, err := url.Parse(origin); err == nil && strings.EqualFold(u.Host, reqHost) {
+			return origin
+		}
+	}
+	return ""
+}
+
+// handleSecurityTxt serves an RFC 9116 compliant security.txt without reflecting untrusted Host headers.
+func (s *Server) handleSecurityTxt(w http.ResponseWriter, r *http.Request) {
+	contact := "mailto:security@example.com"
+	if s.cfgMgr != nil {
+		contact = sanitizeSecurityContact(s.cfgMgr.Current().App.SecurityContact)
+	}
+	expires := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, 180).Format(time.RFC3339)
+
+	var b strings.Builder
+	b.WriteString("Contact: ")
+	b.WriteString(contact)
+	b.WriteString("\nExpires: ")
+	b.WriteString(expires)
+	b.WriteString("\nPreferred-Languages: zh, en\n")
+	if origin := s.canonicalOriginForSecurityTxt(r); origin != "" {
+		b.WriteString("Canonical: ")
+		b.WriteString(origin)
+		b.WriteString("/.well-known/security.txt\n")
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(b.String()))
 }
 
 func safeResolveUnderDir(baseDir, rawRel string) (string, bool) {

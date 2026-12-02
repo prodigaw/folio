@@ -3,12 +3,14 @@ package httpapi
 import (
 	"bytes"
 	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"folio/internal/config"
 )
@@ -141,5 +143,134 @@ func TestHandleSPAServesPrecompressedBrotliAndGzipWithoutDoubleEncoding(t *testi
 	handler.ServeHTTP(rec304, req304)
 	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
 		t.Fatalf("expected 304 0-byte HTML revalidation, got %d len=%d", rec304.Code, rec304.Body.Len())
+	}
+}
+
+func TestSecurityTxtRFC9116AndNoHostReflection(t *testing.T) {
+	// 1. Default config (no PublicURL / CORSOrigins): must include Expires and MUST NOT reflect untrusted Host
+	cfg := config.Default()
+	srv := &Server{cfgMgr: config.NewManager(cfg, false)}
+	req := httptest.NewRequest(http.MethodGet, "http://evil.attacker.com/.well-known/security.txt", nil)
+	req.Host = "evil.attacker.com"
+	rec := httptest.NewRecorder()
+	srv.handleSecurityTxt(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "evil.attacker.com") {
+		t.Fatalf("security.txt must not reflect untrusted Host header, got:\n%s", body)
+	}
+	if !strings.Contains(body, "Contact: mailto:security@example.com\n") {
+		t.Fatalf("security.txt missing default Contact, got:\n%s", body)
+	}
+	var expiresVal string
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "Expires: ") {
+			expiresVal = strings.TrimPrefix(line, "Expires: ")
+		}
+	}
+	if expiresVal == "" {
+		t.Fatalf("security.txt missing RFC 9116 Expires field, got:\n%s", body)
+	}
+	expTime, err := time.Parse(time.RFC3339, expiresVal)
+	if err != nil {
+		t.Fatalf("Expires %q is not valid RFC3339: %v", expiresVal, err)
+	}
+	until := time.Until(expTime)
+	if until <= 0 || until > 366*24*time.Hour {
+		t.Fatalf("Expires %q should be in the future and <= 1 year ahead, got %v", expiresVal, until)
+	}
+	if strings.Contains(body, "Canonical:") {
+		t.Fatalf("security.txt should omit Canonical when no trusted public origin is configured, got:\n%s", body)
+	}
+
+	// 2. Configured PublicURL & SecurityContact: emits configured Canonical and ignores forged Host
+	cfg2 := config.Default()
+	cfg2.App.PublicURL = "https://folio.trusted.test/"
+	cfg2.App.SecurityContact = "sec@trusted.test"
+	srv2 := &Server{cfgMgr: config.NewManager(cfg2, false)}
+	rec2 := httptest.NewRecorder()
+	srv2.handleSecurityTxt(rec2, req)
+	body2 := rec2.Body.String()
+	if strings.Contains(body2, "evil.attacker.com") {
+		t.Fatalf("configured security.txt reflected untrusted Host:\n%s", body2)
+	}
+	if !strings.Contains(body2, "Contact: mailto:sec@trusted.test\n") {
+		t.Fatalf("expected normalized mailto contact, got:\n%s", body2)
+	}
+	if !strings.Contains(body2, "Canonical: https://folio.trusted.test/.well-known/security.txt\n") {
+		t.Fatalf("expected configured Canonical URL, got:\n%s", body2)
+	}
+
+	// 3. Matching CORSOrigins host emits Canonical; non-matching host does not
+	cfg3 := config.Default()
+	cfg3.App.CORSOrigins = []string{"https://app.folio.test"}
+	srv3 := &Server{cfgMgr: config.NewManager(cfg3, false)}
+	reqMatch := httptest.NewRequest(http.MethodGet, "https://app.folio.test/.well-known/security.txt", nil)
+	recMatch := httptest.NewRecorder()
+	srv3.handleSecurityTxt(recMatch, reqMatch)
+	if !strings.Contains(recMatch.Body.String(), "Canonical: https://app.folio.test/.well-known/security.txt\n") {
+		t.Fatalf("expected CORS-allowlisted host Canonical, got:\n%s", recMatch.Body.String())
+	}
+}
+
+func TestGzipResponseWriterUnwrapAndFlush(t *testing.T) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("chunk-one-"))
+		rc := http.NewResponseController(w)
+		if err := rc.Flush(); err != nil {
+			t.Errorf("ResponseController.Flush through gzipMiddleware failed: %v", err)
+		}
+		_, _ = w.Write([]byte("chunk-two"))
+	})
+
+	h := gzipMiddleware(inner)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip 200 response, got code=%d enc=%q", rec.Code, rec.Header().Get("Content-Encoding"))
+	}
+	if !rec.Flushed {
+		t.Fatalf("expected underlying ResponseWriter to be flushed")
+	}
+	gr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader failed: %v", err)
+	}
+	defer gr.Close()
+	decoded, err := io.ReadAll(gr)
+	if err != nil {
+		t.Fatalf("read gzip body failed: %v", err)
+	}
+	if string(decoded) != "chunk-one-chunk-two" {
+		t.Fatalf("unexpected decoded payload: %q", string(decoded))
+	}
+}
+
+func TestDeriveRequestBaseURLUsesTrustedCFVisitorOnly(t *testing.T) {
+	trusted := []string{"127.0.0.1", "::1"}
+
+	// Forged CF-Visitor from local trusted proxy without a Cloudflare edge IP in XFF must NOT force https on loopback/IP
+	reqSpoof := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/api/ai/v1/openapi.json", nil)
+	reqSpoof.RemoteAddr = "127.0.0.1:51234"
+	reqSpoof.Header.Set("X-Forwarded-Proto", "http")
+	reqSpoof.Header.Set("CF-Visitor", `{"scheme":"https"}`)
+	if got := deriveRequestBaseURL(reqSpoof, trusted); got != "http://127.0.0.1:8787" {
+		t.Fatalf("forged CF-Visitor without Cloudflare IP should stay http, got %q", got)
+	}
+
+	// Authentic Cloudflare edge IP in X-Forwarded-For + CF-Visitor: {"scheme":"https"} -> https
+	reqCF := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/api/ai/v1/openapi.json", nil)
+	reqCF.RemoteAddr = "127.0.0.1:51234"
+	reqCF.Header.Set("X-Forwarded-Proto", "http")
+	reqCF.Header.Set("X-Forwarded-For", "198.51.100.10, 173.245.48.5")
+	reqCF.Header.Set("CF-Visitor", `{"scheme":"https"}`)
+	if got := deriveRequestBaseURL(reqCF, trusted); got != "https://127.0.0.1:8787" {
+		t.Fatalf("Cloudflare edge IP with CF-Visitor https should resolve https, got %q", got)
 	}
 }

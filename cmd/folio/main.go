@@ -326,9 +326,9 @@ func cmdServe(args []string) error {
 		bundle.registry, bundle.authSvc, bundle.demoSvc, bundle.quoteSvc,
 		bundle.insightSv, bundle.ledgerSvc, bundle.hub, bundle.engine,
 		bundle.tradeSvc, bundle.sched, bundle.schwabCli,
+		httpapi.WithIBKR(bundle.ibkrCli),
+		httpapi.WithServices(bundle.metrics, bundle.labSvc, bundle.alertSvc),
 	)
-	apiSrv.AttachIBKR(bundle.ibkrCli)
-	apiSrv.AttachServices(bundle.metrics, bundle.labSvc, bundle.alertSvc)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiSrv.Handler(),
@@ -352,11 +352,12 @@ func cmdServe(args []string) error {
 	select {
 	case <-ctx.Done():
 		slog.Info("shutting down Folio server...")
-		apiSrv.ShutdownBackground()
 		bundle.hub.CloseAll()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return httpSrv.Shutdown(shutCtx)
+		shutErr := httpSrv.Shutdown(shutCtx)
+		apiSrv.ShutdownBackground()
+		return shutErr
 	case err := <-errCh:
 		return err
 	}

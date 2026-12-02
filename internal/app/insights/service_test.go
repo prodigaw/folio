@@ -223,6 +223,7 @@ func TestNonHeldSymbolDetailFetchesFreshQuoteReplacesStaleAndLoadsOnDemandFundam
 	t.Cleanup(func() { _ = store.Close() })
 	keys := security.NewEphemeralKeyRing()
 	sc := schwab.NewClient(cfgMgr, store, keys)
+	sc.SetRetryBaseDelay(time.Millisecond)
 	if err := sc.SaveTokens(context.Background(), schwab.TokenSet{
 		AccessToken: "tok", RefreshToken: "ref",
 		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
@@ -247,6 +248,7 @@ func TestNonHeldSymbolDetailFetchesFreshQuoteReplacesStaleAndLoadsOnDemandFundam
 	})
 
 	mm := moomoo.NewRestClient(cfgMgr)
+	mm.SetTimings(time.Millisecond, 0)
 	svc := NewService(cfgMgr, store, domain.NewMarketClock(), mm, sc)
 
 	// 1. Non-held MU (absent from SQLite): fetches live price, metrics, dividends, splits, profile fallback
