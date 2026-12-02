@@ -1,14 +1,15 @@
 // Folio Workstation v4 · High-Performance Hybrid Service Worker
 // - Immutable content-hashed /assets/*: Bypass SW interception so native HTTP immutable cache
 //   serves modulepreload & ES chunks directly without cross-world preload mismatch warnings.
-// - Navigation / HTML shell (including Android WebView /me/): Stale-While-Revalidate for instant
-//   0ms repeat-visit shell paint, revalidating in background and notifying tabs on new deploys.
+// - Navigation / HTML shell (including Android WebView /me/): Network-First with offline cache
+//   fallback so every deploy immediately serves matching HTML + content-hashed JS/CSS chunks
+//   (never trapping WebView/PWA on a stale index.html pointing to 404 hashed assets).
 // - Ticker raster logos (/api/v1/logo/*): Bounded Cache-First (max 180 entries) so stock icons
 //   render at 0ms across Web, PWA WebAPK, and Android WebView cold starts.
 // - Static brand icons & manifest: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.13';
+const SHELL_CACHE = 'folio-shell-v4.14';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
 const ICON_PATHS = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']);
@@ -159,23 +160,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Page navigations: Stale-While-Revalidate for instant 0ms shell startup + offline fallback
+  // Page navigations: Network-First so new deploys always serve matching HTML + hashed JS/CSS
+  // without 404 blank screens on Android WebView/PWA; fall back to cached shell only when offline.
   if (req.mode !== 'navigate') {
     return;
   }
 
   event.respondWith(
     (async () => {
-      const cache = await caches.open(SHELL_CACHE);
-      const cached = await cache.match('/index.html');
-      if (cached) {
-        const cachedText = await cached.clone().text().catch(() => '');
-        event.waitUntil(revalidateShell(req, cachedText));
-        return cached;
-      }
-
       const fresh = await revalidateShell(req, '');
       if (fresh) return fresh;
+
+      const cache = await caches.open(SHELL_CACHE);
+      const cached = await cache.match('/index.html');
+      if (cached) return cached;
 
       return new Response(
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Folio 离线中</title></head><body style="font-family:system-ui;background:#0b1120;color:#e2e8f0;padding:48px 24px;text-align:center"><h2>当前处于离线状态</h2><p>网络连接恢复后请刷新页面重新加载 Folio Workstation。</p></body></html>',

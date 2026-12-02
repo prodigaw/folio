@@ -60,7 +60,7 @@ if (typeof window !== 'undefined') {
     });
     window.addEventListener('load', () => {
       navigator.serviceWorker
-        .register('/sw.js')
+        .register('/sw.js', { updateViaCache: 'none' })
         .then((reg) => {
           reg.addEventListener('updatefound', () => {
             const installing = reg.installing;

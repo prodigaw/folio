@@ -1418,7 +1418,21 @@ export const SettingsPage: React.FC<{
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {androidVersion && (
-                <Button variant="secondary" size="sm" onClick={() => window.FolioApp?.checkUpdate?.()}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    if ('caches' in window) {
+                      void caches
+                        .keys()
+                        .then((keys) =>
+                          Promise.all(keys.filter((k) => k.startsWith('folio-shell-')).map((k) => caches.delete(k)))
+                        )
+                        .catch(() => {});
+                    }
+                    window.FolioApp?.checkUpdate?.();
+                  }}
+                >
                   <Smartphone className="h-4 w-4" /> Android v{androidVersion} 检查更新
                 </Button>
               )}
