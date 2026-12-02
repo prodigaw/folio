@@ -314,7 +314,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
           type: 'equity_curve',
           span: 12,
           size: 'xl',
-          config: { unifiedHero: true, compactHero: true, showSubChart: true, showAttribution: true },
+          config: { compactHero: false, showSubChart: false, showAttribution: false },
         },
         { id: 'ck-heatmap', type: 'heatmap', span: 8, size: 'lg' },
         { id: 'ck-movers', type: 'movers', span: 4, size: 'auto', config: { itemLimit: 6 } },
@@ -337,7 +337,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
           type: 'equity_curve',
           span: 8,
           size: 'md',
-          config: { unifiedHero: true, compactHero: true, showSubChart: false, showAttribution: false },
+          config: { compactHero: false, showSubChart: false, showAttribution: false },
         },
         { id: 'ck-movers', type: 'movers', span: 4, size: 'auto', config: { itemLimit: 6 } },
         { id: 'ck-heatmap', type: 'heatmap', span: 6, size: 'md' },
@@ -360,7 +360,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
           type: 'equity_curve',
           span: 12,
           size: 'md',
-          config: { unifiedHero: true, compactHero: true, showSubChart: false, showAttribution: false },
+          config: { compactHero: false, showSubChart: false, showAttribution: false },
         },
         { id: 'ck-div', type: 'dividend_bars', span: 7, size: 'lg' },
         { id: 'ck-alloc', type: 'allocation_donut', span: 5, size: 'auto' },
@@ -376,7 +376,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     };
   }
 
-  // Default: 'balanced' — Nova Bento Panoramic Cockpit: 12 (Unified Hero + Curve) | 7+5 | 8+4 | 4+4+4
+  // Default: 'balanced' — Clean Total NAV Equity Curve Hero + Nova Bento Panoramic Cockpit: 12 | 7+5 | 8+4 | 4+4+4
   return {
     cockpit: [
       {
@@ -384,7 +384,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
         type: 'equity_curve',
         span: 12,
         size: 'md',
-        config: { unifiedHero: true, compactHero: true, showSubChart: true, showAttribution: true },
+        config: { compactHero: false, showSubChart: false, showAttribution: false },
       },
       { id: 'ck-heatmap', type: 'heatmap', span: 7, size: 'md' },
       { id: 'ck-movers', type: 'movers', span: 5, size: 'auto', config: { itemLimit: 6 } },
@@ -402,13 +402,13 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
 }
 
 export const LAYOUT_PRESETS: Array<{ id: LayoutPresetId; label: string; desc: string; density: DensityMode }> = [
-  { id: 'balanced', label: '均衡全景', desc: '三合一资产净值画布 + Bento 全景热力图、重仓与三栏洞察', density: 'comfortable' },
-  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值画布 + 放大版热力图与 9/3 宽幅 K 线', density: 'comfortable' },
+  { id: 'balanced', label: '均衡全景', desc: '纯净总资产净值曲线 + Bento 全景热力图、重仓与三栏洞察', density: 'comfortable' },
+  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值曲线 + 放大版热力图与 9/3 宽幅 K 线', density: 'comfortable' },
   { id: 'compact_trader', label: '高密盯盘', desc: '8/4 净值与异动首屏 + 紧凑间距、热力图、重仓与委托', density: 'compact' },
-  { id: 'income_dividend', label: '股息现金流', desc: '突出资产净值画布、12 个月派息柱图、配置与除息日历', density: 'comfortable' },
+  { id: 'income_dividend', label: '股息现金流', desc: '突出总资产净值曲线、12 个月派息柱图、配置与除息日历', density: 'comfortable' },
 ];
 
-const LAYOUT_SCHEMA_VERSION = 3;
+const LAYOUT_SCHEMA_VERSION = 4;
 
 export function buildDefaultState(): WorkspaceLayoutState {
   return {

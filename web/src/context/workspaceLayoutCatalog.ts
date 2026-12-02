@@ -26,12 +26,12 @@ export const WIDGET_CATALOG: WidgetCatalogMeta[] = [
   {
     type: 'equity_curve',
     name: '含现金总资产曲线与归因',
-    description: '总资产 (NAV) 历史走势、持仓/现金分层与 SPY/QQQ 基准对比',
+    description: '总资产 (NAV) 历史走势、持仓/现金占比与 SPY/QQQ 基准对比',
     category: 'cockpit',
     pages: ['cockpit'],
     defaultSpan: 12,
     defaultSize: 'md',
-    defaultConfig: { compactHero: true, showSubChart: true, showAttribution: true },
+    defaultConfig: { compactHero: false, showSubChart: false, showAttribution: false },
   },
   {
     type: 'margin_health',

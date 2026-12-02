@@ -241,9 +241,6 @@ const WidgetEditorModal: React.FC = () => {
   const [customHeight, setCustomHeight] = useState<string>('');
   const [accent, setAccent] = useState<WidgetAccent>('none');
   const [itemLimit, setItemLimit] = useState<number>(6);
-  const [compactHero, setCompactHero] = useState<boolean>(true);
-  const [showSubChart, setShowSubChart] = useState<boolean>(true);
-  const [showAttribution, setShowAttribution] = useState<boolean>(true);
   // Custom widget fields
   const [symbolsText, setSymbolsText] = useState('');
   const [memoContent, setMemoContent] = useState('');
@@ -263,9 +260,6 @@ const WidgetEditorModal: React.FC = () => {
     setCustomHeight(widget.customHeight ? String(widget.customHeight) : '');
     setAccent(widget.accent ?? 'none');
     setItemLimit(Number(widget.config?.itemLimit ?? 6));
-    setCompactHero(widget.config?.compactHero !== false);
-    setShowSubChart(widget.config?.showSubChart !== false);
-    setShowAttribution(widget.config?.showAttribution !== false);
     setSymbolsText(Array.isArray(widget.config?.symbols) ? (widget.config?.symbols as string[]).join(', ') : '');
     setMemoContent(typeof widget.config?.content === 'string' ? widget.config.content : '');
     setGoalMetric((widget.config?.metric as 'total_assets' | 'annual_dividend' | 'cash') || 'total_assets');
@@ -302,11 +296,6 @@ const WidgetEditorModal: React.FC = () => {
     const nextConfig: Record<string, unknown> = { ...(widget.config ?? {}) };
     if (hasItemLimit) {
       nextConfig.itemLimit = Math.max(2, Math.min(30, Math.round(itemLimit)));
-    }
-    if (widget.type === 'equity_curve') {
-      nextConfig.compactHero = compactHero;
-      nextConfig.showSubChart = showSubChart;
-      nextConfig.showAttribution = showAttribution;
     }
     if (widget.type === 'custom_watchlist') {
       nextConfig.symbols = symbolsText
@@ -582,33 +571,6 @@ const WidgetEditorModal: React.FC = () => {
                   </div>
                 </div>
               ))}
-            </div>
-          </div>
-        )}
-
-        {widget.type === 'equity_curve' && (
-          <div
-            className="rounded-2xl overflow-hidden divide-y"
-            style={{
-              backgroundColor: 'var(--surface-subtle)',
-              boxShadow: 'inset 0 0 0 1px var(--border)',
-              borderColor: 'var(--border)',
-            }}
-          >
-            <div className="px-4 py-2.5 text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              总资产曲线功能模块开关
-            </div>
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <span>紧凑顶部总资产抬头（适合 8 列并排布局）</span>
-              <Switch checked={compactHero} onChange={setCompactHero} label="紧凑顶部总资产抬头" />
-            </div>
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <span>显示底部回撤 / 现金水位 / 月度归因副图</span>
-              <Switch checked={showSubChart} onChange={setShowSubChart} label="显示底部副图" />
-            </div>
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <span>显示底部 4 维绩效归因卡片矩阵</span>
-              <Switch checked={showAttribution} onChange={setShowAttribution} label="显示底部绩效归因卡片矩阵" />
             </div>
           </div>
         )}

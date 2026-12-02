@@ -472,223 +472,12 @@ export const CockpitPage: React.FC<{
       case 'equity_curve': {
         const chartHeight = resolveWidgetChartHeight(widget, {
           sm: 220,
-          md: 270,
+          md: 275,
           lg: 335,
           xl: 410,
-          auto: 280,
+          auto: 285,
         });
-        const hasStandaloneKpiRibbon = (layout.pages.cockpit ?? []).some((w) => w.type === 'kpi_ribbon');
-        const unifiedHero =
-          widget.config?.unifiedHero !== undefined ? Boolean(widget.config.unifiedHero) : !hasStandaloneKpiRibbon;
-        const compactHero = unifiedHero
-          ? true
-          : widget.config?.compactHero !== undefined
-          ? Boolean(widget.config.compactHero)
-          : widget.span < 12;
-        const showSubChart = widget.config?.showSubChart !== false;
-        const showAttribution = widget.config?.showAttribution !== false;
         const isMobileOverviewReplaced = !editMode && tab === 'overview';
-        const realizedVal = ledgerData?.summary?.total_realized_pl ?? 0;
-
-        if (unifiedHero) {
-          return (
-            <div className={isMobileOverviewReplaced ? 'hidden md:block h-full' : 'h-full'}>
-              <section
-                data-testid="cockpit-unified-hero"
-                className="bento-hero h-full flex flex-col"
-              >
-                {/* Top Hero Header: Net Worth + Day Delta + Composition Pills */}
-                <div className="px-4 sm:px-6 pt-5 pb-4 flex flex-col @[760px]:flex-row @[760px]:items-end justify-between gap-4">
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="eyebrow">含现金总净资产</span>
-                      {accountScope !== 'ALL' ? (
-                        <Badge tone="accent" dot>
-                          {accountScope}
-                        </Badge>
-                      ) : (
-                        <Badge tone="neutral">{scoped.positions.length} 只美股与 ETF</Badge>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
-                      <div className="num text-[34px] sm:text-[42px] font-bold tracking-[-0.03em] leading-none">
-                        {fmtMoney(scoped.total, privacy)}
-                      </div>
-                      <div
-                        className="flex items-center gap-2"
-                        title={
-                          scoped.total - scoped.dayChg > 0
-                            ? `持仓日涨跌幅 ${fmtPct(scoped.dayPct)}（含现金总资产口径 ${fmtPct((scoped.dayChg / (scoped.total - scoped.dayChg)) * 100)}）`
-                            : undefined
-                        }
-                      >
-                        <span
-                          className="num text-sm sm:text-[15px] font-semibold"
-                          style={{ color: directionColor(scoped.dayChg) }}
-                        >
-                          今日 {fmtMoney(scoped.dayChg, privacy, true)}
-                        </span>
-                        <DeltaPill value={scoped.dayPct} text={fmtPct(scoped.dayPct)} />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right Composition Strip */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <div
-                      className="rounded-xl px-3.5 py-2 min-w-[126px]"
-                      style={{
-                        backgroundColor: 'color-mix(in srgb, var(--surface) 78%, transparent)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
-                    >
-                      <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                        证券持仓市值
-                      </div>
-                      <div className="num text-[14.5px] font-semibold mt-0.5">{fmtMoney(scoped.mv, privacy)}</div>
-                    </div>
-
-                    <div
-                      className="rounded-xl px-3.5 py-2 min-w-[126px]"
-                      style={{
-                        backgroundColor: 'color-mix(in srgb, var(--surface) 78%, transparent)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
-                    >
-                      <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                        现金安全垫 ({cashRatioPct.toFixed(1)}%)
-                      </div>
-                      <div className="num text-[14.5px] font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
-                        {fmtMoney(scoped.cash, privacy)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Hairline-Divided 4-Column Non-Redundant KPI Strip */}
-                <div
-                  className="grid grid-cols-2 @[720px]:grid-cols-4"
-                  style={{
-                    borderTop: '1px solid var(--border)',
-                    borderBottom: '1px solid var(--border)',
-                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 45%, transparent)',
-                  }}
-                >
-                  <div className="px-4 sm:px-6 py-3 min-w-0">
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      未实现浮盈
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
-                      <span
-                        className="num text-[17px] sm:text-[18px] font-semibold tracking-tight"
-                        style={{ color: directionColor(scoped.unPl) }}
-                      >
-                        {fmtMoney(scoped.unPl, privacy, true)}
-                      </span>
-                      <DeltaPill value={scoped.unPct} text={fmtPct(scoped.unPct)} />
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate('/ledger')}
-                    className="press row-hover px-4 sm:px-6 py-3 min-w-0 text-left cursor-pointer"
-                    style={{ borderLeft: '1px solid var(--border)' }}
-                  >
-                    <div className="text-[11px] font-medium flex items-center justify-between gap-1" style={{ color: 'var(--text-muted)' }}>
-                      <span className="truncate">已实现 ({ledgerMethod.toUpperCase()})</span>
-                      <ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
-                      <span
-                        className="num text-[17px] sm:text-[18px] font-semibold tracking-tight"
-                        style={{ color: directionColor(realizedVal) }}
-                      >
-                        {fmtMoney(realizedVal, privacy, true)}
-                      </span>
-                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        胜率{' '}
-                        {ledgerData?.summary?.win_rate_pct !== null && ledgerData?.summary?.win_rate_pct !== undefined
-                          ? `${ledgerData.summary.win_rate_pct.toFixed(0)}%`
-                          : '—'}
-                      </span>
-                    </div>
-                  </button>
-
-                  <div
-                    className="px-4 sm:px-6 py-3 min-w-0 border-t @[720px]:border-t-0 @[720px]:border-l"
-                    style={{ borderColor: 'var(--border)' }}
-                  >
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      可用购买力 (BP)
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
-                      <span className="num text-[17px] sm:text-[18px] font-semibold tracking-tight">
-                        {fmtMoney(totalBP > 0 ? totalBP : scoped.cash, privacy)}
-                      </span>
-                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        仓位 {(100 - cashRatioPct).toFixed(1)}%
-                      </span>
-                    </div>
-                  </div>
-
-                  <div
-                    className="px-4 sm:px-6 py-3 min-w-0 border-t border-l @[720px]:border-t-0"
-                    style={{ borderColor: 'var(--border)' }}
-                  >
-                    <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                      组合 Beta / 股息率
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-2 flex-wrap">
-                      <span className="num text-[17px] sm:text-[18px] font-semibold tracking-tight">
-                        {scoped.weightedBeta !== null ? scoped.weightedBeta.toFixed(2) : '—'}
-                      </span>
-                      <span className="num text-[11px]" style={{ color: 'var(--accent)' }}>
-                        {scoped.yieldPct ? `${scoped.yieldPct.toFixed(2)}%` : '0.00%'} · 年{' '}
-                        {fmtCompactMoney(scoped.annualDiv, privacy)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Seamless Embedded Equity Curve Canvas */}
-                <div className="flex-1 min-h-0 px-4 sm:px-6 py-4">
-                  <div className="flex items-center justify-between gap-2 mb-2.5">
-                    <span className="text-[13px] font-semibold tracking-tight" style={{ color: 'var(--text-secondary)' }}>
-                      {widget.title || '含现金总资产曲线与净值归因'}
-                    </span>
-                    {widget.subtitle && (
-                      <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                        {widget.subtitle}
-                      </span>
-                    )}
-                  </div>
-                  {curveError && !curveData ? (
-                    <QueryErrorPanel title="净值曲线加载失败" error={curveErrObj} onRetry={refetchCurve} />
-                  ) : (
-                    <EquityCurveChart
-                      rows={curveData?.rows ?? []}
-                      metrics={metrics}
-                      range={curveRange}
-                      onRangeChange={setCurveRange}
-                      benchmark={benchmark}
-                      onBenchmarkChange={setBenchmark}
-                      privacy={privacy}
-                      loading={curveLoading}
-                      chartHeight={chartHeight}
-                      compactHero={compactHero}
-                      showSubChart={showSubChart}
-                      showAttribution={showAttribution}
-                      liveSummary={liveSummary}
-                    />
-                  )}
-                </div>
-              </section>
-            </div>
-          );
-        }
-
         return (
           <div className={isMobileOverviewReplaced ? 'hidden md:block h-full' : 'h-full'}>
             <Card
@@ -709,9 +498,9 @@ export const CockpitPage: React.FC<{
                   privacy={privacy}
                   loading={curveLoading}
                   chartHeight={chartHeight}
-                  compactHero={compactHero}
-                  showSubChart={showSubChart}
-                  showAttribution={showAttribution}
+                  compactHero={false}
+                  showSubChart={false}
+                  showAttribution={false}
                   liveSummary={liveSummary}
                 />
               )}
@@ -1375,6 +1164,8 @@ export const CockpitPage: React.FC<{
                     onBenchmarkChange={setBenchmark}
                     privacy={privacy}
                     loading={curveLoading}
+                    showSubChart={false}
+                    showAttribution={false}
                     liveSummary={liveSummary}
                   />
                 )}

@@ -1241,11 +1241,13 @@ describe('ResearchPage tabbed stock view', () => {
       </QueryClientProvider>
     );
 
-    // Desktop Bento panoramic grid mounts unified asset hero + curve AND heatmap together,
+    // Desktop Bento panoramic grid mounts the clean Total NAV EquityCurveCard (without extra unified KPI strip/subcharts) AND heatmap together,
     // while mobile tab state controls responsive visibility (`hidden md:flex`) on small viewports.
     expect(screen.getByRole('tab', { name: '净值总览' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('cockpit-unified-hero')).toBeInTheDocument();
+    expect(screen.queryByTestId('cockpit-unified-hero')).not.toBeInTheDocument();
     expect(screen.getByText('含现金总资产曲线与净值归因')).toBeInTheDocument();
+    expect(screen.queryByText('回撤深度')).not.toBeInTheDocument();
+    expect(screen.queryByText('区间高 / 低净值')).not.toBeInTheDocument();
     expect(screen.getByText('持仓市值热力图')).toBeInTheDocument();
     const heatmapFrame = container.querySelector('[data-widget-type="heatmap"]');
     const curveFrame = container.querySelector('[data-widget-type="equity_curve"]');
