@@ -182,7 +182,7 @@ describe('KLineChart custom extensions (ATR, VWAP, RSI, KDJ, Execution Aggregati
 });
 
 describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
-  it('manages timeframes (including 分时 & 1m/15m/30m/60m), scale toggle, measure ruler, presets, and indicator modal', () => {
+  it('manages timeframes (including 分时 & 1m/15m/30m/60m), scale toggle, measure ruler, presets, and indicator modal', async () => {
     localStorage.clear();
     const onToggleExtendedHours = vi.fn();
     render(
@@ -241,7 +241,7 @@ describe('KlineChart dedicated indicator manager & streamlined toolbar', () => {
 
     // Open dedicated indicator manager modal — timezone hint & 盘前/盘后/夜盘 live inside modal, K 线周期 stays absent
     fireEvent.click(screen.getByTestId('kline-indicator-manager-btn'));
-    expect(screen.getByText('K 线图表指标与参考线管理')).toBeInTheDocument();
+    expect(await screen.findByText('K 线图表指标与参考线管理')).toBeInTheDocument();
     expect(screen.getByTestId('kline-timezone-label')).toHaveTextContent('北京时间 (UTC+8)');
     expect(screen.queryByText('K 线周期')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '季' })).not.toBeInTheDocument();
@@ -1293,21 +1293,21 @@ describe('ResearchPage tabbed stock view', () => {
 
     // Switch to 公司
     fireEvent.click(screen.getByRole('tab', { name: '公司' }));
-    expect(screen.getByText('公司与证券基本档案')).toBeInTheDocument();
-    expect(screen.getByText('分红派息与拆股记录 (公司行动)')).toBeInTheDocument();
+    expect(await screen.findByText('公司与证券基本档案')).toBeInTheDocument();
+    expect(await screen.findByText('分红派息与拆股记录 (公司行动)')).toBeInTheDocument();
 
     // Switch to 财报估值
     fireEvent.click(screen.getByRole('tab', { name: '财报估值' }));
-    expect(screen.getByText('华尔街分析师评级与目标价空间')).toBeInTheDocument();
+    expect(await screen.findByText('华尔街分析师评级与目标价空间')).toBeInTheDocument();
 
     // Switch to 资金技术
     fireEvent.click(screen.getByRole('tab', { name: '资金技术' }));
-    expect(screen.getByText('近 30 日主力大单与总资金净流入趋势')).toBeInTheDocument();
+    expect(await screen.findByText('近 30 日主力大单与总资金净流入趋势')).toBeInTheDocument();
 
     // Switch to 持仓
     fireEvent.click(screen.getByRole('tab', { name: '持仓' }));
-    expect(screen.getByText('我的持仓与 HIFO 税批成本')).toBeInTheDocument();
-    expect(screen.getByText('NVDA 未平仓 HIFO 税批明细')).toBeInTheDocument();
+    expect(await screen.findByText('我的持仓与 HIFO 税批成本')).toBeInTheDocument();
+    expect(await screen.findByText('NVDA 未平仓 HIFO 税批明细')).toBeInTheDocument();
 
     vi.restoreAllMocks();
   });
@@ -1667,7 +1667,7 @@ describe('ResearchPage tabbed stock view', () => {
     expect(links.map((l) => l.id)).toEqual(['good1', 'good2']);
   });
 
-  it('renders Scheme A mobile cockpit stream, Scheme C portfolio matrix + QuickPeek sheet, and Scheme A research trade bar', () => {
+  it('renders Scheme A mobile cockpit stream, Scheme C portfolio matrix + QuickPeek sheet, and Scheme A research trade bar', async () => {
     localStorage.clear();
     vi.spyOn(api, 'equityCurve').mockResolvedValue({ range: '1m', rows: [], metrics: null });
     vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
@@ -1831,7 +1831,7 @@ describe('ResearchPage tabbed stock view', () => {
     const nvdaRow = matrix.querySelector('.row-hover');
     expect(nvdaRow).not.toBeNull();
     fireEvent.click(nvdaRow!);
-    expect(screen.getByTestId('quick-peek-drawer')).toBeInTheDocument();
+    expect(await screen.findByTestId('quick-peek-drawer')).toBeInTheDocument();
     expect(screen.getByText('多券商分户 (2户)')).toBeInTheDocument();
     c2.unmount();
 
@@ -1862,7 +1862,7 @@ describe('ResearchPage tabbed stock view', () => {
     vi.restoreAllMocks();
   });
 
-  it('supports mobile portfolio Chinese name + shares/weight, dedicated market value column, column sorting, and portal trade entry', () => {
+  it('supports mobile portfolio Chinese name + shares/weight, dedicated market value column, column sorting, and portal trade entry', async () => {
     const onOpenTrade = vi.fn();
     const state = {
       is_demo: false,
@@ -2039,7 +2039,7 @@ describe('ResearchPage tabbed stock view', () => {
     // Tap first row (AAPL) -> QuickPeekDrawer mounts as a portal directly under document.body (outside container)
     const firstRow = matrix.querySelector('.row-hover') as HTMLElement;
     fireEvent.click(firstRow);
-    const drawer = screen.getByTestId('quick-peek-drawer');
+    const drawer = await screen.findByTestId('quick-peek-drawer');
     expect(drawer).toBeInTheDocument();
     expect(container.contains(drawer)).toBe(false);
     expect(document.body.contains(drawer)).toBe(true);

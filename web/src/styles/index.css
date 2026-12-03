@@ -258,8 +258,14 @@ html[data-theme="dark"][data-updown="cn"] {
   body {
     background-image: radial-gradient(1200px 520px at 15% -10%, var(--bg-glow), transparent 70%),
       radial-gradient(900px 420px at 100% -5%, var(--bg-glow), transparent 65%);
-    background-attachment: fixed;
+    background-attachment: scroll;
     background-repeat: no-repeat;
+  }
+
+  @media (min-width: 768px) {
+    body {
+      background-attachment: fixed;
+    }
   }
 
   ::selection {

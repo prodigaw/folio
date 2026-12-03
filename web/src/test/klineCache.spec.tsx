@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
 import {
   clearCachedKlines,
+  flushPendingPersist,
   readCachedKlines,
   resetKlineCacheForTest,
   writeCachedKlines,
@@ -11,36 +12,52 @@ import type { KlineBar, KlineResponse } from '../types/api';
 
 const mockInit = vi.fn();
 const mockDispose = vi.fn();
+const mockGetBarsCalls = vi.fn();
 
 vi.mock('klinecharts', () => {
-  const createChartMock = () => ({
-    setDataLoader: vi.fn(),
-    subscribeAction: vi.fn(),
-    unsubscribeAction: vi.fn(),
-    setScrollEnabled: vi.fn(),
-    setSymbol: vi.fn(),
-    setPeriod: vi.fn(),
-    resetData: vi.fn(),
-    setBarSpace: vi.fn(),
-    setOffsetRightDistance: vi.fn(),
-    scrollToRealTime: vi.fn(),
-    scrollToDataIndex: vi.fn(),
-    getBarSpace: () => ({ bar: 8 }),
-    getVisibleRange: () => ({ from: 0, to: 100 }),
-    getSize: () => ({ width: 800, height: 360 }),
-    setTimezone: vi.fn(),
-    setStyles: vi.fn(),
-    overrideYAxis: vi.fn(),
-    removeIndicator: vi.fn(),
-    createIndicator: vi.fn(),
-    setPaneOptions: vi.fn(),
-    resize: vi.fn(),
-    removeOverlay: vi.fn(),
-    createOverlay: vi.fn(),
-    overrideOverlay: vi.fn(),
-    getOverlays: () => [],
-    zoomAtCoordinate: vi.fn(),
-  });
+  const createChartMock = () => {
+    let loader: {
+      getBars?: (p: { type: string; callback: (bars: unknown[], more?: boolean) => void }) => void;
+    } | null = null;
+    const triggerInit = () => {
+      loader?.getBars?.({
+        type: 'init',
+        callback: (bars) => {
+          mockGetBarsCalls(Array.isArray(bars) ? bars.length : 0);
+        },
+      });
+    };
+    return {
+      setDataLoader: vi.fn((l) => {
+        loader = l;
+      }),
+      subscribeAction: vi.fn(),
+      unsubscribeAction: vi.fn(),
+      setScrollEnabled: vi.fn(),
+      setSymbol: vi.fn(() => triggerInit()),
+      setPeriod: vi.fn(() => triggerInit()),
+      resetData: vi.fn(() => triggerInit()),
+      setBarSpace: vi.fn(),
+      setOffsetRightDistance: vi.fn(),
+      scrollToRealTime: vi.fn(),
+      scrollToDataIndex: vi.fn(),
+      getBarSpace: () => ({ bar: 8 }),
+      getVisibleRange: () => ({ from: 0, to: 100 }),
+      getSize: () => ({ width: 800, height: 360 }),
+      setTimezone: vi.fn(),
+      setStyles: vi.fn(),
+      overrideYAxis: vi.fn(),
+      removeIndicator: vi.fn(),
+      createIndicator: vi.fn(),
+      setPaneOptions: vi.fn(),
+      resize: vi.fn(),
+      removeOverlay: vi.fn(),
+      createOverlay: vi.fn(),
+      overrideOverlay: vi.fn(),
+      getOverlays: () => [],
+      zoomAtCoordinate: vi.fn(),
+    };
+  };
   return {
     init: (...args: unknown[]) => {
       mockInit(...args);
@@ -74,6 +91,7 @@ describe('Client K-line SWR cache & HTML prefetch consumption', () => {
     delete window.__FOLIO_OVERVIEW_PREFETCH__;
     mockInit.mockClear();
     mockDispose.mockClear();
+    mockGetBarsCalls.mockClear();
   });
 
   it('persists bounded OHLCV slices, isolates demo vs live, and enforces LRU cap', () => {
@@ -154,8 +172,26 @@ describe('Client K-line SWR cache & HTML prefetch consumption', () => {
     );
     expect(mockInit).toHaveBeenCalledTimes(1);
     expect(mockDispose).toHaveBeenCalledTimes(0);
+    // Initial NVDA mount + AAPL switch must each trigger exactly ONE getBars('init') ingestion (not 3x!)
+    expect(mockGetBarsCalls).toHaveBeenCalledTimes(2);
 
     unmount();
     expect(mockDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists sharded per-symbol K-line entries and lazy-hydrates only the requested symbol on cold reload', () => {
+    writeCachedKlines({ symbol: 'NVDA', ktype: 2, source: 'schwab', bars: makeBars(45) }, false, false);
+    writeCachedKlines({ symbol: 'AAPL', ktype: 2, source: 'schwab', bars: makeBars(50) }, false, false);
+    flushPendingPersist();
+
+    // Simulate cold reload (empty in-memory map, sharded localStorage intact)
+    resetKlineCacheForTest();
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
+    const hit = readCachedKlines('NVDA', 2, false, false);
+    expect(hit?.bars.length).toBe(45);
+    const readKeys = getItemSpy.mock.calls.map((c) => c[0]);
+    expect(readKeys).toContain('folio.klineCache.item.v2.l:NVDA:2:0');
+    expect(readKeys).not.toContain('folio.klineCache.item.v2.l:AAPL:2:0');
+    getItemSpy.mockRestore();
   });
 });

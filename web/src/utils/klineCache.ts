@@ -1,6 +1,8 @@
 import type { KlineBar, KlineResponse } from '../types/api';
 
-const KLINE_CACHE_STORAGE_KEY = 'folio.klineCache.v1';
+const LEGACY_KLINE_CACHE_KEY = 'folio.klineCache.v1';
+const KLINE_INDEX_KEY = 'folio.klineCache.idx.v2';
+const KLINE_ITEM_PREFIX = 'folio.klineCache.item.v2.';
 const MAX_CACHE_ENTRIES = 16;
 const MAX_BARS_PER_ENTRY = 360;
 const LONG_HORIZON_KTYPES = new Set([2, 3, 4, 5, 11]);
@@ -18,72 +20,243 @@ interface StoredKlineEntry {
   savedAt: number;
 }
 
+interface KlineIndexItem {
+  key: string;
+  ktype: number;
+  savedAt: number;
+}
+
 const memCache = new Map<string, StoredKlineEntry>();
-let hydrated = false;
+let indexOrder: KlineIndexItem[] = [];
+let indexLoaded = false;
+
+const dirtyKeys = new Set<string>();
+const deletedKeys = new Set<string>();
+let indexDirty = false;
+let flushHandle: number | null = null;
+let flushViaIdle = false;
+let pagehideHooked = false;
 
 function buildKey(symbol: string, ktype: number, extended: boolean, isDemo: boolean): string {
   return `${isDemo ? 'd' : 'l'}:${symbol.trim().toUpperCase()}:${ktype}:${extended ? '1' : '0'}`;
+}
+
+function itemStorageKey(key: string): string {
+  return KLINE_ITEM_PREFIX + key;
 }
 
 function entryTtlMs(ktype: number): number {
   return LONG_HORIZON_KTYPES.has(ktype) ? LONG_HORIZON_TTL_MS : INTRADAY_TTL_MS;
 }
 
-function hydrateFromStorage(): void {
-  if (hydrated) return;
-  hydrated = true;
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+function hasStorage(): boolean {
+  return typeof window !== 'undefined' && typeof localStorage !== 'undefined';
+}
+
+function ensurePagehideFlush(): void {
+  if (pagehideHooked || typeof window === 'undefined') return;
+  pagehideHooked = true;
+  window.addEventListener('pagehide', flushPendingPersist);
+}
+
+function cancelScheduledFlush(): void {
+  if (flushHandle === null || typeof window === 'undefined') return;
+  const w = window as unknown as { cancelIdleCallback?: (id: number) => void };
+  if (flushViaIdle && typeof w.cancelIdleCallback === 'function') {
+    w.cancelIdleCallback(flushHandle);
+  } else {
+    window.clearTimeout(flushHandle);
+  }
+  flushHandle = null;
+  flushViaIdle = false;
+}
+
+function ensureIndexLoaded(): void {
+  if (indexLoaded) return;
+  indexLoaded = true;
+  if (!hasStorage()) return;
+
   try {
-    const raw = localStorage.getItem(KLINE_CACHE_STORAGE_KEY);
+    // Clean up legacy monolithic v1 blob once to reclaim ~1MB quota immediately.
+    if (localStorage.getItem(LEGACY_KLINE_CACHE_KEY) !== null) {
+      localStorage.removeItem(LEGACY_KLINE_CACHE_KEY);
+    }
+    const raw = localStorage.getItem(KLINE_INDEX_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return;
     const now = Date.now();
+    const valid: KlineIndexItem[] = [];
     for (const item of parsed) {
       if (
         !item ||
         typeof item.key !== 'string' ||
-        typeof item.symbol !== 'string' ||
         typeof item.ktype !== 'number' ||
-        typeof item.savedAt !== 'number' ||
-        !Array.isArray(item.bars) ||
-        item.bars.length === 0
+        typeof item.savedAt !== 'number'
       ) {
         continue;
       }
-      if (now - item.savedAt > entryTtlMs(item.ktype)) continue;
-      memCache.set(item.key, item as StoredKlineEntry);
+      if (now - item.savedAt > entryTtlMs(item.ktype)) {
+        deletedKeys.add(item.key);
+        indexDirty = true;
+        continue;
+      }
+      valid.push({ key: item.key, ktype: item.ktype, savedAt: item.savedAt });
+    }
+    indexOrder = valid.slice(-MAX_CACHE_ENTRIES);
+    if (indexDirty) {
+      schedulePersist();
     }
   } catch {
-    // ignore corrupt storage
+    indexOrder = [];
   }
 }
 
-function persistToStorage(): void {
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+function loadEntryFromStorage(key: string): StoredKlineEntry | undefined {
+  if (!hasStorage()) return undefined;
   try {
-    const entries = Array.from(memCache.values());
-    if (entries.length === 0) {
-      localStorage.removeItem(KLINE_CACHE_STORAGE_KEY);
-      return;
+    const raw = localStorage.getItem(itemStorageKey(key));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as StoredKlineEntry | null;
+    if (
+      !parsed ||
+      typeof parsed.key !== 'string' ||
+      typeof parsed.symbol !== 'string' ||
+      typeof parsed.ktype !== 'number' ||
+      typeof parsed.savedAt !== 'number' ||
+      !Array.isArray(parsed.bars) ||
+      parsed.bars.length === 0
+    ) {
+      localStorage.removeItem(itemStorageKey(key));
+      return undefined;
     }
-    localStorage.setItem(KLINE_CACHE_STORAGE_KEY, JSON.stringify(entries));
+    if (Date.now() - parsed.savedAt > entryTtlMs(parsed.ktype)) {
+      localStorage.removeItem(itemStorageKey(key));
+      return undefined;
+    }
+    return parsed;
   } catch {
-    // Storage quota exceeded: evict oldest half and retry once
-    try {
-      const entries = Array.from(memCache.values());
-      const keep = entries.slice(Math.floor(entries.length / 2));
-      memCache.clear();
-      for (const e of keep) memCache.set(e.key, e);
-      localStorage.setItem(KLINE_CACHE_STORAGE_KEY, JSON.stringify(keep));
-    } catch {
-      // ignore unrecoverable storage quota errors
+    return undefined;
+  }
+}
+
+function touchIndex(key: string, ktype: number, savedAt: number): void {
+  const next = indexOrder.filter((it) => it.key !== key);
+  next.push({ key, ktype, savedAt });
+  while (next.length > MAX_CACHE_ENTRIES) {
+    const evicted = next.shift();
+    if (evicted) {
+      memCache.delete(evicted.key);
+      dirtyKeys.delete(evicted.key);
+      deletedKeys.add(evicted.key);
     }
+  }
+  indexOrder = next;
+  indexDirty = true;
+}
+
+function removeFromIndex(key: string): void {
+  const before = indexOrder.length;
+  indexOrder = indexOrder.filter((it) => it.key !== key);
+  if (indexOrder.length !== before) {
+    indexDirty = true;
+  }
+  dirtyKeys.delete(key);
+  deletedKeys.add(key);
+}
+
+/**
+ * Flushes only the changed per-symbol K-line shard(s) and tiny LRU index to localStorage.
+ * Writing one ~15KB entry instead of re-serializing all 16 entries (~1MB) avoids main-thread jank.
+ */
+export function flushPendingPersist(): void {
+  cancelScheduledFlush();
+  if (!hasStorage()) {
+    dirtyKeys.clear();
+    deletedKeys.clear();
+    indexDirty = false;
+    return;
+  }
+  if (dirtyKeys.size === 0 && deletedKeys.size === 0 && !indexDirty) {
+    return;
+  }
+
+  for (const key of deletedKeys) {
+    try {
+      localStorage.removeItem(itemStorageKey(key));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  deletedKeys.clear();
+
+  const keysToWrite = Array.from(dirtyKeys);
+  dirtyKeys.clear();
+  for (const key of keysToWrite) {
+    const entry = memCache.get(key);
+    if (!entry) continue;
+    const serialized = JSON.stringify(entry);
+    try {
+      localStorage.setItem(itemStorageKey(key), serialized);
+    } catch {
+      // Quota exceeded: evict oldest half of shards and retry once
+      try {
+        const dropCount = Math.max(1, Math.floor(indexOrder.length / 2));
+        const dropped = indexOrder.splice(0, dropCount);
+        for (const d of dropped) {
+          if (d.key !== key) {
+            memCache.delete(d.key);
+            localStorage.removeItem(itemStorageKey(d.key));
+          }
+        }
+        indexDirty = true;
+        localStorage.setItem(itemStorageKey(key), serialized);
+      } catch {
+        // ignore unrecoverable storage quota errors
+      }
+    }
+  }
+
+  if (indexDirty) {
+    indexDirty = false;
+    try {
+      if (indexOrder.length === 0) {
+        localStorage.removeItem(KLINE_INDEX_KEY);
+      } else {
+        localStorage.setItem(KLINE_INDEX_KEY, JSON.stringify(indexOrder));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+}
+
+function schedulePersist(): void {
+  if (!hasStorage()) return;
+  ensurePagehideFlush();
+  if (flushHandle !== null) return;
+  const w = window as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof w.requestIdleCallback === 'function') {
+    flushViaIdle = true;
+    flushHandle = w.requestIdleCallback(() => {
+      flushHandle = null;
+      flushViaIdle = false;
+      flushPendingPersist();
+    }, { timeout: 600 });
+  } else {
+    flushViaIdle = false;
+    flushHandle = window.setTimeout(() => {
+      flushHandle = null;
+      flushPendingPersist();
+    }, 60);
   }
 }
 
 /**
- * Reads public OHLCV K-line bars from the bounded client SWR cache for 0ms first-frame chart paint.
+ * Reads public OHLCV K-line bars from the bounded per-symbol sharded SWR cache for 0ms first-frame paint.
+ * Lazy-hydrates ONLY the requested symbol key from localStorage (never parses all 16 entries on boot).
  * Strictly partitioned by `isDemo` so synthetic demo candles never mix with live market data.
  */
 export function readCachedKlines(
@@ -95,17 +268,35 @@ export function readCachedKlines(
 ): KlineResponse | undefined {
   const sym = symbol.trim().toUpperCase();
   if (!sym) return undefined;
-  hydrateFromStorage();
+  ensureIndexLoaded();
   const key = buildKey(sym, ktype, extended, isDemo);
-  const hit = memCache.get(key);
-  if (!hit) return undefined;
+
+  let hit = memCache.get(key);
+  if (!hit) {
+    // Only touch localStorage if the lightweight index knows about this shard
+    const idxMatch = indexOrder.find((it) => it.key === key);
+    if (!idxMatch) return undefined;
+    hit = loadEntryFromStorage(key);
+    if (!hit) {
+      removeFromIndex(key);
+      schedulePersist();
+      return undefined;
+    }
+    memCache.set(key, hit);
+  }
+
   if (Date.now() - hit.savedAt > entryTtlMs(hit.ktype)) {
     memCache.delete(key);
+    removeFromIndex(key);
+    schedulePersist();
     return undefined;
   }
-  // Refresh LRU recency in memory
+
+  // Refresh LRU recency in memory & index
   memCache.delete(key);
   memCache.set(key, hit);
+  touchIndex(key, hit.ktype, hit.savedAt);
+
   const bars = num > 0 && hit.bars.length > num ? hit.bars.slice(hit.bars.length - num) : hit.bars;
   return {
     symbol: hit.symbol,
@@ -116,8 +307,9 @@ export function readCachedKlines(
 }
 
 /**
- * Persists a bounded recent slice of public OHLCV K-line bars (capped at 360 bars, max 16 LRU entries)
- * for instant repeat/cold-start chart rendering across Web, PWA, and Android WebView sessions.
+ * Persists a bounded recent slice of public OHLCV K-line bars (capped at 360 bars, max 16 LRU shards)
+ * with non-blocking idle persistence for instant repeat/cold-start chart rendering across Web, PWA,
+ * and Android WebView sessions.
  */
 export function writeCachedKlines(
   res: KlineResponse | undefined,
@@ -127,12 +319,12 @@ export function writeCachedKlines(
   if (!res || !res.symbol || !Array.isArray(res.bars) || res.bars.length === 0) return;
   const sym = res.symbol.trim().toUpperCase();
   if (!sym) return;
-  hydrateFromStorage();
+  ensureIndexLoaded();
   const key = buildKey(sym, res.ktype, extended, isDemo);
   const cappedBars =
     res.bars.length > MAX_BARS_PER_ENTRY ? res.bars.slice(res.bars.length - MAX_BARS_PER_ENTRY) : res.bars;
 
-  const existing = memCache.get(key);
+  const existing = memCache.get(key) ?? (indexOrder.some((it) => it.key === key) ? loadEntryFromStorage(key) : undefined);
   // Avoid shrinking a fuller cached slice with a tiny preview slice (e.g. QuickPeek 90-bar fetch)
   // while the existing entry is still within its cache TTL.
   if (
@@ -140,11 +332,12 @@ export function writeCachedKlines(
     existing.bars.length > cappedBars.length &&
     Date.now() - existing.savedAt < entryTtlMs(res.ktype)
   ) {
+    memCache.set(key, existing);
     return;
   }
 
-  memCache.delete(key);
-  memCache.set(key, {
+  const now = Date.now();
+  const entry: StoredKlineEntry = {
     key,
     symbol: sym,
     ktype: res.ktype,
@@ -152,26 +345,49 @@ export function writeCachedKlines(
     isDemo,
     source: res.source || 'cache',
     bars: cappedBars,
-    savedAt: Date.now(),
-  });
+    savedAt: now,
+  };
 
+  memCache.delete(key);
+  memCache.set(key, entry);
+  deletedKeys.delete(key);
+  dirtyKeys.add(key);
+  touchIndex(key, res.ktype, now);
+
+  // Enforce in-memory bound in sync with indexOrder
   while (memCache.size > MAX_CACHE_ENTRIES) {
     const oldestKey = memCache.keys().next().value;
-    if (oldestKey !== undefined) {
+    if (oldestKey !== undefined && oldestKey !== key) {
       memCache.delete(oldestKey);
     } else {
       break;
     }
   }
-  persistToStorage();
+  schedulePersist();
 }
 
 export function clearCachedKlines(): void {
+  cancelScheduledFlush();
+  ensureIndexLoaded();
+  const keysToRemove = new Set<string>([
+    ...memCache.keys(),
+    ...indexOrder.map((it) => it.key),
+    ...dirtyKeys,
+    ...deletedKeys,
+  ]);
   memCache.clear();
-  hydrated = true;
-  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+  indexOrder = [];
+  dirtyKeys.clear();
+  deletedKeys.clear();
+  indexDirty = false;
+  indexLoaded = true;
+  if (hasStorage()) {
     try {
-      localStorage.removeItem(KLINE_CACHE_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_KLINE_CACHE_KEY);
+      localStorage.removeItem(KLINE_INDEX_KEY);
+      for (const k of keysToRemove) {
+        localStorage.removeItem(itemStorageKey(k));
+      }
     } catch {
       // ignore storage errors
     }
@@ -179,6 +395,11 @@ export function clearCachedKlines(): void {
 }
 
 export function resetKlineCacheForTest(): void {
+  cancelScheduledFlush();
   memCache.clear();
-  hydrated = false;
+  indexOrder = [];
+  dirtyKeys.clear();
+  deletedKeys.clear();
+  indexDirty = false;
+  indexLoaded = false;
 }

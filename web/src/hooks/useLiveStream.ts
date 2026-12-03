@@ -254,6 +254,7 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
       void qc.invalidateQueries({ queryKey: ['equity-curve'] });
       void qc.invalidateQueries({ queryKey: ['xray'] });
       void qc.invalidateQueries({ queryKey: ['research-executions'] });
+      void qc.invalidateQueries({ queryKey: ['ledger-summary'] });
       void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
       void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
       void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });

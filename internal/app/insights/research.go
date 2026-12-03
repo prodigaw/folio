@@ -41,7 +41,7 @@ func (s *Service) ResearchFinancials(ctx context.Context, symbol string, force, 
 		}
 		return demo.DemoFinancials(sym, price), nil
 	}
-	return s.cachedResearch(ctx, sym, "financials", researchFinTTL, force, func() map[string]any {
+	return s.cachedResearch(ctx, sym, "financials", researchFinTTL, force, func(callCtx context.Context) map[string]any {
 		cfg := s.cfgMgr.Current()
 		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 		out := map[string]any{
@@ -58,7 +58,7 @@ func (s *Service) ResearchFinancials(ctx context.Context, symbol string, force, 
 		var g errgroup.Group
 		if s.schwabCli != nil && s.schwabCli.Enabled() {
 			g.Go(func() error {
-				if sf, err := s.schwabCli.GetInstrumentFundamentals(ctx, sym); err == nil && len(sf) > 0 {
+				if sf, err := s.schwabCli.GetInstrumentFundamentals(callCtx, sym); err == nil && len(sf) > 0 {
 					ratios := map[string]any{}
 					mergeSchwabFundamentals(ratios, sf)
 					mu.Lock()
@@ -70,7 +70,7 @@ func (s *Service) ResearchFinancials(ctx context.Context, symbol string, force, 
 		}
 		if s.moomooCli != nil && s.moomooCli.Enabled() {
 			g.Go(func() error {
-				if est, err := s.moomooCli.FinancialEstimates(ctx, code); err == nil {
+				if est, err := s.moomooCli.FinancialEstimates(callCtx, code); err == nil {
 					norm := normalizeEstimates(est)
 					cur := cleanStr(est["currency"])
 					mu.Lock()
@@ -83,7 +83,7 @@ func (s *Service) ResearchFinancials(ctx context.Context, symbol string, force, 
 				return nil
 			})
 			g.Go(func() error {
-				if rb, err := s.moomooCli.RevenueBreakdown(ctx, code); err == nil {
+				if rb, err := s.moomooCli.RevenueBreakdown(callCtx, code); err == nil {
 					norm := normalizeRevenueBreakdown(rb)
 					mu.Lock()
 					out["revenue_breakdown"] = norm
@@ -92,7 +92,7 @@ func (s *Service) ResearchFinancials(ctx context.Context, symbol string, force, 
 				return nil
 			})
 			g.Go(func() error {
-				if st, err := s.moomooCli.FinancialStatements(ctx, code, 1); err == nil {
+				if st, err := s.moomooCli.FinancialStatements(callCtx, code, 1); err == nil {
 					norm := normalizeStatements(st)
 					mu.Lock()
 					out["statements"] = norm
@@ -114,7 +114,7 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 	if isDemo || s.cfgMgr.IsMock() {
 		return demo.DemoSmartMoney(sym), nil
 	}
-	return s.cachedResearch(ctx, sym, "smart_money", researchSmartTTL, force, func() map[string]any {
+	return s.cachedResearch(ctx, sym, "smart_money", researchSmartTTL, force, func(callCtx context.Context) map[string]any {
 		cfg := s.cfgMgr.Current()
 		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 		out := map[string]any{
@@ -139,7 +139,7 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 		)
 		var g errgroup.Group
 		g.Go(func() error {
-			if fl, err := s.moomooCli.CapitalFlowHistory(ctx, code); err == nil {
+			if fl, err := s.moomooCli.CapitalFlowHistory(callCtx, code); err == nil {
 				norm := normalizeHistoryFlow(fl)
 				mu.Lock()
 				out["history_flow"] = norm
@@ -148,7 +148,7 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 			return nil
 		})
 		g.Go(func() error {
-			if ov, err := s.moomooCli.ShareholdersOverview(ctx, code); err == nil {
+			if ov, err := s.moomooCli.ShareholdersOverview(callCtx, code); err == nil {
 				mu.Lock()
 				rawOv = ov
 				mu.Unlock()
@@ -156,7 +156,7 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 			return nil
 		})
 		g.Go(func() error {
-			if ih, err := s.moomooCli.InstitutionalHolders(ctx, code); err == nil {
+			if ih, err := s.moomooCli.InstitutionalHolders(callCtx, code); err == nil {
 				mu.Lock()
 				rawIh = ih
 				mu.Unlock()
@@ -164,7 +164,7 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 			return nil
 		})
 		g.Go(func() error {
-			if ch, err := s.moomooCli.HoldingChanges(ctx, code); err == nil {
+			if ch, err := s.moomooCli.HoldingChanges(callCtx, code); err == nil {
 				mu.Lock()
 				rawCh = ch
 				mu.Unlock()
@@ -172,7 +172,7 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 			return nil
 		})
 		g.Go(func() error {
-			if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
+			if it, err := s.moomooCli.InsiderTrades(callCtx, code); err == nil {
 				norm := normalizeInsiders(it)
 				mu.Lock()
 				out["insiders"] = norm
@@ -181,7 +181,7 @@ func (s *Service) ResearchSmartMoney(ctx context.Context, symbol string, force, 
 			return nil
 		})
 		g.Go(func() error {
-			if ak, err := s.moomooCli.ArkDynamic(ctx, code); err == nil && len(ak) > 0 {
+			if ak, err := s.moomooCli.ArkDynamic(callCtx, code); err == nil && len(ak) > 0 {
 				if cleanStr(ak["dynamic_type"]) != "NO_DYNAMIC" || domain.Float64(domain.D(ak["net_shares"]), 0) != 0 {
 					mu.Lock()
 					out["ark"] = ak
@@ -207,7 +207,7 @@ func (s *Service) ResearchSignals(ctx context.Context, symbol string, force, isD
 	if isDemo || s.cfgMgr.IsMock() {
 		return demo.DemoSignals(sym), nil
 	}
-	return s.cachedResearch(ctx, sym, "signals", researchSigTTL, force, func() map[string]any {
+	return s.cachedResearch(ctx, sym, "signals", researchSigTTL, force, func(callCtx context.Context) map[string]any {
 		cfg := s.cfgMgr.Current()
 		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 		out := map[string]any{
@@ -224,7 +224,7 @@ func (s *Service) ResearchSignals(ctx context.Context, symbol string, force, isD
 		var mu sync.Mutex
 		var g errgroup.Group
 		g.Go(func() error {
-			if sh, err := s.moomooCli.KlineShape(ctx, code); err == nil && len(sh) > 0 {
+			if sh, err := s.moomooCli.KlineShape(callCtx, code); err == nil && len(sh) > 0 {
 				norm := normalizeKlineShape(sh)
 				mu.Lock()
 				out["shape"] = norm
@@ -233,7 +233,7 @@ func (s *Service) ResearchSignals(ctx context.Context, symbol string, force, isD
 			return nil
 		})
 		g.Go(func() error {
-			if bt, err := s.moomooCli.IndicatorBacktest(ctx, code, 1); err == nil && len(bt) > 0 {
+			if bt, err := s.moomooCli.IndicatorBacktest(callCtx, code, 1); err == nil && len(bt) > 0 {
 				if cleanStr(bt["indicator"]) == "" {
 					bt["indicator"] = "MACD 趋势信号"
 				}
@@ -244,7 +244,7 @@ func (s *Service) ResearchSignals(ctx context.Context, symbol string, force, isD
 			return nil
 		})
 		g.Go(func() error {
-			if ic, err := s.moomooCli.IndustrialChain(ctx); err == nil {
+			if ic, err := s.moomooCli.IndustrialChain(callCtx); err == nil {
 				if rows, ok := ic["items"].([]any); ok {
 					norm := normalizeIndustrialChains(rows)
 					mu.Lock()
@@ -340,12 +340,12 @@ func (s *Service) ResearchNews(ctx context.Context, symbol string, force, isDemo
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		news = s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func() map[string]any {
+		news = s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func(callCtx context.Context) map[string]any {
 			cfg := s.cfgMgr.Current()
 			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 			items := []map[string]any{}
 			if s.moomooCli != nil && s.moomooCli.Enabled() {
-				if raw, err := s.moomooCli.NewsBySecurity(ctx, code, 20); err == nil {
+				if raw, err := s.moomooCli.NewsBySecurity(callCtx, code, 20); err == nil {
 					items = normalizeNewsItems(sym, raw["items"])
 				}
 			}
@@ -395,8 +395,8 @@ func (s *Service) ResearchSECFilings(ctx context.Context, symbol string, force, 
 	if s.secCli == nil {
 		return []sec.Filing{}
 	}
-	cached := s.cachedResearch(ctx, sym, "sec_filings", researchFinTTL, force, func() map[string]any {
-		fCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	cached := s.cachedResearch(ctx, sym, "sec_filings", researchFinTTL, force, func(callCtx context.Context) map[string]any {
+		fCtx, cancel := context.WithTimeout(callCtx, 6*time.Second)
 		defer cancel()
 		list, err := s.secCli.RecentFilings(fCtx, sym, 8)
 		if err != nil || list == nil {
@@ -420,18 +420,34 @@ func (s *Service) ResearchSECFilings(ctx context.Context, symbol string, force, 
 	return out
 }
 
-func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl time.Duration, force bool, build func() map[string]any) map[string]any {
-	if !force {
-		if raw, _, expired, ok := s.store.LoadResearchCache(ctx, sym, section); ok && !expired {
+func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl time.Duration, force bool, build func(context.Context) map[string]any) map[string]any {
+	const swrMaxAge = 24 * time.Hour
+	if !force && s.store != nil {
+		if raw, upd, expired, ok := s.store.LoadResearchCache(ctx, sym, section); ok {
 			var cached map[string]any
 			if json.Unmarshal(raw, &cached) == nil {
-				return cached
+				if !expired {
+					return cached
+				}
+				// Stale-While-Revalidate: serve recently-expired SQLite cache immediately while refreshing in background.
+				if !upd.IsZero() && time.Since(upd) < swrMaxAge {
+					go func() {
+						_, _, _ = s.researchSF.Do(fmt.Sprintf("%s:%s:swr", sym, section), func() (any, error) {
+							bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+							defer cancel()
+							res := build(bgCtx)
+							_ = s.store.SaveResearchCache(bgCtx, sym, section, res, ttl)
+							return res, nil
+						})
+					}()
+					return cached
+				}
 			}
 		}
 	}
 	sfKey := fmt.Sprintf("%s:%s:%v", sym, section, force)
 	v, _, _ := s.researchSF.Do(sfKey, func() (any, error) {
-		if !force {
+		if !force && s.store != nil {
 			if raw, _, expired, ok := s.store.LoadResearchCache(ctx, sym, section); ok && !expired {
 				var cached map[string]any
 				if json.Unmarshal(raw, &cached) == nil {
@@ -439,14 +455,18 @@ func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl t
 				}
 			}
 		}
-		res := build()
-		_ = s.store.SaveResearchCache(ctx, sym, section, res, ttl)
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 22*time.Second)
+		defer cancel()
+		res := build(callCtx)
+		if s.store != nil {
+			_ = s.store.SaveResearchCache(callCtx, sym, section, res, ttl)
+		}
 		return res, nil
 	})
 	if res, ok := v.(map[string]any); ok {
 		return res
 	}
-	return build()
+	return build(ctx)
 }
 
 func mergeSchwabFundamentals(dst, sf map[string]any) {

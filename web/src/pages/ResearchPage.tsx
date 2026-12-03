@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Briefcase, ChevronDown, ChevronUp, ExternalLink, ShieldCheck } from 'lucide-react';
 import { usePreferences } from '../context/PreferencesContext';
@@ -33,20 +33,21 @@ import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Button, Card, EmptyState, ProgressBar, SegmentedControl } from '../components/ui/Primitives';
+import { Badge, Button, Card, EmptyState, ProgressBar, SegmentedControl, Skeleton } from '../components/ui/Primitives';
 import {
   fmtShareCount,
   RESEARCH_SECTIONS,
   ResearchHeroHeader,
   type ResearchSection,
 } from '../components/research/ResearchHeroHeader';
-import {
-  CapitalSignalsPanel,
-  CompanyExtrasPanel,
-  FundamentalsPanel,
-  NewsPanel,
-  PositionExtrasPanel,
-} from '../components/research/ResearchTabPanels';
+
+// Lazy-load heavy non-initial Research tabs (81KB) so first-fold K-line & order book paint immediately.
+const loadResearchTabPanels = () => import('../components/research/ResearchTabPanels');
+const FundamentalsPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.FundamentalsPanel })));
+const CapitalSignalsPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.CapitalSignalsPanel })));
+const NewsPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.NewsPanel })));
+const CompanyExtrasPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.CompanyExtrasPanel })));
+const PositionExtrasPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.PositionExtrasPanel })));
 
 export const ResearchPage: React.FC<{
   state?: StateResponse;
@@ -1210,55 +1211,57 @@ export const ResearchPage: React.FC<{
 
         return (
           <div role="tabpanel" data-research-panel={effectivePanel}>
-            {effectivePanel === 'fundamentals' && (
-              <FundamentalsPanel
-                symbol={symbol}
-                isETF={isETF}
-                overview={overview}
-                ovLoading={ovLoading}
-                finData={finData}
-                finLoading={finLoading}
-                lastPx={lastPx}
-                heldSymSet={heldSymSet}
-                onSelectSymbol={handleSelectSymbol}
-              />
-            )}
-            {effectivePanel === 'capital' && (
-              <CapitalSignalsPanel
-                isETF={isETF}
-                overview={overview}
-                smartData={smartData}
-                smartLoading={smartLoading}
-                sigData={sigData}
-                sigLoading={sigLoading}
-                privacy={privacy}
-              />
-            )}
-            {effectivePanel === 'news' && (
-              <NewsPanel
-                symbol={symbol}
-                overview={overview}
-                newsData={newsData}
-                newsLoading={newsLoading}
-              />
-            )}
-            {effectivePanel === 'company' && (
-              <CompanyExtrasPanel
-                overview={overview}
-                heldPos={heldPos}
-                sigData={sigData}
-                sigLoading={sigLoading}
-                privacy={privacy}
-              />
-            )}
-            {effectivePanel === 'position' && (
-              <PositionExtrasPanel
-                symbol={symbol}
-                execData={execData}
-                lastPx={lastPx}
-                privacy={privacy}
-              />
-            )}
+            <Suspense fallback={<Skeleton className="h-64 rounded-[var(--radius-card)]" />}>
+              {effectivePanel === 'fundamentals' && (
+                <FundamentalsPanel
+                  symbol={symbol}
+                  isETF={isETF}
+                  overview={overview}
+                  ovLoading={ovLoading}
+                  finData={finData}
+                  finLoading={finLoading}
+                  lastPx={lastPx}
+                  heldSymSet={heldSymSet}
+                  onSelectSymbol={handleSelectSymbol}
+                />
+              )}
+              {effectivePanel === 'capital' && (
+                <CapitalSignalsPanel
+                  isETF={isETF}
+                  overview={overview}
+                  smartData={smartData}
+                  smartLoading={smartLoading}
+                  sigData={sigData}
+                  sigLoading={sigLoading}
+                  privacy={privacy}
+                />
+              )}
+              {effectivePanel === 'news' && (
+                <NewsPanel
+                  symbol={symbol}
+                  overview={overview}
+                  newsData={newsData}
+                  newsLoading={newsLoading}
+                />
+              )}
+              {effectivePanel === 'company' && (
+                <CompanyExtrasPanel
+                  overview={overview}
+                  heldPos={heldPos}
+                  sigData={sigData}
+                  sigLoading={sigLoading}
+                  privacy={privacy}
+                />
+              )}
+              {effectivePanel === 'position' && (
+                <PositionExtrasPanel
+                  symbol={symbol}
+                  execData={execData}
+                  lastPx={lastPx}
+                  privacy={privacy}
+                />
+              )}
+            </Suspense>
           </div>
         );
       }

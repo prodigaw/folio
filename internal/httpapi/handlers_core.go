@@ -110,7 +110,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		ttl = 30 * time.Second
 	}
 	cacheKey := fmt.Sprintf("bootstrap:%s:%s:%v:%s:%s", id.Mode, id.Username, slim, curveRange, curveBench)
-	s.writeServerCachedNoStoreEndpoint(w, cacheKey, ttl, !id.IsDemo, func() (any, error) {
+	s.writeServerCachedNoStoreEndpoint(w, r, cacheKey, ttl, !id.IsDemo, func() (any, error) {
 		var (
 			wg            sync.WaitGroup
 			statePayload  map[string]any
@@ -444,7 +444,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		ttl = 25 * time.Second
 	}
 	cacheKey := fmt.Sprintf("state:%s:%v", id.Mode, slim)
-	s.writeServerCachedNoStoreEndpoint(w, cacheKey, ttl, !id.IsDemo, func() (any, error) {
+	s.writeServerCachedNoStoreEndpoint(w, r, cacheKey, ttl, !id.IsDemo, func() (any, error) {
 		return s.buildStatePayload(r.Context(), id, slim)
 	}, func(err error) {
 		slog.Error("portfolio summary error", "err", err)
@@ -806,18 +806,22 @@ func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := r.PathValue("symbol")
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
-	var demoQuotes map[string]domain.Quote
-	if id.IsDemo {
-		demoQuotes = s.demoSvc.GetQuotes(r.Context())
+	ttl := 15 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 60 * time.Second
 	}
-	data, err := s.insightSv.SymbolDetail(r.Context(), sym, force, id.IsDemo, demoQuotes)
-	if err != nil {
+	cacheKey := fmt.Sprintf("symbol:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "symbol:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		var demoQuotes map[string]domain.Quote
+		if id.IsDemo {
+			demoQuotes = s.demoSvc.GetQuotes(r.Context())
+		}
+		return s.insightSv.SymbolDetail(r.Context(), sym, force, id.IsDemo, demoQuotes)
+	}, func(err error) {
 		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
-	}
-	WriteOKCacheable(w, r, "symbol:"+string(id.Mode), data)
+	})
 }
 
 func (s *Server) handleFundamentalsRefresh(w http.ResponseWriter, r *http.Request) {

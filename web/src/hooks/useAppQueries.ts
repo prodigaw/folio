@@ -334,6 +334,15 @@ export function useKlinesQuery(
 }
 
 // Ledger Queries
+export function useLedgerSummaryQuery(method: CostBasisMethod, account = 'ALL', days = 0, enabled = true) {
+  return useQuery({
+    queryKey: ['ledger-summary', method, account, days],
+    enabled,
+    queryFn: () => api.ledgerSummary(method, account, days),
+    staleTime: 60_000,
+  });
+}
+
 export function useLedgerTaxLotsQuery(method: CostBasisMethod, account = 'ALL', days = 0, enabled = true) {
   return useQuery({
     queryKey: ['ledger-tax-lots', method, account, days],
@@ -538,6 +547,7 @@ export function useInvalidatePortfolio() {
     void qc.invalidateQueries({ queryKey: ['equity-curve'] });
     void qc.invalidateQueries({ queryKey: ['xray'] });
     void qc.invalidateQueries({ queryKey: ['research-executions'] });
+    void qc.invalidateQueries({ queryKey: ['ledger-summary'] });
     void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
     void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
     void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });

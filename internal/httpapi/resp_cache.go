@@ -1,23 +1,52 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 )
 
-const defaultRespCacheMaxEntries = 256
+const (
+	defaultRespCacheMaxEntries = 384
+	respCacheMinGzipBytes      = 1024
+)
 
 type respCacheEntry struct {
 	raw       []byte
+	gz        []byte
 	etag      string
 	version   int64
 	expiresAt time.Time
 	isOwner   bool
+}
+
+func precompressGzip(raw []byte) []byte {
+	if len(raw) < respCacheMinGzipBytes {
+		return nil
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw) / 3)
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(&buf)
+	_, err := gz.Write(raw)
+	closeErr := gz.Close()
+	gz.Reset(io.Discard)
+	gzipWriterPool.Put(gz)
+	if err != nil || closeErr != nil {
+		return nil
+	}
+	out := buf.Bytes()
+	if len(out) == 0 || len(out) >= len(raw) {
+		return nil
+	}
+	return append([]byte(nil), out...)
 }
 
 // responseCache caches pre-marshaled JSON envelopes and their weak ETags in memory
@@ -103,7 +132,21 @@ func computeWeakETag(scope string, raw []byte) string {
 	return `W/"` + hex.EncodeToString(h.Sum(nil)[:12]) + `"`
 }
 
-func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string, raw []byte) {
+func writePayloadMaybeGzip(w http.ResponseWriter, r *http.Request, raw, gz []byte) {
+	if r != nil && r.Method != http.MethodHead && len(gz) > 0 && acceptsEncoding(r, "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		ensureVaryAcceptEncoding(w)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(gz)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r == nil || r.Method != http.MethodHead {
+		_, _ = w.Write(raw)
+	}
+}
+
+func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string, raw, gz []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
@@ -113,13 +156,12 @@ func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	writePayloadMaybeGzip(w, r, raw, gz)
 }
 
 // writeCachedEndpoint serves a private, identity-scoped, ETag-enabled JSON response backed by
 // Server.respCache. When warm and matching If-None-Match, it returns 304 Not Modified without
-// running computeFn or marshaling JSON.
+// running computeFn or marshaling JSON, and serves pre-gzipped bytes directly on cache hit.
 func (s *Server) writeCachedEndpoint(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -137,7 +179,7 @@ func (s *Server) writeCachedEndpoint(
 	}
 	if !skipCache && ttl > 0 && s.respCache != nil {
 		if hit, ok := s.respCache.Get(cacheKey, ver); ok {
-			writeCachedJSONResponse(w, r, hit.etag, hit.raw)
+			writeCachedJSONResponse(w, r, hit.etag, hit.raw, hit.gz)
 			return
 		}
 	}
@@ -159,24 +201,28 @@ func (s *Server) writeCachedEndpoint(
 		return
 	}
 	etag := computeWeakETag(etagScope, raw)
+	var gz []byte
 	if ttl > 0 && s.respCache != nil {
+		gz = precompressGzip(raw)
 		s.respCache.Set(cacheKey, respCacheEntry{
 			raw:       raw,
+			gz:        gz,
 			etag:      etag,
 			version:   ver,
 			expiresAt: time.Now().Add(ttl),
 			isOwner:   isOwner,
 		})
 	}
-	writeCachedJSONResponse(w, r, etag, raw)
+	writeCachedJSONResponse(w, r, etag, raw, gz)
 }
 
 // writeServerCachedNoStoreEndpoint accelerates heavy endpoints (such as /api/v1/bootstrap and
-// /api/v1/state) by caching pre-marshaled JSON envelopes strictly in server RAM while preserving
-// `Cache-Control: no-store` on the wire so auth/session payloads are never written to browser or
-// proxy HTTP caches.
+// /api/v1/state) by caching pre-marshaled & pre-gzipped JSON envelopes strictly in server RAM
+// while preserving `Cache-Control: no-store` on the wire so auth/session payloads are never
+// written to browser or proxy HTTP caches.
 func (s *Server) writeServerCachedNoStoreEndpoint(
 	w http.ResponseWriter,
+	r *http.Request,
 	cacheKey string,
 	ttl time.Duration,
 	isOwner bool,
@@ -191,8 +237,7 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 		if hit, ok := s.respCache.Get(cacheKey, ver); ok {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(hit.raw)
+			writePayloadMaybeGzip(w, r, hit.raw, hit.gz)
 			return
 		}
 	}
@@ -212,9 +257,12 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 		WriteOK(w, http.StatusOK, data)
 		return
 	}
+	var gz []byte
 	if ttl > 0 && s.respCache != nil {
+		gz = precompressGzip(raw)
 		s.respCache.Set(cacheKey, respCacheEntry{
 			raw:       raw,
+			gz:        gz,
 			version:   ver,
 			expiresAt: time.Now().Add(ttl),
 			isOwner:   isOwner,
@@ -222,8 +270,7 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	writePayloadMaybeGzip(w, r, raw, gz)
 }
 
 func (s *Server) invalidateOwnerRespCache() {

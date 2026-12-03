@@ -173,6 +173,10 @@ declare global {
       sym: string;
       p: Promise<ApiEnvelope<SymbolDetailResponse> | null>;
     };
+    __FOLIO_EXEC_PREFETCH__?: {
+      sym: string;
+      p: Promise<ApiEnvelope<SymbolExecutionsResponse> | null>;
+    };
   }
 }
 
@@ -350,8 +354,24 @@ export const api = {
     request<ResearchOrderBookResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/order-book`),
   researchNews: (symbol: string, refresh = false) =>
     request<ResearchNewsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/news?refresh=${refresh ? 1 : 0}`),
-  researchExecutions: (symbol: string) =>
-    request<SymbolExecutionsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/executions`),
+  researchExecutions: async (symbol: string): Promise<SymbolExecutionsResponse> => {
+    const normSym = symbol.trim().toUpperCase();
+    if (typeof window !== 'undefined' && window.__FOLIO_EXEC_PREFETCH__) {
+      const pre = window.__FOLIO_EXEC_PREFETCH__;
+      if (pre.sym === normSym) {
+        delete window.__FOLIO_EXEC_PREFETCH__;
+        try {
+          const env = await pre.p;
+          if (env && env.ok && env.data) {
+            return env.data;
+          }
+        } catch {
+          // Fall through to normal request
+        }
+      }
+    }
+    return request<SymbolExecutionsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/executions`);
+  },
 
   // Radar, Symbol Search & US Watchlist
   searchSymbols: (q: string, limit = 12) =>

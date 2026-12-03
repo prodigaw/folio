@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
@@ -34,8 +34,11 @@ import { AllocationDonut } from '../components/charts/AllocationDonut';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
-import { QuickPeekDrawer } from '../components/drawers/QuickPeekDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+
+const QuickPeekDrawer = lazy(() =>
+  import('../components/drawers/QuickPeekDrawer').then((m) => ({ default: m.QuickPeekDrawer }))
+);
 import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
@@ -512,7 +515,7 @@ export const PortfolioPage: React.FC<{
     error: xrayErrObj,
     refetch: refetchXRay,
   } = useXRayQuery(acctQuery, Boolean(portfolio && (tab === 'xray' || editMode)));
-  const { data: calData } = useCalendarQuery(14, Boolean(portfolio));
+  const { data: calData } = useCalendarQuery(14, Boolean(portfolio && (tab === 'xray' || editMode)));
   const {
     data: ordersData,
     isLoading: ordersLoading,
@@ -2287,13 +2290,17 @@ export const PortfolioPage: React.FC<{
         renderWidget={renderWidget}
       />
 
-      <QuickPeekDrawer
-        symbol={peekSymbol}
-        position={peekPosition}
-        canTrade={canTrade}
-        onClose={() => setPeekSymbol(null)}
-        onOpenTrade={onOpenTrade}
-      />
+      {peekSymbol && (
+        <Suspense fallback={null}>
+          <QuickPeekDrawer
+            symbol={peekSymbol}
+            position={peekPosition}
+            canTrade={canTrade}
+            onClose={() => setPeekSymbol(null)}
+            onOpenTrade={onOpenTrade}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

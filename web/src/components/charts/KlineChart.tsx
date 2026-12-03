@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   dispose,
   init,
@@ -28,6 +28,8 @@ import {
   KLINE_BAR_SPACE_MAX,
   KLINE_BAR_SPACE_MIN,
   clampKlineBarSpace,
+  countActiveKlineIndicators,
+  useKlineZoom,
   usePreferences,
   type KlineCompareSymbol,
   type KlineRange,
@@ -40,10 +42,6 @@ import { fmtCompactNumber, fmtPrice } from '../../utils/format';
 import { colorWithAlpha, readNovaChartPalette } from '../../utils/themeTokens';
 import { EmptyState, Skeleton, hasOpenOverlay } from '../ui/Primitives';
 import {
-  ChartIndicatorModal,
-  countActiveKlineIndicators,
-} from './ChartIndicatorModal';
-import {
   aggregateExecutionsByBar,
   computeSessionBands,
   ensureKLineExtensionsRegistered,
@@ -55,6 +53,10 @@ import {
   type MeasureExtendData,
   type SessionBandExtendData,
 } from './klineExtensions';
+
+const ChartIndicatorModal = lazy(() =>
+  import('./ChartIndicatorModal').then((m) => ({ default: m.ChartIndicatorModal }))
+);
 
 export const KLINE_RANGE_MAP: Record<KlineRange, { ktype: number; label: string }> = {
   intraday: { ktype: 1, label: '分时' },
@@ -511,6 +513,94 @@ interface HoverOhlcSnapshot {
   volume: number;
 }
 
+interface HoverOhlcStripHandle {
+  update: (next: HoverOhlcSnapshot | null) => void;
+}
+
+const HoverOhlcStrip = React.memo(
+  React.forwardRef<
+    HoverOhlcStripHandle,
+    { fallback: HoverOhlcSnapshot | null; range: KlineRange; timezone: string }
+  >(({ fallback, range, timezone }, ref) => {
+    const [hover, setHover] = useState<HoverOhlcSnapshot | null>(null);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        update: (next) => {
+          setHover((prev) => {
+            if (prev === null && next === null) return prev;
+            if (
+              prev &&
+              next &&
+              prev.ts === next.ts &&
+              prev.close === next.close &&
+              prev.volume === next.volume
+            ) {
+              return prev;
+            }
+            return next;
+          });
+        },
+      }),
+      []
+    );
+
+    const stripOhlc = hover ?? fallback;
+    if (!stripOhlc) return null;
+
+    const stripDelta = stripOhlc.close - stripOhlc.prevClose;
+    const stripPct = stripOhlc.prevClose > 0 ? (stripDelta / stripOhlc.prevClose) * 100 : 0;
+    const stripAmp =
+      stripOhlc.prevClose > 0 ? ((stripOhlc.high - stripOhlc.low) / stripOhlc.prevClose) * 100 : 0;
+
+    return (
+      <div
+        data-testid="kline-ohlc-strip"
+        className="hidden sm:flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1 text-[11px] num"
+        style={{
+          borderBottom: '1px solid var(--border)',
+          backgroundColor: 'var(--surface-subtle)',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        <span style={{ color: 'var(--text-muted)' }}>
+          {fmtBarTimestamp(stripOhlc.ts, range, timezone)}
+        </span>
+        <span>
+          开 <strong style={{ color: 'var(--text)' }}>{fmtPrice(stripOhlc.open)}</strong>
+        </span>
+        <span>
+          高 <strong style={{ color: 'var(--market-up)' }}>{fmtPrice(stripOhlc.high)}</strong>
+        </span>
+        <span>
+          低 <strong style={{ color: 'var(--market-down)' }}>{fmtPrice(stripOhlc.low)}</strong>
+        </span>
+        <span>
+          收{' '}
+          <strong style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+            {fmtPrice(stripOhlc.close)}
+          </strong>
+        </span>
+        <span style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
+          {stripDelta >= 0 ? '+' : ''}
+          {stripDelta.toFixed(2)} ({stripPct >= 0 ? '+' : ''}
+          {stripPct.toFixed(2)}%)
+        </span>
+        <span>
+          振幅 <strong style={{ color: 'var(--text)' }}>{stripAmp.toFixed(2)}%</strong>
+        </span>
+        {stripOhlc.volume > 0 && (
+          <span>
+            量 <strong style={{ color: 'var(--text)' }}>{fmtCompactNumber(stripOhlc.volume)}</strong>
+          </span>
+        )}
+      </div>
+    );
+  })
+);
+HoverOhlcStrip.displayName = 'HoverOhlcStrip';
+
 export const KlineChart: React.FC<{
   title?: string;
   subtitle?: string;
@@ -568,15 +658,17 @@ export const KlineChart: React.FC<{
     klineCompare,
     setKlineCompare,
     klineRememberZoom,
-    klineZoomScales,
-    setKlineZoomScale,
-    clearKlineZoomScale,
-    klineZoomResetSeq,
     klineParams,
     subInd,
     subInd2,
     klineSettings,
   } = usePreferences();
+  const {
+    klineZoomScales,
+    setKlineZoomScale,
+    clearKlineZoomScale,
+    klineZoomResetSeq,
+  } = useKlineZoom();
 
   const resolvedTimezone = timezone?.trim() || DEFAULT_KLINE_TIMEZONE;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -601,6 +693,9 @@ export const KlineChart: React.FC<{
   const lastDataSigRef = useRef<string>('');
   const lastFirstTsRef = useRef<number>(0);
   const lastBarLenRef = useRef<number>(0);
+  const suppressDataLoadRef = useRef<boolean>(false);
+  const appliedSymbolKeyRef = useRef<string>('');
+  const appliedPeriodKeyRef = useRef<string>('');
   const hasMoreHistoryRef = useRef<boolean>(hasMoreHistory);
   hasMoreHistoryRef.current = hasMoreHistory;
   const onRequestFullHistoryRef = useRef<(() => void) | undefined>(onRequestFullHistory);
@@ -610,6 +705,7 @@ export const KlineChart: React.FC<{
   const pendingDrawIdRef = useRef<string | null>(null);
   const styleEffectInitializedRef = useRef<boolean>(false);
   const crosshairPctBadgeRef = useRef<CrosshairPctBadgeHandle | null>(null);
+  const ohlcStripRef = useRef<HoverOhlcStripHandle | null>(null);
   const activeCrosshairYRef = useRef<number | null>(null);
   const crosshairPctRafRef = useRef<number | null>(null);
 
@@ -621,7 +717,6 @@ export const KlineChart: React.FC<{
   const [drawingsHidden, setDrawingsHidden] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [scrolledAway, setScrolledAway] = useState(false);
-  const [hoverOhlc, setHoverOhlc] = useState<HoverOhlcSnapshot | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
@@ -1230,6 +1325,9 @@ export const KlineChart: React.FC<{
 
     chart.setDataLoader({
       getBars: ({ type, callback }) => {
+        if (suppressDataLoadRef.current) {
+          return;
+        }
         if (type === 'init') {
           callback(barsRef.current, false);
         } else {
@@ -1244,7 +1342,7 @@ export const KlineChart: React.FC<{
       },
     });
 
-    // Track crosshair for desktop top OHLC strip + right-side % vs latest price badge
+    // Track crosshair for desktop top OHLC strip + right-side % vs latest price badge (zero main-component re-renders)
     const onCrosshair = (raw: unknown) => {
       const ch = raw as Crosshair | undefined;
       if (ch && ch.paneId === CANDLE_PANE_ID && typeof ch.y === 'number' && Number.isFinite(ch.y)) {
@@ -1253,13 +1351,13 @@ export const KlineChart: React.FC<{
         syncCrosshairPctBadge(null);
       }
       if (!ch || !ch.kLineData) {
-        setHoverOhlc(null);
+        ohlcStripRef.current?.update(null);
         return;
       }
       const d = ch.kLineData;
       const idx = ch.dataIndex ?? -1;
       const prevBar = idx > 0 ? barsRef.current[idx - 1] : undefined;
-      setHoverOhlc({
+      ohlcStripRef.current?.update({
         ts: d.timestamp,
         open: d.open,
         high: d.high,
@@ -1498,7 +1596,11 @@ export const KlineChart: React.FC<{
       lastDataSigRef.current = '';
       lastFirstTsRef.current = 0;
       lastBarLenRef.current = 0;
+      suppressDataLoadRef.current = false;
+      appliedSymbolKeyRef.current = '';
+      appliedPeriodKeyRef.current = '';
       styleEffectInitializedRef.current = false;
+      ohlcStripRef.current?.update(null);
       chartRef.current = null;
       dispose(el);
     };
@@ -1605,14 +1707,37 @@ export const KlineChart: React.FC<{
 
     const latestPrice = lastBar?.c ?? 100;
     const pricePrecision = latestPrice < 2 ? 4 : 2;
-    chart.setSymbol({
-      ticker: symbol || 'US',
-      pricePrecision,
-      volumePrecision: 0,
-    });
-    chart.setPeriod(toKLinePeriod(klineRange));
+    const nextTicker = symbol || 'US';
+    const nextSymbolKey = `${nextTicker}:${pricePrecision}`;
+    const nextPeriod = toKLinePeriod(klineRange);
+    const nextPeriodKey = `${nextPeriod.type}:${nextPeriod.span}`;
+    const symbolChanged = appliedSymbolKeyRef.current !== nextSymbolKey;
+    const periodChanged = appliedPeriodKeyRef.current !== nextPeriodKey;
+
+    // Suppress intermediate getBars('init') triggers inside setSymbol / setPeriod so KLineChart
+    // performs exactly ONE data ingestion, indicator calculation, and canvas repaint (3x faster!).
+    if (symbolChanged || periodChanged) {
+      suppressDataLoadRef.current = true;
+      try {
+        if (symbolChanged) {
+          chart.setSymbol({
+            ticker: nextTicker,
+            pricePrecision,
+            volumePrecision: 0,
+          });
+          appliedSymbolKeyRef.current = nextSymbolKey;
+        }
+        if (periodChanged) {
+          chart.setPeriod(nextPeriod);
+          appliedPeriodKeyRef.current = nextPeriodKey;
+        }
+      } finally {
+        suppressDataLoadRef.current = false;
+      }
+    }
     chart.resetData();
     if (viewportChanged) {
+      ohlcStripRef.current?.update(null);
       pendingZoomRef.current = null;
       applyViewport(chart, bars, klineRange);
     } else if (isHistoryBackfill) {
@@ -1763,7 +1888,7 @@ export const KlineChart: React.FC<{
   // (avoids tearing down and recalculating MA/EMA/BOLL/VOL/MACD indicators on resize)
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart) return;
+    if (!chart || barsRef.current.length === 0) return;
     if (klineSettings.volume) {
       chart.setPaneOptions({ id: VOL_PANE_ID, height: volPaneH, minHeight: 54, dragEnabled: true });
     }
@@ -2499,12 +2624,6 @@ export const KlineChart: React.FC<{
     };
   }, [bars]);
 
-  const stripOhlc = hoverOhlc ?? latestBarSnapshot;
-  const stripDelta = stripOhlc ? stripOhlc.close - stripOhlc.prevClose : 0;
-  const stripPct = stripOhlc && stripOhlc.prevClose > 0 ? (stripDelta / stripOhlc.prevClose) * 100 : 0;
-  const stripAmp =
-    stripOhlc && stripOhlc.prevClose > 0 ? ((stripOhlc.high - stripOhlc.low) / stripOhlc.prevClose) * 100 : 0;
-
   const degradedSourceHint =
     source === 'moomoo'
       ? '降级源 · 370根上限'
@@ -2873,50 +2992,13 @@ export const KlineChart: React.FC<{
           boxShadow: 'inset 0 0 0 1px var(--border)',
         }}
       >
-        {/* Desktop Permanent Compact OHLC / Delta / Amplitude Strip (tracks crosshair without covering candles) */}
-        {stripOhlc && (
-          <div
-            data-testid="kline-ohlc-strip"
-            className="hidden sm:flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1 text-[11px] num"
-            style={{
-              borderBottom: '1px solid var(--border)',
-              backgroundColor: 'var(--surface-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span style={{ color: 'var(--text-muted)' }}>
-              {fmtBarTimestamp(stripOhlc.ts, klineRange, resolvedTimezone)}
-            </span>
-            <span>
-              开 <strong style={{ color: 'var(--text)' }}>{fmtPrice(stripOhlc.open)}</strong>
-            </span>
-            <span>
-              高 <strong style={{ color: 'var(--market-up)' }}>{fmtPrice(stripOhlc.high)}</strong>
-            </span>
-            <span>
-              低 <strong style={{ color: 'var(--market-down)' }}>{fmtPrice(stripOhlc.low)}</strong>
-            </span>
-            <span>
-              收{' '}
-              <strong style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
-                {fmtPrice(stripOhlc.close)}
-              </strong>
-            </span>
-            <span style={{ color: stripDelta >= 0 ? 'var(--market-up)' : 'var(--market-down)' }}>
-              {stripDelta >= 0 ? '+' : ''}
-              {stripDelta.toFixed(2)} ({stripPct >= 0 ? '+' : ''}
-              {stripPct.toFixed(2)}%)
-            </span>
-            <span>
-              振幅 <strong style={{ color: 'var(--text)' }}>{stripAmp.toFixed(2)}%</strong>
-            </span>
-            {stripOhlc.volume > 0 && (
-              <span>
-                量 <strong style={{ color: 'var(--text)' }}>{fmtCompactNumber(stripOhlc.volume)}</strong>
-              </span>
-            )}
-          </div>
-        )}
+        {/* Desktop Permanent Compact OHLC / Delta / Amplitude Strip (imperative zero-re-render crosshair tracking) */}
+        <HoverOhlcStrip
+          ref={ohlcStripRef}
+          fallback={latestBarSnapshot}
+          range={klineRange}
+          timezone={resolvedTimezone}
+        />
 
         {/* Main Multi-Pane KLineChart Canvas */}
         <div className="relative w-full">
@@ -3006,24 +3088,26 @@ export const KlineChart: React.FC<{
         )}
       </div>
 
-      {/* Dedicated Chart Indicator, Scale, Compare, Sub-Pane, Timezone & Cost Line Manager Modal */}
+      {/* Dedicated Chart Indicator, Scale, Compare, Sub-Pane, Timezone & Cost Line Manager Modal (lazy-loaded) */}
       {indicatorModalOpen && (
-        <ChartIndicatorModal
-          open={indicatorModalOpen}
-          onClose={() => setIndicatorModalOpen(false)}
-          prevClose={prevClose}
-          avgCost={avgCost}
-          hifoNextCost={hifoNextCost}
-          analystTargetAvg={analystTargetAvg}
-          executionsCount={executions?.length ?? 0}
-          activeOrdersCount={activeOrders?.length ?? 0}
-          priceAlertsCount={priceAlerts?.length ?? 0}
-          eventsCount={corporateEvents?.length ?? 0}
-          extendedHours={extendedHours}
-          onToggleExtendedHours={onToggleExtendedHours}
-          timezoneLabel={resolveTimezoneLabel(resolvedTimezone)}
-          degradedSourceHint={degradedSourceHint}
-        />
+        <Suspense fallback={null}>
+          <ChartIndicatorModal
+            open={indicatorModalOpen}
+            onClose={() => setIndicatorModalOpen(false)}
+            prevClose={prevClose}
+            avgCost={avgCost}
+            hifoNextCost={hifoNextCost}
+            analystTargetAvg={analystTargetAvg}
+            executionsCount={executions?.length ?? 0}
+            activeOrdersCount={activeOrders?.length ?? 0}
+            priceAlertsCount={priceAlerts?.length ?? 0}
+            eventsCount={corporateEvents?.length ?? 0}
+            extendedHours={extendedHours}
+            onToggleExtendedHours={onToggleExtendedHours}
+            timezoneLabel={resolveTimezoneLabel(resolvedTimezone)}
+            degradedSourceHint={degradedSourceHint}
+          />
+        </Suspense>
       )}
     </div>
   );

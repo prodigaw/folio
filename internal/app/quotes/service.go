@@ -1129,18 +1129,20 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		source string
 	}
 
-	runFetch := func(callCtx context.Context) (any, error) {
-		s.mu.RLock()
-		c := s.authKlineCache
-		if isDemo {
-			c = s.demoKlineCache
-		}
-		if hit, ok := c[cacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
-			barsCopy := append([]domain.KlineBar(nil), hit.bars...)
+	runFetch := func(callCtx context.Context, bypassRAM bool) (any, error) {
+		if !bypassRAM {
+			s.mu.RLock()
+			c := s.authKlineCache
+			if isDemo {
+				c = s.demoKlineCache
+			}
+			if hit, ok := c[cacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
+				barsCopy := append([]domain.KlineBar(nil), hit.bars...)
+				s.mu.RUnlock()
+				return sfRes{bars: barsCopy, source: hit.source}, nil
+			}
 			s.mu.RUnlock()
-			return sfRes{bars: barsCopy, source: hit.source}, nil
 		}
-		s.mu.RUnlock()
 
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(callCtx), 25*time.Second)
 		defer cancel()
@@ -1355,14 +1357,41 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		}
 		go func() {
 			_, _, _ = s.klineSF.Do(sfKey, func() (any, error) {
-				return runFetch(context.Background())
+				return runFetch(context.Background(), true)
 			})
 		}()
 		return staleBars, staleSource, nil
 	}
 
+	// SQLite-backed Stale-While-Revalidate for Stage-1 sliced daily K-lines (ktype=2, num>0) when RAM cache is cold
+	// (e.g., after server restart or cache eviction): serve persisted recent history + live quote bar in <5ms
+	// while reconciling the incremental Schwab tail & split-adjustment check asynchronously in the background.
+	if ktype == 2 && num > 0 && endStr == "" && !isDemo && s.store != nil {
+		if persistedBars, pSrc, latestUpd, pErr := s.store.QueryDailyKlineCache(ctx, sym); pErr == nil && len(persistedBars) >= 20 && pSrc == "schwab" && !latestUpd.IsZero() {
+			lastBarAge := time.Since(time.Unix(persistedBars[len(persistedBars)-1].Time, 0))
+			swrWindow := 30 * time.Minute
+			if offMarket {
+				swrWindow = 24 * time.Hour
+			}
+			if lastBarAge < 5*24*time.Hour && time.Since(latestUpd) < swrWindow {
+				enriched := s.enrichLivePeriodBar(ctx, sym, ktype, persistedBars)
+				outBars := enriched
+				if len(outBars) > num {
+					outBars = outBars[len(outBars)-num:]
+				}
+				s.putKlineCache(false, cacheKey, outBars, pSrc)
+				go func() {
+					_, _, _ = s.klineSF.Do(fmt.Sprintf("%v:%s", false, fullCacheKey), func() (any, error) {
+						return runFetch(context.Background(), true)
+					})
+				}()
+				return append([]domain.KlineBar(nil), outBars...), pSrc, nil
+			}
+		}
+	}
+
 	v, sfErr, _ := s.klineSF.Do(sfKey, func() (any, error) {
-		return runFetch(ctx)
+		return runFetch(ctx, false)
 	})
 	if sfErr != nil {
 		return nil, "", sfErr
@@ -1382,7 +1411,7 @@ func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
 	if len(uniq) == 0 {
 		return 0
 	}
-	const maxWarmSymbols = 10
+	const maxWarmSymbols = 12
 	if len(uniq) > maxWarmSymbols {
 		uniq = uniq[:maxWarmSymbols]
 	}

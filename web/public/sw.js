@@ -1,17 +1,19 @@
 // Folio Workstation v4 · High-Performance Hybrid Service Worker
 // - Immutable content-hashed /assets/*: Bypass SW interception so native HTTP immutable cache
 //   serves modulepreload & ES chunks directly without cross-world preload mismatch warnings.
-// - Navigation / HTML shell (including Android WebView /me/): Network-First with offline cache
-//   fallback so every deploy immediately serves matching HTML + content-hashed JS/CSS chunks
-//   (never trapping WebView/PWA on a stale index.html pointing to 404 hashed assets).
+// - Navigation / HTML shell (including Android WebView /me/):
+//   * Uses Navigation Preload so HTML starts downloading in parallel with SW cold boot (saves 50-200ms).
+//   * Network-First with a bounded 1.8s fast-fallback to cached shell on slow mobile/cellular links,
+//     while background revalidation still updates the cache and notifies clients via FOLIO_APP_UPDATED.
 // - Ticker raster logos (/api/v1/logo/*): Bounded Cache-First (max 180 entries) so stock icons
 //   render at 0ms across Web, PWA WebAPK, and Android WebView cold starts.
 // - Static brand icons & manifest: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.14';
+const SHELL_CACHE = 'folio-shell-v4.15';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
+const NAV_NETWORK_TIMEOUT_MS = 1800;
 const ICON_PATHS = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']);
 const ENTRY_SCRIPT_RE = /\/assets\/index-[^"'\s>]+\.js/;
 
@@ -39,10 +41,14 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   const valid = new Set([SHELL_CACHE, LOGO_CACHE]);
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((k) => !valid.has(k)).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
+    Promise.all([
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.filter((k) => !valid.has(k)).map((k) => caches.delete(k)))),
+      self.registration.navigationPreload
+        ? self.registration.navigationPreload.enable().catch(() => {})
+        : Promise.resolve(),
+    ]).then(() => self.clients.claim())
   );
 });
 
@@ -59,19 +65,36 @@ async function pruneLogoCache(cache) {
   }
 }
 
-async function revalidateShell(req, previousHtml) {
+function isValidHtmlResponse(res) {
+  if (!res || res.status !== 200 || res.type !== 'basic') return false;
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('text/html');
+}
+
+async function revalidateShell(req, previousHtml, preloadPromise) {
   try {
-    // Normalize legacy /me/ or deep SPA routes to root shell fetch so redirects never break caching
     const reqUrl = new URL(req.url);
-    const fetchTarget =
-      reqUrl.pathname === '/me' || reqUrl.pathname === '/m' || reqUrl.pathname === '/m/'
-        ? '/'
-        : req;
-    const netRes = await fetch(fetchTarget, { cache: 'no-cache' });
-    const ct = (netRes.headers.get('content-type') || '').toLowerCase();
-    if (!netRes || netRes.status !== 200 || netRes.type !== 'basic' || !ct.includes('text/html')) {
+    const isLegacyRedirect = reqUrl.pathname === '/me' || reqUrl.pathname === '/m' || reqUrl.pathname === '/m/';
+
+    let netRes = null;
+    if (!isLegacyRedirect && preloadPromise) {
+      try {
+        const preloaded = await preloadPromise;
+        if (isValidHtmlResponse(preloaded)) {
+          netRes = preloaded;
+        }
+      } catch {
+        netRes = null;
+      }
+    }
+    if (!netRes) {
+      const fetchTarget = isLegacyRedirect ? '/' : req;
+      netRes = await fetch(fetchTarget, { cache: 'no-cache' });
+    }
+    if (!isValidHtmlResponse(netRes)) {
       return netRes;
     }
+
     const copyForCache = netRes.clone();
     const freshHtml = await netRes.clone().text();
     const cache = await caches.open(SHELL_CACHE);
@@ -125,7 +148,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Never intercept live API calls, MCP endpoints, SSE streams, APK downloads, or immutable hashed assets
-  // (server sends Cache-Control: public, max-age=31536000, immutable for /assets/* with Brotli/Gzip)
+  // (server/Caddy sends Cache-Control: public, max-age=31536000, immutable for /assets/* with Brotli/Gzip)
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/assets/') ||
@@ -160,20 +183,38 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Page navigations: Network-First so new deploys always serve matching HTML + hashed JS/CSS
-  // without 404 blank screens on Android WebView/PWA; fall back to cached shell only when offline.
+  // Page navigations: Network-First (accelerated by Navigation Preload) with 1.8s fast-fallback
+  // to cached shell on slow cellular/WebView links so cold starts feel instant without deploy 404 traps.
   if (req.mode !== 'navigate') {
     return;
   }
 
   event.respondWith(
     (async () => {
-      const fresh = await revalidateShell(req, '');
-      if (fresh) return fresh;
-
       const cache = await caches.open(SHELL_CACHE);
       const cached = await cache.match('/index.html');
-      if (cached) return cached;
+      const cachedHtml = cached ? await cached.clone().text().catch(() => '') : '';
+      const netPromise = revalidateShell(req, cachedHtml, event.preloadResponse);
+
+      if (cached) {
+        let timerId = null;
+        const raced = await Promise.race([
+          netPromise.then((res) => ({ kind: 'net', res })),
+          new Promise((resolve) => {
+            timerId = setTimeout(() => resolve({ kind: 'timeout', res: null }), NAV_NETWORK_TIMEOUT_MS);
+          }),
+        ]);
+        if (timerId !== null) clearTimeout(timerId);
+        if (raced.kind === 'net' && raced.res) {
+          return raced.res;
+        }
+        // Slow or offline network: paint cached shell immediately while network finishes revalidating
+        event.waitUntil(netPromise.catch(() => null));
+        return cached;
+      }
+
+      const fresh = await netPromise;
+      if (fresh) return fresh;
 
       return new Response(
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Folio 离线中</title></head><body style="font-family:system-ui;background:#0b1120;color:#e2e8f0;padding:48px 24px;text-align:center"><h2>当前处于离线状态</h2><p>网络连接恢复后请刷新页面重新加载 Folio Workstation。</p></body></html>',

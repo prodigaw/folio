@@ -204,6 +204,76 @@ func (s *Store) UpsertFundamentals(ctx context.Context, items []domain.Fundament
 	})
 }
 
+func scanFundamentalRow(sc rowScanner) (domain.FundamentalData, error) {
+	var f domain.FundamentalData
+	var platesS, divS, holdS, distS, styleS, splitsS, buybacksS string
+	if err := sc.Scan(
+		&f.Symbol, &f.Sector, &f.Industry, &platesS, &divS,
+		&holdS, &distS, &styleS, &splitsS, &buybacksS,
+		&f.UpdatedAt, &f.ActionsUpdatedAt,
+	); err != nil {
+		return domain.FundamentalData{}, err
+	}
+	_ = json.Unmarshal([]byte(platesS), &f.Plates)
+	var divObj struct {
+		DivPsTTM        float64                 `json:"div_ps_ttm"`
+		DivCount        int                     `json:"div_count"`
+		DivHistory      []domain.DividendRecord `json:"div_history"`
+		LastEx          string                  `json:"last_ex"`
+		NextEx          string                  `json:"next_ex"`
+		NextPs          float64                 `json:"next_ps"`
+		EstimatedNextPs float64                 `json:"estimated_next_ps"`
+	}
+	if json.Unmarshal([]byte(divS), &divObj) == nil {
+		f.DivPsTTM = divObj.DivPsTTM
+		f.DivCount = divObj.DivCount
+		f.DivHistory = divObj.DivHistory
+		f.LastEx = divObj.LastEx
+		f.NextEx = divObj.NextEx
+		f.NextPs = divObj.NextPs
+		f.EstimatedNextPs = divObj.EstimatedNextPs
+	}
+	_ = json.Unmarshal([]byte(holdS), &f.Holdings)
+	_ = json.Unmarshal([]byte(distS), &f.ETFDist)
+	var styleObj struct {
+		Style     string `json:"style"`
+		StyleCode int    `json:"style_code"`
+		StyleSize string `json:"style_size"`
+		StyleTone string `json:"style_tone"`
+	}
+	if json.Unmarshal([]byte(styleS), &styleObj) == nil {
+		f.Style = styleObj.Style
+		f.StyleCode = styleObj.StyleCode
+		f.StyleSize = styleObj.StyleSize
+		f.StyleTone = styleObj.StyleTone
+	}
+	_ = json.Unmarshal([]byte(splitsS), &f.Splits)
+	_ = json.Unmarshal([]byte(buybacksS), &f.Buybacks)
+	return f, nil
+}
+
+// GetFundamental fetches a single symbol's fundamental profile by primary key without scanning the entire table.
+func (s *Store) GetFundamental(ctx context.Context, symbol string) (domain.FundamentalData, bool, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" {
+		return domain.FundamentalData{}, false, nil
+	}
+	row := s.reader.QueryRowContext(ctx, `
+		SELECT symbol, sector, industry, plates_json, dividends_json, etf_holdings_json,
+		       etf_sectors_json, style_json, splits_json, buybacks_json, updated_at, actions_updated_at
+		FROM fundamentals
+		WHERE symbol = ?
+	`, sym)
+	f, err := scanFundamentalRow(row)
+	if err == sql.ErrNoRows {
+		return domain.FundamentalData{}, false, nil
+	}
+	if err != nil {
+		return domain.FundamentalData{}, false, err
+	}
+	return f, true, nil
+}
+
 func (s *Store) GetFundamentals(ctx context.Context) (map[string]domain.FundamentalData, error) {
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT symbol, sector, industry, plates_json, dividends_json, etf_holdings_json,
@@ -217,50 +287,10 @@ func (s *Store) GetFundamentals(ctx context.Context) (map[string]domain.Fundamen
 
 	out := map[string]domain.FundamentalData{}
 	for rows.Next() {
-		var f domain.FundamentalData
-		var platesS, divS, holdS, distS, styleS, splitsS, buybacksS string
-		if err := rows.Scan(
-			&f.Symbol, &f.Sector, &f.Industry, &platesS, &divS,
-			&holdS, &distS, &styleS, &splitsS, &buybacksS,
-			&f.UpdatedAt, &f.ActionsUpdatedAt,
-		); err != nil {
+		f, err := scanFundamentalRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(platesS), &f.Plates)
-		var divObj struct {
-			DivPsTTM        float64                 `json:"div_ps_ttm"`
-			DivCount        int                     `json:"div_count"`
-			DivHistory      []domain.DividendRecord `json:"div_history"`
-			LastEx          string                  `json:"last_ex"`
-			NextEx          string                  `json:"next_ex"`
-			NextPs          float64                 `json:"next_ps"`
-			EstimatedNextPs float64                 `json:"estimated_next_ps"`
-		}
-		if json.Unmarshal([]byte(divS), &divObj) == nil {
-			f.DivPsTTM = divObj.DivPsTTM
-			f.DivCount = divObj.DivCount
-			f.DivHistory = divObj.DivHistory
-			f.LastEx = divObj.LastEx
-			f.NextEx = divObj.NextEx
-			f.NextPs = divObj.NextPs
-			f.EstimatedNextPs = divObj.EstimatedNextPs
-		}
-		_ = json.Unmarshal([]byte(holdS), &f.Holdings)
-		_ = json.Unmarshal([]byte(distS), &f.ETFDist)
-		var styleObj struct {
-			Style     string `json:"style"`
-			StyleCode int    `json:"style_code"`
-			StyleSize string `json:"style_size"`
-			StyleTone string `json:"style_tone"`
-		}
-		if json.Unmarshal([]byte(styleS), &styleObj) == nil {
-			f.Style = styleObj.Style
-			f.StyleCode = styleObj.StyleCode
-			f.StyleSize = styleObj.StyleSize
-			f.StyleTone = styleObj.StyleTone
-		}
-		_ = json.Unmarshal([]byte(splitsS), &f.Splits)
-		_ = json.Unmarshal([]byte(buybacksS), &f.Buybacks)
 		out[f.Symbol] = f
 	}
 	return out, rows.Err()

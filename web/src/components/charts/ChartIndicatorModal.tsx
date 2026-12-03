@@ -14,6 +14,8 @@ import {
 import {
   DEFAULT_KLINE_PARAMS,
   KLINE_INDICATOR_PRESETS,
+  countActiveKlineIndicators,
+  useKlineZoom,
   usePreferences,
   type KlineCandleStyle,
   type KlineChartSettings,
@@ -92,20 +94,7 @@ const COMPARE_OPTIONS: Array<{ value: KlineCompareSymbol; label: string }> = [
 
 type ModalTab = 'indicators' | 'display';
 
-export function countActiveKlineIndicators(
-  settings: KlineChartSettings,
-  subInd: SubIndicator,
-  subInd2: SubIndicator = 'none'
-): number {
-  let count = 0;
-  const keys = Object.keys(settings) as Array<keyof KlineChartSettings>;
-  for (const k of keys) {
-    if (settings[k]) count++;
-  }
-  if (subInd !== 'none') count++;
-  if (subInd2 !== 'none' && subInd2 !== subInd) count++;
-  return count;
-}
+export { countActiveKlineIndicators };
 
 export const ChartIndicatorModal: React.FC<{
   open: boolean;
@@ -151,8 +140,6 @@ export const ChartIndicatorModal: React.FC<{
     setKlineCompare,
     klineRememberZoom,
     setKlineRememberZoom,
-    klineZoomScales,
-    resetKlineZoomScales,
     klineParams,
     updateKlineParams,
     resetKlineParams,
@@ -165,6 +152,7 @@ export const ChartIndicatorModal: React.FC<{
     subInd2,
     setSubInd2,
   } = usePreferences();
+  const { klineZoomScales, resetKlineZoomScales } = useKlineZoom();
 
   const [tab, setTab] = useState<ModalTab>('indicators');
   const savedZoomCount = Object.keys(klineZoomScales).length;

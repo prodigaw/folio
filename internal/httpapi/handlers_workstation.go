@@ -241,79 +241,115 @@ func (s *Server) demoQuotesIfDemo(r *http.Request) (bool, map[string]domain.Quot
 
 func (s *Server) handleResearchOverview(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	isDemo, dq := s.demoQuotesIfDemo(r)
-	force := r.URL.Query().Get("refresh") == "1" && !isDemo
-	res, err := s.insightSv.ResearchOverview(r.Context(), r.PathValue("symbol"), force, isDemo, dq)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
+	ttl := 15 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 60 * time.Second
 	}
-	WriteOKCacheable(w, r, "res-ov:"+string(id.Mode), res)
+	cacheKey := fmt.Sprintf("res-ov:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "res-ov:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		isDemo, dq := s.demoQuotesIfDemo(r)
+		return s.insightSv.ResearchOverview(r.Context(), sym, force, isDemo, dq)
+	}, func(err error) {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+	})
 }
 
 func (s *Server) handleResearchFinancials(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	isDemo, dq := s.demoQuotesIfDemo(r)
-	force := r.URL.Query().Get("refresh") == "1" && !isDemo
-	res, err := s.insightSv.ResearchFinancials(r.Context(), r.PathValue("symbol"), force, isDemo, dq)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
+	ttl := 3 * time.Minute
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 5 * time.Minute
 	}
-	WriteOKCacheable(w, r, "res-fin:"+string(id.Mode), res)
+	cacheKey := fmt.Sprintf("res-fin:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "res-fin:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		isDemo, dq := s.demoQuotesIfDemo(r)
+		return s.insightSv.ResearchFinancials(r.Context(), sym, force, isDemo, dq)
+	}, func(err error) {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+	})
 }
 
 func (s *Server) handleResearchSmartMoney(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
-	res, err := s.insightSv.ResearchSmartMoney(r.Context(), r.PathValue("symbol"), force, id.IsDemo)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
+	ttl := 2 * time.Minute
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 5 * time.Minute
 	}
-	WriteOKCacheable(w, r, "res-sm:"+string(id.Mode), res)
+	cacheKey := fmt.Sprintf("res-sm:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "res-sm:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		return s.insightSv.ResearchSmartMoney(r.Context(), sym, force, id.IsDemo)
+	}, func(err error) {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+	})
 }
 
 func (s *Server) handleResearchSignals(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
-	res, err := s.insightSv.ResearchSignals(r.Context(), r.PathValue("symbol"), force, id.IsDemo)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
+	ttl := 2 * time.Minute
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 5 * time.Minute
 	}
-	WriteOKCacheable(w, r, "res-sig:"+string(id.Mode), res)
+	cacheKey := fmt.Sprintf("res-sig:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "res-sig:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		return s.insightSv.ResearchSignals(r.Context(), sym, force, id.IsDemo)
+	}, func(err error) {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+	})
 }
 
 func (s *Server) handleResearchOrderBook(w http.ResponseWriter, r *http.Request) {
-	isDemo, dq := s.demoQuotesIfDemo(r)
-	res, err := s.insightSv.ResearchOrderBook(r.Context(), r.PathValue("symbol"), isDemo, dq)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
+	id := GetIdentity(r)
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	ttl := 4 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 30 * time.Second
 	}
-	WriteOK(w, http.StatusOK, res)
+	cacheKey := fmt.Sprintf("res-ob:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "res-ob:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		isDemo, dq := s.demoQuotesIfDemo(r)
+		return s.insightSv.ResearchOrderBook(r.Context(), sym, isDemo, dq)
+	}, func(err error) {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+	})
 }
 
 func (s *Server) handleResearchNews(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
-	res, err := s.insightSv.ResearchNews(r.Context(), r.PathValue("symbol"), force, id.IsDemo)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
+	ttl := 90 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 3 * time.Minute
 	}
-	WriteOKCacheable(w, r, "res-news:"+string(id.Mode), res)
+	cacheKey := fmt.Sprintf("res-news:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "res-news:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+		return s.insightSv.ResearchNews(r.Context(), sym, force, id.IsDemo)
+	}, func(err error) {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+	})
 }
 
 func (s *Server) handleResearchExecutions(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	res, err := s.ledgerSvc.SymbolExecutions(r.Context(), r.PathValue("symbol"), id.IsDemo)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
-		return
+	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	ttl := 45 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
 	}
-	WriteOKCacheable(w, r, "res-exec:"+string(id.Mode), res)
+	cacheKey := fmt.Sprintf("res-exec:%s:%s", id.Mode, sym)
+	s.writeCachedEndpoint(w, r, cacheKey, "res-exec:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+		return s.ledgerSvc.SymbolExecutions(r.Context(), sym, id.IsDemo)
+	}, func(err error) {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+	})
 }
 
 // --- Radar, Search & US Watchlist ---

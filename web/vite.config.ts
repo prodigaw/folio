@@ -71,9 +71,22 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'charts': ['klinecharts'],
-          'vendor': ['react', 'react-dom', 'react-dom/client', 'react-router-dom', '@tanstack/react-query'],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/node_modules/klinecharts/')) return 'charts';
+          if (norm.includes('/node_modules/lucide-react/')) return 'icons';
+          if (norm.includes('/node_modules/qrcode/')) return 'qrcode';
+          if (
+            norm.includes('/node_modules/react/') ||
+            norm.includes('/node_modules/react-dom/') ||
+            norm.includes('/node_modules/scheduler/') ||
+            norm.includes('/node_modules/react-router') ||
+            norm.includes('/node_modules/@tanstack/react-query')
+          ) {
+            return 'vendor';
+          }
+          return undefined;
         },
       },
     },

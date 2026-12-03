@@ -110,8 +110,8 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
       staleTime: 60_000,
     });
     void qc.prefetchQuery({
-      queryKey: ['ledger-tax-lots', ledgerMethod, accountScope, 0],
-      queryFn: () => api.ledgerTaxLots(ledgerMethod, accountScope, 0),
+      queryKey: ['ledger-summary', ledgerMethod, accountScope, 0],
+      queryFn: () => api.ledgerSummary(ledgerMethod, accountScope, 0),
       staleTime: 60_000,
     });
   } else if (p === '/positions' || p === '/holdings' || p.startsWith('/portfolio')) {
@@ -164,8 +164,8 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
     });
   } else if (p.startsWith('/ledger')) {
     void qc.prefetchQuery({
-      queryKey: ['ledger-tax-lots', ledgerMethod, accountScope, 0],
-      queryFn: () => api.ledgerTaxLots(ledgerMethod, accountScope, 0),
+      queryKey: ['ledger-summary', ledgerMethod, accountScope, 0],
+      queryFn: () => api.ledgerSummary(ledgerMethod, accountScope, 0),
       staleTime: 60_000,
     });
     void qc.prefetchQuery({

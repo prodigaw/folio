@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -20,7 +20,7 @@ import { useWorkspaceLayout, type WidgetInstance } from '../context/WorkspaceLay
 import {
   useCalendarQuery,
   useEquityCurveQuery,
-  useLedgerTaxLotsQuery,
+  useLedgerSummaryQuery,
   useMoversQuery,
   useTradeOrdersQuery,
 } from '../hooks/useAppQueries';
@@ -74,7 +74,19 @@ export const CockpitPage: React.FC<{
   const { privacy, accountScope, curveRange, setCurveRange, benchmark, setBenchmark, ledgerMethod } = usePreferences();
   const { layout, editMode } = useWorkspaceLayout();
   const [mobileMetric, setMobileMetric] = useState<MobileHoldingMetric>('day_pct');
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 768
+  );
   const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    setIsDesktopViewport(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const cycleMobileMetric = () => {
     setMobileMetric((prev) => {
@@ -121,6 +133,14 @@ export const CockpitPage: React.FC<{
     [portfolio, accountScope]
   );
 
+  const cockpitWidgets = layout.pages.cockpit ?? [];
+  const hasWidget = (t: WidgetInstance['type']) => cockpitWidgets.some((w) => w.type === t);
+  const hasRealizedKpi = layout.features.cockpitKpis.some((k) => k.key === 'realized_pl' && k.enabled);
+  const needLedgerSummary = Boolean(portfolio && (editMode || !isDesktopViewport || hasRealizedKpi));
+  const needCalendar = Boolean(portfolio && (editMode || (hasWidget('catalysts') && (isDesktopViewport || tab === 'activity'))));
+  const needMovers = Boolean(portfolio && (editMode || (hasWidget('movers') && (isDesktopViewport || tab === 'holdings'))));
+  const needOrders = Boolean(portfolio && canTrade && (editMode || (hasWidget('recent_orders') && (isDesktopViewport || tab === 'activity'))));
+
   const {
     data: curveData,
     isLoading: curveLoading,
@@ -132,15 +152,15 @@ export const CockpitPage: React.FC<{
     benchmark || 'SPY',
     Boolean(portfolio)
   );
-  const { data: ledgerData } = useLedgerTaxLotsQuery(
+  const { data: ledgerData } = useLedgerSummaryQuery(
     ledgerMethod,
     accountScope,
     0,
-    Boolean(portfolio)
+    needLedgerSummary
   );
-  const { data: calData } = useCalendarQuery(14, Boolean(portfolio));
-  const { data: moversData } = useMoversQuery(Boolean(portfolio));
-  const { data: ordersData } = useTradeOrdersQuery(14, Boolean(portfolio && canTrade));
+  const { data: calData } = useCalendarQuery(14, needCalendar);
+  const { data: moversData } = useMoversQuery(needMovers);
+  const { data: ordersData } = useTradeOrdersQuery(14, needOrders);
 
   const margins = useMemo(() => {
     const all = state?.margin_snapshots ?? [];
@@ -1095,9 +1115,7 @@ export const CockpitPage: React.FC<{
             aria-label="驾驶舱视图切换"
             className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
             style={{
-              backgroundColor: 'color-mix(in srgb, var(--bg) 97%, transparent)',
-              backdropFilter: 'saturate(150%) blur(16px)',
-              WebkitBackdropFilter: 'saturate(150%) blur(16px)',
+              backgroundColor: 'var(--bg)',
               borderBottom: '1px solid var(--border)',
             }}
           >

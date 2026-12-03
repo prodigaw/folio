@@ -194,6 +194,21 @@ export const KLINE_INDICATOR_PRESETS: Record<
   },
 };
 
+export function countActiveKlineIndicators(
+  settings: KlineChartSettings,
+  subInd: SubIndicator,
+  subInd2: SubIndicator = 'none'
+): number {
+  let count = 0;
+  const keys = Object.keys(settings) as Array<keyof KlineChartSettings>;
+  for (const k of keys) {
+    if (settings[k]) count++;
+  }
+  if (subInd !== 'none') count++;
+  if (subInd2 !== 'none' && subInd2 !== subInd) count++;
+  return count;
+}
+
 export interface ToastItem {
   id: number;
   tone: 'success' | 'danger' | 'warning' | 'info';
@@ -307,8 +322,17 @@ interface OverlayNotificationsContextValue {
   resolveConfirm: (ok: boolean) => void;
 }
 
+interface KlineZoomContextValue {
+  klineZoomScales: KlineZoomScaleMap;
+  setKlineZoomScale: (range: KlineRange, barSpace: number) => void;
+  clearKlineZoomScale: (range: KlineRange) => void;
+  resetKlineZoomScales: () => void;
+  klineZoomResetSeq: number;
+}
+
 const PreferencesContext = createContext<PreferencesContextValue | null>(null);
 const OverlayNotificationsContext = createContext<OverlayNotificationsContextValue | null>(null);
+const KlineZoomContext = createContext<KlineZoomContextValue | null>(null);
 
 function readLS<T extends string>(key: string, fallback: T): T {
   try {
@@ -507,6 +531,8 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const klineZoomScalesRef = useRef<KlineZoomScaleMap>(klineZoomScales);
   klineZoomScalesRef.current = klineZoomScales;
   const [klineZoomResetSeq, setKlineZoomResetSeq] = useState<number>(0);
+  const klineZoomResetSeqRef = useRef<number>(klineZoomResetSeq);
+  klineZoomResetSeqRef.current = klineZoomResetSeq;
   const [klineParams, setKlineParamsState] = useState<KlineIndicatorParams>(() => readKlineParams());
   const [subInd, setSubIndState] = useState<SubIndicator>(() => {
     const saved = readLS<SubIndicator>('folio.subInd', 'macd');
@@ -755,6 +781,17 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [toasts, dismissToast, confirmState, resolveConfirm]
   );
 
+  const klineZoomValue = useMemo<KlineZoomContextValue>(
+    () => ({
+      klineZoomScales,
+      setKlineZoomScale,
+      clearKlineZoomScale,
+      resetKlineZoomScales,
+      klineZoomResetSeq,
+    }),
+    [klineZoomScales, setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales, klineZoomResetSeq]
+  );
+
   const value = useMemo<PreferencesContextValue>(
     () => ({
       theme, resolvedTheme, setTheme, cycleTheme,
@@ -771,7 +808,11 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       klineStyle, setKlineStyle,
       klineCompare, setKlineCompare,
       klineRememberZoom, setKlineRememberZoom,
-      klineZoomScales, setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales, klineZoomResetSeq,
+      get klineZoomScales() { return klineZoomScalesRef.current; },
+      setKlineZoomScale,
+      clearKlineZoomScale,
+      resetKlineZoomScales,
+      get klineZoomResetSeq() { return klineZoomResetSeqRef.current; },
       klineParams, updateKlineParams, resetKlineParams,
       subInd, setSubInd,
       subInd2, setSubInd2,
@@ -797,7 +838,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       klineScale, setKlineScale, klineStyle, setKlineStyle,
       klineCompare, setKlineCompare,
       klineRememberZoom, setKlineRememberZoom,
-      klineZoomScales, setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales, klineZoomResetSeq,
+      setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales,
       klineParams, updateKlineParams, resetKlineParams,
       subInd, setSubInd, subInd2, setSubInd2, showBoll, setShowBoll,
       klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
@@ -809,7 +850,9 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   return (
     <PreferencesContext.Provider value={value}>
-      <OverlayNotificationsContext.Provider value={notificationsValue}>{children}</OverlayNotificationsContext.Provider>
+      <KlineZoomContext.Provider value={klineZoomValue}>
+        <OverlayNotificationsContext.Provider value={notificationsValue}>{children}</OverlayNotificationsContext.Provider>
+      </KlineZoomContext.Provider>
     </PreferencesContext.Provider>
   );
 };
@@ -817,6 +860,12 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
 export function usePreferences() {
   const ctx = useContext(PreferencesContext);
   if (!ctx) throw new Error('usePreferences must be used within PreferencesProvider');
+  return ctx;
+}
+
+export function useKlineZoom() {
+  const ctx = useContext(KlineZoomContext);
+  if (!ctx) throw new Error('useKlineZoom must be used within PreferencesProvider');
   return ctx;
 }
 

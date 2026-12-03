@@ -25,8 +25,9 @@ import (
 )
 
 const (
-	detailCacheTTL    = 10 * time.Minute
-	detailCacheMax    = 256
+	detailCacheTTL      = 10 * time.Minute
+	detailCacheStaleTTL = 2 * time.Hour
+	detailCacheMax      = 256
 	liveQuoteCacheMax = 512
 	fundRefreshGap    = 12 * time.Hour
 	actionRefreshGap  = 7 * 24 * time.Hour
@@ -766,25 +767,17 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 	// never show blank or days-old prices!
 	q, _ := s.resolveLiveQuote(ctx, sym, force)
 
-	var entry detailCacheEntry
-	cacheHit := false
-	if !force {
-		s.mu.RLock()
-		if hit, ok := s.detailCache[sym]; ok && time.Since(hit.at) < detailCacheTTL {
-			entry = hit
-			cacheHit = true
+	fetchDetail := func(callCtx context.Context, liveQ domain.Quote) detailCacheEntry {
+		var stat domain.FundamentalData
+		hasStat := false
+		if s.store != nil {
+			stat, hasStat, _ = s.store.GetFundamental(callCtx, sym)
 		}
-		s.mu.RUnlock()
-	}
-
-	if !cacheHit {
-		allF, _ := s.store.GetFundamentals(ctx)
-		stat := allF[sym]
-		isNonHeldStat := stat.Symbol == ""
+		isNonHeldStat := !hasStat || stat.Symbol == ""
 		if isNonHeldStat {
 			stat.Symbol = sym
 		}
-		isETF := detectIsETF(sym, stat, q)
+		isETF := detectIsETF(sym, stat, liveQ)
 
 		var (
 			resMu      sync.Mutex
@@ -805,7 +798,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 		var g errgroup.Group
 		if s.schwabCli != nil && s.schwabCli.Enabled() {
 			g.Go(func() error {
-				if sf, err := s.schwabCli.GetInstrumentFundamentals(ctx, sym); err == nil && len(sf) > 0 {
+				if sf, err := s.schwabCli.GetInstrumentFundamentals(callCtx, sym); err == nil && len(sf) > 0 {
 					resMu.Lock()
 					schwabFund = sf
 					resMu.Unlock()
@@ -822,7 +815,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 
 			if stat.Industry == "" || stat.Sector == "" {
 				g.Go(func() error {
-					if pData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/owner-plate", nil); err == nil {
+					if pData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/owner-plate", nil); err == nil {
 						ind, sec, plates := parseMoomooPlates(pData)
 						resMu.Lock()
 						if ind != "" {
@@ -843,7 +836,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 			// On-demand dividends for non-held symbols (not populated by held-only RefreshFundamentals)
 			if isNonHeldStat {
 				g.Go(func() error {
-					if dData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/dividends", nil); err == nil {
+					if dData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/corporate-actions/dividends", nil); err == nil {
 						recs := parseMoomooDividends(dData)
 						hist, ttm, cnt, lastEx, nextEx, nextPs, estNext := domain.ComputeDividendSummary(recs, nowET)
 						resMu.Lock()
@@ -863,7 +856,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 			if isETF {
 				if len(stat.Holdings) == 0 {
 					g.Go(func() error {
-						if hData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/top-holdings", nil); err == nil {
+						if hData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/etf/top-holdings", nil); err == nil {
 							h := parseMoomooETFHoldings(hData)
 							resMu.Lock()
 							stat.Holdings = h
@@ -874,7 +867,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				}
 				if len(stat.ETFDist) == 0 {
 					g.Go(func() error {
-						if distData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/investment-distribution", nil); err == nil {
+						if distData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/etf/investment-distribution", nil); err == nil {
 							d := parseMoomooETFDist(distData)
 							resMu.Lock()
 							stat.ETFDist = d
@@ -885,7 +878,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				}
 				if stat.Style == "" {
 					g.Go(func() error {
-						if sbData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/style-box", nil); err == nil {
+						if sbData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/etf/style-box", nil); err == nil {
 							st, sc, sz, tn := parseMoomooStyleBox(sbData)
 							resMu.Lock()
 							stat.Style, stat.StyleCode, stat.StyleSize, stat.StyleTone = st, sc, sz, tn
@@ -896,7 +889,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				}
 			} else {
 				g.Go(func() error {
-					if v, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/valuation/detail", url.Values{"valuation_type": {"1"}, "interval_type": {"3"}}); err == nil {
+					if v, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/valuation/detail", url.Values{"valuation_type": {"1"}, "interval_type": {"3"}}); err == nil {
 						pv := parseValuation(v)
 						resMu.Lock()
 						valuation = pv
@@ -907,7 +900,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 					return nil
 				})
 				g.Go(func() error {
-					if a, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/research/analyst-consensus", nil); err == nil {
+					if a, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/research/analyst-consensus", nil); err == nil {
 						pa := parseAnalyst(a)
 						resMu.Lock()
 						analyst = pa
@@ -919,7 +912,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				})
 				if isNonHeldStat {
 					g.Go(func() error {
-						if spData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/splits", nil); err == nil {
+						if spData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/corporate-actions/splits", nil); err == nil {
 							sp := parseMoomooSplits(spData)
 							resMu.Lock()
 							stat.Splits = sp
@@ -928,7 +921,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 						return nil
 					})
 					g.Go(func() error {
-						if bbData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/buybacks", url.Values{"limit": {"20"}}); err == nil {
+						if bbData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/corporate-actions/buybacks", url.Values{"limit": {"20"}}); err == nil {
 							bb := parseMoomooBuybacks(bbData)
 							resMu.Lock()
 							stat.Buybacks = bb
@@ -940,7 +933,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 			}
 
 			g.Go(func() error {
-				if sh, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/short/interest", url.Values{"count": {"3"}}); err == nil {
+				if sh, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/short/interest", url.Values{"count": {"3"}}); err == nil {
 					ps := parseShort(sh)
 					resMu.Lock()
 					shortData = ps
@@ -951,7 +944,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				return nil
 			})
 			g.Go(func() error {
-				if cp, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/company/profile", nil); err == nil {
+				if cp, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/company/profile", nil); err == nil {
 					pc := parseCompanyProfile(cp)
 					resMu.Lock()
 					profile = pc
@@ -962,7 +955,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				return nil
 			})
 			g.Go(func() error {
-				if fl, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/capital-distribution", nil); err == nil {
+				if fl, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/capital-distribution", nil); err == nil {
 					pf := parseCapitalFlow(fl)
 					resMu.Lock()
 					flowData = pf
@@ -980,7 +973,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 		if errs == nil {
 			errs = []string{}
 		}
-		entry = detailCacheEntry{
+		built := detailCacheEntry{
 			at:         time.Now(),
 			isETF:      isETF,
 			staticFund: stat,
@@ -992,7 +985,58 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 			flow:       flowData,
 			errors:     errs,
 		}
-		s.putDetailCache(sym, entry)
+		s.putDetailCache(sym, built)
+		return built
+	}
+
+	var entry detailCacheEntry
+	cacheHit := false
+	staleHit := false
+	if !force {
+		s.mu.RLock()
+		if hit, ok := s.detailCache[sym]; ok {
+			age := time.Since(hit.at)
+			if age < detailCacheTTL {
+				entry = hit
+				cacheHit = true
+			} else if age < detailCacheStaleTTL {
+				entry = hit
+				staleHit = true
+			}
+		}
+		s.mu.RUnlock()
+	}
+
+	sfKey := fmt.Sprintf("detail:%s:%v", sym, force)
+	if staleHit {
+		// Stale-While-Revalidate: return warm research profile immediately while refreshing upstream in background.
+		qSnap := q
+		go func() {
+			_, _, _ = s.researchSF.Do("detail:"+sym+":false", func() (any, error) {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				return fetchDetail(bgCtx, qSnap), nil
+			})
+		}()
+	} else if !cacheHit {
+		v, _, _ := s.researchSF.Do(sfKey, func() (any, error) {
+			if !force {
+				s.mu.RLock()
+				if hit, ok := s.detailCache[sym]; ok && time.Since(hit.at) < detailCacheTTL {
+					s.mu.RUnlock()
+					return hit, nil
+				}
+				s.mu.RUnlock()
+			}
+			callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
+			defer cancel()
+			return fetchDetail(callCtx, q), nil
+		})
+		if built, ok := v.(detailCacheEntry); ok {
+			entry = built
+		} else {
+			entry = fetchDetail(ctx, q)
+		}
 	}
 
 	// Build a fresh response map combining live quote metrics + cached research data (race-free)

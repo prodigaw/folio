@@ -327,3 +327,70 @@ func TestSchwabOAuthStateSessionBindingAndCachePoisoningGuard(t *testing.T) {
 		t.Fatalf("expected public, max-age=300 when public_url configured, got %q", recPub.Header().Get("Cache-Control"))
 	}
 }
+
+func TestResponseCachePrecompressesGzipAndServes304(t *testing.T) {
+	srv := &Server{
+		respCache: newResponseCache(32),
+	}
+	payload := map[string]any{
+		"symbol": "NVDA",
+		"blob":   strings.Repeat("ohlcv-data-payload-", 120),
+	}
+	computes := 0
+	h := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.writeCachedEndpoint(w, r, "test:nvda", "test:owner", time.Minute, true, false, func() (any, error) {
+			computes++
+			return payload, nil
+		}, nil)
+	}))
+
+	// 1. Cold miss: populates raw + pre-gzipped RAM cache
+	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	req1.Header.Set("Accept-Encoding", "gzip")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || rec1.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected 200 gzip on cold request, got code=%d enc=%q", rec1.Code, rec1.Header().Get("Content-Encoding"))
+	}
+	etag := rec1.Header().Get("ETag")
+	if etag == "" || computes != 1 {
+		t.Fatalf("expected non-empty ETag and 1 compute, got etag=%q computes=%d", etag, computes)
+	}
+	gr1, err := gzip.NewReader(rec1.Body)
+	if err != nil {
+		t.Fatalf("gzip decode 1 failed: %v", err)
+	}
+	decoded1, err := io.ReadAll(gr1)
+	_ = gr1.Close()
+	if err != nil || !strings.Contains(string(decoded1), `"NVDA"`) {
+		t.Fatalf("unexpected decoded payload 1: err=%v body=%q", err, string(decoded1))
+	}
+
+	// 2. Warm hit with Accept-Encoding: gzip serves cached pre-gzipped bytes without recomputing
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	req2.Header.Set("Accept-Encoding", "gzip")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || rec2.Header().Get("Content-Encoding") != "gzip" || computes != 1 {
+		t.Fatalf("expected cached gzip hit without recompute, got code=%d enc=%q computes=%d", rec2.Code, rec2.Header().Get("Content-Encoding"), computes)
+	}
+	gr2, err := gzip.NewReader(rec2.Body)
+	if err != nil {
+		t.Fatalf("gzip decode 2 failed: %v", err)
+	}
+	decoded2, err := io.ReadAll(gr2)
+	_ = gr2.Close()
+	if err != nil || string(decoded2) != string(decoded1) {
+		t.Fatalf("cached gzip payload mismatch: err=%v", err)
+	}
+
+	// 3. Conditional GET with matching ETag returns 0-byte 304 Not Modified without recomputing
+	req3 := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	req3.Header.Set("If-None-Match", etag)
+	req3.Header.Set("Accept-Encoding", "gzip")
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusNotModified || rec3.Body.Len() != 0 || computes != 1 {
+		t.Fatalf("expected 0-byte 304 without recompute, got code=%d len=%d computes=%d", rec3.Code, rec3.Body.Len(), computes)
+	}
+}
