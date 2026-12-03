@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -183,7 +182,7 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 		return q
 	}
 
-	fetchCandles := func(q url.Values) ([]domain.KlineBar, error) {
+	fetchCandles := func(q url.Values, barKType int) ([]domain.KlineBar, error) {
 		b, _, err := c.doJSON(ctx, http.MethodGet, "/marketdata/v1/pricehistory", q, nil, true)
 		if err != nil {
 			return nil, err
@@ -225,7 +224,7 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 				Volume: cd.Volume,
 			})
 		}
-		return normalizeSchwabBars(bars), nil
+		return normalizeSchwabBarsForKType(bars, barKType), nil
 	}
 
 	// Earliest positive epoch ms (1970-01-02 UTC) to request complete historical depth since IPO.
@@ -247,7 +246,7 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 		q.Set("frequency", freq)
 		q.Set("startDate", strconv.FormatInt(endAnchor.AddDate(0, 0, -lookbackDays).UnixMilli(), 10))
 		q.Set("endDate", strconv.FormatInt(endAnchor.UnixMilli(), 10))
-		bars, err := fetchCandles(q)
+		bars, err := fetchCandles(q, 1)
 		if err != nil || len(bars) == 0 {
 			q2 := buildBase()
 			q2.Set("periodType", "day")
@@ -257,7 +256,7 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 			if !endDay.IsZero() {
 				q2.Set("endDate", endMs)
 			}
-			if bars2, err2 := fetchCandles(q2); err2 == nil && len(bars2) > 0 {
+			if bars2, err2 := fetchCandles(q2, 1); err2 == nil && len(bars2) > 0 {
 				return bars2, nil
 			} else if err == nil {
 				err = err2
@@ -303,11 +302,14 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 
 	default: // 2=day, 3=week, 4=month, 11=quarter (from monthly), 5=year (from monthly)
 		freqType := "daily"
+		fetchKType := 2
 		switch ktype {
 		case 3:
 			freqType = "weekly"
+			fetchKType = 3
 		case 4, 5, 11:
 			freqType = "monthly"
+			fetchKType = 4
 		}
 
 		startMs := fullHistoryStartMs
@@ -322,7 +324,7 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 		qFull.Set("frequency", "1")
 		qFull.Set("startDate", startMs)
 		qFull.Set("endDate", endMs)
-		bars, err = fetchCandles(qFull)
+		bars, err = fetchCandles(qFull, fetchKType)
 
 		// Attempt 2: fallback to max 20-year period if Schwab rejects or returns empty for startDate range
 		if (err != nil || len(bars) == 0) && since.IsZero() {
@@ -334,7 +336,7 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 			if !endDay.IsZero() {
 				q20.Set("endDate", endMs)
 			}
-			bars20, err20 := fetchCandles(q20)
+			bars20, err20 := fetchCandles(q20, fetchKType)
 			if err20 == nil && len(bars20) > 0 {
 				bars, err = bars20, nil
 			} else if err != nil {
@@ -357,23 +359,15 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 	return bars, nil
 }
 
-// normalizeSchwabBars ensures timestamps are strictly ascending with duplicates collapsed.
+// normalizeSchwabBars ensures timestamps are strictly ascending with exact-timestamp duplicates collapsed.
 func normalizeSchwabBars(bars []domain.KlineBar) []domain.KlineBar {
-	if len(bars) <= 1 {
-		return bars
-	}
-	sort.Slice(bars, func(i, j int) bool {
-		return bars[i].Time < bars[j].Time
-	})
-	out := bars[:0]
-	for _, b := range bars {
-		if len(out) > 0 && out[len(out)-1].Time == b.Time {
-			out[len(out)-1] = b
-		} else {
-			out = append(out, b)
-		}
-	}
-	return out
+	return normalizeSchwabBarsForKType(bars, 1)
+}
+
+// normalizeSchwabBarsForKType ensures timestamps are strictly ascending and collapses duplicate
+// bars within the same calendar period (e.g. Schwab's 05:00 UTC preliminary EST bar vs 06:00 UTC settled CST bar).
+func normalizeSchwabBarsForKType(bars []domain.KlineBar, ktype int) []domain.KlineBar {
+	return domain.NormalizeKlineBars(bars, ktype)
 }
 
 // aggregateBarsToHourly combines sorted 30m bars into 60m OHLCV buckets.

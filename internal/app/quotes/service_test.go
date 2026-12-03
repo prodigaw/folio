@@ -795,3 +795,78 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 	}
 	_ = seenCurExtModes
 }
+
+func TestDailyKlineIncrementalMergeReplacesPreliminaryESTWithSettledCSTBar(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Seed 21 historical bars ending with a preliminary 05:00 UTC Dec 1 candle
+	base := time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC)
+	seed := make([]domain.KlineBar, 0, 21)
+	for i := 0; i < 20; i++ {
+		seed = append(seed, domain.KlineBar{
+			Time: base.AddDate(0, 0, i).Unix(), Open: 280, High: 285, Low: 278, Close: 282, Volume: 20_000_000,
+		})
+	}
+	dec1EST := time.Date(2026, 12, 1, 5, 0, 0, 0, time.UTC)
+	dec1CST := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
+	dec2EST := time.Date(2026, 12, 2, 5, 0, 0, 0, time.UTC)
+	dec2CST := time.Date(2026, 12, 2, 6, 0, 0, 0, time.UTC)
+	seed = append(seed, domain.KlineBar{
+		Time: dec1EST.Unix(), Open: 291.77, High: 298.15, Low: 291.25, Close: 295.00, Volume: 30_496_154,
+	})
+	if err := store.UpsertDailyKlineCache(ctx, "GOOG", seed, "schwab", false); err != nil {
+		t.Fatal(err)
+	}
+
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"empty": false,
+			"candles": []map[string]any{
+				{"datetime": dec1CST.UnixMilli(), "open": 291.77, "high": 298.15, "low": 291.25, "close": 296.60, "volume": 30_750_530},
+				{"datetime": dec2EST.UnixMilli(), "open": 295.32, "high": 296.38, "low": 287.55, "close": 288.49, "volume": 20_889_101},
+				{"datetime": dec2CST.UnixMilli(), "open": 295.32, "high": 296.38, "low": 287.55, "close": 288.49, "volume": 21_050_862},
+			},
+		})
+	}))
+	defer schwabSrv.Close()
+
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfgMgr := config.NewManager(cfg, false)
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	_ = sc.SaveTokens(ctx, schwab.TokenSet{
+		AccessToken: "tok", RefreshToken: "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+	})
+
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), nil, sc, nil)
+	bars, src, err := svc.Klines(ctx, "GOOG", 2, 0, false, false)
+	if err != nil {
+		t.Fatalf("Klines failed: %v", err)
+	}
+	if src != "schwab" || len(bars) != 22 {
+		t.Fatalf("expected 22 deduplicated daily bars (20 hist + Dec 1 + Dec 2), got len=%d src=%q", len(bars), src)
+	}
+	lastTwo := bars[len(bars)-2:]
+	if lastTwo[0].Time != dec1CST.Unix() || lastTwo[0].Close != 296.60 || lastTwo[0].Volume != 30_750_530 {
+		t.Fatalf("expected settled Dec 1 bar to replace preliminary EST bar, got %+v", lastTwo[0])
+	}
+	if lastTwo[1].Time != dec2CST.Unix() || lastTwo[1].Volume != 21_050_862 {
+		t.Fatalf("expected settled Dec 2 bar only, got %+v", lastTwo[1])
+	}
+
+	persisted, _, _, err := store.QueryDailyKlineCache(ctx, "GOOG")
+	if err != nil || len(persisted) != 22 {
+		t.Fatalf("expected SQLite kline_daily_cache to contain 22 unique-day rows, got len=%d err=%v", len(persisted), err)
+	}
+}

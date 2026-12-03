@@ -49,6 +49,72 @@ function entryTtlMs(ktype: number): number {
   return LONG_HORIZON_KTYPES.has(ktype) ? LONG_HORIZON_TTL_MS : INTRADAY_TTL_MS;
 }
 
+function periodBucketKey(tsSec: number, ktype: number): number {
+  if (!LONG_HORIZON_KTYPES.has(ktype) || !Number.isFinite(tsSec) || tsSec <= 0) {
+    return tsSec;
+  }
+  if (ktype === 2) {
+    return Math.floor(tsSec / 86400);
+  }
+  const d = new Date(tsSec * 1000);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  if (ktype === 4) {
+    return y * 12 + m;
+  }
+  if (ktype === 11) {
+    return y * 4 + Math.floor(m / 3);
+  }
+  if (ktype === 5) {
+    return y;
+  }
+  // ktype === 3 (weekly): UTC ISO week
+  const dayNum = (d.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
+  const thu = new Date(Date.UTC(y, m, d.getUTCDate() - dayNum + 3));
+  const firstThu = new Date(Date.UTC(thu.getUTCFullYear(), 0, 4));
+  const firstDayNum = (firstThu.getUTCDay() + 6) % 7;
+  const week1Mon = Date.UTC(thu.getUTCFullYear(), 0, 4 - firstDayNum);
+  const isoWeek = 1 + Math.round((thu.getTime() - week1Mon) / (7 * 86400 * 1000));
+  return thu.getUTCFullYear() * 100 + isoWeek;
+}
+
+/**
+ * Collapses duplicate bars falling in the same UTC calendar period (day/week/month/quarter/year),
+ * preserving the later (settled) bar. Returns the original array reference when already clean.
+ */
+export function deduplicateBarsByPeriod(bars: KlineBar[], ktype: number): KlineBar[] {
+  if (!LONG_HORIZON_KTYPES.has(ktype) || bars.length <= 1) {
+    return bars;
+  }
+  let hasDup = false;
+  let prevBucket = periodBucketKey(bars[0].t, ktype);
+  for (let i = 1; i < bars.length; i++) {
+    const bucket = periodBucketKey(bars[i].t, ktype);
+    if (bucket === prevBucket || bars[i].t < bars[i - 1].t) {
+      hasDup = true;
+      break;
+    }
+    prevBucket = bucket;
+  }
+  if (!hasDup) {
+    return bars;
+  }
+  const sorted = [...bars].sort((a, b) => a.t - b.t);
+  const out: KlineBar[] = [];
+  let lastBucket = NaN;
+  for (let i = 0; i < sorted.length; i++) {
+    const bar = sorted[i];
+    const bucket = periodBucketKey(bar.t, ktype);
+    if (out.length > 0 && bucket === lastBucket) {
+      out[out.length - 1] = bar;
+    } else {
+      out.push(bar);
+      lastBucket = bucket;
+    }
+  }
+  return out;
+}
+
 function hasStorage(): boolean {
   return typeof window !== 'undefined' && typeof localStorage !== 'undefined';
 }
@@ -133,6 +199,12 @@ function loadEntryFromStorage(key: string): StoredKlineEntry | undefined {
     if (Date.now() - parsed.savedAt > entryTtlMs(parsed.ktype)) {
       localStorage.removeItem(itemStorageKey(key));
       return undefined;
+    }
+    const deduped = deduplicateBarsByPeriod(parsed.bars, parsed.ktype);
+    if (deduped !== parsed.bars) {
+      parsed.bars = deduped;
+      dirtyKeys.add(key);
+      schedulePersist();
     }
     return parsed;
   } catch {
@@ -321,8 +393,11 @@ export function writeCachedKlines(
   if (!sym) return;
   ensureIndexLoaded();
   const key = buildKey(sym, res.ktype, extended, isDemo);
+  const dedupedBars = deduplicateBarsByPeriod(res.bars, res.ktype);
   const cappedBars =
-    res.bars.length > MAX_BARS_PER_ENTRY ? res.bars.slice(res.bars.length - MAX_BARS_PER_ENTRY) : res.bars;
+    dedupedBars.length > MAX_BARS_PER_ENTRY
+      ? dedupedBars.slice(dedupedBars.length - MAX_BARS_PER_ENTRY)
+      : dedupedBars;
 
   const existing = memCache.get(key) ?? (indexOrder.some((it) => it.key === key) ? loadEntryFromStorage(key) : undefined);
   // Avoid shrinking a fuller cached slice with a tiny preview slice (e.g. QuickPeek 90-bar fetch)

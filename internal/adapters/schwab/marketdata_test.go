@@ -84,9 +84,9 @@ func TestGetPriceHistoryFullHistoryAndHourlyAggregation(t *testing.T) {
 			return
 		}
 
-		// Simulate monthly candles
+		// Simulate monthly candles (1st of each month, matching Schwab's real monthly bar convention)
 		if q.Get("frequencyType") == "monthly" {
-			base := time.Date(2000, 1, 31, 16, 0, 0, 0, time.UTC)
+			base := time.Date(2000, 1, 1, 6, 0, 0, 0, time.UTC)
 			candles := make([]map[string]any, 0, 300)
 			for i := 0; i < 300; i++ {
 				ts := base.AddDate(0, i, 0).UnixMilli()
@@ -207,5 +207,77 @@ func TestGetPriceHistoryIntradayOmitsPeriodForLiveTodayCandles(t *testing.T) {
 	}
 	if len(seen5mQueries) != 1 {
 		t.Fatalf("expected single direct startDate+endDate query, got %d", len(seen5mQueries))
+	}
+}
+
+func TestGetPriceHistoryDeduplicatesDualTimestampDailyAndMonthlyCandles(t *testing.T) {
+	dec1EST := time.Date(2026, 12, 1, 5, 0, 0, 0, time.UTC).UnixMilli()
+	dec1CST := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC).UnixMilli()
+	dec2EST := time.Date(2026, 12, 2, 5, 0, 0, 0, time.UTC).UnixMilli()
+	dec2CST := time.Date(2026, 12, 2, 6, 0, 0, 0, time.UTC).UnixMilli()
+	nov1CST := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC).UnixMilli()
+	oct1CDT := time.Date(2026, 10, 1, 5, 0, 0, 0, time.UTC).UnixMilli()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
+		if q.Get("frequencyType") == "daily" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"empty": false,
+				"candles": []map[string]any{
+					{"datetime": dec1EST, "open": 157.035, "high": 159.98, "low": 155.57, "close": 156.795, "volume": 233018996},
+					{"datetime": dec1CST, "open": 157.035, "high": 159.98, "low": 155.57, "close": 156.67, "volume": 235478822},
+					{"datetime": dec2EST, "open": 156.5, "high": 158.0, "low": 155.0, "close": 157.1, "volume": 190000000},
+					{"datetime": dec2CST, "open": 156.5, "high": 158.0, "low": 155.0, "close": 157.25, "volume": 192500000},
+				},
+			})
+			return
+		}
+		if q.Get("frequencyType") == "monthly" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"empty": false,
+				"candles": []map[string]any{
+					{"datetime": oct1CDT, "open": 140, "high": 150, "low": 135, "close": 148, "volume": 1000},
+					{"datetime": nov1CST, "open": 148, "high": 155, "low": 145, "close": 152, "volume": 2000},
+					{"datetime": dec1EST, "open": 152, "high": 160, "low": 150, "close": 156, "volume": 2900},
+					{"datetime": dec1CST, "open": 152, "high": 160, "low": 150, "close": 157, "volume": 3000},
+				},
+			})
+			return
+		}
+		http.Error(w, "unexpected query", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	cli := newTestSchwabClient(t, srv.URL)
+
+	daily, err := cli.GetPriceHistory(context.Background(), "NVDA", 2, 0, false)
+	if err != nil {
+		t.Fatalf("daily GetPriceHistory failed: %v", err)
+	}
+	if len(daily) != 2 {
+		t.Fatalf("expected 2 deduplicated daily bars (Dec 1 & Dec 2), got %d: %+v", len(daily), daily)
+	}
+	if daily[0].Time != dec1CST/1000 || daily[0].Close != 156.67 || daily[0].Volume != 235478822 {
+		t.Fatalf("expected settled 06:00 UTC Dec 1 bar, got %+v", daily[0])
+	}
+	if daily[1].Time != dec2CST/1000 || daily[1].Close != 157.25 || daily[1].Volume != 192500000 {
+		t.Fatalf("expected settled 06:00 UTC Dec 2 bar, got %+v", daily[1])
+	}
+
+	monthly, err := cli.GetPriceHistory(context.Background(), "NVDA", 4, 0, false)
+	if err != nil {
+		t.Fatalf("monthly GetPriceHistory failed: %v", err)
+	}
+	if len(monthly) != 3 || monthly[2].Close != 157 || monthly[2].Volume != 3000 {
+		t.Fatalf("expected 3 deduplicated monthly bars, got %+v", monthly)
+	}
+
+	quarterly, err := cli.GetPriceHistory(context.Background(), "NVDA", 11, 0, false)
+	if err != nil {
+		t.Fatalf("quarterly GetPriceHistory failed: %v", err)
+	}
+	if len(quarterly) != 1 || quarterly[0].Volume != 6000 {
+		t.Fatalf("expected single Q4 bar with non-doubled volume 6000, got %+v", quarterly)
 	}
 }

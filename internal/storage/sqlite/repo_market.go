@@ -479,7 +479,10 @@ func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]doma
 			latestUpd = t
 		}
 	}
-	return bars, src, latestUpd, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, "", time.Time{}, err
+	}
+	return domain.NormalizeKlineBars(bars, 2), src, latestUpd, nil
 }
 
 // UpsertDailyKlineCache persists daily OHLCV bars for symbol. When replaceAll is true (e.g. split adjustment),
@@ -495,11 +498,28 @@ func (s *Store) UpsertDailyKlineCache(ctx context.Context, symbol string, bars [
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	const maxCachedSymbols = 120
 
+	normalized := domain.NormalizeKlineBars(bars, 2)
+	if len(normalized) == 0 {
+		return nil
+	}
+
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
 		if replaceAll {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM kline_daily_cache WHERE symbol = ?`, sym); err != nil {
 				return err
 			}
+		}
+		var delSameDayStmt *sql.Stmt
+		if !replaceAll {
+			var err error
+			delSameDayStmt, err = tx.PrepareContext(ctx, `
+				DELETE FROM kline_daily_cache
+				WHERE symbol = ? AND bar_ts >= ? AND bar_ts < ? AND bar_ts <> ?
+			`)
+			if err != nil {
+				return err
+			}
+			defer delSameDayStmt.Close()
 		}
 		stmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO kline_daily_cache (symbol, bar_ts, open, high, low, close, volume, source, updated_at)
@@ -518,9 +538,15 @@ func (s *Store) UpsertDailyKlineCache(ctx context.Context, symbol string, bars [
 		}
 		defer stmt.Close()
 
-		for _, b := range bars {
+		for _, b := range normalized {
 			if b.Time <= 0 || b.Close <= 0 {
 				continue
+			}
+			if delSameDayStmt != nil {
+				dayStart, dayEnd := domain.UTCDayBounds(b.Time)
+				if _, err := delSameDayStmt.ExecContext(ctx, sym, dayStart, dayEnd, b.Time); err != nil {
+					return err
+				}
 			}
 			if _, err := stmt.ExecContext(ctx, sym, b.Time, b.Open, b.High, b.Low, b.Close, b.Volume, source, nowISO); err != nil {
 				return err

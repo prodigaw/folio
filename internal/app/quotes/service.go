@@ -988,7 +988,7 @@ func isIntradayKType(ktype int) bool {
 }
 
 func isLongHorizonKType(ktype int) bool {
-	return ktype == 2 || ktype == 3 || ktype == 4 || ktype == 5 || ktype == 11
+	return domain.IsLongHorizonKType(ktype)
 }
 
 // SyntheticKlines returns deterministic synthetic OHLCV bars without hitting any external upstream API.
@@ -1189,7 +1189,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 						// Corporate split / adjustment detected: fall through to full refresh and replace cache
 						slog.Info("detected price adjustment divergence in daily kline cache, triggering full refresh", "symbol", sym)
 					} else {
-						bars = mergeKlineBars(persistedDaily, tailBars)
+						bars = domain.MergeKlineBars(persistedDaily, tailBars, 2)
 						usedIncremental = true
 						if s.store != nil {
 							_ = s.store.UpsertDailyKlineCache(fetchCtx, sym, tailBars, "schwab", false)
@@ -1309,7 +1309,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				// If we have deep persisted history, merge recent moomoo tail to preserve full depth
 				src := "moomoo"
 				if ktype == 2 && endStr == "" && len(persistedDaily) > len(bars) && !hasSplitAdjustmentDivergence(persistedDaily, bars) {
-					bars = mergeKlineBars(persistedDaily, bars)
+					bars = domain.MergeKlineBars(persistedDaily, bars, 2)
 					src = "cache+moomoo"
 				}
 				if endStr == "" && isLongHorizonKType(ktype) {
@@ -1616,24 +1616,10 @@ func (s *Service) intradayNeedsFreshnessFallback(bars []domain.KlineBar, extende
 	return false
 }
 
-// mergeKlineBars merges supplemental bars into base bars sorted ascending by timestamp,
+// mergeKlineBars merges supplemental intraday bars into base bars sorted ascending by timestamp,
 // preferring newer supplemental bars on duplicate timestamps.
 func mergeKlineBars(base, extra []domain.KlineBar) []domain.KlineBar {
-	combined := make([]domain.KlineBar, 0, len(base)+len(extra))
-	combined = append(combined, base...)
-	combined = append(combined, extra...)
-	sort.SliceStable(combined, func(i, j int) bool {
-		return combined[i].Time < combined[j].Time
-	})
-	out := combined[:0]
-	for _, b := range combined {
-		if len(out) > 0 && out[len(out)-1].Time == b.Time {
-			out[len(out)-1] = b
-		} else {
-			out = append(out, b)
-		}
-	}
-	return out
+	return domain.MergeKlineBars(base, extra, 1)
 }
 
 // enrichLivePeriodBar appends or updates the current in-progress daily/weekly/monthly/quarterly/yearly

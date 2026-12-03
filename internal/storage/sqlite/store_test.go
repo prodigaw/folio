@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -394,6 +395,75 @@ func TestDailyKlineCacheUpsertAndReplace(t *testing.T) {
 	got2, _, _, err := st.QueryDailyKlineCache(ctx, "NVDA")
 	if err != nil || len(got2) != 1 || got2[0].Close != 53.5 {
 		t.Fatalf("replaceAll unexpected: %+v err=%v", got2, err)
+	}
+}
+
+func TestDailyKlineCacheDeduplicatesSameDayAndMigratesLegacyDuplicates(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "kline_dedup.db")
+	st, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dec1EST := time.Date(2026, 12, 1, 5, 0, 0, 0, time.UTC).Unix()
+	dec1CST := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC).Unix()
+	dec2EST := time.Date(2026, 12, 2, 5, 0, 0, 0, time.UTC).Unix()
+	dec2CST := time.Date(2026, 12, 2, 6, 0, 0, 0, time.UTC).Unix()
+
+	// 1. Seed preliminary 05:00 UTC Dec 1 candle
+	if err := st.UpsertDailyKlineCache(ctx, "GOOG", []domain.KlineBar{
+		{Time: dec1EST, Open: 291.77, High: 298.15, Low: 291.25, Close: 295.0, Volume: 30496154},
+	}, "schwab", false); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Incremental tail upsert brings settled 06:00 UTC Dec 1 + dual Dec 2 candles
+	if err := st.UpsertDailyKlineCache(ctx, "GOOG", []domain.KlineBar{
+		{Time: dec1CST, Open: 291.77, High: 298.15, Low: 291.25, Close: 296.6, Volume: 30750530},
+		{Time: dec2EST, Open: 295.32, High: 296.38, Low: 287.55, Close: 288.49, Volume: 20889101},
+		{Time: dec2CST, Open: 295.32, High: 296.38, Low: 287.55, Close: 288.49, Volume: 21050862},
+	}, "schwab", false); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _, err := st.QueryDailyKlineCache(ctx, "GOOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 deduplicated bars after incremental upsert, got %d: %+v", len(got), got)
+	}
+	if got[0].Time != dec1CST || got[0].Close != 296.6 || got[1].Time != dec2CST || got[1].Volume != 21050862 {
+		t.Fatalf("unexpected settled bars: %+v", got)
+	}
+
+	// 3. Simulate legacy v6 database containing duplicate 05:00 & 06:00 rows, then reopen to verify v7 migration purges them
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO kline_daily_cache (symbol, bar_ts, open, high, low, close, volume, source, updated_at)
+			VALUES ('AMAT', ?, 339.5, 340.0, 326.0, 331.23, 7153564, 'schwab', '2026-12-03T08:09:00Z'),
+			       ('AMAT', ?, 339.5, 340.0, 326.0, 331.23, 7176535, 'schwab', '2026-12-03T08:09:00Z')
+		`, dec2EST, dec2CST); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `PRAGMA user_version = 6`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	st2, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen for v7 migration: %v", err)
+	}
+	defer st2.Close()
+
+	amatBars, _, _, err := st2.QueryDailyKlineCache(ctx, "AMAT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(amatBars) != 1 || amatBars[0].Time != dec2CST || amatBars[0].Volume != 7176535 {
+		t.Fatalf("expected v7 migration to keep only settled 06:00 UTC AMAT bar, got %+v", amatBars)
 	}
 }
 

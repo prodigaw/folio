@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -580,7 +579,7 @@ func (c *RestClient) KlinesWithExtendedMode(ctx context.Context, code string, kt
 	if err != nil {
 		return nil, err
 	}
-	return parseMoomooKlineList(p), nil
+	return parseMoomooKlineList(p, ktype), nil
 }
 
 // CurKlines fetches the latest live OHLCV bars via /cur-kline with explicit extended_time mode
@@ -604,10 +603,10 @@ func (c *RestClient) CurKlines(ctx context.Context, code string, ktype, num int,
 	if err != nil {
 		return nil, err
 	}
-	return parseMoomooKlineList(p), nil
+	return parseMoomooKlineList(p, ktype), nil
 }
 
-func parseMoomooKlineList(p map[string]any) []domain.KlineBar {
+func parseMoomooKlineList(p map[string]any, ktype int) []domain.KlineBar {
 	dm := dataMap(p)
 	var list []any
 	for _, key := range []string{"kline_list", "list", "items"} {
@@ -648,10 +647,7 @@ func parseMoomooKlineList(p map[string]any) []domain.KlineBar {
 			Volume: toFloat(m["volume"]),
 		})
 	}
-	sort.Slice(bars, func(i, j int) bool {
-		return bars[i].Time < bars[j].Time
-	})
-	return bars
+	return domain.NormalizeKlineBars(bars, ktype)
 }
 
 func firstFloat(m map[string]any, keys ...string) float64 {

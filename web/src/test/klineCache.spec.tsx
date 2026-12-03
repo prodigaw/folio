@@ -194,4 +194,43 @@ describe('Client K-line SWR cache & HTML prefetch consumption', () => {
     expect(readKeys).not.toContain('folio.klineCache.item.v2.l:AAPL:2:0');
     getItemSpy.mockRestore();
   });
+
+  it('deduplicates same-day dual-timestamp candles on both write and cold localStorage hydration', () => {
+    const nov30 = Math.floor(Date.UTC(2026, 10, 30, 6, 0, 0) / 1000);
+    const dec1EST = Math.floor(Date.UTC(2026, 11, 1, 5, 0, 0) / 1000);
+    const dec1CST = Math.floor(Date.UTC(2026, 11, 1, 6, 0, 0) / 1000);
+    const dec2EST = Math.floor(Date.UTC(2026, 11, 2, 5, 0, 0) / 1000);
+    const dec2CST = Math.floor(Date.UTC(2026, 11, 2, 6, 0, 0) / 1000);
+
+    // Simulate pre-fix stale localStorage shard containing duplicate Dec 1 & Dec 2 candles
+    const key = 'l:GOOG:2:0';
+    const now = Date.now();
+    localStorage.setItem('folio.klineCache.idx.v2', JSON.stringify([{ key, ktype: 2, savedAt: now }]));
+    localStorage.setItem(
+      `folio.klineCache.item.v2.${key}`,
+      JSON.stringify({
+        key,
+        symbol: 'GOOG',
+        ktype: 2,
+        extended: false,
+        isDemo: false,
+        source: 'schwab',
+        savedAt: now,
+        bars: [
+          { t: nov30, o: 275.95, h: 292.46, l: 275.95, c: 291.78, v: 45000263 },
+          { t: dec1EST, o: 291.77, h: 298.15, l: 291.25, c: 296.6, v: 30496154 },
+          { t: dec1CST, o: 291.77, h: 298.15, l: 291.25, c: 296.6, v: 30750530 },
+          { t: dec2EST, o: 295.32, h: 296.38, l: 287.55, c: 288.49, v: 20889101 },
+          { t: dec2CST, o: 295.32, h: 296.38, l: 287.55, c: 288.49, v: 21050862 },
+        ],
+      })
+    );
+
+    resetKlineCacheForTest();
+    const hydrated = readCachedKlines('GOOG', 2, false, false);
+    expect(hydrated?.bars.length).toBe(3);
+    expect(hydrated?.bars.map((b) => b.t)).toEqual([nov30, dec1CST, dec2CST]);
+    expect(hydrated?.bars[1].v).toBe(30750530);
+    expect(hydrated?.bars[2].v).toBe(21050862);
+  });
 });

@@ -19,7 +19,7 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const CurrentSchemaVersion = 6
+const CurrentSchemaVersion = 7
 
 // Store manages a normalized WAL SQLite database with concurrent read connections
 // and a serialized writer handle (preventing SQLITE_BUSY under WAL without blocking reads!).
@@ -175,6 +175,12 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("normalize broker transaction scientific IDs: %w", err)
 	}
 
+	if curVersion < 7 {
+		if err := s.deduplicateDailyKlineCache(); err != nil {
+			return fmt.Errorf("deduplicate daily kline cache: %w", err)
+		}
+	}
+
 	if _, err := s.writer.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
@@ -267,6 +273,28 @@ func (s *Store) migrateScientificBrokerIDs() error {
 	}
 	committed = true
 	return nil
+}
+
+// deduplicateDailyKlineCache removes duplicate same-day rows from kline_daily_cache caused by
+// Schwab emitting both preliminary 05:00 UTC (EST midnight) and settled 06:00 UTC (CST midnight)
+// timestamps for the same trading date, preserving the freshest / settled candle per (symbol, UTC day).
+func (s *Store) deduplicateDailyKlineCache() error {
+	_, err := s.writer.Exec(`
+		DELETE FROM kline_daily_cache
+		WHERE rowid IN (
+			SELECT rowid FROM (
+				SELECT
+					rowid,
+					ROW_NUMBER() OVER (
+						PARTITION BY symbol, date(bar_ts, 'unixepoch')
+						ORDER BY updated_at DESC, volume DESC, bar_ts DESC
+					) AS rn
+				FROM kline_daily_cache
+			)
+			WHERE rn > 1
+		)
+	`)
+	return err
 }
 
 func normalizeSciIntString(s string) string {
