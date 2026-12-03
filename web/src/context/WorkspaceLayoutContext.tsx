@@ -271,18 +271,18 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     { id: 'pf-orders', type: 'portfolio_orders', span: 12, size: 'auto' },
   ];
 
-  // Research: 12 full-width K-line | 12 compact NBBO orderbook strip below | 5+7 | 12
+  // Research: 8+4 (or 9+3) equal-height terminal | 5+7 | 12
   const baseResearch: WidgetInstance[] = [
     {
       id: 'res-chart',
       type: 'research_chart',
-      span: 12,
+      span: preset === 'chart_focus' ? 9 : 8,
       size: preset === 'chart_focus' ? 'xl' : 'lg',
     },
     {
       id: 'res-book',
       type: 'research_orderbook',
-      span: 12,
+      span: preset === 'chart_focus' ? 3 : 4,
       size: 'auto',
     },
     { id: 'res-pos', type: 'research_position', span: 5, size: 'auto' },
@@ -407,12 +407,12 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
 
 export const LAYOUT_PRESETS: Array<{ id: LayoutPresetId; label: string; desc: string; density: DensityMode }> = [
   { id: 'balanced', label: '均衡全景', desc: '纯净总资产净值曲线 + Bento 全景热力图、重仓与组合脉搏', density: 'comfortable' },
-  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值曲线 + 放大版热力图与全宽交互 K 线', density: 'comfortable' },
+  { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值曲线 + 放大版热力图与 9/3 宽幅 K 线', density: 'comfortable' },
   { id: 'compact_trader', label: '高密盯盘', desc: '8/4 净值与异动首屏 + 紧凑间距、热力图、重仓与委托', density: 'compact' },
   { id: 'income_dividend', label: '股息现金流', desc: '突出总资产净值曲线、12 个月派息柱图、配置与除息日历', density: 'comfortable' },
 ];
 
-const LAYOUT_SCHEMA_VERSION = 6;
+const LAYOUT_SCHEMA_VERSION = 7;
 
 export function buildDefaultState(): WorkspaceLayoutState {
   return {
@@ -612,11 +612,13 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
               if (pk === 'radar' && wType === 'radar_spx' && cfg?.itemLimit === 5) {
                 cfg = { ...cfg, itemLimit: 4 };
               }
-              if (pk === 'research' && wType === 'research_chart' && (rawSpan === 8 || rawSpan === 9)) {
-                rawSpan = 12;
+            }
+            if (savedVersion === 6 && pk === 'research') {
+              if (wType === 'research_chart' && rawSpan === 12) {
+                rawSpan = 8;
               }
-              if (pk === 'research' && wType === 'research_orderbook' && (rawSpan === 3 || rawSpan === 4)) {
-                rawSpan = 12;
+              if (wType === 'research_orderbook' && rawSpan === 12) {
+                rawSpan = 4;
               }
             }
             return {

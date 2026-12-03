@@ -175,7 +175,7 @@ export const WIDGET_CATALOG: WidgetCatalogMeta[] = [
     description: '实时报价、盘前盘后、52W 区间、K 线均线与 B/S 成交标注',
     category: 'research',
     pages: ['research'],
-    defaultSpan: 12,
+    defaultSpan: 8,
     defaultSize: 'lg',
   },
   {
@@ -184,7 +184,7 @@ export const WIDGET_CATALOG: WidgetCatalogMeta[] = [
     description: '买卖盘力道对比、价差 Spread，点击档位自动带入限价单',
     category: 'research',
     pages: ['research'],
-    defaultSpan: 12,
+    defaultSpan: 4,
     defaultSize: 'auto',
   },
   {

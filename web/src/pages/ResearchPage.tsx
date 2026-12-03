@@ -631,13 +631,10 @@ export const ResearchPage: React.FC<{
               !bookMetrics ? (
                 <EmptyState compact title="当前暂无盘口报价" />
               ) : (
-                <div className="space-y-2.5 text-xs">
-                  {/* Compact Horizontal Imbalance & Spread Strip */}
-                  <div
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2"
-                    style={{ borderBottom: '1px solid var(--border)' }}
-                  >
-                    <div className="flex items-center gap-2 num text-xs shrink-0">
+                <div className="space-y-3 text-xs">
+                  {/* Imbalance & Spread Compact Strip */}
+                  <div className="space-y-2 pb-2.5" style={{ borderBottom: '1px solid var(--border)' }}>
+                    <div className="flex items-center justify-between gap-2 num text-xs">
                       <span style={{ color: 'var(--text-secondary)' }}>
                         价差：
                         <strong className="font-semibold" style={{ color: 'var(--text)' }}>
@@ -648,12 +645,17 @@ export const ResearchPage: React.FC<{
                       <Badge tone="neutral">{bookData?.source || 'NBBO'}</Badge>
                     </div>
 
-                    <div className="flex items-center gap-2.5 flex-1 sm:max-w-[380px] min-w-0">
-                      <span className="num text-[11.5px] font-semibold shrink-0" style={{ color: 'var(--market-up)' }}>
-                        买 {bookMetrics.bidRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalBidVol)})
-                      </span>
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between num text-[11.5px] font-semibold">
+                        <span style={{ color: 'var(--market-up)' }}>
+                          买 {bookMetrics.bidRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalBidVol)})
+                        </span>
+                        <span style={{ color: 'var(--market-down)' }}>
+                          卖 {bookMetrics.askRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalAskVol)})
+                        </span>
+                      </div>
                       <div
-                        className="h-2 flex-1 min-w-[64px] rounded-full overflow-hidden flex gap-0.5"
+                        className="h-2 rounded-full overflow-hidden flex gap-0.5"
                         style={{ backgroundColor: 'var(--surface-inset)' }}
                       >
                         <div
@@ -665,9 +667,6 @@ export const ResearchPage: React.FC<{
                           style={{ backgroundColor: 'var(--market-down)' }}
                         />
                       </div>
-                      <span className="num text-[11.5px] font-semibold shrink-0" style={{ color: 'var(--market-down)' }}>
-                        卖 {bookMetrics.askRatioPct.toFixed(0)}% ({fmtInt(bookMetrics.totalAskVol)})
-                      </span>
                     </div>
                   </div>
 
@@ -679,10 +678,10 @@ export const ResearchPage: React.FC<{
                     </span>
                   </div>
 
-                  {/* Interactive Compact Depth Ladder (default top 3 levels, expandable to full depth) */}
-                  <div className="grid grid-cols-2 gap-2">
+                  {/* Interactive Depth Ladder */}
+                  <div className="grid grid-cols-2 gap-1.5">
                     <div className="space-y-1">
-                      {(mobileFullDepth ? bookMetrics.bids : bookMetrics.bids.slice(0, 3)).map((b, i) => {
+                      {bookMetrics.bids.map((b, i) => {
                         const depthPct = Math.min(100, Math.max(8, (b.volume / bookMetrics.maxVol) * 100));
                         return (
                           <button
@@ -690,16 +689,17 @@ export const ResearchPage: React.FC<{
                             type="button"
                             disabled={!canTrade}
                             onClick={() => onOpenTrade({ symbol, side: 'BUY', order_type: 'LIMIT', price: b.price })}
-                            className="press relative overflow-hidden w-full min-h-[28px] flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 num text-[11.5px] cursor-pointer hover:brightness-110 disabled:cursor-default"
+                            className={`press relative overflow-hidden w-full min-h-[30px] md:min-h-[32px] items-center justify-between gap-1 rounded-lg px-2 py-1 num text-[11.5px] cursor-pointer hover:brightness-110 disabled:cursor-default ${
+                              i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
+                            }`}
                             style={{ backgroundColor: 'var(--surface-subtle)' }}
                           >
                             <div
                               className="absolute inset-y-0 right-0 pointer-events-none rounded-l-md"
                               style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-up-soft)' }}
                             />
-                            <span className="relative z-10 inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--market-up)' }}>
-                              <span className="text-[10px] opacity-60">B{i + 1}</span>
-                              <span>{fmtPrice(b.price)}</span>
+                            <span className="relative z-10 font-semibold" style={{ color: 'var(--market-up)' }}>
+                              {fmtPrice(b.price)}
                             </span>
                             <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
                               {fmtInt(b.volume)}
@@ -709,7 +709,7 @@ export const ResearchPage: React.FC<{
                       })}
                     </div>
                     <div className="space-y-1">
-                      {(mobileFullDepth ? bookMetrics.asks : bookMetrics.asks.slice(0, 3)).map((a, i) => {
+                      {bookMetrics.asks.map((a, i) => {
                         const depthPct = Math.min(100, Math.max(8, (a.volume / bookMetrics.maxVol) * 100));
                         return (
                           <button
@@ -717,16 +717,17 @@ export const ResearchPage: React.FC<{
                             type="button"
                             disabled={!canTrade}
                             onClick={() => onOpenTrade({ symbol, side: 'SELL', order_type: 'LIMIT', price: a.price })}
-                            className="press relative overflow-hidden w-full min-h-[28px] flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 num text-[11.5px] cursor-pointer hover:brightness-110 disabled:cursor-default"
+                            className={`press relative overflow-hidden w-full min-h-[30px] md:min-h-[32px] items-center justify-between gap-1 rounded-lg px-2 py-1 num text-[11.5px] cursor-pointer hover:brightness-110 disabled:cursor-default ${
+                              i >= 5 && !mobileFullDepth ? 'hidden md:flex' : 'flex'
+                            }`}
                             style={{ backgroundColor: 'var(--surface-subtle)' }}
                           >
                             <div
                               className="absolute inset-y-0 left-0 pointer-events-none rounded-r-md"
                               style={{ width: `${depthPct}%`, backgroundColor: 'var(--market-down-soft)' }}
                             />
-                            <span className="relative z-10 inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--market-down)' }}>
-                              <span className="text-[10px] opacity-60">A{i + 1}</span>
-                              <span>{fmtPrice(a.price)}</span>
+                            <span className="relative z-10 font-semibold" style={{ color: 'var(--market-down)' }}>
+                              {fmtPrice(a.price)}
                             </span>
                             <span className="relative z-10 truncate" style={{ color: 'var(--text-secondary)' }}>
                               {fmtInt(a.volume)}
@@ -736,23 +737,19 @@ export const ResearchPage: React.FC<{
                       })}
                     </div>
                   </div>
-                  {(bookMetrics.bids.length > 3 || bookMetrics.asks.length > 3) && (
-                    <div className="flex justify-center pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setMobileFullDepth((v) => !v)}
-                        className="press h-7 rounded-full px-3.5 text-[11.5px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          color: 'var(--text-secondary)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
-                      >
-                        {mobileFullDepth
-                          ? '收起至精简三档'
-                          : `展开全部 ${Math.max(bookMetrics.bids.length, bookMetrics.asks.length)} 档盘口`}
-                      </button>
-                    </div>
+                  {(bookMetrics.bids.length > 5 || bookMetrics.asks.length > 5) && (
+                    <button
+                      type="button"
+                      onClick={() => setMobileFullDepth((v) => !v)}
+                      className="md:hidden press w-full h-8 rounded-full text-[11.5px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        color: 'var(--text-secondary)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
+                    >
+                      {mobileFullDepth ? '收起至五档盘口' : '展开全部十档盘口'}
+                    </button>
                   )}
                 </div>
               )
