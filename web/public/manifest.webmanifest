@@ -12,31 +12,31 @@
   "theme_color": "#f4f5f7",
   "icons": [
     {
-      "src": "/icon-192.png?v=2",
+      "src": "/icon-192.png?v=3",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-192.png?v=2",
+      "src": "/icon-maskable-192.png?v=3",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/icon-512.png?v=2",
+      "src": "/icon-512.png?v=3",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png?v=2",
+      "src": "/icon-maskable-512.png?v=3",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/icon.svg?v=2",
+      "src": "/icon.svg?v=3",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
@@ -48,42 +48,42 @@
       "short_name": "驾驶舱",
       "description": "查看总净值曲线、SPY/QQQ 基准对比与持仓热力图",
       "url": "/cockpit",
-      "icons": [{ "src": "/icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/icon-192.png?v=3", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "个股深度投研",
       "short_name": "个股投研",
       "description": "K 线工作台、十档盘口、财报预期与主力资金流",
       "url": "/research/NVDA",
-      "icons": [{ "src": "/icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/icon-192.png?v=3", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "持仓与委托",
       "short_name": "持仓组合",
       "description": "跨券商持仓明细、ETF X-Ray 穿透与实盘委托",
       "url": "/portfolio",
-      "icons": [{ "src": "/icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/icon-192.png?v=3", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "HIFO 账本与分红",
       "short_name": "税务账本",
       "description": "HIFO 税务批次、已实现盈亏与股息日历",
       "url": "/ledger",
-      "icons": [{ "src": "/icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/icon-192.png?v=3", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "美股市场雷达",
       "short_name": "市场雷达",
       "description": "美股自选池、异动榜单与财报宏观日历",
       "url": "/radar",
-      "icons": [{ "src": "/icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/icon-192.png?v=3", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "策略与风控实验室",
       "short_name": "策略实验室",
       "description": "HIFO 税损收割、多券商再平衡、压力测试与组合简报",
       "url": "/lab",
-      "icons": [{ "src": "/icon-192.png?v=2", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/icon-192.png?v=3", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

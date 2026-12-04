@@ -10,11 +10,20 @@
 // - Static brand icons & manifest: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.15';
+const SHELL_CACHE = 'folio-shell-v4.16';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
 const NAV_NETWORK_TIMEOUT_MS = 1800;
-const ICON_PATHS = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']);
+const ICON_PATHS = new Set([
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-192.png',
+  '/icon-maskable-512.png',
+  '/apple-touch-icon.png',
+  '/favicon-32.png',
+  '/manifest.webmanifest',
+]);
 const ENTRY_SCRIPT_RE = /\/assets\/index-[^"'\s>]+\.js/;
 
 self.addEventListener('install', (event) => {
