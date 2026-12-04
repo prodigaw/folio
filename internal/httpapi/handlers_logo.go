@@ -26,12 +26,12 @@ import (
 )
 
 const (
-	logoCacheTTL     = 30 * 24 * time.Hour
-	logoMissTTL      = 6 * time.Hour
-	logoMaxBodyBytes = 512 * 1024
-	logoFetchTimeout = 6 * time.Second
-	logoDiskMaxFiles = 1000
-	logoDiskMaxBytes = 50 << 20
+	logoCacheTTL      = 30 * 24 * time.Hour
+	logoMissTTL       = 6 * time.Hour
+	logoMaxBodyBytes  = 512 * 1024
+	logoFetchTimeout  = 6 * time.Second
+	logoDiskMaxFiles  = 1000
+	logoDiskMaxBytes  = 50 << 20
 	logoMaxDimension  = 1024
 	logoMaxPixels     = 512 * 512
 	logoMaxMissCache  = 1024

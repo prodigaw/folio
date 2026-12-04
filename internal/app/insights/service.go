@@ -28,12 +28,12 @@ const (
 	detailCacheTTL      = 10 * time.Minute
 	detailCacheStaleTTL = 2 * time.Hour
 	detailCacheMax      = 256
-	liveQuoteCacheMax = 512
-	fundRefreshGap    = 12 * time.Hour
-	actionRefreshGap  = 7 * 24 * time.Hour
-	calTTL            = 30 * time.Minute
-	moversTTL         = 3 * time.Minute
-	tradingDaysTTL    = 12 * time.Hour
+	liveQuoteCacheMax   = 512
+	fundRefreshGap      = 12 * time.Hour
+	actionRefreshGap    = 7 * 24 * time.Hour
+	calTTL              = 30 * time.Minute
+	moversTTL           = 3 * time.Minute
+	tradingDaysTTL      = 12 * time.Hour
 )
 
 var macroCN = map[string]string{

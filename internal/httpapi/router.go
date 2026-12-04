@@ -502,7 +502,7 @@ func (s *Server) handleSecurityTxt(w http.ResponseWriter, r *http.Request) {
 	if s.cfgMgr != nil {
 		contact = sanitizeSecurityContact(s.cfgMgr.Current().App.SecurityContact)
 	}
-	expires := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, 180).Format(time.RFC3339)
+	expires := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 180).Format(time.RFC3339)
 
 	var b strings.Builder
 	b.WriteString("Contact: ")

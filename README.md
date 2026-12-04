@@ -27,8 +27,8 @@
 | 层级 | 技术选型 | 核心职责 |
 | :--- | :--- | :--- |
 | **后端服务与 CLI** | **Go 1.26** (`net/http`, `shopspring/decimal`, `gorilla/websocket`, `golang.org/x/crypto`, `golang.org/x/sync`, `gopkg.in/yaml.v3`) | 单静态二进制（内嵌 `time/tzdata` 与 SQLite Schema）、多券商同步调度、风控委托、SSE 广播、只读 MCP 端点 |
-| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`** | 28 张规范化物理表（Schema v6）、4 路只读连接池 + 串行 `BEGIN IMMEDIATE` 写连接、券商/账户物理隔离 |
-| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Nova 日夜双主题工作台（默认浅色）、内联 `/api/v1/bootstrap` 预取、ETag 304 与 Brotli/GZip 预压缩、12 列可拖拽网格与 Hybrid SW v4.12 |
+| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`** | 28 张规范化物理表（Schema v7）、4 路只读连接池 + 串行 `BEGIN IMMEDIATE` 写连接、券商/账户物理隔离 |
+| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Nova Bento 日夜双主题工作台（默认浅色）、内联 `/api/v1/bootstrap` 预取、ETag 304 与 Brotli/GZip 预压缩、12 列可拖拽网格与 Network-First Hybrid SW v4.15 |
 | **安全与鉴权** | Argon2id / AES-256-GCM / RFC 6238 TOTP MFA / SSRF 防护 / Origin CSRF / 分级限流 | 单用户强认证、密钥加密落盘、可吊销会话表、防源站 IP 伪造与匿名只读演示模式 |
 
 ```mermaid
@@ -44,7 +44,7 @@ flowchart LR
     QT["Quotes Coalescer (3s) & Insights"]
     LD["HIFO / FIFO / AVG Ledger & Lab"]
     TR["Guarded Trading Engine"]
-    DB[("SQLite WAL<br/>28 Tables · Schema v6")]
+    DB[("SQLite WAL<br/>28 Tables · Schema v7")]
     API["HTTP API · SSE · Logo Proxy · /mcp · /api/ai/v1/*"]
   end
 
@@ -181,7 +181,7 @@ cp config.example.yaml config.yaml
 
 | 分组 | 支持的环境变量 |
 | :--- | :--- |
-| **基础运行** | `APP_HOST`、`APP_PORT`、`APP_DATA_DIR`、`APP_DISPLAY_TIMEZONE`、`LEDGER_COST_BASIS_METHOD` |
+| **基础运行** | `APP_HOST`、`APP_PORT`、`APP_DATA_DIR`、`APP_DISPLAY_TIMEZONE`、`APP_PUBLIC_URL`、`APP_SECURITY_CONTACT`、`LEDGER_COST_BASIS_METHOD` |
 | **Schwab** | `SCHWAB_MODE`、`SCHWAB_CLIENT_ID`、`SCHWAB_CLIENT_SECRET`、`SCHWAB_REDIRECT_URI`、`SCHWAB_PROXY` |
 | **IBKR** | `IBKR_ENABLED`、`IBKR_MODE`、`IBKR_BASE_URL`、`IBKR_MCP_URL`、`IBKR_OAUTH_REDIRECT_URI`、`IBKR_OAUTH_SCOPE`、`IBKR_KEEPALIVE_SECONDS`、`IBKR_ACCOUNT_IDS`、`IBKR_VERIFY_SSL`、`IBKR_FRACTIONAL_ENABLED`、`IBKR_AUTO_CONFIRM_WARNINGS`、`IBKR_FLEX_TOKEN`、`IBKR_FLEX_QUERY_ID` |
 | **moomoo** | `MOOMOO_ENABLED`、`MOOMOO_APPKEY_ID`、`MOOMOO_APPKEY_PEM`、`MOOMOO_GROUP` |
@@ -282,7 +282,7 @@ python scripts/deploy.py rollback-prev  # 回滚至上一可用版本
 │   ├── domain/               # 核心领域模型、HIFO 税务批次、绩效归因、策略实验室、X-Ray、模糊检索
 │   ├── httpapi/              # REST API、SSE 网关、Logo 缓存代理、只读 MCP 端点、安全中间件与集成测试
 │   ├── security/             # Argon2id、TOTP MFA、AES-256-GCM、CSRF、SSRF 防护、分级限流
-│   └── storage/sqlite/       # 28 表 Schema v6（读写连接分离 + WAL）与仓储实现
+│   └── storage/sqlite/       # 28 表 Schema v7（读写连接分离 + WAL）与仓储实现
 ├── web/                      # React 19 + TypeScript + Vite 6 + Tailwind v4 + KLineChart v10 前端 SPA（含 Hybrid SW）
 ├── scripts/                  # 本地构建（build.ps1）、实时端到端验收（verify-live.ps1）与原子生产部署（deploy.py）
 ├── docs/                     # 架构设计（ARCHITECTURE.md）、演进记录（PROGRESS.md）与旧版归档（archive/）

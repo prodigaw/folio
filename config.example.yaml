@@ -8,6 +8,8 @@ app:
   display_timezone: Asia/Shanghai
   market_timezone: America/New_York
   data_dir: data
+  public_url: ""             # 可选：公网根 URL（如 https://folio.example.com），用于规范 OAuth 回调与安全声明
+  security_contact: ""       # 可选：/.well-known/security.txt 公开安全联系地址（mailto: 或 https://）
   cors_origins: []           # 留空默认仅同源，按需填写精确 Origin（绝不使用通配 *）
   trusted_proxies: ["127.0.0.1", "::1"]
 
