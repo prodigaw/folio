@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="web/public/icon.svg" width="96" height="96" alt="Folio logo" />
+<img src="web/public/icon-512.png" width="96" height="96" alt="Folio logo" />
 
 # Folio Workstation
 
