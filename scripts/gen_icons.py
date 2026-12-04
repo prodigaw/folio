@@ -4,9 +4,10 @@ Concept: dark obsidian terminal tile with subtle horizontal grid lines,
 glowing emerald equity pulse polyline with area wash, and luminous live endpoint node.
 
 Usage (from repo root):
-    python scripts/gen_icons.py                      # write web/public assets
-    python scripts/gen_icons.py --preview DIR        # write preview sheet only
-    python scripts/gen_icons.py --with-preview DIR   # write public assets + preview sheet
+    python scripts/gen_icons.py                         # write web/public assets
+    python scripts/gen_icons.py --preview DIR           # write preview sheet only
+    python scripts/gen_icons.py --with-preview DIR      # write public assets + preview sheet
+    python scripts/gen_icons.py --android-res DIR       # write Android mipmap + adaptive icon into res/
 
 Rendering uses Playwright + local Chrome/Edge so PNGs match the SVG exactly.
 """
@@ -23,18 +24,16 @@ RX = 116
 POINTS = [(92, 352), (160, 304), (214, 328), (286, 226), (338, 262), (420, 150)]
 GRID_YS = (128, 224, 320, 416)
 
+ANDROID_MIPMAPS = [
+    ("mipmap-mdpi", 48),
+    ("mipmap-hdpi", 72),
+    ("mipmap-xhdpi", 96),
+    ("mipmap-xxhdpi", 144),
+    ("mipmap-xxxhdpi", 192),
+]
 
-def svg(full_bleed: bool = False, maskable_inset: bool = False, uid: str = "e") -> str:
-    """Build Scheme E (Pulse Terminal) SVG markup.
 
-    - full_bleed=False: rounded-square tile (rx=116) with subtle edge highlight
-      for icon.svg, icon-192.png, icon-512.png, favicon-32.png.
-    - full_bleed=True, maskable_inset=False: full-bleed square for apple-touch-icon.png
-      (iOS applies its own squircle mask).
-    - full_bleed=True, maskable_inset=True: full-bleed square with the foreground pulse
-      scaled to 82% around center (256, 256) so Android circular/adaptive masks never
-      clip the endpoint node or glow halo.
-    """
+def _pulse_geometry() -> tuple[str, str, int, int]:
     line = " ".join(f"{x},{y}" for x, y in POINTS)
     area = (
         f"M{POINTS[0][0]},{POINTS[0][1]} "
@@ -42,6 +41,12 @@ def svg(full_bleed: bool = False, maskable_inset: bool = False, uid: str = "e") 
         + f" L{POINTS[-1][0]},512 L{POINTS[0][0]},512 Z"
     )
     end_x, end_y = POINTS[-1]
+    return line, area, end_x, end_y
+
+
+def svg(full_bleed: bool = False, maskable_inset: bool = False, uid: str = "e") -> str:
+    """Build Scheme E (Pulse Terminal) SVG markup."""
+    line, area, end_x, end_y = _pulse_geometry()
 
     clip_def = (
         ""
@@ -67,8 +72,11 @@ def svg(full_bleed: bool = False, maskable_inset: bool = False, uid: str = "e") 
     <circle cx="{end_x}" cy="{end_y}" r="24" fill="#ecfdf5"/>"""
 
     if maskable_inset:
-        # Scale 0.82 around canvas center (256, 256): translate(256,256) scale(0.82) translate(-256,-256)
-        pulse_block = f'    <g transform="translate(256 256) scale(0.82) translate(-256 -256)">\n{pulse_inner}\n    </g>'
+        pulse_block = (
+            f'    <g transform="translate(256 256) scale(0.82) translate(-256 -256)">\n'
+            f"{pulse_inner}\n"
+            f"    </g>"
+        )
     else:
         pulse_block = pulse_inner
 
@@ -104,6 +112,58 @@ def svg(full_bleed: bool = False, maskable_inset: bool = False, uid: str = "e") 
 """
 
 
+def svg_adaptive_bg(uid: str = "abg") -> str:
+    """Android 8+ adaptive icon background layer (108dp full-bleed obsidian + grid)."""
+    grid = "\n".join(
+        f'  <line x1="0" y1="{y}" x2="512" y2="{y}" stroke="#ffffff" stroke-opacity="0.05" stroke-width="3"/>'
+        for y in (112, 184, 256, 328, 400)
+    )
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="{uid}-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#11141c"/>
+      <stop offset="1" stop-color="#040507"/>
+    </linearGradient>
+    <radialGradient id="{uid}-hl" cx="0.30" cy="0.22" r="0.68">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#{uid}-bg)"/>
+  <rect width="512" height="512" fill="url(#{uid}-hl)"/>
+{grid}
+</svg>
+"""
+
+
+def svg_adaptive_fg(uid: str = "afg") -> str:
+    """Android 8+ adaptive icon foreground layer (transparent canvas, 62% scale in 66dp safe zone)."""
+    line, area, end_x, end_y = _pulse_geometry()
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="{uid}-ar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34d399" stop-opacity="0.38"/>
+      <stop offset="0.8" stop-color="#34d399" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="{uid}-ln" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#10b981"/>
+      <stop offset="1" stop-color="#a7f3d0"/>
+    </linearGradient>
+    <filter id="{uid}-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+  </defs>
+  <g transform="translate(256 256) scale(0.62) translate(-256 -256)">
+    <path d="{area}" fill="url(#{uid}-ar)"/>
+    <polyline points="{line}" fill="none" stroke="#34d399" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" filter="url(#{uid}-glow)" opacity="0.7"/>
+    <polyline points="{line}" fill="none" stroke="url(#{uid}-ln)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="{end_x}" cy="{end_y}" r="44" fill="#34d399" opacity="0.22"/>
+    <circle cx="{end_x}" cy="{end_y}" r="24" fill="#ecfdf5"/>
+  </g>
+</svg>
+"""
+
+
 def render(
     jobs: list[tuple[str, int, pathlib.Path]],
     extra_html: tuple[str, pathlib.Path] | None = None,
@@ -122,6 +182,7 @@ def render(
             browser = p.chromium.launch()
         page = browser.new_page(device_scale_factor=1)
         for markup, size, out in jobs:
+            out.parent.mkdir(parents=True, exist_ok=True)
             page.set_viewport_size({"width": size, "height": size})
             body = markup.replace("<svg ", f'<svg width="{size}" height="{size}" ', 1)
             page.set_content(
@@ -142,6 +203,8 @@ def preview_sheet() -> str:
     rounded = svg(full_bleed=False, maskable_inset=False, uid="p")
     apple = svg(full_bleed=True, maskable_inset=False, uid="a")
     maskable = svg(full_bleed=True, maskable_inset=True, uid="m")
+    ad_bg = svg_adaptive_bg("pbg").replace("<svg ", '<svg width="240" height="240" ', 1)
+    ad_fg = svg_adaptive_fg("pfg").replace("<svg ", '<svg width="240" height="240" ', 1)
 
     tiles = []
     for size in (256, 180, 96, 48, 32, 16):
@@ -150,18 +213,23 @@ def preview_sheet() -> str:
 
     mask_circle = maskable.replace("<svg ", '<svg width="160" height="160" ', 1)
     ios_tile = apple.replace("<svg ", '<svg width="160" height="160" ', 1)
+    adaptive_box = f"<div class='ad-inner'>{ad_bg}<div class='ad-fg'>{ad_fg}</div></div>"
     return f"""<html><head><meta charset="utf-8"><style>
 body{{margin:0;padding:32px;font:13px system-ui;display:flex;flex-direction:column;gap:28px;background:#e5e7eb}}
 .row{{display:flex;align-items:flex-end;gap:28px;padding:24px;border-radius:20px;flex-wrap:wrap}}
 .light{{background:#f4f5f7;color:#555}} .dark{{background:#07080b;color:#aaa}}
 .t{{display:flex;flex-direction:column;align-items:center;gap:8px}}
-.circle{{width:160px;height:160px;border-radius:50%;overflow:hidden}}
-.squircle{{width:160px;height:160px;border-radius:36px;overflow:hidden}}
+.circle{{width:160px;height:160px;border-radius:50%;overflow:hidden;position:relative}}
+.squircle{{width:160px;height:160px;border-radius:36px;overflow:hidden;position:relative}}
+.ad-inner{{width:240px;height:240px;position:absolute;top:-40px;left:-40px}}
+.ad-fg{{position:absolute;inset:0}}
 </style></head><body>
 <div class='row light'>{''.join(tiles)}</div>
 <div class='row dark'>{''.join(tiles)}
-<div class='t'><div class='circle'>{mask_circle}</div><span>maskable · circle</span></div>
-<div class='t'><div class='squircle'>{ios_tile}</div><span>apple-touch · iOS</span></div></div>
+<div class='t'><div class='circle'>{mask_circle}</div><span>PWA maskable · circle</span></div>
+<div class='t'><div class='squircle'>{ios_tile}</div><span>apple-touch · iOS</span></div>
+<div class='t'><div class='circle'>{adaptive_box}</div><span>Android adaptive · circle</span></div>
+<div class='t'><div class='squircle'>{adaptive_box}</div><span>Android adaptive · squircle</span></div></div>
 </body></html>"""
 
 
@@ -170,12 +238,17 @@ def main() -> None:
     ap.add_argument(
         "--preview",
         type=pathlib.Path,
-        help="write icon-preview.png into this dir and skip public assets",
+        help="write icon-preview.png into this dir and skip web/public assets",
     )
     ap.add_argument(
         "--with-preview",
         type=pathlib.Path,
-        help="write public assets and a preview sheet",
+        help="write web/public assets and a preview sheet",
+    )
+    ap.add_argument(
+        "--android-res",
+        type=pathlib.Path,
+        help="write Android mipmap-*/ic_launcher.png + mipmap-anydpi-v26 adaptive icon into this res/ dir",
     )
     args = ap.parse_args()
 
@@ -184,17 +257,40 @@ def main() -> None:
     maskable_bleed = svg(full_bleed=True, maskable_inset=True, uid="e")
 
     jobs: list[tuple[str, int, pathlib.Path]] = []
-    if not args.preview:
+    write_web = not args.preview and not args.android_res
+    if write_web:
         (PUBLIC / "icon.svg").write_text(rounded, encoding="utf-8", newline="\n")
         print("wrote web/public/icon.svg")
-        jobs = [
-            (rounded, 192, PUBLIC / "icon-192.png"),
-            (rounded, 512, PUBLIC / "icon-512.png"),
-            (maskable_bleed, 192, PUBLIC / "icon-maskable-192.png"),
-            (maskable_bleed, 512, PUBLIC / "icon-maskable-512.png"),
-            (apple_bleed, 180, PUBLIC / "apple-touch-icon.png"),
-            (rounded, 32, PUBLIC / "favicon-32.png"),
-        ]
+        jobs.extend(
+            [
+                (rounded, 192, PUBLIC / "icon-192.png"),
+                (rounded, 512, PUBLIC / "icon-512.png"),
+                (maskable_bleed, 192, PUBLIC / "icon-maskable-192.png"),
+                (maskable_bleed, 512, PUBLIC / "icon-maskable-512.png"),
+                (apple_bleed, 180, PUBLIC / "apple-touch-icon.png"),
+                (rounded, 32, PUBLIC / "favicon-32.png"),
+            ]
+        )
+
+    if args.android_res:
+        res = args.android_res
+        for folder, size in ANDROID_MIPMAPS:
+            jobs.append((maskable_bleed, size, res / folder / "ic_launcher.png"))
+        jobs.append((svg_adaptive_bg(), 432, res / "drawable-nodpi" / "ic_launcher_bg.png"))
+        jobs.append((svg_adaptive_fg(), 432, res / "drawable-nodpi" / "ic_launcher_fg.png"))
+        anydpi = res / "mipmap-anydpi-v26"
+        anydpi.mkdir(parents=True, exist_ok=True)
+        (anydpi / "ic_launcher.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '    <background android:drawable="@drawable/ic_launcher_bg" />\n'
+            '    <foreground android:drawable="@drawable/ic_launcher_fg" />\n'
+            "</adaptive-icon>\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        print("wrote", anydpi / "ic_launcher.xml")
+
     prev_dir = args.preview or args.with_preview
     extra = None
     if prev_dir:
