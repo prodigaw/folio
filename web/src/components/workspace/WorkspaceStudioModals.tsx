@@ -30,7 +30,7 @@ import {
 import { getCatalogMeta, WIDGET_CATALOG } from '../../context/workspaceLayoutCatalog';
 import { usePreferences } from '../../context/PreferencesContext';
 import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
-import { Badge, Button, EmptyState, IconButton, Modal, SegmentedControl, Switch } from '../ui/Primitives';
+import { Badge, Button, EmptyState, IconButton, Modal, SegmentedControl, SelectPopover, Switch } from '../ui/Primitives';
 
 const PAGE_LABELS: Record<PageKey, string> = {
   cockpit: '驾驶舱',
@@ -645,15 +645,18 @@ const WidgetEditorModal: React.FC = () => {
                 <label className="block text-xs" style={{ color: 'var(--text-muted)' }}>
                   追踪指标
                 </label>
-                <select
+                <SelectPopover<'total_assets' | 'annual_dividend' | 'cash'>
+                  fullWidth
+                  size="md"
+                  ariaLabel="目标追踪指标"
                   value={goalMetric}
-                  onChange={(e) => setGoalMetric(e.target.value as 'total_assets' | 'annual_dividend' | 'cash')}
-                  className="field"
-                >
-                  <option value="total_assets">含现金总净资产</option>
-                  <option value="annual_dividend">预估年化现金股息</option>
-                  <option value="cash">账户现金储备</option>
-                </select>
+                  onChange={setGoalMetric}
+                  options={[
+                    { value: 'total_assets', label: '含现金总净资产' },
+                    { value: 'annual_dividend', label: '预估年化现金股息' },
+                    { value: 'cash', label: '账户现金储备' },
+                  ]}
+                />
               </div>
               <div className="space-y-1">
                 <label className="block text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -721,21 +724,23 @@ const WidgetEditorModal: React.FC = () => {
                     placeholder="按钮名称"
                     className="field h-8 text-xs sm:col-span-4"
                   />
-                  <select
-                    value={sc.kind}
-                    onChange={(e) =>
-                      setShortcuts((prev) =>
-                        prev.map((x, idx) =>
-                          idx === i ? { ...x, kind: e.target.value as 'route' | 'external' | 'action' } : x
-                        )
-                      )
-                    }
-                    className="field h-8 text-xs sm:col-span-3 px-2"
-                  >
-                    <option value="route">站内路由</option>
-                    <option value="external">外部链接</option>
-                    <option value="action">系统动作</option>
-                  </select>
+                  <div className="sm:col-span-3">
+                    <SelectPopover<'route' | 'external' | 'action'>
+                      fullWidth
+                      size="xs"
+                      ariaLabel="快捷入口类型"
+                      popoverMinWidth={150}
+                      value={sc.kind}
+                      onChange={(val) =>
+                        setShortcuts((prev) => prev.map((x, idx) => (idx === i ? { ...x, kind: val } : x)))
+                      }
+                      options={[
+                        { value: 'route', label: '站内路由' },
+                        { value: 'external', label: '外部链接' },
+                        { value: 'action', label: '系统动作' },
+                      ]}
+                    />
+                  </div>
                   <div className="flex items-center gap-1.5 sm:col-span-5">
                     <input
                       type="text"

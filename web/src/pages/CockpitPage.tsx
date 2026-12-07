@@ -38,6 +38,7 @@ import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import { CopyAiMarkdownButton } from '../components/ui/CopyAiMarkdownButton';
 import {
+  AnimatedNumber,
   Badge,
   Button,
   Card,
@@ -51,7 +52,10 @@ import {
   StatTile,
 } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
+import { DataTableContainer } from '../components/ui/DataTable';
+import { InlineMomentumSparkline, SymmetricPnlBar } from '../components/portfolio/InlineTrendVisuals';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
+import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
 
 type CockpitTab = 'overview' | 'holdings' | 'accounts' | 'activity';
 const COCKPIT_TABS: CockpitTab[] = ['overview', 'holdings', 'accounts', 'activity'];
@@ -423,7 +427,12 @@ export const CockpitPage: React.FC<{
 
                       <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
                         <div className="num text-[32px] sm:text-[40px] font-bold tracking-[-0.025em] leading-none">
-                          {fmtMoney(scoped.total, privacy)}
+                          <AnimatedNumber
+                            value={scoped.total}
+                            format={(v) => fmtMoney(v, privacy)}
+                            fallback={privacy ? '••••' : '—'}
+                            disabled={privacy}
+                          />
                         </div>
                         <div
                           className="flex items-center gap-2"
@@ -933,27 +942,39 @@ export const CockpitPage: React.FC<{
                 </div>
 
                 {/* Desktop high-clarity table with hover quick actions */}
-                <div className="hidden md:block overflow-x-auto max-h-[460px] overflow-y-auto">
-                  <table className="w-full dense-table text-left">
+                <DataTableContainer
+                  className="hidden md:block"
+                  maxHeightClass="max-h-[460px] overflow-y-auto"
+                  keyboardHint
+                  canTrade={canTrade}
+                >
+                  <table className="w-full dense-table [&_th]:!px-2 [&_td]:!px-2 text-left">
                     <thead className="sticky top-0 z-10">
                       <tr>
-                        <th>标的</th>
-                        <th className="text-right">成本价</th>
+                        <th className="sticky-col-first">标的</th>
+                        <th className="text-right hidden @[900px]:table-cell">成本价</th>
                         <th className="text-right">现价</th>
+                        <th className="text-right hidden @[680px]:table-cell">20D 走势</th>
                         <th className="text-right">今日</th>
                         <th className="text-right">市值</th>
                         <th className="text-right">总浮盈</th>
-                        <th className="text-right hidden @[880px]:table-cell">52W 区间</th>
+                        <th className="text-right hidden @[980px]:table-cell">52W 区间</th>
                         <th className="text-right">权重</th>
                         <th className="text-right whitespace-nowrap">操作</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {topList.map((p) => (
+                      {topList.map((p, rowIdx) => (
                         <tr
                           key={p.symbol}
+                          ref={(el) => topHoldingsKb.registerRowRef(p.symbol, el)}
+                          data-kb-focused={topHoldingsKb.activeKey === p.symbol ? 'true' : undefined}
                           {...getPrefetchHandlers(p.symbol)}
-                          onClick={() => onQuickPeek(p.symbol)}
+                          onClick={() => {
+                            topHoldingsKb.setActiveIndex(rowIdx);
+                            onQuickPeek(p.symbol);
+                          }}
+                          onFocus={() => topHoldingsKb.setActiveIndex(rowIdx)}
                           onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
@@ -964,13 +985,13 @@ export const CockpitPage: React.FC<{
                           }}
                           className="cursor-pointer"
                         >
-                          <td>
+                          <td className="sticky-col-first">
                             <div className="flex items-center gap-2">
                               <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
                               <span className="num text-[13.5px] font-bold">{p.symbol}</span>
                               {(p.cn_name || p.description) && (
                                 <span
-                                  className="hidden @[640px]:inline text-xs truncate max-w-[96px] @[980px]:max-w-[140px]"
+                                  className="hidden @[640px]:inline text-xs truncate max-w-[78px] @[900px]:max-w-[130px]"
                                   style={{ color: 'var(--text-muted)' }}
                                 >
                                   {p.cn_name || p.description}
@@ -978,32 +999,47 @@ export const CockpitPage: React.FC<{
                               )}
                             </div>
                           </td>
-                          <td className="num text-right font-medium" style={{ color: 'var(--text-secondary)' }}>
+                          <td className="num text-right font-medium hidden @[900px]:table-cell" style={{ color: 'var(--text-secondary)' }}>
                             {fmtPrice(p.avg_cost, privacy)}
                           </td>
-                          <td className="num text-right font-medium">
+                          <td className="num text-right font-medium whitespace-nowrap">
                             <PriceTick value={p.last_price}>{fmtPrice(p.last_price)}</PriceTick>
                           </td>
-                          <td className="num text-right">
+                          <td className="text-right hidden @[680px]:table-cell">
+                            <InlineMomentumSparkline
+                              symbol={p.symbol}
+                              lastPrice={p.last_price}
+                              dayPct={p.day_change_pct}
+                              momentum={p.momentum}
+                              isDemo={Boolean(state?.is_demo)}
+                              width={52}
+                              height={19}
+                            />
+                          </td>
+                          <td className="num text-right whitespace-nowrap">
                             <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
                           </td>
-                          <td className="num text-right font-semibold">{fmtMoney(p.market_value, privacy)}</td>
-                          <td
-                            className="num text-right font-medium"
-                            style={{ color: directionColor(p.unrealized_pl) }}
-                          >
-                            {fmtMoney(p.unrealized_pl, privacy, true)}
+                          <td className="num text-right font-semibold whitespace-nowrap">{fmtMoney(p.market_value, privacy)}</td>
+                          <td className="num text-right whitespace-nowrap">
+                            <div className="inline-flex flex-col items-end gap-0.5">
+                              <span className="font-medium" style={{ color: directionColor(p.unrealized_pl) }}>
+                                {fmtMoney(p.unrealized_pl, privacy, true)}
+                              </span>
+                              {maxTopHoldingsAbsPl > 0 && (
+                                <SymmetricPnlBar value={p.unrealized_pl} maxAbs={maxTopHoldingsAbsPl} width={44} height={4} />
+                              )}
+                            </div>
                           </td>
-                          <td className="text-right hidden @[880px]:table-cell">
+                          <td className="text-right hidden @[980px]:table-cell">
                             <Range52WBar price={p.last_price} low={p.fund?.w52l} high={p.fund?.w52h} className="w-14" />
                           </td>
-                          <td className="num text-right">
+                          <td className="num text-right whitespace-nowrap">
                             {p.weight !== null ? (
                               <div className="inline-flex items-center justify-end gap-1.5">
                                 <ProgressBar
                                   value={Math.min(100, Math.max(6, p.weight))}
                                   height="xs"
-                                  className="w-9 hidden @[740px]:block"
+                                  className="w-9 hidden @[920px]:block"
                                 />
                                 <span className="font-semibold">{p.weight.toFixed(1)}%</span>
                               </div>
@@ -1038,7 +1074,7 @@ export const CockpitPage: React.FC<{
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </DataTableContainer>
               </>
             )}
           </Card>
@@ -1104,7 +1140,31 @@ export const CockpitPage: React.FC<{
 
   const realizedVal = ledgerData?.summary?.total_realized_pl ?? 0;
   const mobileCorePositions = sortedByWeight.slice(0, 6);
+  const topHoldingsWidget = cockpitWidgets.find((w) => w.type === 'top_holdings');
+  const topHoldingsLimit = Number(topHoldingsWidget?.config?.itemLimit ?? 8);
+  const topHoldingsList = useMemo(
+    () => sortedByWeight.slice(0, topHoldingsLimit),
+    [sortedByWeight, topHoldingsLimit]
+  );
+  const maxTopHoldingsAbsPl = useMemo(
+    () => topHoldingsList.reduce((acc, p) => Math.max(acc, Math.abs(p.unrealized_pl ?? 0)), 0),
+    [topHoldingsList]
+  );
+  const topHoldingsKb = useTableKeyboardNav({
+    items: topHoldingsList,
+    getKey: (p) => p.symbol,
+    enabled: isDesktopViewport && !editMode && Boolean(topHoldingsWidget),
+    onQuickPeek: (p) => onQuickPeek(p.symbol),
+    onOpenResearch: (p) => navigate(`/research/${encodeURIComponent(p.symbol)}`),
+    onBuy: canTrade
+      ? (p) => onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
+      : undefined,
+    onSell: canTrade
+      ? (p) => onOpenTrade({ symbol: p.symbol, side: 'SELL', account_hash: p.lots[0]?.account_id })
+      : undefined,
+  });
 
+  const hasActivityWidgets = hasWidget('catalysts') || hasWidget('recent_orders');
   const mobileTabs: Array<{ value: CockpitTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { value: 'overview', label: '净值总览', icon: <Activity className="h-3.5 w-3.5" /> },
     {
@@ -1114,12 +1174,16 @@ export const CockpitPage: React.FC<{
       badge: scoped.positions.length || undefined,
     },
     { value: 'accounts', label: '账户配置', icon: <PieChart className="h-3.5 w-3.5" /> },
-    {
-      value: 'activity',
-      label: '催化委托',
-      icon: <CalendarClock className="h-3.5 w-3.5" />,
-      badge: allCatalysts.length > 0 ? allCatalysts.length : undefined,
-    },
+    ...(hasActivityWidgets
+      ? [
+          {
+            value: 'activity' as CockpitTab,
+            label: '催化委托',
+            icon: <CalendarClock className="h-3.5 w-3.5" />,
+            badge: allCatalysts.length > 0 ? allCatalysts.length : undefined,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -1200,7 +1264,12 @@ export const CockpitPage: React.FC<{
                 </div>
 
                 <div className="num text-[32px] font-bold tracking-[-0.03em] leading-[1.08]">
-                  {fmtMoney(scoped.total, privacy)}
+                  <AnimatedNumber
+                    value={scoped.total}
+                    format={(v) => fmtMoney(v, privacy)}
+                    fallback={privacy ? '••••' : '—'}
+                    disabled={privacy}
+                  />
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">

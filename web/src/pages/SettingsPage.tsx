@@ -12,7 +12,6 @@ import {
   Database,
   Download,
   ExternalLink,
-  EyeOff,
   FileSpreadsheet,
   Gauge,
   Globe,
@@ -22,7 +21,6 @@ import {
   LogIn,
   LogOut,
   Maximize2,
-  Palette,
   RefreshCw,
   RotateCcw,
   Save,
@@ -30,7 +28,6 @@ import {
   SlidersHorizontal,
   Smartphone,
   Timer,
-  TrendingUp,
   Type,
   Upload,
   UserCheck,
@@ -40,12 +37,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, downloadEndpointFile } from '../api/client';
 import {
   usePreferences,
-  type AccentPreset,
   type BenchmarkSymbol,
   type KlineRange,
   type SubIndicator,
-  type ThemeMode,
-  type UpDownMode,
 } from '../context/PreferencesContext';
 import {
   useWorkspaceLayout,
@@ -66,27 +60,23 @@ import {
   QueryErrorPanel,
   SectionHeader,
   SegmentedControl,
+  SelectPopover,
   Skeleton,
   StatTile,
   Switch,
 } from '../components/ui/Primitives';
 import { ChartIndicatorModal, countActiveKlineIndicators } from '../components/charts/ChartIndicatorModal';
 import { MfaSecurityCard } from '../components/settings/MfaSecurityCard';
+import {
+  SETTING_ICON_TONE_STYLE as ICON_TONE_STYLE,
+  SettingRow,
+  SettingsAppearanceSection,
+  SettingsGroup,
+} from '../components/settings/SettingsAppearanceSection';
 import { CopyAiMarkdownButton } from '../components/ui/CopyAiMarkdownButton';
 
 type SettingsTab = 'prefs' | 'brokers' | 'system';
 const SETTINGS_TABS: SettingsTab[] = ['prefs', 'brokers', 'system'];
-
-type IconTone = 'accent' | 'info' | 'success' | 'warning' | 'danger' | 'neutral';
-
-const ICON_TONE_STYLE: Record<IconTone, React.CSSProperties> = {
-  accent: { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' },
-  info: { backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' },
-  success: { backgroundColor: 'var(--status-success-soft)', color: 'var(--status-success)' },
-  warning: { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' },
-  danger: { backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' },
-  neutral: { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' },
-};
 
 export const SettingsPage: React.FC<{
   session?: SessionInfo;
@@ -103,16 +93,7 @@ export const SettingsPage: React.FC<{
   const qc = useQueryClient();
   const invalidate = useInvalidatePortfolio();
   const {
-    theme,
-    setTheme,
-    accentPreset,
-    setAccentPreset,
-    editorialSerif,
-    setEditorialSerif,
-    updown,
-    setUpdown,
     privacy,
-    setPrivacy,
     refreshSec,
     setRefreshSec,
     klineRange,
@@ -372,114 +353,7 @@ export const SettingsPage: React.FC<{
       {tab === 'prefs' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-            <SettingsGroup
-              title="外观与市场配色"
-              description="行情涨跌色与系统成功/危险提示完全解耦"
-            >
-              <SettingRow
-                icon={<Palette className="h-4 w-4" />}
-                tone="accent"
-                label="界面主题"
-                desc="浅色暖纸 / 深色曜石 / 跟随系统"
-              >
-                <SegmentedControl<ThemeMode>
-                  size="xs"
-                  value={theme}
-                  onChange={setTheme}
-                  options={[
-                    { value: 'light', label: '浅色' },
-                    { value: 'dark', label: '深色' },
-                    { value: 'system', label: '跟随系统' },
-                  ]}
-                />
-              </SettingRow>
-
-              <SettingRow
-                icon={<TrendingUp className="h-4 w-4" />}
-                tone="success"
-                label="涨跌色彩方案"
-                desc="仅切换行情涨跌色，不影响撤单/风控告警颜色"
-              >
-                <SegmentedControl<UpDownMode>
-                  size="xs"
-                  value={updown}
-                  onChange={setUpdown}
-                  options={[
-                    { value: 'us', label: '美股 (绿涨红跌)' },
-                    { value: 'cn', label: 'A 股 (红涨绿跌)' },
-                  ]}
-                />
-              </SettingRow>
-
-              <SettingRow
-                icon={<Palette className="h-4 w-4" />}
-                tone="accent"
-                label="Meridian 强调色"
-                desc="自定义焦点高亮色，与行情涨跌色与系统告警完全隔离"
-              >
-                <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="界面强调色">
-                  {(
-                    [
-                      { id: 'bronze', label: '古铜金', swatch: '#8a5d24' },
-                      { id: 'obsidian', label: '炭墨', swatch: '#3f3b36' },
-                      { id: 'cobalt', label: '钴蓝', swatch: '#2457a6' },
-                      { id: 'emerald', label: '翡翠', swatch: '#0f766e' },
-                    ] as Array<{ id: AccentPreset; label: string; swatch: string }>
-                  ).map((preset) => {
-                    const active = accentPreset === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        onClick={() => setAccentPreset(preset.id)}
-                        className="press inline-flex items-center gap-1.5 h-7 rounded-[8px] px-2.5 text-[11.5px] font-semibold cursor-pointer transition-colors"
-                        style={
-                          active
-                            ? {
-                                backgroundColor: 'var(--surface-raised)',
-                                color: 'var(--text)',
-                                boxShadow: 'inset 0 0 0 1.5px var(--accent)',
-                              }
-                            : {
-                                backgroundColor: 'var(--surface-subtle)',
-                                color: 'var(--text-secondary)',
-                                boxShadow: 'inset 0 0 0 1px var(--border)',
-                              }
-                        }
-                      >
-                        <span
-                          className="h-2.5 w-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: preset.swatch }}
-                        />
-                        <span>{preset.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </SettingRow>
-
-              <SettingRow
-                icon={<Type className="h-4 w-4" />}
-                tone="neutral"
-                label="私人银行衬线标题"
-                desc="使用 Instrument Serif 修饰页面标题与品牌字标，数据数字保持等宽清晰"
-                inlineControl
-              >
-                <Switch checked={editorialSerif} onChange={setEditorialSerif} label="私人银行衬线标题" />
-              </SettingRow>
-
-              <SettingRow
-                icon={<EyeOff className="h-4 w-4" />}
-                tone="info"
-                label="隐私金额遮罩"
-                desc="隐藏净资产、现金、已实现盈亏与成本价参考线"
-                inlineControl
-              >
-                <Switch checked={privacy} onChange={setPrivacy} label="隐私金额遮罩" />
-              </SettingRow>
-            </SettingsGroup>
+            <SettingsAppearanceSection />
 
             <SettingsGroup
               title="分析与图表默认参数"
@@ -1345,72 +1219,72 @@ export const SettingsPage: React.FC<{
                   </FieldBlock>
 
                   <FieldBlock label="行情提供源 (Moomoo → Schwab 兜底)" icon={<Activity className="h-3.5 w-3.5" />}>
-                    <select
+                    <SelectPopover
+                      fullWidth
+                      size="md"
                       disabled={isDemo}
+                      ariaLabel="行情提供源"
                       value={form.quotes_provider}
-                      onChange={(e) => setForm({ ...form, quotes_provider: e.target.value })}
-                      className="field disabled:opacity-50"
-                    >
-                      {settingsData.options.quotes_provider.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setForm({ ...form, quotes_provider: val })}
+                      options={settingsData.options.quotes_provider.map((p) => ({ value: p, label: p }))}
+                    />
                   </FieldBlock>
 
                   <FieldBlock label="税务成本默认算法 (HIFO)" icon={<Calculator className="h-3.5 w-3.5" />}>
-                    <select
+                    <SelectPopover<CostBasisMethod>
+                      fullWidth
+                      size="md"
                       disabled={isDemo}
+                      ariaLabel="税务成本默认算法"
                       value={form.cost_basis_method}
-                      onChange={(e) => setForm({ ...form, cost_basis_method: e.target.value as CostBasisMethod })}
-                      className="field disabled:opacity-50"
-                    >
-                      {(settingsData.options.cost_basis_method ?? ['hifo', 'fifo', 'avg']).map((m) => (
-                        <option key={m} value={m}>
-                          {m === 'avg' ? '均价' : m.toUpperCase()}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setForm({ ...form, cost_basis_method: val })}
+                      options={(settingsData.options.cost_basis_method ?? ['hifo', 'fifo', 'avg']).map((m) => ({
+                        value: m as CostBasisMethod,
+                        label: m === 'avg' ? '均价 (AVG)' : m.toUpperCase(),
+                      }))}
+                    />
                   </FieldBlock>
 
                   <FieldBlock label="展示时区" icon={<Globe className="h-3.5 w-3.5" />}>
-                    <select
+                    <SelectPopover
+                      fullWidth
+                      size="md"
                       disabled={isDemo}
+                      ariaLabel="展示时区"
                       value={form.display_timezone}
-                      onChange={(e) => setForm({ ...form, display_timezone: e.target.value })}
-                      className="field disabled:opacity-50"
-                    >
-                      {settingsData.options.display_timezone.map((tz) => (
-                        <option key={tz} value={tz}>
-                          {tz}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setForm({ ...form, display_timezone: val })}
+                      options={settingsData.options.display_timezone.map((tz) => ({ value: tz, label: tz }))}
+                    />
                   </FieldBlock>
 
                   <FieldBlock label="自选同步策略" icon={<RefreshCw className="h-3.5 w-3.5" />}>
-                    <select
+                    <SelectPopover
+                      fullWidth
+                      size="md"
                       disabled={isDemo}
+                      ariaLabel="自选同步策略"
                       value={form.manage_mode}
-                      onChange={(e) => setForm({ ...form, manage_mode: e.target.value })}
-                      className="field disabled:opacity-50"
-                    >
-                      <option value="mirror">mirror（镜像同步）</option>
-                      <option value="additive">additive（只增不删）</option>
-                    </select>
+                      onChange={(val) => setForm({ ...form, manage_mode: val })}
+                      options={[
+                        { value: 'mirror', label: 'mirror（镜像同步）' },
+                        { value: 'additive', label: 'additive（只增不删）' },
+                      ]}
+                    />
                   </FieldBlock>
 
                   <FieldBlock label="清理范围" icon={<SlidersHorizontal className="h-3.5 w-3.5" />}>
-                    <select
+                    <SelectPopover
+                      fullWidth
+                      size="md"
                       disabled={isDemo}
+                      ariaLabel="清理范围"
                       value={form.prune_scope}
-                      onChange={(e) => setForm({ ...form, prune_scope: e.target.value })}
-                      className="field disabled:opacity-50"
-                    >
-                      <option value="ours">ours（仅清理本系统添加项）</option>
-                      <option value="all">all（严格清理全部）</option>
-                    </select>
+                      onChange={(val) => setForm({ ...form, prune_scope: val })}
+                      options={[
+                        { value: 'ours', label: 'ours（仅清理本系统添加项）' },
+                        { value: 'all', label: 'all（严格清理全部）' },
+                      ]}
+                    />
                   </FieldBlock>
                 </div>
 
@@ -1901,65 +1775,6 @@ export const SettingsPage: React.FC<{
     </div>
   );
 };
-
-/* ---------- iOS-style Grouped Section Container ---------- */
-const SettingsGroup: React.FC<{
-  title: string;
-  description?: string;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-}> = ({ title, description, action, children }) => (
-  <section className="space-y-2.5">
-    <SectionHeader title={title} description={description} action={action} className="px-1" />
-    <div className="card-surface overflow-hidden divide-y" style={{ borderColor: 'var(--border)' }}>
-      {children}
-    </div>
-  </section>
-);
-
-/* ---------- iOS-style Setting Row ---------- */
-const SettingRow: React.FC<{
-  icon?: React.ReactNode;
-  tone?: IconTone;
-  label: string;
-  desc?: string;
-  inlineControl?: boolean;
-  stackControl?: boolean;
-  children: React.ReactNode;
-}> = ({ icon, tone = 'accent', label, desc, inlineControl = false, stackControl = false, children }) => (
-  <div
-    className={`px-4 sm:px-5 py-3 flex gap-3 ${
-      inlineControl
-        ? 'flex-row items-center justify-between'
-        : stackControl
-        ? 'flex-col items-stretch'
-        : 'flex-col sm:flex-row sm:items-center sm:justify-between'
-    }`}
-    style={{ borderColor: 'var(--border)' }}
-  >
-    <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-      {icon && (
-        <span
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg mt-0.5 sm:mt-0"
-          style={ICON_TONE_STYLE[tone]}
-        >
-          {icon}
-        </span>
-      )}
-      <div className="min-w-0">
-        <div className="font-medium text-[13.5px] leading-snug">{label}</div>
-        {desc && (
-          <div className="text-[11.5px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            {desc}
-          </div>
-        )}
-      </div>
-    </div>
-    <div className={`${inlineControl ? 'shrink-0' : stackControl ? 'pl-0 sm:pl-9' : 'pl-9 sm:pl-0 shrink-0'} max-w-full`}>
-      {children}
-    </div>
-  </div>
-);
 
 /* ---------- Structured Form Field Block ---------- */
 const FieldBlock: React.FC<{

@@ -2,6 +2,9 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 import type { CostBasisMethod, CurveRange } from '../types/api';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type LightSkin = 'paper' | 'porcelain';
+export type DarkSkin = 'graphite' | 'midnight';
+export type SurfaceSkin = LightSkin | DarkSkin;
 export type AccentPreset = 'bronze' | 'obsidian' | 'cobalt' | 'emerald';
 export type UpDownMode = 'us' | 'cn';
 export type TableViewMode = 'detail' | 'value' | 'income';
@@ -233,6 +236,11 @@ interface PreferencesContextValue {
   resolvedTheme: 'light' | 'dark';
   setTheme: (m: ThemeMode) => void;
   cycleTheme: () => void;
+
+  lightSkin: LightSkin;
+  darkSkin: DarkSkin;
+  activeSkin: SurfaceSkin;
+  setSurfaceSkin: (skin: SurfaceSkin) => void;
 
   accentPreset: AccentPreset;
   setAccentPreset: (a: AccentPreset) => void;
@@ -494,6 +502,12 @@ function readKlineSettings(): KlineChartSettings {
 
 export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(() => readLS('folio.theme', 'light'));
+  const [lightSkin, setLightSkinState] = useState<LightSkin>(() =>
+    readLS<string>('folio.lightSkin', 'paper') === 'porcelain' ? 'porcelain' : 'paper'
+  );
+  const [darkSkin, setDarkSkinState] = useState<DarkSkin>(() =>
+    readLS<string>('folio.darkSkin', 'graphite') === 'midnight' ? 'midnight' : 'graphite'
+  );
   const [accentPreset, setAccentPresetState] = useState<AccentPreset>(() => {
     const saved = readLS<AccentPreset>('folio.accent', 'bronze');
     return (['bronze', 'obsidian', 'cobalt', 'emerald'] as AccentPreset[]).includes(saved) ? saved : 'bronze';
@@ -593,14 +607,23 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, []);
 
   const resolvedTheme: 'light' | 'dark' = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
+  const activeSkin: SurfaceSkin = resolvedTheme === 'dark' ? darkSkin : lightSkin;
 
   useLayoutEffect(() => {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
+    document.documentElement.setAttribute('data-skin', activeSkin);
     document.documentElement.setAttribute('data-accent', accentPreset);
     document.documentElement.setAttribute('data-editorial-serif', editorialSerif ? '1' : '0');
     document.documentElement.setAttribute('data-updown', updown);
 
-    const barColor = resolvedTheme === 'light' ? '#f7f6f2' : '#0e0e0d';
+    const barColor =
+      resolvedTheme === 'light'
+        ? lightSkin === 'porcelain'
+          ? '#f5f7fa'
+          : '#f7f6f2'
+        : darkSkin === 'midnight'
+        ? '#0b1120'
+        : '#0e0e0d';
     const isLightSurface = resolvedTheme === 'light';
     const metas = document.querySelectorAll('meta[name="theme-color"]');
     if (metas.length > 0) {
@@ -620,9 +643,22 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     } catch {
       // Older Android APK builds may not expose setSystemBars
     }
-  }, [resolvedTheme, accentPreset, editorialSerif, updown]);
+  }, [resolvedTheme, activeSkin, lightSkin, darkSkin, accentPreset, editorialSerif, updown]);
 
   const setTheme = useCallback((m: ThemeMode) => { setThemeState(m); writeLS('folio.theme', m); }, []);
+  const setSurfaceSkin = useCallback((skin: SurfaceSkin) => {
+    if (skin === 'paper' || skin === 'porcelain') {
+      setLightSkinState(skin);
+      writeLS('folio.lightSkin', skin);
+      setThemeState('light');
+      writeLS('folio.theme', 'light');
+    } else {
+      setDarkSkinState(skin);
+      writeLS('folio.darkSkin', skin);
+      setThemeState('dark');
+      writeLS('folio.theme', 'dark');
+    }
+  }, []);
   const setAccentPreset = useCallback((a: AccentPreset) => { setAccentPresetState(a); writeLS('folio.accent', a); }, []);
   const setEditorialSerif = useCallback((v: boolean) => { setEditorialSerifState(v); writeLS('folio.editorialSerif', v ? '1' : '0'); }, []);
   const cycleTheme = useCallback(() => { setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'); }, [resolvedTheme, setTheme]);
@@ -813,6 +849,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const value = useMemo<PreferencesContextValue>(
     () => ({
       theme, resolvedTheme, setTheme, cycleTheme,
+      lightSkin, darkSkin, activeSkin, setSurfaceSkin,
       accentPreset, setAccentPreset,
       editorialSerif, setEditorialSerif,
       updown, setUpdown,
@@ -850,6 +887,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }),
     [
       theme, resolvedTheme, setTheme, cycleTheme,
+      lightSkin, darkSkin, activeSkin, setSurfaceSkin,
       accentPreset, setAccentPreset, editorialSerif, setEditorialSerif,
       updown, setUpdown, privacy, setPrivacy, togglePrivacy,
       refreshSec, setRefreshSec, tableView, setTableView,

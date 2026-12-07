@@ -28,7 +28,10 @@ import { layoutTreemap } from '../utils/treemap';
 import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute } from '../utils/url';
 import { fuzzyMatchScore } from '../utils/fuzzySearch';
-import { EmptyState, Button, SelectPopover } from '../components/ui/Primitives';
+import { AnimatedNumber, EmptyState, Button, SelectPopover } from '../components/ui/Primitives';
+import { CompareSymbolsDrawer, CompareTrayBar } from '../components/portfolio/CompareSymbolsDrawer';
+import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
+import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
 import { DailyPnlAttributionCard } from '../components/workspace/DailyPnlAttributionCard';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
 import { resetTickerLogoCacheForTest, TickerBadge } from '../components/ui/TickerBadge';
@@ -3633,6 +3636,232 @@ describe('Meridian Private Bank UI upgrades', () => {
 
     // AI integration card is present inside Settings
     expect(screen.getByText('Folio AI OpenAPI & MCP Server')).toBeInTheDocument();
+
+    // 4 surface skins picker updates data-skin, data-theme, and meta theme-color
+    expect(document.documentElement.getAttribute('data-skin')).toBe('paper');
+    fireEvent.click(screen.getByRole('radio', { name: /瓷白 Porcelain/ }));
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(document.documentElement.getAttribute('data-skin')).toBe('porcelain');
+    expect(window.localStorage.getItem('folio.lightSkin')).toBe('porcelain');
+
+    fireEvent.click(screen.getByRole('radio', { name: /午夜蓝 Midnight/ }));
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(document.documentElement.getAttribute('data-skin')).toBe('midnight');
+    expect(window.localStorage.getItem('folio.darkSkin')).toBe('midnight');
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+
+  it('renders AnimatedNumber cleanly and respects disabled privacy mode', () => {
+    const { rerender, unmount } = render(
+      <AnimatedNumber value={12345.67} format={(v) => fmtMoney(v, false)} />
+    );
+    expect(screen.getByText('$12,345.67')).toBeInTheDocument();
+
+    rerender(<AnimatedNumber value={12345.67} format={(v) => fmtMoney(v, true)} disabled />);
+    expect(screen.getByText('••••')).toBeInTheDocument();
+
+    rerender(<AnimatedNumber value={null} format={(v) => fmtMoney(v, false)} fallback="—" />);
+    expect(screen.getByText('—')).toBeInTheDocument();
+    unmount();
+  });
+
+  it('supports CompareTrayBar, CompareSymbolsDrawer, and DividendTimelinePanel views', async () => {
+    const onOpenDrawer = vi.fn();
+    const onRemove = vi.fn();
+    const onClear = vi.fn();
+    const onSelectSymbol = vi.fn();
+
+    vi.spyOn(api, 'klines').mockImplementation(async (symbol: string) => ({
+      symbol,
+      ktype: 2,
+      source: 'mock',
+      bars: [
+        { t: 1764000000, o: 100, h: 102, l: 99, c: 100, v: 1000 },
+        { t: 1764086400, o: 101, h: 106, l: 100, c: symbol === 'NVDA' ? 110 : 104, v: 1200 },
+      ],
+    }));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <CompareTrayBar
+            symbols={['NVDA', 'AAPL']}
+            onRemove={onRemove}
+            onClear={onClear}
+            onOpenDrawer={onOpenDrawer}
+          />
+          <CompareSymbolsDrawer
+            open
+            symbols={['NVDA', 'AAPL']}
+            snapshots={{
+              NVDA: { symbol: 'NVDA', lastPrice: 138.5, dayPct: 2.5, chg5d: 4.1, chg20d: 9.8, chgYtd: 42.1, pe: 48.2 },
+              AAPL: { symbol: 'AAPL', lastPrice: 232.0, dayPct: 0.4, chg5d: 1.2, chg20d: 3.1, chgYtd: 18.5, pe: 33.4 },
+            }}
+            privacy={false}
+            canTrade={false}
+            onClose={() => {}}
+            onRemoveSymbol={onRemove}
+            onOpenTrade={() => {}}
+          />
+          <DividendTimelinePanel
+            privacy={false}
+            onSelectSymbol={onSelectSymbol}
+            data={{
+              received_total: 120,
+              projected_annual: 640,
+              projected_45d: 85,
+              portfolio_yield: 1.85,
+              monthly: [],
+              received: [
+                {
+                  tx_id: 'div-1',
+                  broker: 'schwab',
+                  account_id: 'acct-1',
+                  account_label: 'Schwab Main',
+                  symbol: 'SCHD',
+                  date: '2026-12-03',
+                  net_amount: 120,
+                  description: 'SCHD Cash Dividend',
+                },
+              ],
+              upcoming_45d: [
+                {
+                  symbol: 'VOO',
+                  ex_date: '2026-12-20',
+                  shares_held: 50,
+                  per_share: 1.7,
+                  projected_cash: 85,
+                  estimated: false,
+                },
+              ],
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByTestId('compare-tray-bar')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('compare-tray-open-btn'));
+    expect(onOpenDrawer).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('compare-symbols-drawer')).toBeInTheDocument();
+    expect(await screen.findByText('48.2x')).toBeInTheDocument();
+
+    // Dividend timeline calendar -> timeline toggle
+    expect(screen.getByTestId('dividend-timeline-panel')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '现金流时间轴' }));
+    expect(screen.getByText(/小计/)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'SCHD' })[0]);
+    expect(onSelectSymbol).toHaveBeenCalledWith('SCHD');
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+
+  it('handles J/K/Space/Enter/B/S keyboard navigation in useTableKeyboardNav while ignoring typing inputs', () => {
+    const onQuickPeek = vi.fn();
+    const onOpenResearch = vi.fn();
+    const onBuy = vi.fn();
+    const onSell = vi.fn();
+    const rows = [{ symbol: 'NVDA' }, { symbol: 'AAPL' }];
+
+    const Harness = () => {
+      const kb = useTableKeyboardNav({
+        items: rows,
+        getKey: (r) => r.symbol,
+        enabled: true,
+        onQuickPeek,
+        onOpenResearch,
+        onBuy,
+        onSell,
+      });
+      return (
+        <div>
+          <input aria-label="search-box" />
+          <div data-testid="active-key">{kb.activeKey ?? 'none'}</div>
+        </div>
+      );
+    };
+
+    const { unmount } = render(<Harness />);
+    expect(screen.getByTestId('active-key').textContent).toBe('none');
+
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('active-key').textContent).toBe('NVDA');
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('active-key').textContent).toBe('AAPL');
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(onQuickPeek).toHaveBeenCalledWith({ symbol: 'AAPL' });
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onOpenResearch).toHaveBeenCalledWith({ symbol: 'AAPL' });
+    fireEvent.keyDown(window, { key: 'b' });
+    expect(onBuy).toHaveBeenCalledWith({ symbol: 'AAPL' });
+    fireEvent.keyDown(window, { key: 's' });
+    expect(onSell).toHaveBeenCalledWith({ symbol: 'AAPL' });
+
+    // Typing inside input must NOT trigger navigation or buy/sell
+    const input = screen.getByLabelText('search-box');
+    fireEvent.keyDown(input, { key: 'k' });
+    expect(screen.getByTestId('active-key').textContent).toBe('AAPL');
+
+    unmount();
+  });
+
+  it('embeds TaxHarvestPanel directly inside LedgerPage harvest tab', async () => {
+    vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
+      method: 'hifo',
+      open_lots: [],
+      realized_trades: [],
+      summary: {
+        method: 'hifo',
+        total_realized_pl: 0,
+        short_term_pl: 0,
+        long_term_pl: 0,
+        total_trades: 0,
+        win_count: 0,
+        loss_count: 0,
+        win_rate_pct: null,
+        profit_factor: null,
+        avg_win: 0,
+        avg_loss: 0,
+        total_fees: 0,
+        net_deposits: 0,
+        dividends_cash: 0,
+        margin_interest: 0,
+        monthly: [],
+        by_symbol: [],
+      },
+    });
+    vi.spyOn(api, 'labTaxHarvest').mockResolvedValue({
+      short_term_rate_pct: 35,
+      long_term_rate_pct: 15,
+      candidate_count: 0,
+      wash_sale_flagged: 0,
+      total_harvest_loss: 0,
+      total_est_savings: 0,
+      clean_est_savings: 0,
+      candidates: [],
+      note: 'HIFO 扫描完成',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/ledger?tab=harvest']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <LedgerPage isDemo={true} canTrade={false} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByRole('tab', { name: '税损收割' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('tax-harvest-panel')).toBeInTheDocument();
+    expect(await screen.findByText('已确认：暂无需要收割的浮亏税批')).toBeInTheDocument();
 
     unmount();
     vi.restoreAllMocks();

@@ -112,7 +112,7 @@ export const DailyPnlAttributionCard: React.FC<{
           onClick={() => onQuickPeek(row.symbol)}
           className="press row-hover group w-full text-left py-2 px-1.5 rounded-[8px] space-y-1.5 cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 min-w-0">
               <TickerBadge symbol={row.symbol} isEtf={row.isEtf} size="xs" />
               <span className="num text-[13px] font-bold tracking-tight shrink-0">{row.symbol}</span>

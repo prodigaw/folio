@@ -155,6 +155,44 @@ html[data-theme="dark"] {
   --shadow-popover: 0 30px 72px -16px rgba(0, 0, 0, 0.86), 0 0 0 1px rgba(245, 240, 232, 0.1);
 }
 
+/* ---------- Additional Meridian Surface Skins (Porcelain Light / Midnight Dark) ---------- */
+html[data-theme="light"][data-skin="porcelain"] {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-subtle: #edf1f6;
+  --surface-hover: #e4eaf2;
+  --surface-inset: #eef2f7;
+  --border: rgba(15, 23, 42, 0.085);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --cta-bg: #0f172a;
+  --cta-text: #f8fafc;
+  --sticky-col-shadow: rgba(15, 23, 42, 0.12);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 20px -12px rgba(15, 23, 42, 0.07);
+}
+
+html[data-theme="dark"][data-skin="midnight"] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-raised: #172033;
+  --surface-subtle: #1a2438;
+  --surface-hover: #22304a;
+  --surface-inset: #090e1a;
+  --border: rgba(226, 232, 240, 0.085);
+  --border-strong: rgba(226, 232, 240, 0.16);
+  --text: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --cta-bg: #f1f5f9;
+  --cta-text: #0b1120;
+  --sticky-col-shadow: rgba(2, 6, 23, 0.56);
+  --shadow-card: 0 1px 0 rgba(226, 232, 240, 0.05) inset, 0 10px 28px -16px rgba(2, 6, 23, 0.82);
+  --shadow-popover: 0 30px 72px -16px rgba(2, 6, 23, 0.9), 0 0 0 1px rgba(226, 232, 240, 0.11);
+}
+
 /* ---------- Meridian Curated Accent Presets (NEVER touches market or status tokens) ---------- */
 html[data-accent="obsidian"] {
   --accent: #3f3b36;
@@ -638,6 +676,45 @@ textarea:focus-visible {
 
 .dense-table tbody tr:hover td {
   background-color: color-mix(in srgb, var(--surface-hover) 62%, transparent);
+}
+
+/* Sticky first column with subtle shadow only when horizontally scrolled */
+.dense-table .sticky-col-first {
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  background-color: var(--surface);
+  transition: box-shadow 150ms ease, background-color 120ms ease;
+}
+
+.dense-table thead .sticky-col-first {
+  z-index: 12;
+  background-color: var(--table-head-bg, var(--surface));
+}
+
+.dense-table tbody tr:hover .sticky-col-first {
+  background-color: color-mix(in srgb, var(--surface-hover) 62%, var(--surface));
+}
+
+[data-scrolled-x="true"] .dense-table .sticky-col-first {
+  box-shadow: 6px 0 12px -8px rgba(15, 14, 12, 0.24), inset -1px 0 0 var(--border);
+}
+
+html[data-theme="dark"] [data-scrolled-x="true"] .dense-table .sticky-col-first {
+  box-shadow: 8px 0 16px -8px rgba(0, 0, 0, 0.55), inset -1px 0 0 var(--border-strong);
+}
+
+/* Keyboard-focused table row (J/K navigation) */
+.dense-table tbody tr[data-kb-focused="true"] td {
+  background-color: color-mix(in srgb, var(--accent-soft) 68%, var(--surface));
+}
+
+.dense-table tbody tr[data-kb-focused="true"] td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+[data-scrolled-x="true"] .dense-table tbody tr[data-kb-focused="true"] .sticky-col-first {
+  box-shadow: inset 3px 0 0 var(--accent), 6px 0 12px -8px rgba(15, 14, 12, 0.24), inset -1px 0 0 var(--border);
 }
 
 /* ---------- Utilities ---------- */

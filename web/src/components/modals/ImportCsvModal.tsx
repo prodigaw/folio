@@ -4,7 +4,7 @@ import { api, ApiError, downloadEndpointFile } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useInvalidatePortfolio } from '../../hooks/useAppQueries';
 import type { CSVPreviewResponse } from '../../types/api';
-import { Badge, Button, Modal } from '../ui/Primitives';
+import { Badge, Button, Modal, SelectPopover } from '../ui/Primitives';
 
 const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> = [
   { key: 'symbol', label: '股票代码 (Symbol)', required: true },
@@ -313,10 +313,14 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
                       {fld.label}
                       {fld.required && <span style={{ color: 'var(--status-danger)' }}> *</span>}
                     </label>
-                    <select
+                    <SelectPopover
+                      fullWidth
+                      size="xs"
+                      ariaLabel={`${fld.label}列映射`}
+                      popoverMinWidth={180}
                       value={curVal}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
+                      onChange={(nextVal) => {
+                        const v = Number(nextVal);
                         setMapping((prev) => {
                           const next = { ...prev };
                           if (v < 0) delete next[fld.key];
@@ -324,16 +328,14 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
                           return next;
                         });
                       }}
-                      className="field !h-8 !rounded-lg !px-2 text-[11.5px]"
-                      style={{ backgroundColor: 'var(--surface)' }}
-                    >
-                      <option value="-1">（不映射）</option>
-                      {preview.headers.map((h, idx) => (
-                        <option key={idx} value={idx}>
-                          列{idx + 1}: {h}
-                        </option>
-                      ))}
-                    </select>
+                      options={[
+                        { value: '-1', label: '（不映射）' },
+                        ...preview.headers.map((h, idx) => ({
+                          value: String(idx),
+                          label: `列${idx + 1}: ${h}`,
+                        })),
+                      ]}
+                    />
                   </div>
                 );
               })}

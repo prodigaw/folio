@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Eye,
   Flame,
+  GitCompareArrows,
   Globe,
   Newspaper,
   Plus,
@@ -16,6 +17,16 @@ import {
 } from 'lucide-react';
 import { useCalendarQuery, useMoversQuery, useRadarFeedQuery, useUSWatchlistQuery } from '../hooks/useAppQueries';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
+import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
+import { DataTableContainer } from '../components/ui/DataTable';
+import { InlineMomentumSparkline } from '../components/portfolio/InlineTrendVisuals';
+import {
+  CompareSymbolsDrawer,
+  CompareTrayBar,
+  MAX_COMPARE_SYMBOLS,
+  snapshotFromWatchItem,
+  type CompareSymbolSnapshot,
+} from '../components/portfolio/CompareSymbolsDrawer';
 import type { StateResponse } from '../types/api';
 import { directionColor, fmtCompactMoney, fmtInt, fmtPct, fmtPrice } from '../utils/format';
 import { scopePortfolio } from '../utils/portfolioScope';
@@ -59,7 +70,7 @@ export const RadarPage: React.FC<{
 }> = ({ state, canTrade, onQuickPeek, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { accountScope } = usePreferences();
+  const { accountScope, privacy, toast } = usePreferences();
   const { editMode } = useWorkspaceLayout();
   const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
   const rawTab = searchParams.get('tab') as RadarTab | null;
@@ -69,6 +80,8 @@ export const RadarPage: React.FC<{
   const [sessTab, setSessTab] = useState<SessionTab>('regular');
   const userPickedSessRef = useRef(false);
   const [watchFilter, setWatchFilter] = useState<'all' | 'held'>('all');
+  const [compareSymbols, setCompareSymbols] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const changeTab = (next: RadarTab) => {
     const p = new URLSearchParams(searchParams);
@@ -128,10 +141,46 @@ export const RadarPage: React.FC<{
     return items;
   }, [watchlist, watchFilter]);
 
+  const watchKb = useTableKeyboardNav({
+    items: filteredWatch,
+    getKey: (it) => it.symbol,
+    enabled: tab === 'watchlist' && !editMode,
+    onQuickPeek: (it) => onQuickPeek(it.symbol),
+    onOpenResearch: (it) => navigate(`/research/${encodeURIComponent(it.symbol)}`),
+    onBuy: canTrade
+      ? (it) => onOpenTrade({ symbol: it.symbol, side: 'BUY', price: it.last_price || undefined })
+      : undefined,
+    onSell: canTrade
+      ? (it) => onOpenTrade({ symbol: it.symbol, side: 'SELL', price: it.last_price || undefined })
+      : undefined,
+  });
+
   const positions = useMemo(
     () => scopePortfolio(state?.portfolio, { accountScope })?.positions ?? [],
     [state?.portfolio, accountScope]
   );
+
+  const toggleCompareSymbol = (symbol: string) => {
+    const sym = symbol.trim().toUpperCase();
+    setCompareSymbols((prev) => {
+      if (prev.includes(sym)) return prev.filter((s) => s !== sym);
+      if (prev.length >= MAX_COMPARE_SYMBOLS) {
+        toast(`最多支持同时对比 ${MAX_COMPARE_SYMBOLS} 只标的，请先移除 1 只`, 'info');
+        return prev;
+      }
+      return [...prev, sym];
+    });
+  };
+
+  const compareSnapshots = useMemo(() => {
+    const posBySym = new Map(positions.map((p) => [p.symbol.toUpperCase(), p]));
+    const map: Record<string, CompareSymbolSnapshot> = {};
+    for (const it of watchlist?.items ?? []) {
+      const sym = it.symbol.toUpperCase();
+      map[sym] = snapshotFromWatchItem(it, posBySym.get(sym));
+    }
+    return map;
+  }, [watchlist?.items, positions]);
 
   const { sortedMoversGainers, sortedMoversLosers } = useMemo(() => {
     const g = [...positions]
@@ -681,6 +730,14 @@ export const RadarPage: React.FC<{
                       <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
                         <Button
                           size="sm"
+                          variant={compareSymbols.includes(it.symbol) ? 'primary' : 'ghost'}
+                          onClick={() => toggleCompareSymbol(it.symbol)}
+                        >
+                          <GitCompareArrows className="h-3.5 w-3.5" />
+                          {compareSymbols.includes(it.symbol) ? '已选 PK' : 'PK'}
+                        </Button>
+                        <Button
+                          size="sm"
                           variant="secondary"
                           onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
                         >
@@ -701,12 +758,18 @@ export const RadarPage: React.FC<{
                 </div>
 
                 {/* Desktop dense table */}
-                <div className="hidden md:block overflow-x-auto max-h-[520px] overflow-y-auto">
+                <DataTableContainer
+                  className="hidden md:block"
+                  maxHeightClass="max-h-[520px] overflow-y-auto"
+                  keyboardHint
+                  canTrade={canTrade}
+                >
                   <table className="w-full dense-table text-left">
                     <thead className="sticky top-0 z-10">
                       <tr>
-                        <th>标的</th>
+                        <th className="sticky-col-first">标的</th>
                         <th className="text-right">最新价</th>
+                        <th className="text-right">20D 走势</th>
                         <th className="text-right">今日</th>
                         <th className="text-right">5D</th>
                         <th className="text-right">20D</th>
@@ -716,11 +779,18 @@ export const RadarPage: React.FC<{
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredWatch.map((it) => (
+                      {filteredWatch.map((it, rowIdx) => (
                         <tr
                           key={it.symbol}
+                          ref={(el) => watchKb.registerRowRef(it.symbol, el)}
+                          data-kb-focused={watchKb.activeKey === it.symbol ? 'true' : undefined}
                           {...getPrefetchHandlers(it.symbol)}
-                          onClick={() => onQuickPeek(it.symbol)}
+                          onClick={() => {
+                            watchKb.setActiveIndex(rowIdx);
+                            onQuickPeek(it.symbol);
+                          }}
+                          onFocus={() => watchKb.setActiveIndex(rowIdx)}
+                          onDoubleClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
@@ -730,7 +800,7 @@ export const RadarPage: React.FC<{
                           }}
                           className="cursor-pointer"
                         >
-                          <td>
+                          <td className="sticky-col-first">
                             <div className="flex items-center gap-2.5">
                               <TickerBadge symbol={it.symbol} size="sm" />
                               <div className="min-w-0">
@@ -748,6 +818,17 @@ export const RadarPage: React.FC<{
                             </div>
                           </td>
                           <td className="num text-right text-[14px] font-semibold">{fmtPrice(it.last_price)}</td>
+                          <td className="text-right">
+                            <InlineMomentumSparkline
+                              symbol={it.symbol}
+                              lastPrice={it.last_price}
+                              dayPct={it.day_chg_pct}
+                              momentum={{ '5d': it.chg_5d, '20d': it.chg_20d }}
+                              isDemo={Boolean(state?.is_demo)}
+                              width={60}
+                              height={20}
+                            />
+                          </td>
                           <td className="num text-right">
                             <DeltaPill value={it.day_chg_pct} text={fmtPct(it.day_chg_pct)} />
                           </td>
@@ -765,6 +846,18 @@ export const RadarPage: React.FC<{
                           </td>
                           <td className="text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center justify-end gap-1.5">
+                              <IconButton
+                                size="sm"
+                                label={compareSymbols.includes(it.symbol) ? `移出对比 ${it.symbol}` : `加入横向对比 ${it.symbol}`}
+                                onClick={() => toggleCompareSymbol(it.symbol)}
+                                style={
+                                  compareSymbols.includes(it.symbol)
+                                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                                    : undefined
+                                }
+                              >
+                                <GitCompareArrows className="h-4 w-4" />
+                              </IconButton>
                               <IconButton
                                 size="sm"
                                 label="深度投研"
@@ -790,7 +883,7 @@ export const RadarPage: React.FC<{
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </DataTableContainer>
               </>
             )}
           </Card>
@@ -1041,50 +1134,81 @@ export const RadarPage: React.FC<{
   };
 
   return (
-    <WorkspaceGrid
-      page="radar"
-      filterWidget={filterWidget}
-      resolveWidgetSpan={resolveWidgetSpan}
-      headerSlot={
-        <PageHeaderCard<RadarTab>
-          title="市场雷达"
-          badge={
-            <Badge tone="accent" dot>
-              {movers?.label || state?.status?.market_label || '美股全时段'}
-            </Badge>
-          }
-          subtitle="按维度聚焦四盘别异动、美股自选池、持仓要闻内幕与宏观财报日历"
-          metrics={headerMetrics}
-          activeTab={tab}
-          onTabChange={changeTab}
-          tabAriaLabel="市场雷达视图切换"
-          tabs={[
-            { value: 'movers', label: '异动广度', icon: <Flame className="h-3.5 w-3.5" /> },
-            {
-              value: 'watchlist',
-              label: '自选监控',
-              icon: <Eye className="h-3.5 w-3.5" />,
-              badge: watchlist?.count || undefined,
-              badgeTone: 'accent',
-            },
-            {
-              value: 'news',
-              label: '要闻内幕',
-              icon: <Newspaper className="h-3.5 w-3.5" />,
-              badge: radar?.news?.length || undefined,
-              badgeTone: 'accent',
-            },
-            {
-              value: 'calendar',
-              label: '财报宏观',
-              icon: <Calendar className="h-3.5 w-3.5" />,
-              badge: calendar?.count || undefined,
-              badgeTone: 'accent',
-            },
-          ]}
+    <>
+      <WorkspaceGrid
+        page="radar"
+        filterWidget={filterWidget}
+        resolveWidgetSpan={resolveWidgetSpan}
+        headerSlot={
+          <PageHeaderCard<RadarTab>
+            title="市场雷达"
+            badge={
+              <Badge tone="accent" dot>
+                {movers?.label || state?.status?.market_label || '美股全时段'}
+              </Badge>
+            }
+            subtitle="按维度聚焦四盘别异动、美股自选池、持仓要闻内幕与宏观财报日历"
+            metrics={headerMetrics}
+            activeTab={tab}
+            onTabChange={changeTab}
+            tabAriaLabel="市场雷达视图切换"
+            tabs={[
+              { value: 'movers', label: '异动广度', icon: <Flame className="h-3.5 w-3.5" /> },
+              {
+                value: 'watchlist',
+                label: '自选监控',
+                icon: <Eye className="h-3.5 w-3.5" />,
+                badge: watchlist?.count || undefined,
+                badgeTone: 'accent',
+              },
+              {
+                value: 'news',
+                label: '要闻内幕',
+                icon: <Newspaper className="h-3.5 w-3.5" />,
+                badge: radar?.news?.length || undefined,
+                badgeTone: 'accent',
+              },
+              {
+                value: 'calendar',
+                label: '财报宏观',
+                icon: <Calendar className="h-3.5 w-3.5" />,
+                badge: calendar?.count || undefined,
+                badgeTone: 'accent',
+              },
+            ]}
+          />
+        }
+        renderWidget={renderWidget}
+      />
+
+      {tab === 'watchlist' && (
+        <CompareTrayBar
+          symbols={compareSymbols}
+          onRemove={(sym) => setCompareSymbols((prev) => prev.filter((s) => s !== sym))}
+          onClear={() => {
+            setCompareSymbols([]);
+            setCompareOpen(false);
+          }}
+          onOpenDrawer={() => setCompareOpen(true)}
         />
-      }
-      renderWidget={renderWidget}
-    />
+      )}
+
+      <CompareSymbolsDrawer
+        open={compareOpen && compareSymbols.length >= 2}
+        symbols={compareSymbols}
+        snapshots={compareSnapshots}
+        privacy={privacy}
+        canTrade={canTrade}
+        onClose={() => setCompareOpen(false)}
+        onRemoveSymbol={(sym) =>
+          setCompareSymbols((prev) => {
+            const next = prev.filter((s) => s !== sym);
+            if (next.length < 2) setCompareOpen(false);
+            return next;
+          })
+        }
+        onOpenTrade={onOpenTrade}
+      />
+    </>
   );
 };

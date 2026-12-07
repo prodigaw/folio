@@ -432,6 +432,7 @@ export const App: React.FC = () => {
                   state={state}
                   isDemo={isDemo}
                   canTrade={canTrade}
+                  onQuickPeek={handleQuickPeek}
                   onOpenTrade={handleOpenTrade}
                   onSync={() => void handleSync('full')}
                 />

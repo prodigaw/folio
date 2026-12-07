@@ -24,6 +24,7 @@ import {
   useResearchSignalsQuery,
   useResearchSmartMoneyQuery,
   useTradeOrdersQuery,
+  useUSWatchlistQuery,
 } from '../hooks/useAppQueries';
 import { ACTIVE_ORDER_STATUSES, type StateResponse } from '../types/api';
 import { directionBg, directionColor, fmtCompactMoney, fmtInt, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
@@ -33,7 +34,8 @@ import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Button, Card, EmptyState, hasOpenOverlay, ProgressBar, SegmentedControl, Skeleton } from '../components/ui/Primitives';
+import { Badge, Button, Card, DeltaPill, EmptyState, hasOpenOverlay, ProgressBar, SegmentedControl, Skeleton } from '../components/ui/Primitives';
+import { TickerBadge } from '../components/ui/TickerBadge';
 import {
   fmtShareCount,
   RESEARCH_SECTIONS,
@@ -82,7 +84,11 @@ export const ResearchPage: React.FC<{
   const [descExpanded, setDescExpanded] = useState(false);
   const [quoteDetailsOpen, setQuoteDetailsOpen] = useState(false);
   const [mobileFullDepth, setMobileFullDepth] = useState(false);
-  const [dockTab, setDockTab] = useState<'book' | 'position' | 'valuation'>('book');
+  const [dockTab, setDockTab] = useState<'book' | 'position' | 'valuation' | 'watchlist'>('book');
+  const [railSource, setRailSource] = useState<'held' | 'watch'>('held');
+  const { data: railWatchlist, isLoading: railWatchLoading } = useUSWatchlistQuery(
+    dockTab === 'watchlist' && railSource === 'watch'
+  );
 
   const changeSection = useCallback(
     (next: ResearchSection) => {
@@ -616,12 +622,16 @@ export const ResearchPage: React.FC<{
             ? widget.title || '实时十档盘口 / NBBO 深度阶梯'
             : dockTab === 'position'
             ? `${symbol} 持仓与 HIFO`
+            : dockTab === 'watchlist'
+            ? '持仓与自选标的轨'
             : `${symbol} 估值与动量快照`;
         const dockSubtitle =
           dockTab === 'book'
             ? widget.subtitle || '点击买/卖档位带入限价单'
             : dockTab === 'position'
             ? '跨券商持仓成本与首抵税批'
+            : dockTab === 'watchlist'
+            ? '单击即切标的，键盘 [ / ] 快速上下翻阅'
             : '关键估值指标、分析师目标价与区间表现';
         const mcapVal = isETF ? fund?.aum : fund?.mcap || fund?.mv;
         const peVal = overview?.valuation?.current ?? (fund?.pe ? Number(fund.pe) : null);
@@ -637,7 +647,7 @@ export const ResearchPage: React.FC<{
             subtitle={dockSubtitle}
             headerDivider
             action={
-              <SegmentedControl<'book' | 'position' | 'valuation'>
+              <SegmentedControl<'book' | 'position' | 'valuation' | 'watchlist'>
                 size="xs"
                 ariaLabel="投研侧栏切换"
                 value={dockTab}
@@ -646,6 +656,7 @@ export const ResearchPage: React.FC<{
                   { value: 'book', label: '盘口' },
                   { value: 'position', label: '持仓', badge: heldPos ? fmtQty(heldPos.quantity, privacy) : undefined },
                   { value: 'valuation', label: '估值' },
+                  { value: 'watchlist', label: '标的轨' },
                 ]}
               />
             }
@@ -860,7 +871,7 @@ export const ResearchPage: React.FC<{
                   </Button>
                 </div>
               )
-            ) : (
+            ) : dockTab === 'valuation' ? (
               <div className="space-y-3 text-xs">
                 <div className="grid grid-cols-2 gap-2.5 num">
                   <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
@@ -939,7 +950,106 @@ export const ResearchPage: React.FC<{
                   查看完整{isETF ? ' ETF 穿透与持仓' : '财报与估值模型'} →
                 </Button>
               </div>
-            )}
+            ) : dockTab === 'watchlist' ? (
+              <div className="space-y-2.5" data-testid="research-watchlist-rail">
+                <div className="flex items-center justify-between gap-2">
+                  <SegmentedControl<'held' | 'watch'>
+                    size="xs"
+                    ariaLabel="标的轨来源"
+                    value={railSource}
+                    onChange={setRailSource}
+                    options={[
+                      { value: 'held', label: `我的持仓 (${positions.length})` },
+                      { value: 'watch', label: '美股自选池' },
+                    ]}
+                  />
+                  <span className="hidden sm:inline text-[11px]" style={{ color: 'var(--text-faint)' }}>
+                    <kbd className="kbd">[</kbd> <kbd className="kbd">]</kbd>
+                  </span>
+                </div>
+
+                {railSource === 'watch' && railWatchLoading ? (
+                  <div className="space-y-2 py-1">
+                    <Skeleton className="h-11" />
+                    <Skeleton className="h-11" />
+                    <Skeleton className="h-11" />
+                  </div>
+                ) : (() => {
+                  const railItems =
+                    railSource === 'held'
+                      ? [...positions]
+                          .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0))
+                          .map((p) => ({
+                            symbol: p.symbol,
+                            name: p.cn_name || p.description || '',
+                            isEtf: p.asset_type === 'ETF',
+                            price: p.last_price,
+                            dayPct: p.day_change_pct,
+                            sub: p.weight != null ? `权重 ${p.weight.toFixed(1)}%` : undefined,
+                          }))
+                      : (railWatchlist?.items ?? []).map((it) => ({
+                          symbol: it.symbol,
+                          name: it.name || '',
+                          isEtf: false,
+                          price: it.last_price,
+                          dayPct: it.day_chg_pct,
+                          sub: it.in_portfolio ? '持仓中' : undefined,
+                        }));
+
+                  if (railItems.length === 0) {
+                    return <EmptyState compact title={railSource === 'held' ? '暂无持仓标的' : '美股自选池暂无标的'} />;
+                  }
+
+                  return (
+                    <div
+                      className="max-h-[420px] overflow-y-auto divide-y -mx-1 px-1"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
+                      {railItems.map((it) => {
+                        const isCur = it.symbol.toUpperCase() === symbol;
+                        return (
+                          <button
+                            key={it.symbol}
+                            type="button"
+                            onMouseEnter={() => !isCur && prefetchNow(it.symbol)}
+                            onClick={() => handleSelectSymbol(it.symbol)}
+                            className="press row-hover w-full flex items-center justify-between gap-2.5 pl-3.5 pr-2.5 py-2 text-left rounded-[8px] cursor-pointer transition-colors"
+                            style={{
+                              borderColor: 'var(--border)',
+                              backgroundColor: isCur ? 'var(--accent-soft)' : undefined,
+                              boxShadow: isCur ? 'inset 3px 0 0 var(--accent)' : undefined,
+                            }}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <TickerBadge symbol={it.symbol} isEtf={it.isEtf} size="xs" />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="num text-[13px] font-bold">{it.symbol}</span>
+                                  {it.sub && (
+                                    <span className="num text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                      {it.sub}
+                                    </span>
+                                  )}
+                                </div>
+                                {it.name && (
+                                  <div className="text-[11px] truncate max-w-[125px]" style={{ color: 'var(--text-muted)' }}>
+                                    {it.name}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="num text-[12.5px] font-semibold">{fmtPrice(it.price)}</div>
+                              <DeltaPill value={it.dayPct} text={fmtPct(it.dayPct)} pill={false} className="text-[11px]" />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : null}
           </Card>
         );
       }

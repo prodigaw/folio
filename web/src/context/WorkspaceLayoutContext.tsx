@@ -382,7 +382,8 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     };
   }
 
-  // Default: 'balanced' — Meridian Editorial Private Bank Cockpit: 12 | 7+5 | 8+4 | 7+5 | 6+6
+  // Default: 'balanced' — Meridian Editorial Private Bank Cockpit (6 focused cards across 4 full 12-col rows):
+  // 12 | 7+5 | 8+4 | 12 (Additional widgets like catalysts, margin_health, recent_orders remain in Catalog & Presets)
   return {
     cockpit: [
       {
@@ -396,10 +397,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
       { id: 'ck-pulse', type: 'portfolio_pulse', span: 5, size: 'auto' },
       { id: 'ck-top', type: 'top_holdings', span: 8, size: 'auto', config: { itemLimit: 8 } },
       { id: 'ck-alloc', type: 'allocation_donut', span: 4, size: 'auto' },
-      { id: 'ck-heatmap', type: 'heatmap', span: 7, size: 'md' },
-      { id: 'ck-cat', type: 'catalysts', span: 5, size: 'auto', config: { itemLimit: 6 } },
-      { id: 'ck-margin', type: 'margin_health', span: 6, size: 'auto' },
-      { id: 'ck-orders', type: 'recent_orders', span: 6, size: 'auto', config: { itemLimit: 5 } },
+      { id: 'ck-heatmap', type: 'heatmap', span: 12, size: 'md' },
     ],
     portfolio: basePortfolio,
     research: baseResearch,
@@ -415,7 +413,7 @@ export const LAYOUT_PRESETS: Array<{ id: LayoutPresetId; label: string; desc: st
   { id: 'income_dividend', label: '股息现金流', desc: '突出总资产净值曲线、12 个月派息柱图、配置与除息日历', density: 'comfortable' },
 ];
 
-const LAYOUT_SCHEMA_VERSION = 8;
+const LAYOUT_SCHEMA_VERSION = 9;
 
 export function buildDefaultState(): WorkspaceLayoutState {
   return {

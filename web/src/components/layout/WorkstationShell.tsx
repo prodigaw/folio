@@ -633,7 +633,11 @@ export const WorkstationShell: React.FC<{
                 </kbd>
               </button>
 
-              {topBar.showAccountScope && accountSelect('hidden md:inline-flex h-9 max-w-[168px] 2xl:max-w-[200px]')}
+              {topBar.showAccountScope && (
+                <div className="hidden md:inline-flex">
+                  {accountSelect('h-9 max-w-[168px] 2xl:max-w-[200px]')}
+                </div>
+              )}
 
               {isCustomizableRoute && (
                 <button

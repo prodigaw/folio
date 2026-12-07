@@ -44,6 +44,7 @@ import {
   QueryErrorPanel,
   SectionHeader,
   SegmentedControl,
+  SelectPopover,
   Skeleton,
 } from '../components/ui/Primitives';
 
@@ -486,7 +487,10 @@ export const AiConnectPage: React.FC<{
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div
+                className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x pt-3.5 text-xs"
+                style={{ borderTop: '1px solid var(--border)', borderColor: 'var(--border)' }}
+              >
                 {[
                   {
                     icon: <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--status-success)' }} />,
@@ -506,8 +510,8 @@ export const AiConnectPage: React.FC<{
                 ].map((item) => (
                   <div
                     key={item.title}
-                    className="rounded-2xl p-3 flex items-start gap-2.5"
-                    style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    className="py-2.5 sm:py-0 sm:px-3.5 first:sm:pl-0 last:sm:pr-0 flex items-start gap-2.5"
+                    style={{ borderColor: 'var(--border)' }}
                   >
                     {item.icon}
                     <div className="min-w-0">
@@ -569,20 +573,17 @@ export const AiConnectPage: React.FC<{
                       className="field"
                     />
                   </label>
-                  <label className="sm:w-40 space-y-1 text-xs">
-                    <span style={{ color: 'var(--text-muted)' }}>有效期</span>
-                    <select
+                  <div className="sm:w-44 space-y-1 text-xs">
+                    <span className="block" style={{ color: 'var(--text-muted)' }}>有效期</span>
+                    <SelectPopover
+                      fullWidth
+                      size="md"
+                      ariaLabel="密钥有效期"
                       value={expiryDays}
-                      onChange={(e) => setExpiryDays(e.target.value)}
-                      className="field"
-                    >
-                      {EXPIRY_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={setExpiryDays}
+                      options={EXPIRY_OPTIONS}
+                    />
+                  </div>
                   <Button type="submit" variant="primary" size="md" loading={creating}>
                     <Plus className="h-4 w-4" /> 生成只读密钥
                   </Button>
@@ -773,20 +774,17 @@ export const AiConnectPage: React.FC<{
                         data-testid="ai-token-name-input"
                       />
                     </label>
-                    <label className="sm:col-span-3 space-y-1 text-xs">
-                      <span style={{ color: 'var(--text-muted)' }}>有效期</span>
-                      <select
+                    <div className="sm:col-span-3 space-y-1 text-xs">
+                      <span className="block" style={{ color: 'var(--text-muted)' }}>有效期</span>
+                      <SelectPopover
+                        fullWidth
+                        size="md"
+                        ariaLabel="密钥有效期"
                         value={expiryDays}
-                        onChange={(e) => setExpiryDays(e.target.value)}
-                        className="field"
-                      >
-                        {EXPIRY_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        onChange={setExpiryDays}
+                        options={EXPIRY_OPTIONS}
+                      />
+                    </div>
                     <div className="sm:col-span-3">
                       <Button
                         type="submit"
@@ -837,15 +835,14 @@ export const AiConnectPage: React.FC<{
                         description="在上方输入备注名并点击「创建密钥」，即可获得一把可随时吊销的只读令牌。"
                       />
                     ) : (
-                      <div className="space-y-2.5">
+                      <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                         {tokens.map((tok) => (
                           <div
                             key={tok.id}
                             data-testid={`ai-token-row-${tok.id}`}
-                            className="rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            className="py-3.5 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                             style={{
-                              backgroundColor: 'var(--surface-subtle)',
-                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                              borderColor: 'var(--border)',
                               opacity: tok.active ? 1 : 0.65,
                             }}
                           >
@@ -1095,21 +1092,23 @@ export const AiConnectPage: React.FC<{
             >
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                  <label className="md:col-span-5 space-y-1 text-xs">
-                    <span style={{ color: 'var(--text-muted)' }}>选择要测试的接口 / MCP 工具</span>
-                    <select
+                  <div className="md:col-span-5 space-y-1 text-xs">
+                    <span className="block" style={{ color: 'var(--text-muted)' }}>选择要测试的接口 / MCP 工具</span>
+                    <SelectPopover
+                      fullWidth
+                      size="md"
+                      testId="ai-playground-tool-select"
+                      ariaLabel="选择要测试的接口或 MCP 工具"
                       value={selectedTool}
-                      onChange={(e) => setSelectedTool(e.target.value)}
-                      className="field"
-                      data-testid="ai-playground-tool-select"
-                    >
-                      {endpoints.map((ep) => (
-                        <option key={ep.tool_name} value={ep.tool_name}>
-                          {ep.title} ({ep.path})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={setSelectedTool}
+                      popoverMinWidth={300}
+                      options={endpoints.map((ep) => ({
+                        value: ep.tool_name,
+                        label: `${ep.title} (${ep.path})`,
+                        hint: ep.category,
+                      }))}
+                    />
+                  </div>
 
                   {(selectedTool === 'get_symbol_research' ||
                     selectedTool === 'get_holdings' ||
@@ -1131,36 +1130,57 @@ export const AiConnectPage: React.FC<{
 
                   {selectedTool === 'get_holdings' && (
                     <>
-                      <label className="md:col-span-2 space-y-1 text-xs">
-                        <span style={{ color: 'var(--text-muted)' }}>券商过滤</span>
-                        <select value={pgBroker} onChange={(e) => setPgBroker(e.target.value)} className="field">
-                          <option value="">全部券商</option>
-                          <option value="schwab">Schwab</option>
-                          <option value="ibkr">IBKR</option>
-                          <option value="csv_manual">CSV 手动</option>
-                        </select>
-                      </label>
-                      <label className="md:col-span-2 space-y-1 text-xs">
-                        <span style={{ color: 'var(--text-muted)' }}>排序方式</span>
-                        <select value={pgSortBy} onChange={(e) => setPgSortBy(e.target.value)} className="field">
-                          <option value="weight">按权重</option>
-                          <option value="market_value">按市值</option>
-                          <option value="day_change">按今日盈亏</option>
-                          <option value="unrealized_pl">按累计浮盈亏</option>
-                        </select>
-                      </label>
+                      <div className="md:col-span-2 space-y-1 text-xs">
+                        <span className="block" style={{ color: 'var(--text-muted)' }}>券商过滤</span>
+                        <SelectPopover
+                          fullWidth
+                          size="md"
+                          ariaLabel="券商过滤"
+                          value={pgBroker}
+                          onChange={setPgBroker}
+                          options={[
+                            { value: '', label: '全部券商' },
+                            { value: 'schwab', label: 'Schwab' },
+                            { value: 'ibkr', label: 'IBKR' },
+                            { value: 'csv_manual', label: 'CSV 手动' },
+                          ]}
+                        />
+                      </div>
+                      <div className="md:col-span-2 space-y-1 text-xs">
+                        <span className="block" style={{ color: 'var(--text-muted)' }}>排序方式</span>
+                        <SelectPopover
+                          fullWidth
+                          size="md"
+                          ariaLabel="排序方式"
+                          value={pgSortBy}
+                          onChange={setPgSortBy}
+                          options={[
+                            { value: 'weight', label: '按权重' },
+                            { value: 'market_value', label: '按市值' },
+                            { value: 'day_change', label: '按今日盈亏' },
+                            { value: 'unrealized_pl', label: '按累计浮盈亏' },
+                          ]}
+                        />
+                      </div>
                     </>
                   )}
 
                   {selectedTool === 'get_tax_lots_and_wash_sale' && (
-                    <label className="md:col-span-2 space-y-1 text-xs">
-                      <span style={{ color: 'var(--text-muted)' }}>成本法口径</span>
-                      <select value={pgMethod} onChange={(e) => setPgMethod(e.target.value)} className="field">
-                        <option value="hifo">HIFO (默认)</option>
-                        <option value="fifo">FIFO</option>
-                        <option value="avg">AVG 均价</option>
-                      </select>
-                    </label>
+                    <div className="md:col-span-2 space-y-1 text-xs">
+                      <span className="block" style={{ color: 'var(--text-muted)' }}>成本法口径</span>
+                      <SelectPopover
+                        fullWidth
+                        size="md"
+                        ariaLabel="成本法口径"
+                        value={pgMethod}
+                        onChange={setPgMethod}
+                        options={[
+                          { value: 'hifo', label: 'HIFO (默认)' },
+                          { value: 'fifo', label: 'FIFO' },
+                          { value: 'avg', label: 'AVG 均价' },
+                        ]}
+                      />
+                    </div>
                   )}
 
                   {selectedTool === 'get_dividends_and_ledger' && (

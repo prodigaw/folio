@@ -24,6 +24,8 @@ import type { BrokerTransaction, CostBasisMethod, StateResponse } from '../types
 import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { scopePortfolio } from '../utils/portfolioScope';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
+import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
+import { TaxHarvestPanel } from '../components/tax/TaxHarvestPanel';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
@@ -45,8 +47,8 @@ import {
 import { SymbolSearchInput } from '../components/ui/SymbolSearchInput';
 import { TickerBadge } from '../components/ui/TickerBadge';
 
-type LedgerTab = 'tax_lots' | 'dividends' | 'transactions';
-const LEDGER_TABS: LedgerTab[] = ['tax_lots', 'dividends', 'transactions'];
+type LedgerTab = 'tax_lots' | 'harvest' | 'dividends' | 'transactions';
+const LEDGER_TABS: LedgerTab[] = ['tax_lots', 'harvest', 'dividends', 'transactions'];
 
 function txBadgeTone(t: BrokerTransaction): 'up' | 'down' | 'accent' | 'info' | 'warning' | 'neutral' {
   if (t.side === 'BUY') return 'up';
@@ -61,9 +63,10 @@ export const LedgerPage: React.FC<{
   state?: StateResponse;
   isDemo: boolean;
   canTrade?: boolean;
+  onQuickPeek?: (symbol: string) => void;
   onOpenTrade?: (draft?: TradeDraft) => void;
   onSync?: () => void;
-}> = ({ state, isDemo, canTrade = false, onOpenTrade, onSync }) => {
+}> = ({ state, isDemo, canTrade = false, onQuickPeek, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { privacy, accountScope, ledgerMethod, setLedgerMethod, toast } = usePreferences();
@@ -536,7 +539,7 @@ export const LedgerPage: React.FC<{
             title={widget.title || '未平仓库存税务批次 (Open Tax Lots)'}
             subtitle={widget.subtitle || '按当前算法排出下一笔卖出将最先扣减的批次'}
             action={
-              <Button variant="soft" size="xs" onClick={() => navigate('/lab?tab=harvest')}>
+              <Button variant="soft" size="xs" onClick={() => changeTab('harvest')}>
                 <Scissors className="h-3.5 w-3.5" /> 税损收割与洗售扫描 →
               </Button>
             }
@@ -883,7 +886,19 @@ export const LedgerPage: React.FC<{
               ) : divLoading ? (
                 <Skeleton className="h-48" />
               ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="space-y-6">
+                  {/* Monthly Dividend Calendar & Cashflow Timeline */}
+                  <div className="pb-5" style={{ borderBottom: '1px solid var(--border)' }}>
+                    <DividendTimelinePanel
+                      data={divData}
+                      privacy={privacy}
+                      onSelectSymbol={(sym) =>
+                        onQuickPeek ? onQuickPeek(sym) : navigate(`/research/${encodeURIComponent(sym)}`)
+                      }
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   {/* Received Dividends Panel (de-cardified hairline column) */}
                   <div className="space-y-3">
                     <SectionHeader
@@ -1072,6 +1087,7 @@ export const LedgerPage: React.FC<{
                     )}
                   </div>
                 </div>
+                </div>
               )}
             </div>
           </Card>
@@ -1097,103 +1113,124 @@ export const LedgerPage: React.FC<{
     }
   };
 
+  const headerNode = (
+    <PageHeaderCard<LedgerTab>
+      title="账本与分红"
+      badge={
+        <Badge tone="accent" dot>
+          {ledgerMethod.toUpperCase()} 税务算法
+        </Badge>
+      }
+      metrics={
+        summary && tab !== 'tax_lots'
+          ? [
+              {
+                label: '已实现总盈亏',
+                value: fmtMoney(summary.total_realized_pl ?? 0, privacy, true),
+                tone:
+                  (summary.total_realized_pl ?? 0) > 0
+                    ? 'up'
+                    : (summary.total_realized_pl ?? 0) < 0
+                      ? 'down'
+                      : 'default',
+              },
+              {
+                label: '交易胜率',
+                value:
+                  summary.win_rate_pct !== null && summary.win_rate_pct !== undefined
+                    ? `${summary.win_rate_pct.toFixed(1)}%`
+                    : '—',
+              },
+              { label: '现金股息入账', value: fmtMoney(summary.dividends_cash ?? 0, privacy), tone: 'accent' },
+              { label: '累计手续费', value: fmtMoney(summary.total_fees ?? 0, privacy) },
+            ]
+          : undefined
+      }
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<CostBasisMethod>
+            size="sm"
+            value={ledgerMethod}
+            onChange={setLedgerMethod}
+            options={[
+              { value: 'hifo', label: 'HIFO' },
+              { value: 'fifo', label: 'FIFO' },
+              { value: 'avg', label: '均价' },
+            ]}
+          />
+          <SelectPopover<string>
+            ariaLabel="统计时间窗口"
+            size="sm"
+            align="right"
+            popoverMinWidth={140}
+            value={String(days)}
+            onChange={(v) => setDays(Number(v))}
+            options={[
+              { value: '0', label: '全部历史' },
+              { value: '30', label: '近 30 天' },
+              { value: '90', label: '近 90 天' },
+              { value: '365', label: '近 1 年' },
+            ]}
+          />
+          {!isDemo && (
+            <Button variant="secondary" size="sm" className="h-9 px-3.5" loading={syncingTx} onClick={handleSyncTx}>
+              <RefreshCw className="h-3.5 w-3.5" /> 同步流水
+            </Button>
+          )}
+        </div>
+      }
+      activeTab={tab}
+      onTabChange={changeTab}
+      tabAriaLabel="账本视图切换"
+      tabs={[
+        {
+          value: 'tax_lots',
+          label: '已实现与税批',
+          icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+          badge: lotsData?.open_lots?.length || undefined,
+        },
+        {
+          value: 'harvest',
+          label: '税损收割',
+          icon: <Scissors className="h-3.5 w-3.5" />,
+        },
+        {
+          value: 'dividends',
+          label: '股息账本',
+          icon: <Coins className="h-3.5 w-3.5" />,
+          badge: divData?.upcoming_45d?.length ? `${divData.upcoming_45d.length}笔预告` : undefined,
+          badgeTone: 'accent',
+        },
+        {
+          value: 'transactions',
+          label: '成交流水',
+          icon: <ListOrdered className="h-3.5 w-3.5" />,
+          badge: txData?.items?.length || undefined,
+        },
+      ]}
+    />
+  );
+
+  if (tab === 'harvest' && !editMode) {
+    return (
+      <div className="space-y-4 pb-10">
+        {headerNode}
+        <TaxHarvestPanel
+          enabled
+          hasPortfolio={Boolean(state?.portfolio)}
+          canTrade={canTrade}
+          onOpenTrade={onOpenTrade}
+        />
+      </div>
+    );
+  }
+
   return (
     <WorkspaceGrid
       page="ledger"
       filterWidget={filterWidget}
       resolveWidgetSpan={resolveWidgetSpan}
-      headerSlot={
-        <PageHeaderCard<LedgerTab>
-          title="账本与分红"
-          badge={
-            <Badge tone="accent" dot>
-              {ledgerMethod.toUpperCase()} 税务算法
-            </Badge>
-          }
-          metrics={
-            summary && tab !== 'tax_lots'
-              ? [
-                  {
-                    label: '已实现总盈亏',
-                    value: fmtMoney(summary.total_realized_pl ?? 0, privacy, true),
-                    tone:
-                      (summary.total_realized_pl ?? 0) > 0
-                        ? 'up'
-                        : (summary.total_realized_pl ?? 0) < 0
-                          ? 'down'
-                          : 'default',
-                  },
-                  {
-                    label: '交易胜率',
-                    value:
-                      summary.win_rate_pct !== null && summary.win_rate_pct !== undefined
-                        ? `${summary.win_rate_pct.toFixed(1)}%`
-                        : '—',
-                  },
-                  { label: '现金股息入账', value: fmtMoney(summary.dividends_cash ?? 0, privacy), tone: 'accent' },
-                  { label: '累计手续费', value: fmtMoney(summary.total_fees ?? 0, privacy) },
-                ]
-              : undefined
-          }
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              <SegmentedControl<CostBasisMethod>
-                size="sm"
-                value={ledgerMethod}
-                onChange={setLedgerMethod}
-                options={[
-                  { value: 'hifo', label: 'HIFO' },
-                  { value: 'fifo', label: 'FIFO' },
-                  { value: 'avg', label: '均价' },
-                ]}
-              />
-              <SelectPopover<string>
-                ariaLabel="统计时间窗口"
-                size="sm"
-                align="right"
-                popoverMinWidth={140}
-                value={String(days)}
-                onChange={(v) => setDays(Number(v))}
-                options={[
-                  { value: '0', label: '全部历史' },
-                  { value: '30', label: '近 30 天' },
-                  { value: '90', label: '近 90 天' },
-                  { value: '365', label: '近 1 年' },
-                ]}
-              />
-              {!isDemo && (
-                <Button variant="secondary" size="sm" className="h-9 px-3.5" loading={syncingTx} onClick={handleSyncTx}>
-                  <RefreshCw className="h-3.5 w-3.5" /> 同步流水
-                </Button>
-              )}
-            </div>
-          }
-          activeTab={tab}
-          onTabChange={changeTab}
-          tabAriaLabel="账本视图切换"
-          tabs={[
-            {
-              value: 'tax_lots',
-              label: '已实现与税批',
-              icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
-              badge: lotsData?.open_lots?.length || undefined,
-            },
-            {
-              value: 'dividends',
-              label: '股息账本',
-              icon: <Coins className="h-3.5 w-3.5" />,
-              badge: divData?.upcoming_45d?.length ? `${divData.upcoming_45d.length}笔预告` : undefined,
-              badgeTone: 'accent',
-            },
-            {
-              value: 'transactions',
-              label: '成交流水',
-              icon: <ListOrdered className="h-3.5 w-3.5" />,
-              badge: txData?.items?.length || undefined,
-            },
-          ]}
-        />
-      }
+      headerSlot={headerNode}
       renderWidget={renderWidget}
     />
   );

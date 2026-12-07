@@ -31,7 +31,7 @@ import {
 } from '../../utils/format';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import { CopyAiMarkdownButton } from '../ui/CopyAiMarkdownButton';
-import { Badge, Button, DeltaPill, PriceTick } from '../ui/Primitives';
+import { AnimatedNumber, Badge, Button, DeltaPill, PriceTick } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
 import { TickerBadge } from '../ui/TickerBadge';
 
@@ -555,9 +555,11 @@ export const ResearchHeroHeader: React.FC<{
           <div className="flex items-end justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <div className="flex items-baseline gap-2 flex-wrap">
-                <span className="num text-[32px] font-bold tracking-[-0.03em] leading-none">
-                  {fmtPrice(lastPx)}
-                </span>
+                <AnimatedNumber
+                  value={lastPx}
+                  format={(v) => fmtPrice(v)}
+                  className="text-[32px] font-bold tracking-[-0.03em] leading-none"
+                />
                 {headlineSessionTag && (
                   <span
                     data-testid="headline-session-badge-mobile"
@@ -874,7 +876,7 @@ export const ResearchHeroHeader: React.FC<{
           >
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
               <PriceTick value={lastPx} className="num text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-none">
-                {fmtPrice(lastPx)}
+                <AnimatedNumber value={lastPx} format={(v) => fmtPrice(v)} />
               </PriceTick>
               {headlineSessionTag && (
                 <span

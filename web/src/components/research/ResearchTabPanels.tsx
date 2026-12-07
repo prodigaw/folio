@@ -67,7 +67,7 @@ export const FundamentalsPanel: React.FC<{
               暂无 ETF 成分股穿透明细
             </div>
           ) : (
-            <div className="space-y-2 text-xs">
+            <div className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
               {fund!.holdings!.slice(0, 10).map((h, idx) => {
                 const cleanCode = h.code.replace(/^US\./i, '');
                 const isDirectHeld = heldSymSet.has(cleanCode.toUpperCase());
@@ -76,8 +76,8 @@ export const FundamentalsPanel: React.FC<{
                     key={h.code}
                     type="button"
                     onClick={() => onSelectSymbol(cleanCode)}
-                    className="press row-hover w-full min-h-[44px] flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 cursor-pointer text-left"
-                    style={{ backgroundColor: 'var(--surface-subtle)' }}
+                    className="press row-hover w-full min-h-[42px] flex items-center justify-between gap-3 rounded-[8px] px-2 py-2 cursor-pointer text-left"
+                    style={{ borderColor: 'var(--border)' }}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
@@ -114,8 +114,11 @@ export const FundamentalsPanel: React.FC<{
 
         <Card title="晨星风格箱 (Style Box) & GICS 行业分布">
           <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+            <div
+              className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x pb-3.5"
+              style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
+            >
+              <div className="py-2 sm:py-0 sm:pr-3" style={{ borderColor: 'var(--border)' }}>
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   投资风格
                 </div>
@@ -125,7 +128,7 @@ export const FundamentalsPanel: React.FC<{
                     : fund?.style || '大盘核心'}
                 </div>
               </div>
-              <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+              <div className="py-2 sm:py-0 sm:px-3" style={{ borderColor: 'var(--border)' }}>
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   基金规模 (AUM)
                 </div>
@@ -133,7 +136,7 @@ export const FundamentalsPanel: React.FC<{
                   {fund?.aum ? fmtCompactMoney(Number(fund.aum), false) : '—'}
                 </div>
               </div>
-              <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+              <div className="py-2 sm:py-0 sm:pl-3" style={{ borderColor: 'var(--border)' }}>
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   折溢价率 / Beta
                 </div>
@@ -149,10 +152,7 @@ export const FundamentalsPanel: React.FC<{
               const rows = distMap.SECTORS ?? Object.values(distMap)[0] ?? [];
               if (rows.length === 0) return null;
               return (
-                <div
-                  className="rounded-2xl p-4 space-y-2.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="space-y-2.5 pt-1">
                   <div className="font-semibold text-[13px] flex items-center gap-1.5">
                     <Layers className="h-4 w-4" style={{ color: 'var(--accent)' }} /> 行业配置权重
                   </div>
@@ -301,17 +301,20 @@ export const FundamentalsPanel: React.FC<{
                         )}
                       </div>
                     )}
-                    <div className="grid grid-cols-4 gap-2 text-center num text-xs">
-                      <div className="rounded-2xl p-2.5" style={{ backgroundColor: 'var(--market-up-soft)' }}>
+                    <div
+                      className="grid grid-cols-4 divide-x text-center num text-xs pt-2"
+                      style={{ borderTop: '1px solid var(--border)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="px-2 py-1" style={{ borderColor: 'var(--border)' }}>
                         <div className="font-medium" style={{ color: 'var(--market-up)' }}>
                           强买
                         </div>
-                        <div className="text-[16px] font-bold mt-0.5">
+                        <div className="text-[16px] font-bold mt-0.5" style={{ color: 'var(--market-up)' }}>
                           {a.strong_buy}
                           {suf}
                         </div>
                       </div>
-                      <div className="rounded-2xl p-2.5" style={{ backgroundColor: 'var(--market-up-soft)' }}>
+                      <div className="px-2 py-1" style={{ borderColor: 'var(--border)' }}>
                         <div className="font-medium" style={{ color: 'var(--market-up)' }}>
                           买入
                         </div>
@@ -320,7 +323,7 @@ export const FundamentalsPanel: React.FC<{
                           {suf}
                         </div>
                       </div>
-                      <div className="rounded-2xl p-2.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div className="px-2 py-1" style={{ borderColor: 'var(--border)' }}>
                         <div className="font-medium" style={{ color: 'var(--text-muted)' }}>
                           持有
                         </div>
@@ -329,11 +332,11 @@ export const FundamentalsPanel: React.FC<{
                           {suf}
                         </div>
                       </div>
-                      <div className="rounded-2xl p-2.5" style={{ backgroundColor: 'var(--market-down-soft)' }}>
+                      <div className="px-2 py-1" style={{ borderColor: 'var(--border)' }}>
                         <div className="font-medium" style={{ color: 'var(--market-down)' }}>
                           卖出
                         </div>
-                        <div className="text-[16px] font-bold mt-0.5">
+                        <div className="text-[16px] font-bold mt-0.5" style={{ color: 'var(--market-down)' }}>
                           {a.sell}
                           {suf}
                         </div>
@@ -350,8 +353,8 @@ export const FundamentalsPanel: React.FC<{
           {ovLoading ? (
             <Skeleton className="h-44" />
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className="rounded-2xl p-3.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+            <div className="grid grid-cols-1 sm:grid-cols-2 text-xs">
+              <div className="pb-3.5 sm:pr-4 space-y-1.5" style={{ borderBottom: '1px solid var(--border)' }}>
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   PE (TTM) / 历史分位
                 </div>
@@ -381,7 +384,10 @@ export const FundamentalsPanel: React.FC<{
                 )}
               </div>
 
-              <div className="rounded-2xl p-3.5 space-y-1" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+              <div
+                className="py-3.5 sm:pt-0 sm:pl-4 space-y-1 sm:border-l"
+                style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
+              >
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   {overview?.valuation?.plate_name ? `${overview.valuation.plate_name}对标` : 'PB / EPS (TTM)'}
                 </div>
@@ -397,7 +403,7 @@ export const FundamentalsPanel: React.FC<{
                 ) : null}
               </div>
 
-              <div className="rounded-2xl p-3.5 space-y-1" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+              <div className="py-3.5 sm:pb-0 sm:pr-4 space-y-1 border-b sm:border-b-0" style={{ borderColor: 'var(--border)' }}>
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   Beta / ROE / 毛利率
                 </div>
@@ -408,7 +414,7 @@ export const FundamentalsPanel: React.FC<{
                 </div>
               </div>
 
-              <div className="rounded-2xl p-3.5 space-y-1" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+              <div className="pt-3.5 sm:pl-4 space-y-1 sm:border-l" style={{ borderColor: 'var(--border)' }}>
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   做空比例 / 股数 / 回补
                 </div>
@@ -562,14 +568,17 @@ export const FundamentalsPanel: React.FC<{
                 <div className="font-semibold text-[13px] flex items-center gap-1.5">
                   <Calendar className="h-4 w-4" style={{ color: 'var(--accent)' }} /> 华尔街未来季度一致预期 (Forward Estimates)
                 </div>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div
+                  className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x pb-4"
+                  style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
+                >
                   {finData.estimates.future.slice(0, 4).map((fe, idx) => {
                     const impliedFwdPe = lastPx && fe.eps_est > 0 ? lastPx / (fe.eps_est * 4) : null;
                     return (
                       <div
                         key={idx}
-                        className="rounded-2xl p-3.5 space-y-1"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                        className="py-2 lg:py-0 lg:px-4 first:lg:pl-0 last:lg:pr-0 space-y-1"
+                        style={{ borderColor: 'var(--border)' }}
                       >
                         <div className="flex items-center justify-between gap-1 text-xs">
                           <span className="font-bold">{fe.period}</span>
@@ -593,10 +602,7 @@ export const FundamentalsPanel: React.FC<{
             )}
 
             {finData.revenue_breakdown.length > 0 && (
-              <div
-                className="rounded-2xl p-4 space-y-2.5"
-                style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-              >
+              <div className="space-y-2.5 pt-1">
                 <div className="font-semibold text-[13px]">主营业务与地区营收构成</div>
                 <div className="space-y-2.5">
                   {finData.revenue_breakdown.map((rb) => (
@@ -1252,22 +1258,16 @@ export const NewsPanel: React.FC<{
                   href={safeHref}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="group press row-hover rounded-2xl px-3.5 py-3 flex items-center"
-                  style={{
-                    backgroundColor: 'var(--surface-subtle)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                  }}
+                  className="group press row-hover rounded-[10px] px-2.5 py-2.5 flex items-center"
+                  style={{ borderBottom: '1px solid var(--border)' }}
                 >
                   {inner}
                 </a>
               ) : (
                 <div
                   key={f.accession_number || `${f.form}-${f.filing_date}`}
-                  className="rounded-2xl px-3.5 py-3 flex items-center"
-                  style={{
-                    backgroundColor: 'var(--surface-subtle)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                  }}
+                  className="rounded-[10px] px-2.5 py-2.5 flex items-center"
+                  style={{ borderBottom: '1px solid var(--border)' }}
                 >
                   {inner}
                 </div>
@@ -1342,16 +1342,16 @@ export const NewsPanel: React.FC<{
                   href={safeHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="press group flex flex-col justify-between rounded-2xl p-4 transition-colors hover:bg-[var(--surface-hover)]"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  className="press group flex flex-col justify-between rounded-[10px] px-2.5 py-3 transition-colors hover:bg-[var(--surface-hover)]"
+                  style={{ borderBottom: '1px solid var(--border)' }}
                 >
                   {content}
                 </a>
               ) : (
                 <div
                   key={n.id || i}
-                  className="group flex flex-col justify-between rounded-2xl p-4"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  className="group flex flex-col justify-between rounded-[10px] px-2.5 py-3"
+                  style={{ borderBottom: '1px solid var(--border)' }}
                 >
                   {content}
                 </div>
@@ -1382,8 +1382,11 @@ export const CompanyExtrasPanel: React.FC<{
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
       <Card title="分红派息与拆股记录 (公司行动)">
         <div className="space-y-3.5 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+          <div
+            className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x pb-3.5"
+            style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
+          >
+            <div className="py-2 sm:py-0 sm:pr-3" style={{ borderColor: 'var(--border)' }}>
               <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                 TTM 股息 / 股息率
               </div>
@@ -1392,7 +1395,7 @@ export const CompanyExtrasPanel: React.FC<{
                 {fund?.divy ? ` (${Number(fund.divy).toFixed(2)}%)` : ''}
               </div>
             </div>
-            <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+            <div className="py-2 sm:py-0 sm:px-3" style={{ borderColor: 'var(--border)' }}>
               <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                 下次除息预告
               </div>
@@ -1405,7 +1408,7 @@ export const CompanyExtrasPanel: React.FC<{
                 </div>
               ) : null}
             </div>
-            <div className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+            <div className="py-2 sm:py-0 sm:pl-3" style={{ borderColor: 'var(--border)' }}>
               <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                 {heldPos ? '持仓成本股息率 / 预计到手' : '历史派息次数'}
               </div>
@@ -1427,12 +1430,12 @@ export const CompanyExtrasPanel: React.FC<{
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
             {(fund?.div_history ?? []).slice(0, 5).map((d, i) => (
               <div
                 key={`div-${i}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 num text-xs"
-                style={{ backgroundColor: 'var(--surface-subtle)' }}
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-1 num text-xs"
+                style={{ borderColor: 'var(--border)' }}
               >
                 <span className="flex items-center gap-2">
                   <Badge tone="accent">派息</Badge>

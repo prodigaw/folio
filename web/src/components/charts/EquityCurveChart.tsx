@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { BenchmarkSymbol } from '../../context/PreferencesContext';
 import type { CurveRange, EquityMetrics, EquitySnapshot } from '../../types/api';
-import { DeltaPill, EmptyState, SegmentedControl, Skeleton } from '../ui/Primitives';
+import { AnimatedNumber, DeltaPill, EmptyState, SegmentedControl, Skeleton } from '../ui/Primitives';
 import { directionBg, directionColor, fmtCompactMoney, fmtMoney, fmtPct } from '../../utils/format';
 
 const RANGES: Array<{ key: CurveRange; label: string; desc: string }> = [
@@ -685,7 +685,12 @@ export const EquityCurveChart: React.FC<{
               }`}
               style={{ color: 'var(--text)' }}
             >
-              {activePt ? fmtMoney(activePt.total, privacy) : liveSummary ? fmtMoney(liveSummary.total, privacy) : '—'}
+              <AnimatedNumber
+                value={activePt ? activePt.total : liveSummary ? liveSummary.total : null}
+                format={(v) => fmtMoney(v, privacy)}
+                fallback={privacy ? '••••' : '—'}
+                disabled={privacy || isHovering}
+              />
             </div>
 
             {activePt && (

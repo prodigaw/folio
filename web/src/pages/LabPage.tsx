@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle,
   Bell,
   Bot,
   Calculator,
@@ -23,8 +22,8 @@ import {
   useAlertsQuery,
   useBriefingQuery,
   useStressTestQuery,
-  useTaxHarvestQuery,
 } from '../hooks/useAppQueries';
+import { TaxHarvestPanel } from '../components/tax/TaxHarvestPanel';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type {
   AggregatedPosition,
@@ -54,15 +53,14 @@ import {
   Badge,
   Button,
   Card,
-  DeltaPill,
   EmptyState,
   IconButton,
-  MetricCard as MetricTile,
   PageHeaderCard,
   ProgressBar,
   QueryErrorPanel,
   SearchInput,
   SegmentedControl,
+  SelectPopover,
   Skeleton,
   StatTile,
   Switch,
@@ -129,12 +127,6 @@ function redactMcpDollarFields(val: unknown): unknown {
     return maskMoneyInText(val);
   }
   return val;
-}
-
-function formatAccountBrokerSubtitle(accountLabel: string, broker: string): string {
-  const bUp = (broker || '').toUpperCase();
-  if (!bUp || accountLabel.toUpperCase().includes(bUp)) return accountLabel;
-  return `${accountLabel} · ${bUp}`;
 }
 
 function parseStrictNumber(raw: string): number | null {
@@ -210,35 +202,6 @@ export const LabPage: React.FC<{
     () => (totalAssets > 0 ? Math.max(0, (scopedPortfolio.cash / totalAssets) * 100) : 0),
     [scopedPortfolio.cash, totalAssets]
   );
-
-  // --- Tab 1: Tax-Loss Harvesting (strict draft validation + error state) ---
-  const [stRateText, setStRateText] = useState('35');
-  const [ltRateText, setLtRateText] = useState('15');
-  const [appliedStRate, setAppliedStRate] = useState(35);
-  const [appliedLtRate, setAppliedLtRate] = useState(15);
-
-  const stRateNum = parseStrictNumber(stRateText);
-  const ltRateNum = parseStrictNumber(ltRateText);
-  const stRateErr =
-    stRateNum === null || stRateNum < 0 || stRateNum > 55 ? '短期税率须在 0%–55% 之间' : '';
-  const ltRateErr =
-    ltRateNum === null || ltRateNum < 0 || ltRateNum > 35 ? '长期税率须在 0%–35% 之间' : '';
-
-  useEffect(() => {
-    if (!stRateErr && stRateNum !== null) setAppliedStRate(stRateNum);
-  }, [stRateErr, stRateNum]);
-
-  useEffect(() => {
-    if (!ltRateErr && ltRateNum !== null) setAppliedLtRate(ltRateNum);
-  }, [ltRateErr, ltRateNum]);
-
-  const {
-    data: harvest,
-    isLoading: harvestLoading,
-    isError: harvestError,
-    error: harvestErrObj,
-    refetch: refetchHarvest,
-  } = useTaxHarvestQuery(appliedStRate, appliedLtRate, accountScope, tab === 'harvest');
 
   // --- Tab 2: Multi-Broker Rebalancer (total-assets unified basis + strict validation) ---
   const [targetWeightTexts, setTargetWeightTexts] = useState<Record<string, string>>({});
@@ -608,346 +571,12 @@ export const LabPage: React.FC<{
 
       {/* TAB 1: Tax-Loss Harvesting & Wash Sale Scanner */}
       {tab === 'harvest' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <MetricTile
-              label="净可节税额（无洗售风险）"
-              value={harvestError ? '—' : fmtMoney(harvest?.clean_est_savings ?? 0, privacy)}
-              tone="accent"
-              hero
-              sub="排除近 30 天买单批次后净省税"
-            />
-            <MetricTile
-              label="可收割浮亏总额"
-              value={harvestError ? '—' : fmtMoney(harvest?.total_harvest_loss ?? 0, privacy)}
-              tone={!harvestError && (harvest?.total_harvest_loss ?? 0) < 0 ? 'market-down' : 'neutral'}
-              sub="按 HIFO 高成本批次优先口径"
-            />
-            <MetricTile
-              label="浮亏税批数量"
-              value={harvestError ? '—' : `${harvest?.candidate_count ?? 0} 笔`}
-              sub={`短期 ${appliedStRate}% / 长期 ${appliedLtRate}%`}
-            />
-            <MetricTile
-              label="IRS 30天洗售风险"
-              value={harvestError ? '—' : `${harvest?.wash_sale_flagged ?? 0} 笔`}
-              tone={
-                harvestError
-                  ? 'neutral'
-                  : (harvest?.wash_sale_flagged ?? 0) > 0
-                  ? 'status-warning'
-                  : 'status-success'
-              }
-              sub={
-                harvestError
-                  ? '数据加载失败，请重试'
-                  : (harvest?.wash_sale_flagged ?? 0) > 0
-                  ? '存在近期同标的买入'
-                  : '已确认：全部批次均可安全收割'
-              }
-            />
-          </div>
-
-          <Card
-            icon={<Scissors className="h-4 w-4" />}
-            title="HIFO 浮亏税批扫描器 & 替代 ETF 建议"
-            subtitle={harvest?.note || '扫描各券商账户开放税批，自动标识 30 天洗售（Wash Sale）风险并推荐替代 ETF'}
-            headerDivider
-            action={
-              <div className="flex flex-col items-end gap-1">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <label
-                    className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
-                    style={{
-                      backgroundColor: 'var(--surface-inset)',
-                      boxShadow: stRateErr ? 'inset 0 0 0 1px var(--status-danger)' : 'inset 0 0 0 1px var(--border)',
-                    }}
-                  >
-                    <span style={{ color: 'var(--text-muted)' }}>短期税率%</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={55}
-                      step={1}
-                      aria-label="短期税率"
-                      aria-invalid={Boolean(stRateErr)}
-                      value={stRateText}
-                      onChange={(e) => setStRateText(e.target.value)}
-                      className="num w-12 bg-transparent text-right text-[13px] font-semibold outline-none"
-                    />
-                  </label>
-                  <label
-                    className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
-                    style={{
-                      backgroundColor: 'var(--surface-inset)',
-                      boxShadow: ltRateErr ? 'inset 0 0 0 1px var(--status-danger)' : 'inset 0 0 0 1px var(--border)',
-                    }}
-                  >
-                    <span style={{ color: 'var(--text-muted)' }}>长期税率%</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={35}
-                      step={1}
-                      aria-label="长期税率"
-                      aria-invalid={Boolean(ltRateErr)}
-                      value={ltRateText}
-                      onChange={(e) => setLtRateText(e.target.value)}
-                      className="num w-12 bg-transparent text-right text-[13px] font-semibold outline-none"
-                    />
-                  </label>
-                </div>
-                {(stRateErr || ltRateErr) && (
-                  <span role="alert" className="text-[11px] font-medium" style={{ color: 'var(--status-danger)' }}>
-                    {stRateErr || ltRateErr}
-                  </span>
-                )}
-              </div>
-            }
-          >
-            {harvestLoading ? (
-              <div className="space-y-3 py-2">
-                <Skeleton className="h-16" />
-                <Skeleton className="h-16" />
-                <div className="text-center text-xs pt-1" style={{ color: 'var(--text-muted)' }}>
-                  正在扫描 HIFO 税批与近 30 天买单流水…
-                </div>
-              </div>
-            ) : harvestError ? (
-              <QueryErrorPanel
-                title="无法加载税损收割扫描结果"
-                message={harvestErrObj instanceof Error ? harvestErrObj.message : '接口请求异常，暂无法确认是否存在浮亏税批'}
-                onRetry={() => void refetchHarvest()}
-              />
-            ) : !harvest || harvest.candidates.length === 0 ? (
-              <EmptyState
-                icon={<Scissors className="h-6 w-6" />}
-                title="已确认：暂无需要收割的浮亏税批"
-                description="已扫描全部开放税务批次，当前均处于浮盈或微幅波动状态，无需执行税损收割。"
-              />
-            ) : (
-              <>
-                {/* Mobile stacked tax-lot cards */}
-                <div className="md:hidden space-y-3">
-                  {harvest.candidates.map((c) => (
-                    <div
-                      key={c.lot_id}
-                      className="rounded-2xl p-4 space-y-3"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <TickerBadge symbol={c.symbol} size="sm" />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <Link
-                                to={`/research/${encodeURIComponent(c.symbol)}`}
-                                {...getPrefetchHandlers(c.symbol)}
-                                className="num text-[16px] font-bold tracking-tight hover:underline"
-                              >
-                                {c.symbol}
-                              </Link>
-                              <Badge tone={c.term === 'LONG' ? 'accent' : 'neutral'}>
-                                {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
-                              </Badge>
-                            </div>
-                            <div className="text-[12px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                              {formatAccountBrokerSubtitle(c.account_label, c.broker)} · {c.open_date}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <div className="num text-[16px] font-semibold" style={{ color: 'var(--market-down)' }}>
-                            {fmtMoney(c.unrealized_loss, privacy)}
-                          </div>
-                          <DeltaPill value={c.loss_pct} text={fmtPct(c.loss_pct)} className="mt-1" />
-                        </div>
-                      </div>
-
-                      <div
-                        className="grid grid-cols-2 gap-3 rounded-xl p-3 text-[12px]"
-                        style={{ backgroundColor: 'var(--surface-inset)' }}
-                      >
-                        <div>
-                          <div style={{ color: 'var(--text-muted)' }}>股数 / 成本 → 现价</div>
-                          <div className="num font-semibold mt-0.5">{fmtQty(c.quantity, privacy)} 股</div>
-                          <div className="num text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                            {privacy ? '••••' : fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div style={{ color: 'var(--text-muted)' }}>预计节税</div>
-                          <div className="num text-[17px] font-bold mt-0.5" style={{ color: 'var(--accent)' }}>
-                            {fmtMoney(c.est_tax_savings, privacy)}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <div className="space-y-1.5 min-w-0 flex-1">
-                          {c.wash_sale_risk ? (
-                            <div className="inline-flex items-center gap-1 text-[12px] font-medium" style={{ color: 'var(--status-danger)' }}>
-                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                              <span>{c.wash_sale_reason}</span>
-                            </div>
-                          ) : (
-                            <Badge tone="success" dot>
-                              安全可收割
-                            </Badge>
-                          )}
-                          {c.replacement_tickers.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {c.replacement_tickers.map((rt) => (
-                                <Link
-                                  key={rt}
-                                  to={`/research/${encodeURIComponent(rt)}`}
-                                  className="rounded-full px-2.5 py-0.5 text-[11px] mono hover:underline"
-                                  style={{ backgroundColor: 'var(--surface-inset)', color: 'var(--accent)' }}
-                                >
-                                  替代: {rt}
-                                </Link>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={!canTrade}
-                          title={!canTrade ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单' : '进入委托抽屉预检卖出'}
-                          onClick={() =>
-                            onOpenTrade({
-                              symbol: c.symbol,
-                              side: 'SELL',
-                              quantity: c.fractional_supported ? c.quantity : Math.max(1, Math.floor(c.quantity)),
-                              account_hash: c.account_id,
-                            })
-                          }
-                        >
-                          预检卖出
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Desktop dense table */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full dense-table text-left">
-                    <thead>
-                      <tr>
-                        <th>标的 / 账户</th>
-                        <th>开仓日 / 期限</th>
-                        <th className="text-right">股数 / 成本 → 现价</th>
-                        <th className="text-right">未实现亏损</th>
-                        <th className="text-right">预计节税</th>
-                        <th>30天洗售风险 / 替代 ETF</th>
-                        <th className="text-right">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {harvest.candidates.map((c) => (
-                        <tr key={c.lot_id}>
-                          <td>
-                            <div className="flex items-center gap-2.5">
-                              <TickerBadge symbol={c.symbol} size="sm" />
-                              <div>
-                                <Link
-                                  to={`/research/${encodeURIComponent(c.symbol)}`}
-                                  {...getPrefetchHandlers(c.symbol)}
-                                  className="num text-[14px] font-bold tracking-tight hover:underline"
-                                >
-                                  {c.symbol}
-                                </Link>
-                                <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                  {formatAccountBrokerSubtitle(c.account_label, c.broker)}
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                          <td>
-                            <div className="num text-[13px] mb-1 whitespace-nowrap">{c.open_date}</div>
-                            <Badge tone={c.term === 'LONG' ? 'accent' : 'neutral'}>
-                              {c.term === 'LONG' ? '长期 >1年' : `短期 ${c.holding_days}天`}
-                            </Badge>
-                          </td>
-                          <td className="text-right num whitespace-nowrap">
-                            <div className="font-semibold">{fmtQty(c.quantity, privacy)} 股</div>
-                            <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {privacy ? '••••' : fmtPrice(c.unit_cost)} → {fmtPrice(c.current_price)}
-                            </div>
-                          </td>
-                          <td className="text-right num whitespace-nowrap">
-                            <div className="font-semibold" style={{ color: 'var(--market-down)' }}>
-                              {fmtMoney(c.unrealized_loss, privacy)}
-                            </div>
-                            <div className="mt-1">
-                              <DeltaPill value={c.loss_pct} text={fmtPct(c.loss_pct)} />
-                            </div>
-                          </td>
-                          <td className="text-right num text-[14px] font-bold whitespace-nowrap" style={{ color: 'var(--accent)' }}>
-                            {fmtMoney(c.est_tax_savings, privacy)}
-                          </td>
-                          <td className="max-w-[280px]">
-                            {c.wash_sale_risk ? (
-                              <div className="inline-flex items-center gap-1 text-[12px] font-medium" style={{ color: 'var(--status-danger)' }}>
-                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                <span>{c.wash_sale_reason}</span>
-                              </div>
-                            ) : (
-                              <Badge tone="success" dot>
-                                安全可收割
-                              </Badge>
-                            )}
-                            {c.replacement_tickers.length > 0 && (
-                              <div className="mt-1.5 flex flex-wrap gap-1.5">
-                                {c.replacement_tickers.map((rt) => (
-                                  <Link
-                                    key={rt}
-                                    to={`/research/${encodeURIComponent(rt)}`}
-                                    className="rounded-full px-2.5 py-0.5 text-[11px] mono hover:underline"
-                                    style={{
-                                      backgroundColor: 'var(--surface-subtle)',
-                                      color: 'var(--accent)',
-                                      boxShadow: 'inset 0 0 0 1px var(--border)',
-                                    }}
-                                  >
-                                    替代: {rt}
-                                  </Link>
-                                ))}
-                              </div>
-                            )}
-                          </td>
-                          <td className="text-right whitespace-nowrap">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              disabled={!canTrade}
-                              title={!canTrade ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单' : '进入委托抽屉预检卖出'}
-                              onClick={() =>
-                                onOpenTrade({
-                                  symbol: c.symbol,
-                                  side: 'SELL',
-                                  quantity: c.fractional_supported ? c.quantity : Math.max(1, Math.floor(c.quantity)),
-                                  account_hash: c.account_id,
-                                })
-                              }
-                            >
-                              预检卖出
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </Card>
-        </div>
+        <TaxHarvestPanel
+          enabled={tab === 'harvest'}
+          hasPortfolio={Boolean(state?.portfolio)}
+          canTrade={canTrade}
+          onOpenTrade={onOpenTrade}
+        />
       )}
 
       {/* TAB 2: Multi-Broker Target Weight Rebalancer */}
@@ -1495,36 +1124,52 @@ export const LabPage: React.FC<{
             </Card>
           ) : (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                <MetricTile
-                  label="组合加权 Beta"
-                  value={stress.portfolio_beta.toFixed(2)}
-                  sub="相对标普 500 基准"
-                  hero
-                />
-                <MetricTile
-                  label="估算年化波动率"
-                  value={`${stress.est_annual_vol_pct.toFixed(1)}%`}
-                  sub="按行业 Beta 加权估算"
-                />
-                <MetricTile
-                  label="月度 95% VaR"
-                  value={privacy ? '••••' : `-${fmtMoney(stress.monthly_var_95, false)}`}
-                  sub="95% 置信度单月在险价值"
-                  tone="market-down"
-                />
-                <MetricTile
-                  label="月度 95% CVaR"
-                  value={privacy ? '••••' : `-${fmtMoney(stress.monthly_cvar_95, false)}`}
-                  sub="极端 5% 尾部平均亏损"
-                  tone="market-down"
-                />
-                <MetricTile
-                  label="前三大集中度 / HHI"
-                  value={`${stress.top3_weight_pct.toFixed(1)}%`}
-                  sub={`HHI ${Math.round(stress.concentration_hhi)}`}
-                  tone={stress.top3_weight_pct > 55 ? 'status-warning' : 'neutral'}
-                />
+              <div className="metric-ribbon grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 overflow-hidden">
+                <div className="px-4 py-3.5">
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>组合加权 Beta</div>
+                  <div className="num text-[24px] font-bold tracking-tight mt-1">{stress.portfolio_beta.toFixed(2)}</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>相对标普 500 基准</div>
+                </div>
+                <div className="px-4 py-3.5" style={{ borderLeft: '1px solid var(--border)' }}>
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>估算年化波动率</div>
+                  <div className="num text-[24px] font-bold tracking-tight mt-1">{stress.est_annual_vol_pct.toFixed(1)}%</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>按行业 Beta 加权估算</div>
+                </div>
+                <div
+                  className="px-4 py-3.5 border-t sm:border-t-0 sm:border-l"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>月度 95% VaR</div>
+                  <div className="num text-[24px] font-bold tracking-tight mt-1" style={{ color: 'var(--market-down)' }}>
+                    {privacy ? '••••' : `-${fmtMoney(stress.monthly_var_95, false)}`}
+                  </div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>95% 置信度单月在险价值</div>
+                </div>
+                <div
+                  className="px-4 py-3.5 border-t lg:border-t-0 border-l sm:border-l-0 lg:border-l"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>月度 95% CVaR</div>
+                  <div className="num text-[24px] font-bold tracking-tight mt-1" style={{ color: 'var(--market-down)' }}>
+                    {privacy ? '••••' : `-${fmtMoney(stress.monthly_cvar_95, false)}`}
+                  </div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>极端 5% 尾部平均亏损</div>
+                </div>
+                <div
+                  className="px-4 py-3.5 border-t lg:border-t-0 sm:border-l col-span-2 sm:col-span-1"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>前三大集中度 / HHI</div>
+                  <div
+                    className="num text-[24px] font-bold tracking-tight mt-1"
+                    style={{ color: stress.top3_weight_pct > 55 ? 'var(--status-warning)' : 'var(--text)' }}
+                  >
+                    {stress.top3_weight_pct.toFixed(1)}%
+                  </div>
+                  <div className="text-[11px] mt-0.5 num" style={{ color: 'var(--text-muted)' }}>
+                    HHI {Math.round(stress.concentration_hhi)}
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -1534,17 +1179,14 @@ export const LabPage: React.FC<{
                     title="极端历史危机压力测试"
                     subtitle="按 GICS 行业敏感度与个股 Beta 测算组合冲击与 Margin Call 预警（条形图比例尺 0% → -50%+）"
                   >
-                    <div className="space-y-3">
+                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                       {stress.scenarios.map((sc) => {
                         const shockWidth = Math.min(100, Math.max(6, Math.round(Math.abs(sc.portfolio_impact_pct) * 2)));
                         return (
                           <div
                             key={sc.id}
-                            className="rounded-2xl p-4 space-y-2.5"
-                            style={{
-                              backgroundColor: 'var(--surface-subtle)',
-                              boxShadow: 'inset 0 0 0 1px var(--border)',
-                            }}
+                            className="py-3.5 first:pt-1 last:pb-1 space-y-2.5"
+                            style={{ borderColor: 'var(--border)' }}
                           >
                             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
                               <div className="min-w-0 space-y-1">
@@ -1601,37 +1243,31 @@ export const LabPage: React.FC<{
                         {stress.monte_carlo_note}
                       </p>
                       {stress.monte_carlo.length > 0 && (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          <div
-                            className="rounded-2xl p-3"
-                            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                          >
-                            <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        <div
+                          className="grid grid-cols-3 divide-x pt-3"
+                          style={{ borderTop: '1px solid var(--border)', borderColor: 'var(--border)' }}
+                        >
+                          <div className="pr-2.5" style={{ borderColor: 'var(--border)' }}>
+                            <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               悲观 P10 (12M)
                             </div>
-                            <div className="num text-[16px] font-semibold mt-1 truncate" style={{ color: 'var(--market-down)' }}>
+                            <div className="num text-[15px] font-semibold mt-1 truncate" style={{ color: 'var(--market-down)' }}>
                               {fmtMoney(stress.monte_carlo[stress.monte_carlo.length - 1].p10, privacy)}
                             </div>
                           </div>
-                          <div
-                            className="rounded-2xl p-3"
-                            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                          >
-                            <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          <div className="px-2.5" style={{ borderColor: 'var(--border)' }}>
+                            <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               中位 P50 (12M)
                             </div>
-                            <div className="num text-[16px] font-semibold mt-1 truncate">
+                            <div className="num text-[15px] font-semibold mt-1 truncate">
                               {fmtMoney(stress.monte_carlo[stress.monte_carlo.length - 1].p50, privacy)}
                             </div>
                           </div>
-                          <div
-                            className="rounded-2xl p-3"
-                            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                          >
-                            <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          <div className="pl-2.5" style={{ borderColor: 'var(--border)' }}>
+                            <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               乐观 P90 (12M)
                             </div>
-                            <div className="num text-[16px] font-semibold mt-1 truncate" style={{ color: 'var(--market-up)' }}>
+                            <div className="num text-[15px] font-semibold mt-1 truncate" style={{ color: 'var(--market-up)' }}>
                               {fmtMoney(stress.monte_carlo[stress.monte_carlo.length - 1].p90, privacy)}
                             </div>
                           </div>
@@ -1662,29 +1298,31 @@ export const LabPage: React.FC<{
               )}
               <form onSubmit={(e) => void handleAddAlert(e)} className="space-y-3.5 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block space-y-1.5">
-                    <span className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <div className="block space-y-1.5">
+                    <span className="block text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
                       触发类型
                     </span>
-                    <select
+                    <SelectPopover<AlertRuleKind>
+                      fullWidth
+                      size="md"
                       disabled={isDemo}
+                      ariaLabel="告警触发类型"
                       value={newKind}
-                      onChange={(e) => {
-                        const nextKind = e.target.value as AlertRuleKind;
+                      onChange={(nextKind) => {
                         setNewKind(nextKind);
                         const held = positions.find((p) => p.symbol.toUpperCase() === newSym.trim().toUpperCase());
                         setNewThreshold(defaultAlertThreshold(nextKind, held?.last_price));
                       }}
-                      className="field disabled:opacity-50"
-                    >
-                      <option value="PRICE_ABOVE">股价上破 ≥ ($)</option>
-                      <option value="PRICE_BELOW">股价下破 ≤ ($)</option>
-                      <option value="DAY_CHG_ABOVE">日涨幅 ≥ (%)</option>
-                      <option value="DAY_CHG_BELOW">日跌幅 ≥ (%)</option>
-                      <option value="DRAWDOWN_EXCEEDS">组合日回撤 ≥ (%)</option>
-                      <option value="MARGIN_BUFFER_BELOW">保证金缓冲 ≤ (%)</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: 'PRICE_ABOVE', label: '股价上破 ≥ ($)' },
+                        { value: 'PRICE_BELOW', label: '股价下破 ≤ ($)' },
+                        { value: 'DAY_CHG_ABOVE', label: '日涨幅 ≥ (%)' },
+                        { value: 'DAY_CHG_BELOW', label: '日跌幅 ≥ (%)' },
+                        { value: 'DRAWDOWN_EXCEEDS', label: '组合日回撤 ≥ (%)' },
+                        { value: 'MARGIN_BUFFER_BELOW', label: '保证金缓冲 ≤ (%)' },
+                      ]}
+                    />
+                  </div>
                   <label className="block space-y-1.5">
                     <span className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
                       标的代码
@@ -1720,22 +1358,25 @@ export const LabPage: React.FC<{
                       className="field num font-semibold disabled:opacity-50"
                     />
                   </label>
-                  <label className="block space-y-1.5">
-                    <span className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <div className="block space-y-1.5">
+                    <span className="block text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
                       推送渠道
                     </span>
-                    <select
+                    <SelectPopover<AlertChannel>
+                      fullWidth
+                      size="md"
                       disabled={isDemo}
+                      ariaLabel="告警推送渠道"
                       value={newChannel}
-                      onChange={(e) => setNewChannel(e.target.value as AlertChannel)}
-                      className="field disabled:opacity-50"
-                    >
-                      <option value="in_app">站内 SSE 实时提醒</option>
-                      <option value="telegram">Telegram Bot Webhook</option>
-                      <option value="bark">Bark iOS 推送</option>
-                      <option value="webhook">自定义 JSON Webhook</option>
-                    </select>
-                  </label>
+                      onChange={setNewChannel}
+                      options={[
+                        { value: 'in_app', label: '站内 SSE 实时提醒' },
+                        { value: 'telegram', label: 'Telegram Bot Webhook' },
+                        { value: 'bark', label: 'Bark iOS 推送' },
+                        { value: 'webhook', label: '自定义 JSON Webhook' },
+                      ]}
+                    />
+                  </div>
                 </div>
 
                 {newChannel !== 'in_app' && (
@@ -1812,15 +1453,12 @@ export const LabPage: React.FC<{
                   description="可在左侧添加价格、涨跌幅、回撤或保证金安全垫告警。"
                 />
               ) : (
-                <ul className="space-y-2.5">
+                <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {alertsData.rules.map((r) => (
                     <li
                       key={r.id}
-                      className="rounded-2xl px-4 py-3 flex items-center justify-between gap-3"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
+                      className="py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3"
+                      style={{ borderColor: 'var(--border)' }}
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
@@ -1866,15 +1504,12 @@ export const LabPage: React.FC<{
                   暂无历史触发记录
                 </div>
               ) : (
-                <ul className="space-y-2">
+                <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {alertsData.events.slice(0, 12).map((ev) => (
                     <li
                       key={ev.id}
-                      className="rounded-2xl px-3.5 py-2.5 flex items-start justify-between gap-3"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
+                      className="py-2.5 first:pt-1 last:pb-1 flex items-start justify-between gap-3"
+                      style={{ borderColor: 'var(--border)' }}
                     >
                       <div className="flex items-start gap-2.5 min-w-0">
                         <span
@@ -1950,20 +1585,17 @@ export const LabPage: React.FC<{
                     onRetry={() => void refetchBriefing()}
                   />
                 ) : (
-                  <div className="space-y-3.5">
+                  <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                     {briefing.ai_narrative && (
-                      <div className="hero-surface p-4 text-[13.5px] leading-relaxed">
+                      <div className="pb-4 text-[13.5px] leading-relaxed" style={{ borderColor: 'var(--border)' }}>
                         {privacy ? maskMoneyInText(briefing.ai_narrative) : briefing.ai_narrative}
                       </div>
                     )}
                     {briefing.sections.map((sec) => (
                       <div
                         key={sec.title}
-                        className="rounded-2xl p-4 space-y-2"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="py-3.5 first:pt-1 last:pb-1 space-y-2"
+                        style={{ borderColor: 'var(--border)' }}
                       >
                         <div className="flex items-center gap-2">
                           <Badge

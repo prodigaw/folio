@@ -323,6 +323,77 @@ export const PriceTick: React.FC<{
   );
 };
 
+// --- Smooth Animated Digits (rAF cubic-out interpolation respecting prefers-reduced-motion) ---
+export const AnimatedNumber: React.FC<{
+  value: number | null | undefined;
+  format: (val: number) => string;
+  fallback?: string;
+  disabled?: boolean;
+  durationMs?: number;
+  className?: string;
+  style?: React.CSSProperties;
+}> = ({ value, format, fallback = '—', disabled = false, durationMs = 280, className = '', style }) => {
+  const valid = value !== null && value !== undefined && Number.isFinite(value);
+  const [display, setDisplay] = useState<number | null>(valid ? value : null);
+  const currentRef = useRef<number | null>(valid ? value : null);
+
+  useEffect(() => {
+    if (!valid) {
+      currentRef.current = null;
+      setDisplay(null);
+      return;
+    }
+    const target = value as number;
+    const from = currentRef.current;
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (
+      disabled ||
+      reduced ||
+      from === null ||
+      Math.abs(target - from) < 1e-6 ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function' ||
+      document.visibilityState === 'hidden'
+    ) {
+      currentRef.current = target;
+      setDisplay(target);
+      return;
+    }
+
+    let rafId = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const elapsed = now - start;
+      const t = Math.min(1, elapsed / Math.max(80, durationMs));
+      const eased = 1 - Math.pow(1 - t, 3);
+      const next = from + (target - from) * eased;
+      currentRef.current = next;
+      setDisplay(next);
+      if (t < 1) {
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        currentRef.current = target;
+        setDisplay(target);
+      }
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      currentRef.current = target;
+    };
+  }, [valid, value, disabled, durationMs]);
+
+  return (
+    <span className={`num ${className}`} style={style}>
+      {display !== null && Number.isFinite(display) ? format(display) : fallback}
+    </span>
+  );
+};
+
 // --- Compact Inline 52-Week Range Bar ---
 export const Range52WBar: React.FC<{
   price: number | null | undefined;
@@ -691,6 +762,7 @@ export function SelectPopover<T extends string = string>({
   disabled = false,
   className = '',
   popoverMinWidth = 210,
+  testId,
 }: {
   value: T;
   onChange: (val: T) => void;
@@ -704,6 +776,7 @@ export function SelectPopover<T extends string = string>({
   disabled?: boolean;
   className?: string;
   popoverMinWidth?: number;
+  testId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [focusIdx, setFocusIdx] = useState(0);
@@ -797,13 +870,14 @@ export function SelectPopover<T extends string = string>({
         ref={triggerRef}
         type="button"
         role="combobox"
+        data-testid={testId}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className={`press inline-flex items-center justify-between gap-2 rounded-[var(--radius-control)] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)] disabled:opacity-45 disabled:cursor-not-allowed ${heightCls} ${
+        className={`press ${/\bhidden\b/.test(className) ? '' : 'inline-flex '}items-center justify-between gap-2 rounded-[var(--radius-control)] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)] disabled:opacity-45 disabled:cursor-not-allowed ${heightCls} ${
           fullWidth ? 'w-full' : 'w-auto'
         } ${className}`}
         style={{
@@ -1453,8 +1527,8 @@ export function PageHeaderCard<T extends string = string>({
         {metrics && metrics.length > 0 && (
           <div
             className={`${
-              compactMobile ? 'hidden md:grid' : 'grid'
-            } metric-ribbon grid-cols-2 sm:flex sm:items-stretch overflow-x-auto no-scrollbar`}
+              compactMobile ? 'hidden md:flex' : 'grid sm:flex'
+            } metric-ribbon grid-cols-2 sm:items-stretch overflow-x-auto no-scrollbar`}
           >
             {metrics.map((m, idx) => (
               <div

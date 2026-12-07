@@ -9,6 +9,7 @@ import {
   ChevronUp,
   ClipboardList,
   Coins,
+  GitCompareArrows,
   Layers,
   PieChart,
   ShieldAlert,
@@ -17,7 +18,13 @@ import {
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
-import { useCalendarQuery, useInvalidatePortfolio, useTradeOrdersQuery, useXRayQuery } from '../hooks/useAppQueries';
+import {
+  useCalendarQuery,
+  useInvalidatePortfolio,
+  useLedgerDividendsQuery,
+  useTradeOrdersQuery,
+  useXRayQuery,
+} from '../hooks/useAppQueries';
 import type { StateResponse, SymbolSearchItem, TradeOrder } from '../types/api';
 import {
   directionColor,
@@ -42,6 +49,7 @@ const QuickPeekDrawer = lazy(() =>
 import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
+  AnimatedNumber,
   Badge,
   Button,
   Card,
@@ -60,11 +68,40 @@ import {
   StatTile,
 } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
+import {
+  ColumnVisibilityMenu,
+  DataTableContainer,
+  usePersistedColumns,
+  type DataTableColumnOption,
+} from '../components/ui/DataTable';
+import { InlineMomentumSparkline, SymmetricPnlBar } from '../components/portfolio/InlineTrendVisuals';
+import {
+  CompareSymbolsDrawer,
+  CompareTrayBar,
+  MAX_COMPARE_SYMBOLS,
+  snapshotFromPosition,
+  type CompareSymbolSnapshot,
+} from '../components/portfolio/CompareSymbolsDrawer';
+import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
+import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
 
 type PortfolioTab = 'holdings' | 'xray' | 'dividends' | 'orders';
 const PORTFOLIO_TABS: PortfolioTab[] = ['holdings', 'xray', 'dividends', 'orders'];
 type MatrixView = 'overview' | 'momentum' | 'valuation';
+type DesktopColId = 'brokers' | 'quantity' | 'avg_cost' | 'sparkline' | 'pnl_bar' | 'w52' | 'weight';
+const DESKTOP_COL_STORAGE_KEY = 'folio.desktop.portfolioCols.v1';
+const DESKTOP_COL_OPTIONS: Array<DataTableColumnOption<DesktopColId>> = [
+  { key: 'brokers', label: '券商账户' },
+  { key: 'quantity', label: '持仓数量' },
+  { key: 'avg_cost', label: '成本价 / HIFO' },
+  { key: 'sparkline', label: '20D 走势' },
+  { key: 'pnl_bar', label: '浮盈贡献条' },
+  { key: 'w52', label: '52W 区间' },
+  { key: 'weight', label: '仓位权重' },
+];
+const DESKTOP_COL_ALL: DesktopColId[] = ['brokers', 'quantity', 'avg_cost', 'sparkline', 'pnl_bar', 'w52', 'weight'];
+const DESKTOP_COL_DEFAULT: DesktopColId[] = ['brokers', 'quantity', 'avg_cost', 'sparkline', 'pnl_bar', 'w52', 'weight'];
 type QuickFilterKey = 'ALL' | 'UP' | 'DOWN' | 'GAIN' | 'LOSS' | 'DIV' | 'ETF';
 type MobileColGroup = 'pl' | 'hifo' | 'momentum' | 'valuation';
 type PositionSortKey =
@@ -186,6 +223,13 @@ export const PortfolioPage: React.FC<{
   const [search, setSearch] = useState('');
   const [remoteSuggestions, setRemoteSuggestions] = useState<SymbolSearchItem[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [compareSymbols, setCompareSymbols] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [desktopCols, toggleDesktopCol, resetDesktopCols, isDesktopColsCustom] = usePersistedColumns<DesktopColId>(
+    DESKTOP_COL_STORAGE_KEY,
+    DESKTOP_COL_DEFAULT,
+    DESKTOP_COL_ALL
+  );
   const [orderStatus, setOrderStatus] = useState<'ALL' | 'ACTIVE' | 'FILLED' | 'CLOSED'>('ALL');
   const [orderDays, setOrderDays] = useState(14);
   const [cancelingId, setCancelingId] = useState('');
@@ -337,6 +381,29 @@ export const PortfolioPage: React.FC<{
     });
     return list;
   }, [filteredPositions, sortKey, sortDir]);
+
+  const maxAbsUnrealized = useMemo(() => {
+    let maxVal = 0;
+    for (const p of sortedPositions) {
+      const v = Math.abs(p.unrealized_pl ?? 0);
+      if (v > maxVal) maxVal = v;
+    }
+    return maxVal;
+  }, [sortedPositions]);
+
+  const kbNav = useTableKeyboardNav({
+    items: sortedPositions,
+    getKey: (p) => p.symbol,
+    enabled: tab === 'holdings' && !editMode,
+    onQuickPeek: (p) => onQuickPeek(p.symbol),
+    onOpenResearch: (p) => navigate(`/research/${encodeURIComponent(p.symbol)}`),
+    onBuy: canTrade
+      ? (p) => onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
+      : undefined,
+    onSell: canTrade
+      ? (p) => onOpenTrade({ symbol: p.symbol, side: 'SELL', account_hash: p.lots[0]?.account_id })
+      : undefined,
+  });
 
   const renderMobileCell = (colId: MobileColId, p: (typeof sortedPositions)[number]) => {
     switch (colId) {
@@ -517,6 +584,30 @@ export const PortfolioPage: React.FC<{
     refetch: refetchXRay,
   } = useXRayQuery(acctQuery, Boolean(portfolio && (tab === 'xray' || editMode)));
   const { data: calData } = useCalendarQuery(14, Boolean(portfolio && (tab === 'xray' || editMode)));
+  const { data: divLedgerData } = useLedgerDividendsQuery(
+    acctQuery || 'ALL',
+    Boolean(portfolio && (tab === 'dividends' || editMode))
+  );
+
+  const toggleCompareSymbol = (symbol: string) => {
+    const sym = symbol.trim().toUpperCase();
+    setCompareSymbols((prev) => {
+      if (prev.includes(sym)) return prev.filter((s) => s !== sym);
+      if (prev.length >= MAX_COMPARE_SYMBOLS) {
+        toast(`最多支持同时对比 ${MAX_COMPARE_SYMBOLS} 只标的，请先移除 1 只`, 'info');
+        return prev;
+      }
+      return [...prev, sym];
+    });
+  };
+
+  const compareSnapshots = useMemo(() => {
+    const map: Record<string, CompareSymbolSnapshot> = {};
+    for (const p of positions) {
+      map[p.symbol.toUpperCase()] = snapshotFromPosition(p);
+    }
+    return map;
+  }, [positions]);
   const {
     data: ordersData,
     isLoading: ordersLoading,
@@ -640,7 +731,12 @@ export const PortfolioPage: React.FC<{
                       </span>
                     </div>
                     <div className="num text-[18px] font-bold tracking-tight leading-tight mt-0.5">
-                      {fmtMoney(filteredStats.mv, privacy)}
+                      <AnimatedNumber
+                        value={filteredStats.mv}
+                        format={(v) => fmtMoney(v, privacy)}
+                        fallback={privacy ? '••••' : '—'}
+                        disabled={privacy}
+                      />
                     </div>
                   </div>
                   <div className="text-right shrink-0 num">
@@ -1014,6 +1110,16 @@ export const PortfolioPage: React.FC<{
                     { value: 'valuation', label: '估值分红' },
                   ]}
                 />
+                {viewMode === 'overview' && (
+                  <ColumnVisibilityMenu<DesktopColId>
+                    columns={DESKTOP_COL_OPTIONS}
+                    visibleMap={desktopCols}
+                    onToggle={toggleDesktopCol}
+                    onReset={resetDesktopCols}
+                    isCustomized={isDesktopColsCustom}
+                    ariaLabel="自定义持仓表显示列"
+                  />
+                )}
               </div>
             }
           >
@@ -1028,7 +1134,12 @@ export const PortfolioPage: React.FC<{
                     </div>
                     <div className="flex flex-wrap items-baseline gap-3">
                       <span className="num text-[30px] sm:text-[38px] font-semibold tracking-[-0.03em] leading-none">
-                        {fmtMoney(filteredStats.mv, privacy)}
+                        <AnimatedNumber
+                          value={filteredStats.mv}
+                          format={(v) => fmtMoney(v, privacy)}
+                          fallback={privacy ? '••••' : '—'}
+                          disabled={privacy}
+                        />
                       </span>
                       <div className="inline-flex items-center gap-1.5">
                         <span
@@ -1214,26 +1325,32 @@ export const PortfolioPage: React.FC<{
             ) : (
               <>
                 {/* Desktop Table */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full dense-table text-left">
+                <DataTableContainer className="hidden md:block" keyboardHint canTrade={canTrade}>
+                  <table className="w-full dense-table [&_th]:!px-2 [&_td]:!px-2 text-left">
                     <thead>
                       <tr>
-                        <th>{renderSortBtn('symbol', '标的', 'left')}</th>
-                        <th>券商账户</th>
-                        <th className="text-right">{renderSortBtn('quantity', '数量')}</th>
-                        <th className="text-right">{renderSortBtn('avg_cost', '成本价')}</th>
+                        <th className="sticky-col-first">{renderSortBtn('symbol', '标的', 'left')}</th>
+                        {(viewMode !== 'overview' || desktopCols.brokers) && <th>券商账户</th>}
+                        {(viewMode !== 'overview' || desktopCols.quantity) && (
+                          <th className="text-right">{renderSortBtn('quantity', '数量')}</th>
+                        )}
+                        {(viewMode !== 'overview' || desktopCols.avg_cost) && (
+                          <th className="text-right">{renderSortBtn('avg_cost', '成本价')}</th>
+                        )}
                         <th className="text-right">{renderSortBtn('last_price', '现价')}</th>
                         {viewMode === 'overview' && (
                           <>
+                            {desktopCols.sparkline && <th className="text-right">20D 走势</th>}
                             <th className="text-right">{renderSortBtn('market_value', '市值')}</th>
                             <th className="text-right">{renderSortBtn('day_change_pct', '当日涨跌')}</th>
                             <th className="text-right">{renderSortBtn('unrealized_pl', '总浮盈')}</th>
-                            <th className="text-right hidden xl:table-cell">52W 区间</th>
-                            <th className="text-right">{renderSortBtn('weight', '权重')}</th>
+                            {desktopCols.w52 && <th className="text-right hidden xl:table-cell">52W 区间</th>}
+                            {desktopCols.weight && <th className="text-right">{renderSortBtn('weight', '权重')}</th>}
                           </>
                         )}
                         {viewMode === 'momentum' && (
                           <>
+                            <th className="text-right">20D 走势</th>
                             <th className="text-right">{renderSortBtn('day_change_pct', '今日')}</th>
                             <th className="text-right">{renderSortBtn('mom_5d', '5日')}</th>
                             <th className="text-right">{renderSortBtn('mom_20d', '20日')}</th>
@@ -1252,16 +1369,27 @@ export const PortfolioPage: React.FC<{
                       </tr>
                     </thead>
                     <tbody>
-                      {sortedPositions.map((p) => {
+                      {sortedPositions.map((p, rowIdx) => {
                         const isExp = Boolean(expanded[p.symbol]);
                         const multiLots = p.lots.length > 1;
+                        const isKbFocused = kbNav.activeKey === p.symbol;
+                        const overviewTailCols =
+                          2 +
+                          (desktopCols.w52 ? 1 : 0) +
+                          (desktopCols.weight ? 1 : 0);
                         return (
                           <React.Fragment key={p.symbol}>
                             <tr
+                              ref={(el) => kbNav.registerRowRef(p.symbol, el)}
+                              data-kb-focused={isKbFocused ? 'true' : undefined}
                               {...getPrefetchHandlers(p.symbol)}
-                              onClick={() => onQuickPeek(p.symbol)}
+                              onClick={() => {
+                                kbNav.setActiveIndex(rowIdx);
+                                onQuickPeek(p.symbol);
+                              }}
                               onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
                               tabIndex={0}
+                              onFocus={() => kbNav.setActiveIndex(rowIdx)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
@@ -1270,8 +1398,8 @@ export const PortfolioPage: React.FC<{
                               }}
                               className="cursor-pointer"
                             >
-                              <td>
-                                <div className="flex items-center gap-2.5">
+                              <td className="sticky-col-first">
+                                <div className="flex items-center gap-2">
                                   {multiLots ? (
                                     <button
                                       type="button"
@@ -1280,13 +1408,13 @@ export const PortfolioPage: React.FC<{
                                         e.stopPropagation();
                                         setExpanded((prev) => ({ ...prev, [p.symbol]: !prev[p.symbol] }));
                                       }}
-                                      className="press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg cursor-pointer hover:bg-[var(--surface-subtle)]"
+                                      className="press inline-flex h-6 w-5 shrink-0 items-center justify-center rounded-lg cursor-pointer hover:bg-[var(--surface-subtle)]"
                                       style={{ color: 'var(--text-secondary)' }}
                                     >
-                                      {isExp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                                      {isExp ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                                     </button>
                                   ) : (
-                                    <span className="w-7 shrink-0 inline-block" />
+                                    <span className="w-5 shrink-0 inline-block" />
                                   )}
                                   <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} />
                                   <div className="min-w-0">
@@ -1294,69 +1422,108 @@ export const PortfolioPage: React.FC<{
                                       <span>{p.symbol}</span>
                                       {p.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
                                     </div>
-                                    <div className="text-xs truncate max-w-[170px]" style={{ color: 'var(--text-muted)' }}>
+                                    <div className="text-xs truncate max-w-[126px] 2xl:max-w-[180px]" style={{ color: 'var(--text-muted)' }}>
                                       {p.cn_name || p.description}
                                     </div>
                                   </div>
                                 </div>
                               </td>
-                              <td>
-                                <div className="flex flex-wrap items-center gap-1">
-                                  {(p.brokers ?? []).map((b) => (
-                                    <Badge key={b} tone={b === 'ibkr' ? 'info' : 'neutral'}>
-                                      {b.toUpperCase()}
-                                    </Badge>
-                                  ))}
-                                  {multiLots && (
-                                    <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                      {p.lots.length}户
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="num text-right font-semibold">{fmtQty(p.quantity, privacy)}</td>
-                              <td className="num text-right">
-                                <div className="font-medium">{fmtPrice(p.avg_cost, privacy)}</div>
-                                {p.hifo_next_cost && (
-                                  <div className="text-[11px] font-medium mt-0.5" style={{ color: 'var(--status-warning)' }}>
-                                    HIFO {fmtPrice(p.hifo_next_cost, privacy)}
+                              {(viewMode !== 'overview' || desktopCols.brokers) && (
+                                <td>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {(p.brokers ?? []).map((b) => (
+                                      <Badge key={b} tone={b === 'ibkr' ? 'info' : 'neutral'}>
+                                        {b.toUpperCase()}
+                                      </Badge>
+                                    ))}
+                                    {multiLots && (
+                                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                        {p.lots.length}户
+                                      </span>
+                                    )}
                                   </div>
-                                )}
-                              </td>
+                                </td>
+                              )}
+                              {(viewMode !== 'overview' || desktopCols.quantity) && (
+                                <td className="num text-right font-semibold">{fmtQty(p.quantity, privacy)}</td>
+                              )}
+                              {(viewMode !== 'overview' || desktopCols.avg_cost) && (
+                                <td className="num text-right whitespace-nowrap">
+                                  <div className="font-medium">{fmtPrice(p.avg_cost, privacy)}</div>
+                                  {p.hifo_next_cost && (
+                                    <div className="text-[10.5px] font-medium mt-0.5 whitespace-nowrap" style={{ color: 'var(--status-warning)' }}>
+                                      HIFO {fmtPrice(p.hifo_next_cost, privacy)}
+                                    </div>
+                                  )}
+                                </td>
+                              )}
                               <td className="num text-right font-semibold">
                                 <PriceTick value={p.last_price}>{fmtPrice(p.last_price)}</PriceTick>
                               </td>
 
                               {viewMode === 'overview' && (
                                 <>
-                                  <td className="num text-right font-semibold">{fmtMoney(p.market_value, privacy)}</td>
-                                  <td className="num text-right">
+                                  {desktopCols.sparkline && (
+                                    <td className="text-right">
+                                      <InlineMomentumSparkline
+                                        symbol={p.symbol}
+                                        lastPrice={p.last_price}
+                                        dayPct={p.day_change_pct}
+                                        momentum={p.momentum}
+                                        isDemo={Boolean(state?.is_demo)}
+                                        width={54}
+                                        height={20}
+                                      />
+                                    </td>
+                                  )}
+                                  <td className="num text-right font-semibold whitespace-nowrap">{fmtMoney(p.market_value, privacy)}</td>
+                                  <td className="num text-right whitespace-nowrap">
                                     <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
                                   </td>
-                                  <td className="num text-right">
-                                    <div className="font-semibold" style={{ color: directionColor(p.unrealized_pl) }}>
-                                      {fmtMoney(p.unrealized_pl, privacy, true)}
-                                    </div>
-                                    <div className="text-[11.5px]" style={{ color: directionColor(p.unrealized_pct) }}>
-                                      {fmtPct(p.unrealized_pct)}
-                                    </div>
-                                  </td>
-                                  <td className="text-right hidden xl:table-cell">
-                                    <Range52WBar price={p.last_price} low={p.fund?.w52l} high={p.fund?.w52h} />
-                                  </td>
-                                  <td className="num text-right">
-                                    <div className="inline-flex flex-col items-end gap-1">
-                                      <span className="font-medium">
-                                        {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
-                                      </span>
-                                      <WeightBar pct={p.weight} />
+                                  <td className="num text-right whitespace-nowrap">
+                                    <div className="inline-flex flex-col items-end gap-0.5">
+                                      <div className="font-semibold" style={{ color: directionColor(p.unrealized_pl) }}>
+                                        {fmtMoney(p.unrealized_pl, privacy, true)}
+                                      </div>
+                                      <div className="flex items-center gap-1.5">
+                                        {desktopCols.pnl_bar && maxAbsUnrealized > 0 && (
+                                          <SymmetricPnlBar value={p.unrealized_pl} maxAbs={maxAbsUnrealized} width={40} height={4} />
+                                        )}
+                                        <span className="text-[11px]" style={{ color: directionColor(p.unrealized_pct) }}>
+                                          {fmtPct(p.unrealized_pct)}
+                                        </span>
+                                      </div>
                                     </div>
                                   </td>
+                                  {desktopCols.w52 && (
+                                    <td className="text-right hidden xl:table-cell">
+                                      <Range52WBar price={p.last_price} low={p.fund?.w52l} high={p.fund?.w52h} className="w-14" />
+                                    </td>
+                                  )}
+                                  {desktopCols.weight && (
+                                    <td className="num text-right">
+                                      <div className="inline-flex flex-col items-end gap-1">
+                                        <span className="font-medium">
+                                          {p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}
+                                        </span>
+                                        <WeightBar pct={p.weight} />
+                                      </div>
+                                    </td>
+                                  )}
                                 </>
                               )}
 
                               {viewMode === 'momentum' && (
                                 <>
+                                  <td className="text-right">
+                                    <InlineMomentumSparkline
+                                      symbol={p.symbol}
+                                      lastPrice={p.last_price}
+                                      dayPct={p.day_change_pct}
+                                      momentum={p.momentum}
+                                      isDemo={Boolean(state?.is_demo)}
+                                    />
+                                  </td>
                                   <td className="num text-right">
                                     <DeltaPill value={p.day_change_pct} text={fmtPct(p.day_change_pct)} />
                                   </td>
@@ -1385,8 +1552,20 @@ export const PortfolioPage: React.FC<{
                                 </>
                               )}
 
-                              <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                                <div className="row-actions inline-flex items-center gap-1.5">
+                              <td className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                                <div className="row-actions inline-flex items-center gap-1">
+                                  <IconButton
+                                    size="sm"
+                                    label={compareSymbols.includes(p.symbol) ? `移出对比 ${p.symbol}` : `加入横向对比 ${p.symbol}`}
+                                    onClick={() => toggleCompareSymbol(p.symbol)}
+                                    style={
+                                      compareSymbols.includes(p.symbol)
+                                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                                        : undefined
+                                    }
+                                  >
+                                    <GitCompareArrows className="h-3.5 w-3.5" />
+                                  </IconButton>
                                   <IconButton
                                     size="sm"
                                     label="深度投研"
@@ -1398,7 +1577,7 @@ export const PortfolioPage: React.FC<{
                                     <Button
                                       variant="soft"
                                       size="xs"
-                                      className="rounded-full px-3"
+                                      className="rounded-full px-2.5"
                                       onClick={() =>
                                         onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
                                       }
@@ -1416,7 +1595,10 @@ export const PortfolioPage: React.FC<{
                                   key={`${p.symbol}-${lot.account_id}`}
                                   style={{ backgroundColor: 'var(--surface-subtle)' }}
                                 >
-                                  <td className="pl-12 text-xs" colSpan={2}>
+                                  <td
+                                    className="sticky-col-first pl-12 text-xs"
+                                    colSpan={viewMode !== 'overview' || desktopCols.brokers ? 2 : 1}
+                                  >
                                     <div className="flex items-center gap-2">
                                       <span
                                         className="h-1.5 w-1.5 rounded-full shrink-0"
@@ -1428,19 +1610,31 @@ export const PortfolioPage: React.FC<{
                                       </Badge>
                                     </div>
                                   </td>
-                                  <td className="num text-right text-xs font-medium">{fmtQty(lot.quantity, privacy)}</td>
-                                  <td className="num text-right text-xs">{fmtPrice(lot.avg_cost, privacy)}</td>
+                                  {(viewMode !== 'overview' || desktopCols.quantity) && (
+                                    <td className="num text-right text-xs font-medium">{fmtQty(lot.quantity, privacy)}</td>
+                                  )}
+                                  {(viewMode !== 'overview' || desktopCols.avg_cost) && (
+                                    <td className="num text-right text-xs">{fmtPrice(lot.avg_cost, privacy)}</td>
+                                  )}
                                   <td />
                                   {viewMode === 'overview' ? (
                                     <>
+                                      {desktopCols.sparkline && <td />}
                                       <td className="num text-right text-xs font-medium">{fmtMoney(lot.market_value, privacy)}</td>
-                                      <td colSpan={3} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
+                                      <td
+                                        colSpan={overviewTailCols}
+                                        className="num text-right text-xs"
+                                        style={{ color: 'var(--text-muted)' }}
+                                      >
                                         占该标的比例 {lot.share_pct.toFixed(1)}%
                                       </td>
-                                      <td className="hidden xl:table-cell" />
                                     </>
                                   ) : (
-                                    <td colSpan={4} className="num text-right text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    <td
+                                      colSpan={viewMode === 'momentum' ? 5 : 4}
+                                      className="num text-right text-xs"
+                                      style={{ color: 'var(--text-muted)' }}
+                                    >
                                       市值 {fmtMoney(lot.market_value, privacy)} · 占该标的比例 {lot.share_pct.toFixed(1)}%
                                     </td>
                                   )}
@@ -1465,7 +1659,7 @@ export const PortfolioPage: React.FC<{
                       })}
                     </tbody>
                   </table>
-                </div>
+                </DataTableContainer>
               </>
             )}
           </Card>
@@ -2202,6 +2396,17 @@ export const PortfolioPage: React.FC<{
             <div className="space-y-5">
               <DividendBarChart positions={filteredPositions} privacy={privacy} height={h} />
 
+              <div className="pt-4 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="eyebrow">月度派息日历与现金流时间轴</span>
+                </div>
+                <DividendTimelinePanel
+                  data={divLedgerData}
+                  privacy={privacy}
+                  onSelectSymbol={onQuickPeek}
+                />
+              </div>
+
               {dividendPayers.length > 0 && (
                 <div className="pt-4 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
                   <div className="flex items-center justify-between gap-2">
@@ -2387,6 +2592,35 @@ export const PortfolioPage: React.FC<{
           />
         </Suspense>
       )}
+
+      {tab === 'holdings' && (
+        <CompareTrayBar
+          symbols={compareSymbols}
+          onRemove={(sym) => setCompareSymbols((prev) => prev.filter((s) => s !== sym))}
+          onClear={() => {
+            setCompareSymbols([]);
+            setCompareOpen(false);
+          }}
+          onOpenDrawer={() => setCompareOpen(true)}
+        />
+      )}
+
+      <CompareSymbolsDrawer
+        open={compareOpen && compareSymbols.length >= 2}
+        symbols={compareSymbols}
+        snapshots={compareSnapshots}
+        privacy={privacy}
+        canTrade={canTrade}
+        onClose={() => setCompareOpen(false)}
+        onRemoveSymbol={(sym) =>
+          setCompareSymbols((prev) => {
+            const next = prev.filter((s) => s !== sym);
+            if (next.length < 2) setCompareOpen(false);
+            return next;
+          })
+        }
+        onOpenTrade={onOpenTrade}
+      />
     </>
   );
 };
