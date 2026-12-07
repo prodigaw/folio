@@ -209,8 +209,14 @@ export const WorkstationShell: React.FC<{
     [qc, state, accountScope, curveRange, benchmark, ledgerMethod, klineRange, klineExtendedHours, isDemo, canTrade, topHoldingSym]
   );
 
-  const acctOptions = state?.portfolio?.account_details ?? [];
-  const fallbackAccounts = state?.portfolio?.accounts ?? [];
+  const acctOptions = useMemo(
+    () => state?.portfolio?.account_details ?? [],
+    [state?.portfolio?.account_details]
+  );
+  const fallbackAccounts = useMemo(
+    () => state?.portfolio?.accounts ?? [],
+    [state?.portfolio?.accounts]
+  );
   const activeNavItems = layout.features.navItems.filter((n) => n.enabled);
   const dockItems = activeNavItems.slice(0, MOBILE_DOCK_MAX);
   const overflowItems = activeNavItems.slice(MOBILE_DOCK_MAX);

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   backend:
-    name: Go Backend (vet + test -race)
+    name: Go Backend (gofmt + vet + test -race)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,10 +36,10 @@ jobs:
       - name: Go test (race)
         run: go test -race -count=1 ./...
       - name: Go build
-        run: go build ./cmd/folio
+        run: go build -trimpath ./cmd/folio
 
   frontend:
-    name: React Frontend (typecheck + test + build)
+    name: React Frontend (lint + css + typecheck + test + build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -53,9 +53,45 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install dependencies
         run: npm ci
+      - name: ESLint
+        run: npm run lint
+      - name: CSS token consistency
+        run: npm run check:css
+      - name: Production dependency audit
+        run: npm audit --omit=dev
       - name: Typecheck
         run: npm run typecheck
       - name: Unit tests
         run: npm test
       - name: Production build
         run: npm run build
+
+  e2e:
+    name: Full-Stack Playwright E2E (--mock)
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build Go binary
+        run: go build -trimpath -o folio ./cmd/folio
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Build frontend bundle
+        working-directory: web
+        run: npm run build
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E tests
+        working-directory: web
+        run: npm run test:e2e

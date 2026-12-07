@@ -1,8 +1,13 @@
 # Folio Workstation v4 · 全面审核与测试报告
 
 > [!NOTE]
-> **修复进度更新（2026-12-07）**：本报告全部 **3 项 P1 高危缺陷**（`BE-SEC-01`、`BE-DATA-01`、`FE-TRD-01`）、全部核心 **P2 缺陷**（`BE-TRD-01`、`BE-IBKR-01`、`BE-CACHE-01`、`BE-SEC-02`、`BE-SEC-03`、`BE-TAX-01`、`BE-HTTP-01`、`BE-SCHED-01`、`FE-BUG-01`、`FE-CSS-01`、`FE-BUG-02`、`FE-PERF-01`）以及安全/协议/脚本/文档类 **P3 快赢项**（CSP 冗余 hash 清理、`LoginRateLimiter` inflight 并发检查、`kline_daily_cache` 冗余索引移除、`ai_tokens` 过期解析 fail-closed、`oauth_server` 非阻塞发送与 URL 校验、`lab` 去重与响应体限流、参数边界 clamping、`app.log_level` 接入、无障碍 `aria-label`、localStorage 枚举校验、PWA manifest/SW `v4.19`、`themeTokens` CSS 变量联动、`socks5_dial.py` 校验、`deploy.py` `umask 077` 与公网状态码断言、CI `gofmt` 门禁）**已于当日修复并补齐回归测试**。  
-> **延后至独立重构迭代（Phase 3/4）**：`vitest 3.2.7 → 5.x` 主版本升级（仅开发测试依赖，生产依赖 0 漏洞）、1,500–3,500 行超大单体文件拆分、引入 ESLint 与 Playwright E2E。
+> **全量修复与独立重构闭环更新（2026-12-07）**：
+> 1. **阶段 1/2 缺陷修复（已上线 `0c3d3af`）**：全部 **3 项 P1 高危缺陷**（`BE-SEC-01`、`BE-DATA-01`、`FE-TRD-01`）、全部核心 **P2 缺陷**（`BE-TRD-01`、`BE-IBKR-01`、`BE-CACHE-01`、`BE-SEC-02`、`BE-SEC-03`、`BE-TAX-01`、`BE-HTTP-01`、`BE-SCHED-01`、`FE-BUG-01`、`FE-CSS-01`、`FE-BUG-02`、`FE-PERF-01`）以及安全/协议/脚本/文档类 **P3 快赢项**均已修复并补齐回归测试。
+> 2. **阶段 3/4 独立重构迭代（当日全部完成）**：
+>    - **测试依赖升级与覆盖率**：`vitest` 升级至 `5.1.2`（配合 `@vitest/coverage-v8@5.1.2`、`@testing-library/jest-dom@8.0.0`），全量 `npm audit`（含开发依赖）清零至 **0 漏洞**，新增 `npm run test:coverage`。
+>    - **静态检查与令牌门禁**：引入 ESLint 10 Flat Config（`web/eslint.config.js`，启用 `react-hooks/exhaustive-deps`、`@typescript-eslint/no-explicit-any` 等规则并零警告通过 `npm run lint`）及自动化 CSS 自定义属性校验脚本 `web/scripts/check-css-vars.mjs`（`npm run check:css`）。
+>    - **超大单体文件全面拆解**：拆解后端 `internal/app/quotes/service.go`（4 文件）、`internal/app/insights/service.go`（5 文件）、`internal/adapters/ibkr/mcp.go`（5 文件）；拆解前端 `folio.spec.tsx`（8 个领域单测文件，单测耗时缩减约 60%）以及 `Primitives.tsx`、`ResearchTabPanels.tsx`、`SettingsPage.tsx`、`LabPage.tsx`、`EquityCurveChart.tsx`、`PortfolioPage.tsx`、`KlineChart.tsx`。
+>    - **全栈 Playwright E2E 与 CI 集成**：引入 `@playwright/test` 与隔离 `--mock` 后端启动器（`web/scripts/e2e-server.mjs`），实测覆盖驾驶舱/全路由导航/零控制台与 5xx 报错、移动端无横向溢出、Meridian 4 套皮肤持久化、美/A 股涨跌色与系统状态色解耦、K 线画布/指标弹窗以及下单抽屉干跑预检；同步接入 `.github/workflows/ci.yml` 三阶段门禁（`backend`、`frontend`、`e2e`）。
 
 > **审计日期**：2026-12-07
 > **目标仓库**：`C:\Users\Prodigan\Desktop\program\stock`（分支 `main`，HEAD `808b048`，领先 `origin/main` 2 个提交）

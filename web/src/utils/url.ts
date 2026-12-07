@@ -3,7 +3,13 @@
  * Prevents javascript:/data:/vbscript: XSS, open redirects, URIError crashes, and SVG XML injection.
  */
 
-const CTRL_CHARS = /[\u0000-\u001F\u007F]/;
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 /**
  * Validates an external link URL strictly allowing only http: and https: protocols.
@@ -12,7 +18,7 @@ const CTRL_CHARS = /[\u0000-\u001F\u007F]/;
 export function safeExternalUrl(raw: unknown, allowBareHost = false): string | null {
   if (typeof raw !== 'string') return null;
   let trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 2048 || CTRL_CHARS.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > 2048 || hasControlChars(trimmed)) return null;
 
   if (allowBareHost && !trimmed.includes('://') && !trimmed.includes(':')) {
     trimmed = `https://${trimmed}`;
@@ -45,7 +51,7 @@ export function safeInternalRoute(raw: unknown, fallback = '/cockpit'): string {
     !trimmed.startsWith('/') ||
     trimmed.startsWith('//') ||
     trimmed.includes('\\') ||
-    CTRL_CHARS.test(trimmed)
+    hasControlChars(trimmed)
   ) {
     return fallback;
   }

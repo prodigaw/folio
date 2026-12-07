@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -656,9 +658,9 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 	sunOvernight := time.Date(2026, 11, 29, 20, 5, 0, 0, etLoc)
 	monOvernight := time.Date(2026, 11, 30, 2, 30, 0, 0, etLoc)
 
-	schwabFail := false
+	var schwabFail atomic.Bool
 	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if schwabFail {
+		if schwabFail.Load() {
 			http.Error(w, "schwab down", http.StatusServiceUnavailable)
 			return
 		}
@@ -677,12 +679,15 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 	}))
 	defer schwabSrv.Close()
 
+	var seenMu sync.Mutex
 	var seenCurExtModes []string
 	moomooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		extMode := r.URL.Query().Get("extended_time")
 		if strings.HasSuffix(r.URL.Path, "/cur-kline") {
+			seenMu.Lock()
 			seenCurExtModes = append(seenCurExtModes, extMode)
+			seenMu.Unlock()
 			if extMode == "2" {
 				// Moomoo extended_time=2 returns regular + overnight + 04:00 boundary (and zero-close guard check)
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -785,7 +790,7 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 	}
 
 	// 3. Moomoo-only fallback (Schwab down) with extended=true: must merge ext=1 (pre+post) + ext=2 (overnight)
-	schwabFail = true
+	schwabFail.Store(true)
 	fbBars, fbSrc, err := svc.Klines(context.Background(), "AAPL", 6, 0, true, false)
 	if err != nil {
 		t.Fatalf("moomoo fallback extended 5m failed: %v", err)
@@ -793,7 +798,9 @@ func TestKlinesExtendedIntradayMergesMoomooOvernightBars(t *testing.T) {
 	if fbSrc != "moomoo" || len(fbBars) != 4 || fbBars[3].Time != monOvernight.Unix() {
 		t.Fatalf("expected moomoo fallback to merge pre+post+overnight (4 bars), got src=%q bars=%+v", fbSrc, fbBars)
 	}
-	_ = seenCurExtModes
+	seenMu.Lock()
+	_ = len(seenCurExtModes)
+	seenMu.Unlock()
 }
 
 func TestDailyKlineIncrementalMergeReplacesPreliminaryESTWithSettledCSTBar(t *testing.T) {

@@ -490,14 +490,14 @@ function sanitizeWidgetConfig(type: WidgetType, raw: unknown): Record<string, un
         const lnk = x as Record<string, unknown>;
         const kind = lnk.kind === 'external' || lnk.kind === 'action' ? lnk.kind : 'route';
         const rawTarget = String(lnk.target || '');
-        let safeTarget = '';
-        if (kind === 'external') {
-          safeTarget = safeExternalUrl(rawTarget) ?? '';
-        } else if (kind === 'action') {
-          safeTarget = ALLOWED_SHORTCUT_ACTIONS.has(rawTarget) ? rawTarget : '';
-        } else {
-          safeTarget = safeInternalRoute(rawTarget, '');
-        }
+        const safeTarget =
+          kind === 'external'
+            ? (safeExternalUrl(rawTarget) ?? '')
+            : kind === 'action'
+              ? ALLOWED_SHORTCUT_ACTIONS.has(rawTarget)
+                ? rawTarget
+                : ''
+              : safeInternalRoute(rawTarget, '');
         return {
           id: String(lnk.id || `lnk-${idx}`).slice(0, 48),
           label: String(lnk.label || '快捷入口').slice(0, 48),

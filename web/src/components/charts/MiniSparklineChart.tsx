@@ -54,6 +54,8 @@ export const MiniSparklineChart: React.FC<{
     setHoverIdx(null);
   }, [bars, mode]);
 
+  const hasSeries = series.length > 0;
+
   useEffect(() => {
     const el = svgWrapRef.current;
     if (!el) return;
@@ -66,7 +68,7 @@ export const MiniSparklineChart: React.FC<{
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [series.length > 0]);
+  }, [hasSeries]);
 
   const timeFormatter = useMemo(() => createFormatter(mode, timezone), [mode, timezone]);
 

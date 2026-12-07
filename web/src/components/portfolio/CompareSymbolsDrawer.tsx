@@ -284,19 +284,25 @@ export const CompareSymbolsDrawer: React.FC<{
 
   const loadingAny = klineQueries.some((q) => q.isLoading);
   const klineDataKey = klineQueries.map((q) => `${q.dataUpdatedAt}:${q.data?.bars?.length ?? 0}`).join('|');
-  const klineResponsesRef = useRef<Array<KlineResponse | undefined>>([]);
-  klineResponsesRef.current = klineQueries.map((q) => q.data);
+  const stableKlinesRef = useRef<{ key: string; list: Array<KlineResponse | undefined> }>({
+    key: '',
+    list: [],
+  });
+  if (stableKlinesRef.current.key !== klineDataKey) {
+    stableKlinesRef.current = { key: klineDataKey, list: klineQueries.map((q) => q.data) };
+  }
+  const klineResponses = stableKlinesRef.current.list;
 
   const aligned = useMemo(
-    () => buildAlignedSeries(symbols, klineResponsesRef.current, numBars),
-    [symbols, klineDataKey, numBars]
+    () => buildAlignedSeries(symbols, klineResponses, numBars),
+    [symbols, klineResponses, numBars]
   );
 
   const items = useMemo(
     () =>
       symbols.map((sym, idx) => {
         const base: CompareSymbolSnapshot = snapshots[sym] ?? { symbol: sym };
-        const bars = klineResponsesRef.current[idx]?.bars;
+        const bars = klineResponses[idx]?.bars;
         const deriveReturn = (lookback: number): number | null => {
           if (!bars || bars.length <= lookback) return null;
           const lastC = bars[bars.length - 1]?.c;
@@ -310,7 +316,7 @@ export const CompareSymbolsDrawer: React.FC<{
           chg20d: base.chg20d ?? deriveReturn(20),
         };
       }),
-    [symbols, snapshots, klineDataKey]
+    [symbols, snapshots, klineResponses]
   );
 
   const hasHeldPosition = items.some((it) => it.quantity !== undefined && it.quantity !== null && it.quantity > 0);
