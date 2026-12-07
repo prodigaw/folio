@@ -128,7 +128,7 @@ func (s *Server) handleLabTaxHarvest(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "长期税率 lt_rate 须为 0%–35% 之间的有效数字")
 		return
 	}
-	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	account := clampQueryStr(r.URL.Query().Get("account"), 128)
 	rep, err := s.labSvc.TaxHarvest(r.Context(), stRate, ltRate, account, id.IsDemo)
 	if err != nil {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
@@ -146,10 +146,11 @@ func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Account == "" {
-		req.Account = strings.TrimSpace(r.URL.Query().Get("account"))
+		req.Account = r.URL.Query().Get("account")
 	}
-	if math.IsNaN(req.ExtraCash) || math.IsInf(req.ExtraCash, 0) || req.ExtraCash < 0 {
-		WriteError(w, http.StatusBadRequest, "invalid_rebalance_param", "模拟追加现金不能为负数")
+	req.Account = clampQueryStr(req.Account, 128)
+	if math.IsNaN(req.ExtraCash) || math.IsInf(req.ExtraCash, 0) || req.ExtraCash < 0 || req.ExtraCash > 1e9 {
+		WriteError(w, http.StatusBadRequest, "invalid_rebalance_param", "模拟追加现金须在 0 至 10 亿美元之间")
 		return
 	}
 	if math.IsNaN(req.DriftThreshold) || math.IsInf(req.DriftThreshold, 0) || req.DriftThreshold < 0 || req.DriftThreshold > 50 {
@@ -179,7 +180,7 @@ func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLabStressTest(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	account := clampQueryStr(r.URL.Query().Get("account"), 128)
 	rep, err := s.labSvc.StressTest(r.Context(), account, id.IsDemo)
 	if err != nil {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
@@ -234,7 +235,7 @@ func (s *Server) handleLabOptionOverlay(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleLabBriefing(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	useLLM := r.URL.Query().Get("llm") == "1"
-	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	account := clampQueryStr(r.URL.Query().Get("account"), 128)
 	rep, err := s.labSvc.Briefing(r.Context(), useLLM, account, id.IsDemo)
 	if err != nil {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)

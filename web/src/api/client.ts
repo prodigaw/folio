@@ -61,8 +61,13 @@ type SessionExpiredListener = (code: string, message: string) => void;
 let onSessionExpired: SessionExpiredListener | null = null;
 let lastExpiredNotifyAt = 0;
 
-export function registerSessionExpiredHandler(fn: SessionExpiredListener) {
+export function registerSessionExpiredHandler(fn: SessionExpiredListener): () => void {
   onSessionExpired = fn;
+  return () => {
+    if (onSessionExpired === fn) {
+      onSessionExpired = null;
+    }
+  };
 }
 
 interface RequestOptions {
@@ -74,79 +79,64 @@ interface RequestOptions {
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const timeoutMs = opts.timeoutMs ?? 30_000;
-  // Let React Query manage retries so GET calls do not amplify 2x2=4 attempts.
-  const maxAttempts = 1;
-
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      if (method !== 'GET') {
-        headers['X-Requested-With'] = 'Folio';
-      }
-      let payload: string | undefined;
-      if (opts.body !== undefined) {
-        headers['Content-Type'] = 'application/json';
-        payload = JSON.stringify(opts.body);
-      }
-      const res = await fetch(path, {
-        method,
-        headers,
-        body: payload,
-        credentials: 'same-origin',
-        cache: method === 'GET' ? 'no-cache' : 'no-store',
-        signal: controller.signal,
-      });
-      window.clearTimeout(timer);
-
-      let env: ApiEnvelope<T> | null = null;
-      try {
-        env = (await res.json()) as ApiEnvelope<T>;
-      } catch {
-        env = null;
-      }
-
-      if (!res.ok || !env || !env.ok) {
-        const code = env?.error?.code ?? `http_${res.status}`;
-        const msg = env?.error?.message ?? `请求失败（HTTP ${res.status}）`;
-
-        if (
-          res.status === 401 &&
-          (code === 'session_expired' || code === 'auth_required') &&
-          !path.startsWith('/api/v1/auth/')
-        ) {
-          const now = Date.now();
-          if (onSessionExpired && now - lastExpiredNotifyAt > 2000) {
-            lastExpiredNotifyAt = now;
-            onSessionExpired(code, msg);
-          }
-        }
-
-        if (method === 'GET' && attempt < maxAttempts && [502, 503, 504].includes(res.status)) {
-          await new Promise((r) => setTimeout(r, 550));
-          continue;
-        }
-        throw new ApiError(res.status, code, msg, env?.error?.details);
-      }
-
-      return env.data as T;
-    } catch (err) {
-      window.clearTimeout(timer);
-      if (err instanceof ApiError) throw err;
-      lastErr = err;
-      if (method === 'GET' && attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 450));
-        continue;
-      }
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        throw new ApiError(0, 'timeout', '请求超时，请检查网络连接');
-      }
-      throw new ApiError(0, 'network_error', '无法连接服务器，请检查网络或服务状态');
+  // Let React Query manage retries so GET calls do not amplify attempts.
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (method !== 'GET') {
+      headers['X-Requested-With'] = 'Folio';
     }
+    let payload: string | undefined;
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(opts.body);
+    }
+    const res = await fetch(path, {
+      method,
+      headers,
+      body: payload,
+      credentials: 'same-origin',
+      cache: method === 'GET' ? 'no-cache' : 'no-store',
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    let env: ApiEnvelope<T> | null = null;
+    try {
+      env = (await res.json()) as ApiEnvelope<T>;
+    } catch {
+      env = null;
+    }
+
+    if (!res.ok || !env || !env.ok) {
+      const code = env?.error?.code ?? `http_${res.status}`;
+      const msg = env?.error?.message ?? `请求失败（HTTP ${res.status}）`;
+
+      if (
+        res.status === 401 &&
+        (code === 'session_expired' || code === 'auth_required') &&
+        !path.startsWith('/api/v1/auth/')
+      ) {
+        const now = Date.now();
+        if (onSessionExpired && now - lastExpiredNotifyAt > 2000) {
+          lastExpiredNotifyAt = now;
+          onSessionExpired(code, msg);
+        }
+      }
+
+      throw new ApiError(res.status, code, msg, env?.error?.details);
+    }
+
+    return env.data as T;
+  } catch (err) {
+    window.clearTimeout(timer);
+    if (err instanceof ApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(0, 'timeout', '请求超时，请检查网络连接');
+    }
+    throw new ApiError(0, 'network_error', '无法连接服务器，请检查网络或服务状态');
   }
-  throw lastErr;
 }
 
 declare global {

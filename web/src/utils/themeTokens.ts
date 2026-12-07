@@ -158,6 +158,13 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
   const textSecondary = readCssToken(rootStyles, '--text-secondary', isDark ? '#b7b1a6' : '#4e4a44');
   const textMuted = readCssToken(rootStyles, '--text-muted', isDark ? '#878177' : '#78736a');
   const surfaceRaised = readCssToken(rootStyles, '--surface-raised', isDark ? '#1b1a17' : '#ffffff');
+  const surfaceHover = readCssToken(rootStyles, '--surface-hover', isDark ? '#25231f' : '#eae6dc');
+  const ctaBg = readCssToken(rootStyles, '--cta-bg', isDark ? '#f4f1ea' : '#1c1917');
+  const borderBase = readCssToken(
+    rootStyles,
+    '--border',
+    isDark ? 'rgba(245, 240, 232, 0.08)' : 'rgba(28, 25, 23, 0.085)'
+  );
   const borderStrong = readCssToken(
     rootStyles,
     '--border-strong',
@@ -176,9 +183,9 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
     surfaceRaised,
     borderStrong,
     crosshairLine: colorWithAlpha(textSecondary, isDark ? 0.56 : 0.48),
-    crosshairBadgeBg: isDark ? '#25231f' : '#1c1917',
-    crosshairBadgeBorder: isDark ? 'rgba(245, 240, 232, 0.16)' : '#1c1917',
-    crosshairBadgeText: '#f4f1ea',
+    crosshairBadgeBg: isDark ? surfaceHover : ctaBg,
+    crosshairBadgeBorder: isDark ? borderStrong : ctaBg,
+    crosshairBadgeText: isDark ? textColor : readCssToken(rootStyles, '--cta-text', '#faf9f6'),
     ma5Color: warningColor,
     ma10Color: swatches.ma10,
     ma20Color: accentColor,
@@ -220,8 +227,8 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
       '--font-num',
       '"Plus Jakarta Sans Variable", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", sans-serif'
     ),
-    gridColor: isDark ? 'rgba(245, 240, 232, 0.06)' : 'rgba(28, 25, 23, 0.065)',
-    axisBorderColor: isDark ? 'rgba(245, 240, 232, 0.1)' : 'rgba(28, 25, 23, 0.11)',
-    sepColor: isDark ? 'rgba(245, 240, 232, 0.085)' : 'rgba(28, 25, 23, 0.095)',
+    gridColor: colorWithAlpha(borderBase, isDark ? 0.06 : 0.065),
+    axisBorderColor: colorWithAlpha(borderStrong, isDark ? 0.12 : 0.12),
+    sepColor: borderBase,
   };
 }

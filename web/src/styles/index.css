@@ -35,10 +35,12 @@
   --text: #181715;
   --text-secondary: #4e4a44;
   --text-muted: #78736a;
+  --text-faint: #a6a095;
 
   /* Meridian Signature Accent: Burnished Champagne Bronze + Deep Charcoal CTA */
   --accent: #8a5d24;
   --accent-soft: rgba(138, 93, 36, 0.1);
+  --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
   --accent-contrast: #ffffff;
   --cta-bg: #1c1917;
   --cta-text: #faf9f6;
@@ -117,9 +119,11 @@ html[data-theme="dark"] {
   --text: #f4f1ea;
   --text-secondary: #b7b1a6;
   --text-muted: #878177;
+  --text-faint: #5e5950;
 
   --accent: #d9a760;
   --accent-soft: rgba(217, 167, 96, 0.14);
+  --accent-border: color-mix(in srgb, var(--accent) 38%, transparent);
   --accent-contrast: #14120f;
   --cta-bg: #f4f1ea;
   --cta-text: #14120f;
@@ -168,6 +172,7 @@ html[data-theme="light"][data-skin="porcelain"] {
   --text: #0f172a;
   --text-secondary: #475569;
   --text-muted: #64748b;
+  --text-faint: #94a3b8;
   --cta-bg: #0f172a;
   --cta-text: #f8fafc;
   --sticky-col-shadow: rgba(15, 23, 42, 0.12);
@@ -186,6 +191,7 @@ html[data-theme="dark"][data-skin="midnight"] {
   --text: #f1f5f9;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
+  --text-faint: #475569;
   --cta-bg: #f1f5f9;
   --cta-text: #0b1120;
   --sticky-col-shadow: rgba(2, 6, 23, 0.56);

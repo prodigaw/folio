@@ -36,6 +36,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, downloadEndpointFile } from '../api/client';
 import {
+  useKlineZoom,
   usePreferences,
   type BenchmarkSymbol,
   type KlineRange,
@@ -100,8 +101,6 @@ export const SettingsPage: React.FC<{
     setKlineRange,
     klineRememberZoom,
     setKlineRememberZoom,
-    klineZoomScales,
-    resetKlineZoomScales,
     subInd,
     setSubInd,
     subInd2,
@@ -113,6 +112,7 @@ export const SettingsPage: React.FC<{
     toast,
     confirm,
   } = usePreferences();
+  const { klineZoomScales, resetKlineZoomScales } = useKlineZoom();
   const { layout, updateAppearance, setEditMode, openFeatureManager } = useWorkspaceLayout();
 
   const rawTab = searchParams.get('tab') as SettingsTab | null;

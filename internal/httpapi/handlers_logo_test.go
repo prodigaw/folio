@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"folio/internal/app/auth"
 	"folio/internal/config"
 )
 
@@ -166,5 +167,55 @@ func TestNormalizeLogoVisibilityRecolorsWhiteOnTransparent(t *testing.T) {
 	same := normalizeLogoVisibility(colored, "image/png")
 	if !bytes.Equal(same, colored) {
 		t.Fatalf("colored PNG should not be altered")
+	}
+}
+
+func TestLogoProxyBlocksDemoCacheSideChannel(t *testing.T) {
+	pngBytes := makeTestPNG(t)
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer up.Close()
+
+	cfg := config.Default()
+	cfg.App.DataDir = t.TempDir()
+	srv := &Server{
+		cfgMgr: config.NewManager(cfg, false),
+		logos:  newLogoProxy(),
+	}
+	srv.logos.client = up.Client()
+	srv.logos.sources = []string{up.URL + "/%s.png"}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/logo/{symbol}", srv.handleLogo)
+
+	// 1. Owner caches a non-catalog private symbol XYZQ on disk
+	ownerReq := httptest.NewRequest(http.MethodGet, "/api/v1/logo/XYZQ", nil)
+	ownerReq = ownerReq.WithContext(withIdentity(ownerReq.Context(), auth.Identity{Mode: auth.ModeOwner}))
+	ownerRec := httptest.NewRecorder()
+	mux.ServeHTTP(ownerRec, ownerReq)
+	if ownerRec.Code != http.StatusOK {
+		t.Fatalf("expected owner to fetch & cache XYZQ (200), got %d", ownerRec.Code)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit for owner, got %d", hits.Load())
+	}
+
+	// 2. Demo visitor requesting the same non-catalog cached symbol MUST get 404 without probing disk cache
+	demoReq := httptest.NewRequest(http.MethodGet, "/api/v1/logo/XYZQ", nil)
+	demoReq = demoReq.WithContext(withIdentity(demoReq.Context(), auth.Identity{Mode: auth.ModeDemo, IsDemo: true}))
+	demoRec := httptest.NewRecorder()
+	mux.ServeHTTP(demoRec, demoReq)
+	if demoRec.Code != http.StatusNotFound {
+		t.Fatalf("demo visitor must receive 404 for owner-cached non-catalog symbol, got %d", demoRec.Code)
+	}
+	if cc := demoRec.Header().Get("Cache-Control"); !bytes.Contains([]byte(cc), []byte("private")) {
+		t.Fatalf("expected private Cache-Control on demo 404, got %q", cc)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("demo visitor must not trigger upstream fetch, hits=%d", hits.Load())
 	}
 }

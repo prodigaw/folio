@@ -150,7 +150,7 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 	}
 	if s.cli != nil && s.cli.cfgMgr != nil {
 		scfg := s.cli.cfgMgr.Current().Schwab
-		dialer.TLSClientConfig.InsecureSkipVerify = !scfg.VerifySSL
+		dialer.TLSClientConfig.InsecureSkipVerify = allowInsecureTLSForURL(pref.SocketURL, scfg.VerifySSL)
 		if proxyRaw := strings.TrimSpace(scfg.Proxy); proxyRaw != "" {
 			if pu, pErr := url.Parse(proxyRaw); pErr == nil {
 				dialer.Proxy = http.ProxyURL(pu)

@@ -221,6 +221,9 @@ func (s *Server) handleLedgerSync(w http.ResponseWriter, r *http.Request) {
 	if days <= 0 {
 		days = 90
 	}
+	if days > 3650 {
+		days = 3650
+	}
 	res := s.ledgerSvc.SyncTransactions(r.Context(), days)
 	if s.engine != nil {
 		s.engine.InvalidateCache()

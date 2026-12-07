@@ -70,11 +70,14 @@ func (s *Service) AttachKeyRing(keys *security.KeyRing) {
 
 func (s *Service) encryptWebhookURL(raw string) (string, error) {
 	clean := strings.TrimSpace(raw)
-	if clean == "" || s.keys == nil {
-		return clean, nil
+	if clean == "" {
+		return "", nil
 	}
 	if strings.HasPrefix(clean, webhookEncPrefix) {
 		return clean, nil
+	}
+	if s.keys == nil {
+		return "", fmt.Errorf("加密密钥环未初始化，拒绝以明文持久化 Webhook 地址")
 	}
 	enc, err := s.keys.Encrypt([]byte(clean))
 	if err != nil {
@@ -250,11 +253,16 @@ func (s *Service) DeleteRule(ctx context.Context, id string) error {
 
 // Evaluate checks all enabled rules against current portfolio, quotes, and margin snapshots.
 func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quotes map[string]domain.Quote, margins []domain.MarginSnapshot) ([]sqlite.AlertEventRecord, error) {
-	s.evalMu.Lock()
-	defer s.evalMu.Unlock()
+	type pendingFire struct {
+		rule sqlite.AlertRuleRecord
+		val  float64
+		msg  string
+	}
 
+	s.evalMu.Lock()
 	rules, err := s.store.ListAlertRules(ctx)
 	if err != nil || len(rules) == 0 {
+		s.evalMu.Unlock()
 		return nil, err
 	}
 
@@ -265,7 +273,7 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 	now := time.Now().UTC()
 	nowISO := now.Format(time.RFC3339)
 
-	triggered := make([]sqlite.AlertEventRecord, 0)
+	pending := make([]pendingFire, 0)
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
@@ -283,13 +291,19 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 			continue
 		}
 
-		// Record cooldown timestamp before synchronous external webhook dispatch to avoid duplicate alerts.
+		// Record cooldown timestamp under evalMu before releasing the lock for external webhook I/O.
 		_ = s.store.MarkAlertTriggered(ctx, r.ID, nowISO)
+		pending = append(pending, pendingFire{rule: r, val: val, msg: msg})
+	}
+	s.evalMu.Unlock()
 
+	triggered := make([]sqlite.AlertEventRecord, 0, len(pending))
+	for _, pfItem := range pending {
+		r := pfItem.rule
 		deliv := true
 		errMsg := ""
 		if r.Channel != "in_app" && strings.TrimSpace(r.WebhookURL) != "" {
-			if err := s.dispatchWebhook(ctx, r, msg, val); err != nil {
+			if err := s.dispatchWebhook(ctx, r, pfItem.msg, pfItem.val); err != nil {
 				deliv = false
 				errMsg = sanitizeWebhookErr(err)
 			}
@@ -299,14 +313,14 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 			RuleID:         r.ID,
 			Symbol:         r.Symbol,
 			Kind:           r.Kind,
-			Message:        msg,
-			TriggeredValue: val,
+			Message:        pfItem.msg,
+			TriggeredValue: pfItem.val,
 			Delivered:      deliv,
 			Error:          errMsg,
 			CreatedAt:      nowISO,
 		}
 		_ = s.store.RecordAlertEvent(ctx, ev)
-		s.store.AddSystemEvent(ctx, "warn", "alert", msg, map[string]any{"rule_id": r.ID, "symbol": r.Symbol, "value": val})
+		s.store.AddSystemEvent(ctx, "warn", "alert", pfItem.msg, map[string]any{"rule_id": r.ID, "symbol": r.Symbol, "value": pfItem.val})
 		s.metrics.RecordAlertTriggered()
 		if s.hub != nil {
 			s.hub.BroadcastOwner("alert_triggered", ev)

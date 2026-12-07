@@ -110,6 +110,22 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 		}()
 	}
 
+	// Spawn broker session keepalive jobs immediately so slow startup warmup never stalls token refresh.
+	s.spawn(ctx, "oauth_keepalive", 3*time.Hour, s.runKeepalive, func() time.Duration {
+		return 3 * time.Hour
+	})
+
+	s.spawn(ctx, "ibkr_tickle", 12*time.Second, s.runIBKRTickle, func() time.Duration {
+		if s.ibkrCli != nil && s.ibkrCli.IsMCPMode() {
+			sec := s.cfgMgr.Current().IBKR.KeepaliveSeconds
+			if sec < 45 {
+				sec = 180
+			}
+			return time.Duration(sec) * time.Second
+		}
+		return 55 * time.Second
+	})
+
 	// Coordinated sequential warmup tracked by s.wg so Stop() never races with spawn()!
 	s.wg.Add(1)
 	go func() {
@@ -120,7 +136,9 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 			}
 		}()
 		slog.Info("scheduler warmup started", "mode", s.engine.ModeName())
-		s.engine.FullSync(ctx, "startup")
+		warmCtx, warmCancel := context.WithTimeout(ctx, 60*time.Second)
+		s.engine.FullSync(warmCtx, "startup")
+		warmCancel()
 		if ctx.Err() != nil {
 			return
 		}
@@ -179,21 +197,6 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 
 		s.spawn(ctx, "trading_calendar", 25*time.Second, s.runTradingDays, func() time.Duration {
 			return 6 * time.Hour
-		})
-
-		s.spawn(ctx, "oauth_keepalive", 3*time.Hour, s.runKeepalive, func() time.Duration {
-			return 3 * time.Hour
-		})
-
-		s.spawn(ctx, "ibkr_tickle", 12*time.Second, s.runIBKRTickle, func() time.Duration {
-			if s.ibkrCli != nil && s.ibkrCli.IsMCPMode() {
-				sec := s.cfgMgr.Current().IBKR.KeepaliveSeconds
-				if sec < 45 {
-					sec = 180
-				}
-				return time.Duration(sec) * time.Second
-			}
-			return 55 * time.Second
 		})
 
 		s.spawn(ctx, "alerts_eval", 20*time.Second, s.runAlertsEval, func() time.Duration {
@@ -401,7 +404,16 @@ func (s *Scheduler) runInsights(ctx context.Context) error {
 		syms = append(syms, p.Symbol)
 	}
 	s.insightSv.Calendar(ctx, syms, 14, false, false)
-	s.insightSv.RadarFeed(ctx, pf, syms, false, false)
+	var watchSyms []string
+	cfg := s.cfgMgr.Current()
+	if items, wErr := s.store.ListWatchlistItems(ctx, "moomoo", cfg.Moomoo.Group); wErr == nil {
+		for sym, it := range items {
+			if it.Present {
+				watchSyms = append(watchSyms, sym)
+			}
+		}
+	}
+	s.insightSv.RadarFeed(ctx, pf, watchSyms, false, false)
 	return nil
 }
 

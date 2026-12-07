@@ -23,6 +23,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Go fmt check
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
       - name: Go vet
         run: go vet ./...
       - name: Go test (race)

@@ -11,10 +11,7 @@ import (
 	"folio/internal/domain"
 )
 
-// SaveTradeOrder atomically persists an order into the authoritative trade_orders ledger
-// alongside an immutable audit event.
-func (s *Store) SaveTradeOrder(ctx context.Context, o domain.TradeOrder, idempotencyKey, requestHash, auditEvent string, auditPayload map[string]any) error {
-	nowISO := time.Now().UTC().Format(time.RFC3339)
+func upsertTradeOrderTx(ctx context.Context, tx *sql.Tx, o domain.TradeOrder, idempotencyKey, requestHash, auditEvent string, auditPayload map[string]any, nowISO string) error {
 	if o.EnteredTime == "" {
 		o.EnteredTime = nowISO
 	}
@@ -26,67 +23,92 @@ func (s *Store) SaveTradeOrder(ctx context.Context, o domain.TradeOrder, idempot
 	if orderMode == "" {
 		orderMode = "SHARES"
 	}
-	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		editInt, cancInt := 0, 0
-		if o.Editable {
-			editInt = 1
-		}
-		if o.Cancelable {
-			cancInt = 1
-		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO trade_orders
-				(order_id, broker_order_id, broker, account_id, account_label, symbol, asset_type, side, order_type,
-				 order_mode, session, duration, quantity, cash_amount, filled_quantity, remaining_quantity, limit_price, stop_price,
-				 avg_fill_price, status, status_description, mode, editable, cancelable,
-				 idempotency_key, request_hash, entered_at, closed_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(order_id) DO UPDATE SET
-				broker_order_id = excluded.broker_order_id,
-				broker = excluded.broker,
-				side = excluded.side,
-				order_type = excluded.order_type,
-				order_mode = excluded.order_mode,
-				session = excluded.session,
-				duration = excluded.duration,
-				quantity = excluded.quantity,
-				cash_amount = excluded.cash_amount,
-				filled_quantity = excluded.filled_quantity,
-				remaining_quantity = excluded.remaining_quantity,
-				limit_price = excluded.limit_price,
-				stop_price = excluded.stop_price,
-				avg_fill_price = excluded.avg_fill_price,
-				status = excluded.status,
-				status_description = excluded.status_description,
-				editable = excluded.editable,
-				cancelable = excluded.cancelable,
-				closed_at = excluded.closed_at,
-				updated_at = excluded.updated_at
-		`,
-			o.OrderID, o.BrokerOrderID, broker, o.AccountID, o.Account, o.Symbol, o.AssetType, o.Side, o.OrderType,
-			orderMode, o.Session, o.Duration,
-			fmt.Sprintf("%.4f", o.Quantity),
-			nullMoney(o.CashAmount),
-			fmt.Sprintf("%.4f", o.FilledQuantity),
-			fmt.Sprintf("%.4f", o.RemainingQuantity),
-			nullFloat(o.Price), nullFloat(o.StopPrice), nullFloat(o.AvgFillPrice),
-			o.Status, o.StatusDescription, o.Mode, editInt, cancInt,
-			idempotencyKey, requestHash, o.EnteredTime, o.CloseTime, nowISO,
-		)
+	editInt, cancInt := 0, 0
+	if o.Editable {
+		editInt = 1
+	}
+	if o.Cancelable {
+		cancInt = 1
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO trade_orders
+			(order_id, broker_order_id, broker, account_id, account_label, symbol, asset_type, side, order_type,
+			 order_mode, session, duration, quantity, cash_amount, filled_quantity, remaining_quantity, limit_price, stop_price,
+			 avg_fill_price, status, status_description, mode, editable, cancelable,
+			 idempotency_key, request_hash, entered_at, closed_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(order_id) DO UPDATE SET
+			broker_order_id = excluded.broker_order_id,
+			broker = excluded.broker,
+			side = excluded.side,
+			order_type = excluded.order_type,
+			order_mode = excluded.order_mode,
+			session = excluded.session,
+			duration = excluded.duration,
+			quantity = excluded.quantity,
+			cash_amount = excluded.cash_amount,
+			filled_quantity = excluded.filled_quantity,
+			remaining_quantity = excluded.remaining_quantity,
+			limit_price = excluded.limit_price,
+			stop_price = excluded.stop_price,
+			avg_fill_price = excluded.avg_fill_price,
+			status = excluded.status,
+			status_description = excluded.status_description,
+			editable = excluded.editable,
+			cancelable = excluded.cancelable,
+			closed_at = excluded.closed_at,
+			updated_at = excluded.updated_at
+	`,
+		o.OrderID, o.BrokerOrderID, broker, o.AccountID, o.Account, o.Symbol, o.AssetType, o.Side, o.OrderType,
+		orderMode, o.Session, o.Duration,
+		fmt.Sprintf("%.4f", o.Quantity),
+		nullMoney(o.CashAmount),
+		fmt.Sprintf("%.4f", o.FilledQuantity),
+		fmt.Sprintf("%.4f", o.RemainingQuantity),
+		nullFloat(o.Price), nullFloat(o.StopPrice), nullFloat(o.AvgFillPrice),
+		o.Status, o.StatusDescription, o.Mode, editInt, cancInt,
+		idempotencyKey, requestHash, o.EnteredTime, o.CloseTime, nowISO,
+	)
+	if err != nil {
+		return err
+	}
+	if auditEvent != "" {
+		pb, _ := json.Marshal(auditPayload)
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO order_audit_events (order_id, event_type, payload_json, created_at)
+			VALUES (?, ?, ?, ?)
+		`, o.OrderID, auditEvent, string(pb), nowISO)
 		if err != nil {
 			return err
 		}
-		if auditEvent != "" {
-			pb, _ := json.Marshal(auditPayload)
-			_, err = tx.ExecContext(ctx, `
-				INSERT INTO order_audit_events (order_id, event_type, payload_json, created_at)
-				VALUES (?, ?, ?, ?)
-			`, o.OrderID, auditEvent, string(pb), nowISO)
-			if err != nil {
-				return err
-			}
+	}
+	return nil
+}
+
+// SaveTradeOrder atomically persists an order into the authoritative trade_orders ledger
+// alongside an immutable audit event.
+func (s *Store) SaveTradeOrder(ctx context.Context, o domain.TradeOrder, idempotencyKey, requestHash, auditEvent string, auditPayload map[string]any) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		return upsertTradeOrderTx(ctx, tx, o, idempotencyKey, requestHash, auditEvent, auditPayload, nowISO)
+	})
+}
+
+// ReplaceTradeOrder atomically marks prev as REPLACED and inserts next together with both audit events.
+func (s *Store) ReplaceTradeOrder(
+	ctx context.Context,
+	prev domain.TradeOrder,
+	prevAuditPayload map[string]any,
+	next domain.TradeOrder,
+	idempotencyKey, requestHash, nextAuditEvent string,
+	nextAuditPayload map[string]any,
+) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := upsertTradeOrderTx(ctx, tx, prev, "", "", "replaced", prevAuditPayload, nowISO); err != nil {
+			return err
 		}
-		return nil
+		return upsertTradeOrderTx(ctx, tx, next, idempotencyKey, requestHash, nextAuditEvent, nextAuditPayload, nowISO)
 	})
 }
 

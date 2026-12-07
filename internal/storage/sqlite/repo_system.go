@@ -495,7 +495,8 @@ func hydrateAITokenStatus(rec *AITokenRecord, now time.Time) {
 		return
 	}
 	if rec.ExpiresAt != "" {
-		if exp, err := time.Parse(time.RFC3339, rec.ExpiresAt); err == nil && now.After(exp) {
+		exp, err := time.Parse(time.RFC3339, rec.ExpiresAt)
+		if err != nil || now.After(exp) {
 			rec.Expired = true
 			rec.Active = false
 			return
@@ -559,7 +560,8 @@ func (s *Store) CountActiveAITokens(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		if expS != "" {
-			if exp, err := time.Parse(time.RFC3339, expS); err == nil && now.After(exp) {
+			exp, err := time.Parse(time.RFC3339, expS)
+			if err != nil || now.After(exp) {
 				continue
 			}
 		}

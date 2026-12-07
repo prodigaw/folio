@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,7 +117,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			statePayload  map[string]any
 			stateErr      error
 			layoutPayload map[string]any
+			layoutErr     error
 			curvePayload  map[string]any
+			curveErr      error
 		)
 		wg.Add(3)
 		go func() {
@@ -126,33 +129,42 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			defer wg.Done()
 			lp, err := s.buildWorkspaceLayoutPayload(ctx, id)
-			if err == nil {
-				layoutPayload = lp
+			if err != nil {
+				layoutErr = err
+				return
 			}
+			layoutPayload = lp
 		}()
 		go func() {
 			defer wg.Done()
-			if cp, err := s.buildEquityCurvePayload(ctx, id, curveRange, 0, curveBench); err == nil {
-				curvePayload = cp
+			cp, err := s.buildEquityCurvePayload(ctx, id, curveRange, 0, curveBench)
+			if err != nil {
+				curveErr = err
+				return
 			}
+			curvePayload = cp
 		}()
 		wg.Wait()
 
 		if stateErr != nil {
 			slog.Error("bootstrap portfolio summary error", "err", stateErr)
-			return map[string]any{
+			return uncacheablePayload{data: map[string]any{
 				"session":          sessionPayload,
 				"state":            nil,
 				"workspace_layout": layoutPayload,
 				"equity_curve":     curvePayload,
-			}, nil
+			}}, nil
 		}
-		return map[string]any{
+		payload := map[string]any{
 			"session":          sessionPayload,
 			"state":            statePayload,
 			"workspace_layout": layoutPayload,
 			"equity_curve":     curvePayload,
-		}, nil
+		}
+		if layoutErr != nil || curveErr != nil {
+			return uncacheablePayload{data: payload}, nil
+		}
+		return payload, nil
 	}, nil)
 }
 
@@ -373,7 +385,7 @@ func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim b
 				"health_reason":  "访客演示模式（Schwab + IBKR 双券商仿真）",
 				"market_session": session,
 				"market_label":   domain.SessionLabel(session),
-				"display_tz":     cfg.App.DisplayTimezone,
+				"display_tz":     "Asia/Shanghai",
 				"schwab":         map[string]any{"enabled": false, "mode": "demo"},
 				"brokers": map[string]any{
 					"schwab": map[string]any{"broker": "schwab", "label": "Charles Schwab", "enabled": true, "mode": "demo"},
@@ -392,8 +404,8 @@ func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim b
 			},
 			"server": map[string]any{
 				"version":         "4.0.0",
-				"display_tz":      cfg.App.DisplayTimezone,
-				"refresh_seconds": cfg.Web.RefreshSeconds,
+				"display_tz":      "Asia/Shanghai",
+				"refresh_seconds": 5,
 				"time":            time.Now().UTC().Format(time.RFC3339),
 			},
 		}, nil
@@ -951,8 +963,15 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if filename == "" {
+	filename = strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/")
+	if filename != "" {
+		filename = filepath.Base(filename)
+	}
+	if filename == "" || filename == "." || filename == "/" {
 		filename = "pasted.csv"
+	}
+	if runes := []rune(filename); len(runes) > 128 {
+		filename = string(runes[:128])
 	}
 	var (
 		res map[string]any

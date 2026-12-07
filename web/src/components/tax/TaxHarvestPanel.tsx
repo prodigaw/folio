@@ -53,12 +53,18 @@ export const TaxHarvestPanel: React.FC<{
     ltRateNum === null || ltRateNum < 0 || ltRateNum > 35 ? '长期税率须在 0%–35% 之间' : '';
 
   useEffect(() => {
-    if (!stRateErr && stRateNum !== null) setAppliedStRate(stRateNum);
-  }, [stRateErr, stRateNum]);
+    if (stRateErr || stRateNum === null) return;
+    if (stRateNum === appliedStRate) return;
+    const t = window.setTimeout(() => setAppliedStRate(stRateNum), 200);
+    return () => window.clearTimeout(t);
+  }, [stRateErr, stRateNum, appliedStRate]);
 
   useEffect(() => {
-    if (!ltRateErr && ltRateNum !== null) setAppliedLtRate(ltRateNum);
-  }, [ltRateErr, ltRateNum]);
+    if (ltRateErr || ltRateNum === null) return;
+    if (ltRateNum === appliedLtRate) return;
+    const t = window.setTimeout(() => setAppliedLtRate(ltRateNum), 200);
+    return () => window.clearTimeout(t);
+  }, [ltRateErr, ltRateNum, appliedLtRate]);
 
   const {
     data: harvest,
@@ -288,22 +294,34 @@ export const TaxHarvestPanel: React.FC<{
                         </div>
                       )}
                     </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={!canTrade || !onOpenTrade}
-                      title={!canTrade ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单' : '进入委托抽屉预检卖出'}
-                      onClick={() =>
-                        onOpenTrade?.({
-                          symbol: c.symbol,
-                          side: 'SELL',
-                          quantity: c.fractional_supported ? c.quantity : Math.max(1, Math.floor(c.quantity)),
-                          account_hash: c.account_id,
-                        })
-                      }
-                    >
-                      预检卖出
-                    </Button>
+                    {(() => {
+                      const sellQty = c.fractional_supported ? c.quantity : Math.floor(c.quantity);
+                      const wholeShareBlocked = !c.fractional_supported && sellQty <= 0;
+                      return (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={!canTrade || !onOpenTrade || wholeShareBlocked}
+                          title={
+                            !canTrade
+                              ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单'
+                              : wholeShareBlocked
+                              ? '该批次不足 1 整股且当前账户不支持碎股卖出'
+                              : '进入委托抽屉预检卖出'
+                          }
+                          onClick={() =>
+                            onOpenTrade?.({
+                              symbol: c.symbol,
+                              side: 'SELL',
+                              quantity: sellQty,
+                              account_hash: c.account_id,
+                            })
+                          }
+                        >
+                          预检卖出
+                        </Button>
+                      );
+                    })()}
                   </div>
                 </div>
               ))}
@@ -397,22 +415,34 @@ export const TaxHarvestPanel: React.FC<{
                         )}
                       </td>
                       <td className="text-right whitespace-nowrap">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={!canTrade || !onOpenTrade}
-                          title={!canTrade ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单' : '进入委托抽屉预检卖出'}
-                          onClick={() =>
-                            onOpenTrade?.({
-                              symbol: c.symbol,
-                              side: 'SELL',
-                              quantity: c.fractional_supported ? c.quantity : Math.max(1, Math.floor(c.quantity)),
-                              account_hash: c.account_id,
-                            })
-                          }
-                        >
-                          预检卖出
-                        </Button>
+                        {(() => {
+                          const sellQty = c.fractional_supported ? c.quantity : Math.floor(c.quantity);
+                          const wholeShareBlocked = !c.fractional_supported && sellQty <= 0;
+                          return (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={!canTrade || !onOpenTrade || wholeShareBlocked}
+                              title={
+                                !canTrade
+                                  ? '访客演示模式或交易通道关闭，暂不开放实盘预检下单'
+                                  : wholeShareBlocked
+                                  ? '该批次不足 1 整股且当前账户不支持碎股卖出'
+                                  : '进入委托抽屉预检卖出'
+                              }
+                              onClick={() =>
+                                onOpenTrade?.({
+                                  symbol: c.symbol,
+                                  side: 'SELL',
+                                  quantity: sellQty,
+                                  account_hash: c.account_id,
+                                })
+                              }
+                            >
+                              预检卖出
+                            </Button>
+                          );
+                        })()}
                       </td>
                     </tr>
                   ))}

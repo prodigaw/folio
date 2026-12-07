@@ -65,6 +65,10 @@ type Service struct {
 
 	acctLocksMu sync.Mutex
 	acctLocks   map[string]*sync.Mutex
+
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 func NewService(
@@ -77,6 +81,7 @@ func NewService(
 	ledgerSvc *ledger.Service,
 	hub *stream.Hub,
 ) *Service {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Service{
 		cfgMgr:       cfgMgr,
 		store:        store,
@@ -90,7 +95,20 @@ func NewService(
 		previews:     map[string]previewRecord{},
 		inflightIdem: map[string]bool{},
 		acctLocks:    map[string]*sync.Mutex{},
+		bgCtx:        bgCtx,
+		bgCancel:     bgCancel,
 	}
+}
+
+// Shutdown cancels and waits for any in-flight post-trade background refresh tasks.
+func (s *Service) Shutdown() {
+	if s == nil {
+		return
+	}
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	s.bgWG.Wait()
 }
 
 func (s *Service) accountLock(acctID string) *sync.Mutex {
@@ -593,7 +611,11 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		s.mu.Unlock()
 	}()
 
-	if prevOrder, prevHash, found, _ := s.store.FindOrderByIdempotencyKey(ctx, idem); found {
+	prevOrder, prevHash, found, idemErr := s.store.FindOrderByIdempotencyKey(ctx, idem)
+	if idemErr != nil {
+		return SubmitResult{}, fmt.Errorf("校验委托幂等键失败: %w", idemErr)
+	}
+	if found {
 		if prevHash != "" && prevHash != fp {
 			return SubmitResult{}, &TradeError{
 				Status:  409,
@@ -711,13 +733,19 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			slog.Error("save live trade order failed", "order_id", order.OrderID, "err", saveErr)
 		}
 		s.invalidateAccountCache()
+		parentCtx := s.bgCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		s.bgWG.Add(1)
 		go func() {
+			defer s.bgWG.Done()
 			defer func() {
 				if rec := recover(); rec != nil {
 					slog.Error("post-trade position refresh panicked", "recover", rec)
 				}
 			}()
-			rCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			rCtx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 			defer cancel()
 			s.engine.RefreshPositions(rCtx, "trade")
 		}()
@@ -726,6 +754,7 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		if mode == "dry_run" {
 			prefix = "DRY-"
 		}
+		var prevToReplace *domain.TradeOrder
 		if replaceOrderID != "" {
 			prev, ok, gErr := s.store.GetTradeOrder(ctx, replaceOrderID)
 			if gErr != nil {
@@ -745,9 +774,7 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			prev.Editable = false
 			prev.Cancelable = false
 			prev.CloseTime = nowISO
-			if saveErr := s.store.SaveTradeOrder(ctx, prev, "", "", "replaced", map[string]any{"by": idem}); saveErr != nil {
-				slog.Error("mark replaced order failed", "order_id", prev.OrderID, "err", saveErr)
-			}
+			prevToReplace = &prev
 		}
 
 		randSuffix, _ := security.RandomTokenHex(4)
@@ -797,7 +824,11 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			EnteredTime:       nowISO,
 			CloseTime:         closeTime,
 		}
-		if err := s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_"+mode, map[string]any{"notional": estNotional, "broker": acct.Broker}); err != nil {
+		if prevToReplace != nil {
+			if err := s.store.ReplaceTradeOrder(ctx, *prevToReplace, map[string]any{"by": idem, "new_order_id": order.OrderID}, order, idem, fp, "submitted_"+mode, map[string]any{"notional": estNotional, "broker": acct.Broker, "replace": replaceOrderID}); err != nil {
+				return SubmitResult{}, err
+			}
+		} else if err := s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_"+mode, map[string]any{"notional": estNotional, "broker": acct.Broker}); err != nil {
 			return SubmitResult{}, err
 		}
 		if mode == "mock" && status == "FILLED" {
@@ -833,6 +864,17 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 	}
 
 	if mode == "mock" || strings.HasPrefix(orderID, "DRY-") || strings.HasPrefix(orderID, "MOCK-") {
+		peek, found, err := s.store.GetTradeOrder(ctx, orderID)
+		if err != nil {
+			return domain.TradeOrder{}, err
+		}
+		if !found {
+			return domain.TradeOrder{}, &TradeError{Status: 404, Code: "order_not_found", Message: "未找到该委托记录"}
+		}
+		lk := s.accountLock(peek.AccountID)
+		lk.Lock()
+		defer lk.Unlock()
+
 		o, found, err := s.store.GetTradeOrder(ctx, orderID)
 		if err != nil {
 			return domain.TradeOrder{}, err
@@ -855,7 +897,7 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 		o.Cancelable = false
 		o.CloseTime = time.Now().UTC().Format(time.RFC3339)
 		if saveErr := s.store.SaveTradeOrder(ctx, o, "", "", "canceled", nil); saveErr != nil {
-			slog.Error("save canceled order failed", "order_id", o.OrderID, "err", saveErr)
+			return domain.TradeOrder{}, fmt.Errorf("保存撤单状态失败: %w", saveErr)
 		}
 		s.invalidateAccountCache()
 		if s.hub != nil {
@@ -869,6 +911,9 @@ func (s *Service) CancelOrder(ctx context.Context, orderID, accountHash string) 
 	if err != nil {
 		return domain.TradeOrder{}, err
 	}
+	lk := s.accountLock(acct.AccountHash)
+	lk.Lock()
+	defer lk.Unlock()
 	ad := s.adapterForBroker(acct.Broker)
 	if ad == nil {
 		return domain.TradeOrder{}, &TradeError{Status: 503, Code: "broker_unavailable", Message: fmt.Sprintf("券商 %s 适配器未启用", acct.BrokerLabel)}

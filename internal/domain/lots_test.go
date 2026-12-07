@@ -236,3 +236,64 @@ func TestComputeTaxLots_DripReinvestDoesNotOffsetDividendsCash(t *testing.T) {
 		t.Fatalf("expected 1 open DRIP lot of 0.5 shares, got %+v", rep.OpenLots)
 	}
 }
+
+func TestComputeTaxLots_PartialWindowFeeProrationAndLeapYearTerm(t *testing.T) {
+	txs := []domain.BrokerTransaction{
+		// Acquired 2024-01-15 (leap year 2024 has 366 days between 2024-01-15 and 2025-01-15)
+		{
+			TxID: "b-leap-1", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "AAPL", Side: "BUY", Quantity: 4, Price: 100, NetAmount: -400,
+			TradeDate: "2024-01-15", TxTime: "2024-01-15T15:00:00Z",
+		},
+		// Sold 8 shares on exact 1-year anniversary (2025-01-15 = 366 days, STILL SHORT per IRS calendar year rule!)
+		// Only 4 of 8 shares are covered by the history window, so Fees=$10 must pro-rate to $5.00.
+		{
+			TxID: "s-leap-exact", Broker: "schwab", AccountID: "acct1", AccountLabel: "…4402",
+			TxType: "TRADE", Symbol: "AAPL", Side: "SELL", Quantity: 8, Price: 120, Fees: 10, NetAmount: 950,
+			TradeDate: "2025-01-15", TxTime: "2025-01-15T15:00:00Z",
+		},
+		// Acquired 2024-01-15, sold 2025-01-16 -> strictly > 1 calendar year -> LONG
+		{
+			TxID: "b-leap-2", Broker: "schwab", AccountID: "acct2", AccountLabel: "…9901",
+			TxType: "TRADE", Symbol: "MSFT", Side: "BUY", Quantity: 3, Price: 100.33, NetAmount: -300.99,
+			TradeDate: "2024-01-15", TxTime: "2024-01-15T15:00:00Z",
+		},
+		{
+			TxID: "b-short-2", Broker: "schwab", AccountID: "acct2", AccountLabel: "…9901",
+			TxType: "TRADE", Symbol: "MSFT", Side: "BUY", Quantity: 3, Price: 100.33, NetAmount: -300.99,
+			TradeDate: "2024-09-01", TxTime: "2024-09-01T15:00:00Z",
+		},
+		{
+			TxID: "s-mixed", Broker: "schwab", AccountID: "acct2", AccountLabel: "…9901",
+			TxType: "TRADE", Symbol: "MSFT", Side: "SELL", Quantity: 6, Price: 111.11, Fees: 1.01, NetAmount: 665.65,
+			TradeDate: "2025-01-16", TxTime: "2025-01-16T15:00:00Z",
+		},
+	}
+
+	rep := domain.ComputeTaxLots(txs, "hifo")
+	if len(rep.RealizedTrades) != 2 {
+		t.Fatalf("expected 2 realized trades, got %d", len(rep.RealizedTrades))
+	}
+	var aapl, msft domain.RealizedTrade
+	for _, rt := range rep.RealizedTrades {
+		if rt.Symbol == "AAPL" {
+			aapl = rt
+		} else if rt.Symbol == "MSFT" {
+			msft = rt
+		}
+	}
+	if aapl.Term != "SHORT" {
+		t.Fatalf("exact 1-year leap-year anniversary (2024-01-15 -> 2025-01-15) must be SHORT, got %s", aapl.Term)
+	}
+	if math.Abs(aapl.Fees-5.0) > 0.001 {
+		t.Fatalf("expected pro-rated fee 5.00 for 4/8 matched shares, got %.2f", aapl.Fees)
+	}
+	if msft.Term != "MIXED" {
+		t.Fatalf("expected MSFT trade term MIXED (LONG + SHORT), got %s", msft.Term)
+	}
+	sumTerms := math.Round((rep.Summary.ShortTermPL+rep.Summary.LongTermPL)*100) / 100
+	if math.Abs(sumTerms-rep.Summary.TotalRealizedPL) > 1e-6 {
+		t.Fatalf("ShortTermPL (%.2f) + LongTermPL (%.2f) != TotalRealizedPL (%.2f)",
+			rep.Summary.ShortTermPL, rep.Summary.LongTermPL, rep.Summary.TotalRealizedPL)
+	}
+}

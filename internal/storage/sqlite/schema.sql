@@ -1,4 +1,4 @@
--- Folio Workstation Normalized Relational Schema (v6)
+-- Folio Workstation Normalized Relational Schema (v7)
 -- 28 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, multi-channel alerts, TOTP MFA, persistent daily K-line cache, and revocable read-only AI access tokens.
 
 PRAGMA foreign_keys = ON;
@@ -389,8 +389,6 @@ CREATE TABLE IF NOT EXISTS kline_daily_cache (
     updated_at TEXT NOT NULL,
     PRIMARY KEY(symbol, bar_ts)
 );
-
-CREATE INDEX IF NOT EXISTS idx_kline_daily_cache_sym_ts ON kline_daily_cache(symbol, bar_ts ASC);
 
 -- v6 Table: Revocable Read-Only AI Access Tokens (for MCP & /api/ai/v1/*)
 

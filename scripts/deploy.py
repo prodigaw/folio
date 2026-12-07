@@ -475,9 +475,9 @@ chmod +x {REMOTE_DIR}/releases/{tag}/folio
 rm -f {remote_tgz} {remote_tgz}.part
 find /tmp -maxdepth 1 -name 'folio-v4-*.tgz*' -mmin +30 -delete 2>/dev/null || true
 
-# 2a. Hot-backup existing live folio.db BEFORE atomic release upgrade
+# 2a. Hot-backup existing live folio.db BEFORE atomic release upgrade (umask 077 prevents transient exposure)
 if [ -f {REMOTE_DIR}/data/folio.db ]; then
-  python3 -c "import sqlite3; s=sqlite3.connect('{REMOTE_DIR}/data/folio.db', timeout=15); d=sqlite3.connect('{REMOTE_DIR}/backups/folio-db-pre-{tag}.db'); s.backup(d); d.close(); s.close()"
+  (umask 077 && python3 -c "import sqlite3; s=sqlite3.connect('{REMOTE_DIR}/data/folio.db', timeout=15); d=sqlite3.connect('{REMOTE_DIR}/backups/folio-db-pre-{tag}.db'); s.backup(d); d.close(); s.close()")
   chmod 600 {REMOTE_DIR}/backups/folio-db-pre-{tag}.db
   echo "[ OK ] Hot-backed up production folio.db -> {REMOTE_DIR}/backups/folio-db-pre-{tag}.db"
 fi
@@ -746,7 +746,29 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
         check=False,
         timeout=90,
     )
-    print(pub.stdout.strip())
+    out_text = pub.stdout.strip()
+    print(out_text)
+    if pub.returncode != 0:
+        print(f"[FAIL] Public HTTPS verification command exited {pub.returncode}", file=sys.stderr)
+        return pub.returncode
+    kv = {}
+    for line in out_text.splitlines():
+        if line.startswith("---"):
+            break
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+    pub_failures = []
+    if kv.get("PUB_COCKPIT") != "200":
+        pub_failures.append(f"PUB_COCKPIT={kv.get('PUB_COCKPIT')!r} (expected '200')")
+    if '"ok":true' not in kv.get("PUB_HEALTH", ""):
+        pub_failures.append(f"PUB_HEALTH missing '\"ok\":true': {kv.get('PUB_HEALTH')!r}")
+    if kv.get("PUB_UNUSUAL") != "404":
+        pub_failures.append(f"PUB_UNUSUAL={kv.get('PUB_UNUSUAL')!r} (expected '404')")
+    if pub_failures:
+        print("[FAIL] Public HTTPS verification failed: " + "; ".join(pub_failures), file=sys.stderr)
+        return 1
+    print("[ OK ] Public HTTPS verification passed (cockpit=200, health=ok, unusual=404)", flush=True)
     return 0
 
 

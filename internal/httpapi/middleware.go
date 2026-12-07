@@ -308,7 +308,9 @@ func requireOwnerOrDemo(h http.HandlerFunc) http.HandlerFunc {
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	gz          *gzip.Writer
+	statusCode  int
 	wroteHeader bool
+	committed   bool
 	skipGzip    bool
 }
 
@@ -317,22 +319,38 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 		return
 	}
 	g.wroteHeader = true
-	if code == http.StatusNoContent || code == http.StatusNotModified || (code >= 100 && code < 200) || g.Header().Get("Content-Encoding") != "" {
+	g.statusCode = code
+	if code == http.StatusNoContent ||
+		code == http.StatusNotModified ||
+		code == http.StatusPartialContent ||
+		(code >= 100 && code < 200) ||
+		g.Header().Get("Content-Encoding") != "" {
 		g.skipGzip = true
+		g.committed = true
 		g.ResponseWriter.WriteHeader(code)
-		return
 	}
-	g.Header().Del("Content-Length")
-	g.Header().Set("Content-Encoding", "gzip")
-	g.ResponseWriter.WriteHeader(code)
 }
 
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 	if !g.wroteHeader {
-		if g.Header().Get("Content-Type") == "" {
+		if g.Header().Get("Content-Type") == "" && len(b) > 0 {
 			g.Header().Set("Content-Type", http.DetectContentType(b))
 		}
 		g.WriteHeader(http.StatusOK)
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	if !g.committed {
+		g.committed = true
+		if g.Header().Get("Content-Encoding") != "" {
+			g.skipGzip = true
+			g.ResponseWriter.WriteHeader(g.statusCode)
+		} else {
+			g.Header().Del("Content-Length")
+			g.Header().Set("Content-Encoding", "gzip")
+			g.ResponseWriter.WriteHeader(g.statusCode)
+		}
 	}
 	if g.skipGzip {
 		return g.ResponseWriter.Write(b)
@@ -350,6 +368,11 @@ func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
 }
 
 func (g *gzipResponseWriter) Flush() {
+	if g.wroteHeader && !g.committed {
+		g.committed = true
+		g.skipGzip = true
+		g.ResponseWriter.WriteHeader(g.statusCode)
+	}
 	if g.gz != nil {
 		_ = g.gz.Flush()
 	}
@@ -359,6 +382,11 @@ func (g *gzipResponseWriter) Flush() {
 }
 
 func (g *gzipResponseWriter) Close() {
+	if g.wroteHeader && !g.committed {
+		g.committed = true
+		g.skipGzip = true
+		g.ResponseWriter.WriteHeader(g.statusCode)
+	}
 	if g.gz != nil {
 		_ = g.gz.Close()
 		g.gz.Reset(io.Discard)
@@ -372,10 +400,11 @@ func gzipMiddleware(next http.Handler) http.Handler {
 		p := strings.ToLower(r.URL.Path)
 		accept := strings.ToLower(r.Header.Get("Accept"))
 		if r.Method == http.MethodHead ||
+			r.Header.Get("Range") != "" ||
 			strings.HasPrefix(p, "/api/v1/stream") ||
 			strings.HasPrefix(p, "/api/v1/logo/") ||
 			strings.Contains(accept, "text/event-stream") ||
-			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
+			!acceptsEncoding(r, "gzip") ||
 			strings.HasSuffix(p, ".apk") ||
 			strings.HasSuffix(p, ".png") ||
 			strings.HasSuffix(p, ".jpg") ||

@@ -35,6 +35,9 @@ func (s *Server) handleTradeOrders(w http.ResponseWriter, r *http.Request) {
 	if days <= 0 {
 		days = 14
 	}
+	if days > 60 {
+		days = 60
+	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	acct := strings.TrimSpace(r.URL.Query().Get("account_hash"))
 

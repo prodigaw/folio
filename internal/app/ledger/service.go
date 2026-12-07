@@ -40,6 +40,9 @@ func (s *Service) SyncTransactions(ctx context.Context, days int) map[string]any
 	if days <= 0 {
 		days = 90
 	}
+	if days > 3650 {
+		days = 3650
+	}
 	if s.cfgMgr.IsMock() {
 		txs := demo.BaseTransactions(time.Now().UTC())
 		existing, _ := s.store.ListBrokerTransactions(ctx, sqlite.TransactionFilter{Limit: 20})

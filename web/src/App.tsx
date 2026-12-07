@@ -104,8 +104,8 @@ export const App: React.FC = () => {
 
   const isLoginRoute = location.pathname === '/login';
   // Single-RTT startup: fetch session + slim state + cloud workspace layout in one coalesced request
-  const { data: bootData, isLoading: bootLoading, isError: bootFailed } = useBootstrapQuery(!isLoginRoute);
-  const { data: fallbackSession, isLoading: fallbackSessionLoading } = useSessionQuery(isLoginRoute || bootFailed);
+  const { data: bootData, isLoading: bootLoading, isError: bootFailed, refetch: refetchBoot } = useBootstrapQuery(!isLoginRoute);
+  const { data: fallbackSession, isLoading: fallbackSessionLoading, refetch: refetchSession } = useSessionQuery(isLoginRoute || bootFailed);
   const session = bootData?.session ?? fallbackSession;
   const sessionLoading = (!session && (bootLoading || fallbackSessionLoading));
 
@@ -124,28 +124,32 @@ export const App: React.FC = () => {
     prefetchRoute(location.pathname);
   }, [location.pathname]);
 
+  const hasState = Boolean(state);
+  const prefetchTopSym = state?.portfolio?.positions?.[0]?.symbol || '';
+  const prefetchIsDemo = Boolean(session?.is_demo || state?.is_demo);
+  const prefetchCanTrade = !prefetchIsDemo && Boolean(state?.status?.trading?.can_trade);
+
   // Idle-time background prefetch of high-frequency sibling tabs + K-line chart engine for instant navigation.
   useEffect(() => {
-    if (!canLoadPortfolio || !state || isConstrainedNetwork()) return;
+    if (!canLoadPortfolio || !hasState || isConstrainedNetwork()) return;
     const warmSiblings = () => {
       prefetchRoute('/portfolio');
       prefetchRoute('/research');
       prefetchKlineChartsChunk();
       prefetchRoute('/ledger');
-      const topSym = state.portfolio?.positions?.[0]?.symbol;
-      if (topSym && !location.pathname.startsWith('/research')) {
-        prefetchSymbolResearch(topSym, {
+      if (prefetchTopSym && !location.pathname.startsWith('/research')) {
+        prefetchSymbolResearch(prefetchTopSym, {
           qc,
           enabled: true,
-          isDemo: Boolean(session?.is_demo || state.is_demo),
+          isDemo: prefetchIsDemo,
           accountScope,
           curveRange,
           benchmark,
           ledgerMethod,
           klineRange,
           klineExtendedHours,
-          canTrade: !Boolean(session?.is_demo || state.is_demo) && Boolean(state.status?.trading?.can_trade),
-          defaultSymbol: topSym,
+          canTrade: prefetchCanTrade,
+          defaultSymbol: prefetchTopSym,
         });
       }
     };
@@ -161,7 +165,10 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [
     canLoadPortfolio,
-    state,
+    hasState,
+    prefetchTopSym,
+    prefetchIsDemo,
+    prefetchCanTrade,
     location.pathname,
     qc,
     accountScope,
@@ -170,7 +177,6 @@ export const App: React.FC = () => {
     ledgerMethod,
     klineRange,
     klineExtendedHours,
-    session?.is_demo,
   ]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -204,7 +210,7 @@ export const App: React.FC = () => {
   }, [session, bootData?.workspace_layout, location.pathname, navigate, qc, syncSessionMode]);
 
   useEffect(() => {
-    registerSessionExpiredHandler((_code, msg) => {
+    return registerSessionExpiredHandler((_code, msg) => {
       clearCachedState();
       clearOwnerWorkspaceCache();
       qc.clear();
@@ -346,6 +352,47 @@ export const App: React.FC = () => {
           />
         </div>
         <span className="text-[12.5px] font-medium tracking-wide">正在初始化 Folio · Meridian Ledger…</span>
+      </div>
+    );
+  }
+
+  if (!session && !sessionLoading && bootFailed) {
+    return (
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <BrandMark size={44} />
+        <div className="space-y-1.5 max-w-sm">
+          <h1 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+            无法连接 Folio 服务
+          </h1>
+          <p className="text-[13px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            初始化会话失败，请检查网络连接或稍后重试。
+          </p>
+        </div>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              void refetchBoot();
+              void refetchSession();
+            }}
+            className="press rounded-[var(--radius-control)] h-9 px-4 text-[13px] font-semibold cursor-pointer"
+            style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-text)' }}
+          >
+            重新连接
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/login', { replace: true })}
+            className="press rounded-[var(--radius-control)] h-9 px-4 text-[13px] font-medium cursor-pointer"
+            style={{
+              backgroundColor: 'var(--surface)',
+              color: 'var(--text-secondary)',
+              boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+            }}
+          >
+            前往登录页
+          </button>
+        </div>
       </div>
     );
   }

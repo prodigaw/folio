@@ -181,6 +181,10 @@ func (s *Store) migrate() error {
 		}
 	}
 
+	if _, err := s.writer.Exec(`DROP INDEX IF EXISTS idx_kline_daily_cache_sym_ts`); err != nil {
+		return fmt.Errorf("drop redundant kline index: %w", err)
+	}
+
 	if _, err := s.writer.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}

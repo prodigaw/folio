@@ -6,12 +6,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
+
+// uncacheablePayload wraps a response object returned from a computeFn when a partial
+// or degraded response should be returned to the caller with no-store without populating respCache.
+type uncacheablePayload struct {
+	data any
+}
 
 const (
 	defaultRespCacheMaxEntries = 384
@@ -56,6 +65,7 @@ type responseCache struct {
 	mu      sync.RWMutex
 	entries map[string]respCacheEntry
 	maxSize int
+	sf      singleflight.Group
 }
 
 func newResponseCache(maxSize int) *responseCache {
@@ -150,6 +160,7 @@ func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
+	w.Header().Add("Vary", "Authorization")
 	w.Header().Set("ETag", etag)
 
 	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
@@ -184,36 +195,77 @@ func (s *Server) writeCachedEndpoint(
 		}
 	}
 
-	data, err := computeFn()
+	type computedResp struct {
+		raw       []byte
+		gz        []byte
+		etag      string
+		cacheable bool
+		fallback  any
+	}
+	build := func() (computedResp, error) {
+		data, err := computeFn()
+		if err != nil {
+			return computedResp{}, err
+		}
+		cacheable := ttl > 0 && s.respCache != nil
+		if u, ok := data.(uncacheablePayload); ok {
+			data = u.data
+			cacheable = false
+		}
+		raw, marshalErr := json.Marshal(Envelope{
+			OK:   true,
+			Data: data,
+		})
+		if marshalErr != nil {
+			return computedResp{fallback: data}, nil
+		}
+		etag := computeWeakETag(etagScope, raw)
+		var gz []byte
+		if cacheable {
+			gz = precompressGzip(raw)
+			s.respCache.Set(cacheKey, respCacheEntry{
+				raw:       raw,
+				gz:        gz,
+				etag:      etag,
+				version:   ver,
+				expiresAt: time.Now().Add(ttl),
+				isOwner:   isOwner,
+			})
+		}
+		return computedResp{raw: raw, gz: gz, etag: etag, cacheable: cacheable}, nil
+	}
+
+	var res computedResp
+	var err error
+	if !skipCache && ttl > 0 && s.respCache != nil {
+		sfKey := fmt.Sprintf("c:%d:%s", ver, cacheKey)
+		v, sfErr, shared := s.respCache.sf.Do(sfKey, func() (any, error) {
+			if hit, ok := s.respCache.Get(cacheKey, ver); ok {
+				return computedResp{raw: hit.raw, gz: hit.gz, etag: hit.etag, cacheable: true}, nil
+			}
+			return build()
+		})
+		if sfErr != nil && shared && (r == nil || r.Context().Err() == nil) {
+			res, err = build()
+		} else if sfErr != nil {
+			err = sfErr
+		} else {
+			res = v.(computedResp)
+		}
+	} else {
+		res, err = build()
+	}
 	if err != nil {
 		if onErr != nil {
 			onErr(err)
 		}
 		return
 	}
-
-	raw, marshalErr := json.Marshal(Envelope{
-		OK:   true,
-		Data: data,
-	})
-	if marshalErr != nil {
-		WriteOK(w, http.StatusOK, data)
+	if res.raw == nil {
+		WriteOK(w, http.StatusOK, res.fallback)
 		return
 	}
-	etag := computeWeakETag(etagScope, raw)
-	var gz []byte
-	if ttl > 0 && s.respCache != nil {
-		gz = precompressGzip(raw)
-		s.respCache.Set(cacheKey, respCacheEntry{
-			raw:       raw,
-			gz:        gz,
-			etag:      etag,
-			version:   ver,
-			expiresAt: time.Now().Add(ttl),
-			isOwner:   isOwner,
-		})
-	}
-	writeCachedJSONResponse(w, r, etag, raw, gz)
+	writeCachedJSONResponse(w, r, res.etag, res.raw, res.gz)
 }
 
 // writeServerCachedNoStoreEndpoint accelerates heavy endpoints (such as /api/v1/bootstrap and
@@ -242,35 +294,75 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 		}
 	}
 
-	data, err := computeFn()
+	type computedNoStore struct {
+		raw      []byte
+		gz       []byte
+		fallback any
+	}
+	build := func() (computedNoStore, error) {
+		data, err := computeFn()
+		if err != nil {
+			return computedNoStore{}, err
+		}
+		cacheable := ttl > 0 && s.respCache != nil
+		if u, ok := data.(uncacheablePayload); ok {
+			data = u.data
+			cacheable = false
+		}
+		raw, marshalErr := json.Marshal(Envelope{
+			OK:   true,
+			Data: data,
+		})
+		if marshalErr != nil {
+			return computedNoStore{fallback: data}, nil
+		}
+		var gz []byte
+		if cacheable {
+			gz = precompressGzip(raw)
+			s.respCache.Set(cacheKey, respCacheEntry{
+				raw:       raw,
+				gz:        gz,
+				version:   ver,
+				expiresAt: time.Now().Add(ttl),
+				isOwner:   isOwner,
+			})
+		}
+		return computedNoStore{raw: raw, gz: gz}, nil
+	}
+
+	var res computedNoStore
+	var err error
+	if ttl > 0 && s.respCache != nil {
+		sfKey := fmt.Sprintf("ns:%d:%s", ver, cacheKey)
+		v, sfErr, shared := s.respCache.sf.Do(sfKey, func() (any, error) {
+			if hit, ok := s.respCache.Get(cacheKey, ver); ok {
+				return computedNoStore{raw: hit.raw, gz: hit.gz}, nil
+			}
+			return build()
+		})
+		if sfErr != nil && shared && (r == nil || r.Context().Err() == nil) {
+			res, err = build()
+		} else if sfErr != nil {
+			err = sfErr
+		} else {
+			res = v.(computedNoStore)
+		}
+	} else {
+		res, err = build()
+	}
 	if err != nil {
 		if onErr != nil {
 			onErr(err)
 		}
 		return
 	}
-	raw, marshalErr := json.Marshal(Envelope{
-		OK:   true,
-		Data: data,
-	})
-	if marshalErr != nil {
-		WriteOK(w, http.StatusOK, data)
+	if res.raw == nil {
+		WriteOK(w, http.StatusOK, res.fallback)
 		return
-	}
-	var gz []byte
-	if ttl > 0 && s.respCache != nil {
-		gz = precompressGzip(raw)
-		s.respCache.Set(cacheKey, respCacheEntry{
-			raw:       raw,
-			gz:        gz,
-			version:   ver,
-			expiresAt: time.Now().Add(ttl),
-			isOwner:   isOwner,
-		})
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	writePayloadMaybeGzip(w, r, raw, gz)
+	writePayloadMaybeGzip(w, r, res.raw, res.gz)
 }
 
 func (s *Server) invalidateOwnerRespCache() {

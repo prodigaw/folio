@@ -326,13 +326,16 @@ func (l *LoginRateLimiter) Allow(ip string) (bool, int) {
 	list := pruneTimes(l.failures[key], cutoff)
 	if len(list) == 0 {
 		delete(l.failures, key)
-		return true, 0
+	} else {
+		l.failures[key] = list
 	}
-	l.failures[key] = list
 	if len(list)+l.inflight[key] >= l.maxFailures {
-		retryAfter := int(l.window.Seconds() - now.Sub(list[0]).Seconds())
-		if retryAfter < 1 {
-			retryAfter = 1
+		retryAfter := 1
+		if len(list) > 0 {
+			retryAfter = int(l.window.Seconds() - now.Sub(list[0]).Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
 		}
 		return false, retryAfter
 	}

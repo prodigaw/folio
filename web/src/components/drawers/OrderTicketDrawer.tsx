@@ -109,11 +109,23 @@ export const OrderTicketDrawer: React.FC<{
       setPreviewSecsLeft(0);
       return;
     }
-    setPreviewSecsLeft(180);
-    const id = window.setInterval(() => {
-      setPreviewSecsLeft((s) => (s > 0 ? s - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(id);
+    const parsedExp = preview.expires_at ? Date.parse(preview.expires_at) : Number.NaN;
+    const fallbackMs = Math.max(1, preview.expires_in_seconds || 180) * 1000;
+    const deadlineMs = Number.isFinite(parsedExp) ? parsedExp : Date.now() + fallbackMs;
+    const syncRemaining = () => {
+      const rem = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      setPreviewSecsLeft(rem);
+    };
+    syncRemaining();
+    const id = window.setInterval(syncRemaining, 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncRemaining();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [preview]);
 
   useEffect(() => {
@@ -133,8 +145,10 @@ export const OrderTicketDrawer: React.FC<{
   const allowDollars = Boolean(selectedAcct?.capabilities?.dollar_orders);
   const heldInAcct = selectedAcct ? (selectedAcct.positions[cleanSym] ?? 0) : 0;
 
-  // Automatically revert from DOLLARS to SHARES & clamp fractional qty when switching to whole-share broker
+  // Automatically revert from DOLLARS to SHARES & clamp fractional qty when switching to whole-share broker.
+  // Guard on selectedAcct so incoming fractional / DOLLARS drafts are preserved while trade accounts load.
   useEffect(() => {
+    if (!selectedAcct) return;
     if (!allowDollars && orderMode === 'DOLLARS') {
       setOrderMode('SHARES');
     }
@@ -144,7 +158,7 @@ export const OrderTicketDrawer: React.FC<{
         setQuantity(String(Math.max(1, Math.floor(qNum))));
       }
     }
-  }, [allowDollars, allowFractional, orderMode, quantity]);
+  }, [selectedAcct, allowDollars, allowFractional, orderMode, quantity]);
 
   const matchedPos = useMemo(
     () => state?.portfolio?.positions?.find((p) => p.symbol === cleanSym),
@@ -362,6 +376,7 @@ export const OrderTicketDrawer: React.FC<{
                       invalidatePrev();
                     }}
                     onSelect={(sym) => {
+                      autofilledPriceRef.current = false;
                       setSymbol(sym);
                       setPrice('');
                       invalidatePrev();
@@ -508,6 +523,7 @@ export const OrderTicketDrawer: React.FC<{
                   >
                     <input
                       type="number"
+                      aria-label="委托股数"
                       required
                       min={allowFractional ? 0.0001 : 1}
                       step={allowFractional ? '0.0001' : '1'}
@@ -572,6 +588,7 @@ export const OrderTicketDrawer: React.FC<{
                         <span style={{ color: 'var(--text-muted)' }}>预算换算：</span>
                         <input
                           type="number"
+                          aria-label="预算金额 USD"
                           min="1"
                           value={usdCalcInput}
                           onChange={(e) => setUsdCalcInput(e.target.value)}
@@ -609,6 +626,7 @@ export const OrderTicketDrawer: React.FC<{
                     </span>
                     <input
                       type="number"
+                      aria-label="委托金额 USD"
                       required
                       min="1"
                       step="0.01"
@@ -767,6 +785,7 @@ export const OrderTicketDrawer: React.FC<{
                   </div>
                   <input
                     type="number"
+                    aria-label="限价 USD"
                     required
                     step="any"
                     min="0.0001"
@@ -787,6 +806,7 @@ export const OrderTicketDrawer: React.FC<{
                   </label>
                   <input
                     type="number"
+                    aria-label="止损触发价 USD"
                     required
                     step="any"
                     min="0.0001"

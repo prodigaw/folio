@@ -165,7 +165,12 @@ export const DailyPnlAttributionCard: React.FC<{
             value={activeMode}
             onChange={setMode}
             options={[
-              { value: 'day', label: '今日归因' },
+              {
+                value: 'day',
+                label: '今日归因',
+                disabled: !hasDayActivity && positions.length > 0,
+                title: !hasDayActivity && positions.length > 0 ? '当前暂无今日涨跌变动，已自动展示累计浮盈' : undefined,
+              },
               { value: 'total', label: '累计浮盈' },
             ]}
           />

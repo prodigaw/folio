@@ -337,17 +337,11 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 		for page := 0; page < maxPositionPages; page++ {
 			pb, pErr := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/portfolio/%s/positions/%d", url.PathEscape(id), page), nil)
 			if pErr != nil {
-				if page == 0 {
-					return res, fmt.Errorf("IBKR positions (%s): %w", masked, pErr)
-				}
-				break
+				return res, fmt.Errorf("IBKR positions (%s page %d): %w", masked, page, pErr)
 			}
 			var posRows []map[string]any
 			if err := json.Unmarshal(pb, &posRows); err != nil {
-				if page == 0 {
-					return res, fmt.Errorf("decode IBKR positions (%s): %w", masked, err)
-				}
-				break
+				return res, fmt.Errorf("decode IBKR positions (%s page %d): %w", masked, page, err)
 			}
 			if len(posRows) == 0 {
 				break
@@ -477,13 +471,26 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 		if execID == "" {
 			continue
 		}
+		at := strings.ToUpper(strOr(r, "asset_class"))
+		if at == "" {
+			at = strings.ToUpper(strOr(r, "assetClass"))
+		}
+		if at == "" {
+			at = strings.ToUpper(strOr(r, "sec_type"))
+		}
+		if at == "" {
+			at = strings.ToUpper(strOr(r, "secType"))
+		}
+		if at != "" && at != "STK" && at != "ETF" && at != "EQUITY" {
+			continue
+		}
 		side := strings.ToUpper(strOr(r, "side"))
 		if side == "B" || side == "BOT" {
 			side = "BUY"
 		} else if side == "S" || side == "SLD" {
 			side = "SELL"
 		}
-		qty := domain.Float64(domain.D(r["size"]), 4)
+		qty := math.Abs(domain.Float64(domain.D(r["size"]), 4))
 		px := domain.Float64(domain.D(r["price"]), 4)
 		net := domain.Float64(domain.D(r["net_amount"]), 2)
 		if net == 0 && qty > 0 && px > 0 {
@@ -755,9 +762,13 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 	if err != nil {
 		return "", "", err
 	}
+	return c.resolveOrderReplies(ctx, b, "下单")
+}
+
+func (c *Client) resolveOrderReplies(ctx context.Context, initialBody []byte, actionLabel string) (string, string, error) {
 	var replies []map[string]any
-	if err := decodeJSONUseNumber(b, &replies); err != nil {
-		return "", "", fmt.Errorf("解析 IBKR 下单响应失败: %w", err)
+	if err := decodeJSONUseNumber(initialBody, &replies); err != nil {
+		return "", "", fmt.Errorf("解析 IBKR %s响应失败: %w", actionLabel, err)
 	}
 	for round := 0; round < 5 && len(replies) > 0; round++ {
 		if oid := strOr(replies[0], "order_id"); oid != "" {
@@ -779,7 +790,7 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 		}
 		if !c.cfgMgr.Current().IBKR.AutoConfirmWarnings {
 			if warnMsg == "" {
-				warnMsg = "IBKR 需要二次风控确认后才能提交委托"
+				warnMsg = fmt.Sprintf("IBKR 需要二次风控确认后才能%s委托", actionLabel)
 			}
 			return "", "", &APIError{Status: http.StatusPreconditionRequired, Message: warnMsg}
 		}
@@ -792,7 +803,7 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, spec domain.O
 			return "", "", fmt.Errorf("解析 IBKR 确认响应失败: %w", err)
 		}
 	}
-	return "", "", &APIError{Status: http.StatusBadGateway, Message: "IBKR 未返回有效的 order_id，请核对委托状态后重试"}
+	return "", "", &APIError{Status: http.StatusBadGateway, Message: fmt.Sprintf("IBKR %s未返回有效的 order_id，请核对委托状态后重试", actionLabel)}
 }
 
 func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, spec domain.OrderSpec) (string, error) {
@@ -807,13 +818,11 @@ func (c *Client) ReplaceOrder(ctx context.Context, accountID, orderID string, sp
 	if err != nil {
 		return "", err
 	}
-	var replies []map[string]any
-	if decodeJSONUseNumber(b, &replies) == nil && len(replies) > 0 {
-		if nid := strOr(replies[0], "order_id"); nid != "" {
-			return nid, nil
-		}
+	nid, _, err := c.resolveOrderReplies(ctx, b, "改单")
+	if err != nil {
+		return "", err
 	}
-	return orderID, nil
+	return nid, nil
 }
 
 func (c *Client) CancelOrder(ctx context.Context, accountID, orderID string) error {

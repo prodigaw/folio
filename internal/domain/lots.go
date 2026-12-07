@@ -240,8 +240,15 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 			matchedCost := Zero
 			matchedList := make([]MatchedLotDetail, 0)
 			hasShort, hasLong := false, false
+			tradeShortPL, tradeLongPL := Zero, Zero
 
 			if normMethod == "avg" && len(lots) > 0 {
+				sort.SliceStable(lots, func(i, j int) bool {
+					if lots[i].openDate != lots[j].openDate {
+						return lots[i].openDate < lots[j].openDate
+					}
+					return lots[i].lotID < lots[j].lotID
+				})
 				poolQty := Zero
 				poolCost := Zero
 				for _, l := range lots {
@@ -275,7 +282,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 					costSlice := take.Mul(avgUnit)
 					matchedCost = matchedCost.Add(costSlice)
 					holdDays := calcHoldingDays(l.openTime, txTime)
-					term := termLabel(holdDays)
+					term := termLabelFor(l.openTime, txTime)
 					sliceProceeds := Zero
 					if qty.GreaterThan(Zero) {
 						sliceProceeds = proceeds.Mul(take.Div(qty))
@@ -283,10 +290,10 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 					slicePL := sliceProceeds.Sub(costSlice)
 					if term == "LONG" {
 						hasLong = true
-						longTermPL = longTermPL.Add(slicePL)
+						tradeLongPL = tradeLongPL.Add(slicePL)
 					} else {
 						hasShort = true
-						shortTermPL = shortTermPL.Add(slicePL)
+						tradeShortPL = tradeShortPL.Add(slicePL)
 					}
 					matchedList = append(matchedList, MatchedLotDetail{
 						LotID:       l.lotID,
@@ -335,7 +342,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 					costSlice := take.Mul(l.unitCost)
 					matchedCost = matchedCost.Add(costSlice)
 					holdDays := calcHoldingDays(l.openTime, txTime)
-					term := termLabel(holdDays)
+					term := termLabelFor(l.openTime, txTime)
 					if term == "LONG" {
 						hasLong = true
 					} else {
@@ -347,9 +354,9 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 					}
 					slicePL := sliceProceeds.Sub(costSlice)
 					if term == "LONG" {
-						longTermPL = longTermPL.Add(slicePL)
+						tradeLongPL = tradeLongPL.Add(slicePL)
 					} else {
-						shortTermPL = shortTermPL.Add(slicePL)
+						tradeShortPL = tradeShortPL.Add(slicePL)
 					}
 					matchedList = append(matchedList, MatchedLotDetail{
 						LotID:       l.lotID,
@@ -376,14 +383,28 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				// Sold shares whose opening buy predates our transaction history window: skip fabricating false 100% profit
 				continue
 			}
-			// If partially covered by history window, pro-rate proceeds cleanly to matchedQty
+			// If partially covered by history window, pro-rate proceeds & fees cleanly to matchedQty
 			matchedQty := qty.Sub(remaining)
+			matchedFees := fees
 			if remaining.GreaterThan(Zero) && qty.GreaterThan(Zero) {
-				proceeds = proceeds.Mul(matchedQty.Div(qty))
+				ratio := matchedQty.Div(qty)
+				proceeds = proceeds.Mul(ratio)
+				matchedFees = fees.Mul(ratio)
 			}
 
 			pl := Q2(proceeds.Sub(matchedCost))
 			totalRealized = totalRealized.Add(pl)
+			switch {
+			case hasLong && hasShort:
+				stQ := Q2(tradeShortPL)
+				ltQ := pl.Sub(stQ)
+				shortTermPL = shortTermPL.Add(stQ)
+				longTermPL = longTermPL.Add(ltQ)
+			case hasLong:
+				longTermPL = longTermPL.Add(pl)
+			default:
+				shortTermPL = shortTermPL.Add(pl)
+			}
 
 			plPct := 0.0
 			if matchedCost.GreaterThan(Zero) {
@@ -418,7 +439,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				AvgCostBasis: Float64(avgCost, 4),
 				Proceeds:     Float64(proceeds, 2),
 				CostBasis:    Float64(matchedCost, 2),
-				Fees:         Float64(fees, 2),
+				Fees:         Float64(matchedFees, 2),
 				RealizedPL:   Float64(pl, 2),
 				RealizedPct:  plPct,
 				Term:         tradeTerm,
@@ -449,7 +470,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				UnitCost:     Float64(l.unitCost, 4),
 				TotalCost:    Float64(Q2(q.Mul(l.unitCost)), 2),
 				HoldingDays:  days,
-				Term:         termLabel(days),
+				Term:         termLabelFor(l.openTime, now),
 			})
 		}
 	}
@@ -678,6 +699,25 @@ func calcHoldingDays(openT, closeT time.Time) int {
 		return 0
 	}
 	return int(closeT.Sub(openT).Hours() / 24)
+}
+
+func termLabelFor(openT, closeT time.Time) string {
+	if !openT.IsZero() && !closeT.IsZero() {
+		openDay := time.Date(openT.Year(), openT.Month(), openT.Day(), 0, 0, 0, 0, time.UTC)
+		closeDay := time.Date(closeT.Year(), closeT.Month(), closeT.Day(), 0, 0, 0, 0, time.UTC)
+		var oneYear time.Time
+		if openDay.Month() == time.February && openDay.Day() == 29 {
+			// IRS Pub 544/550: asset acquired on Feb 29 reaches 1 year on Feb 28 of next year (non-leap).
+			oneYear = time.Date(openDay.Year()+1, time.February, 28, 0, 0, 0, 0, time.UTC)
+		} else {
+			oneYear = openDay.AddDate(1, 0, 0)
+		}
+		if oneYear.Before(closeDay) {
+			return "LONG"
+		}
+		return "SHORT"
+	}
+	return termLabel(calcHoldingDays(openT, closeT))
 }
 
 func termLabel(days int) string {

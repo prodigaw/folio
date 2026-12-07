@@ -283,21 +283,20 @@ export const CompareSymbolsDrawer: React.FC<{
   });
 
   const loadingAny = klineQueries.some((q) => q.isLoading);
+  const klineDataKey = klineQueries.map((q) => `${q.dataUpdatedAt}:${q.data?.bars?.length ?? 0}`).join('|');
+  const klineResponsesRef = useRef<Array<KlineResponse | undefined>>([]);
+  klineResponsesRef.current = klineQueries.map((q) => q.data);
+
   const aligned = useMemo(
-    () =>
-      buildAlignedSeries(
-        symbols,
-        klineQueries.map((q) => q.data),
-        numBars
-      ),
-    [symbols, klineQueries, numBars]
+    () => buildAlignedSeries(symbols, klineResponsesRef.current, numBars),
+    [symbols, klineDataKey, numBars]
   );
 
   const items = useMemo(
     () =>
       symbols.map((sym, idx) => {
         const base: CompareSymbolSnapshot = snapshots[sym] ?? { symbol: sym };
-        const bars = klineQueries[idx]?.data?.bars;
+        const bars = klineResponsesRef.current[idx]?.bars;
         const deriveReturn = (lookback: number): number | null => {
           if (!bars || bars.length <= lookback) return null;
           const lastC = bars[bars.length - 1]?.c;
@@ -311,7 +310,7 @@ export const CompareSymbolsDrawer: React.FC<{
           chg20d: base.chg20d ?? deriveReturn(20),
         };
       }),
-    [symbols, snapshots, klineQueries]
+    [symbols, snapshots, klineDataKey]
   );
 
   const hasHeldPosition = items.some((it) => it.quantity !== undefined && it.quantity !== null && it.quantity > 0);
@@ -617,7 +616,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>PE (TTM)</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="num text-right font-medium">
-                    {it.pe && Number.isFinite(it.pe) ? `${it.pe.toFixed(1)}x` : '—'}
+                    {it.pe !== null && it.pe !== undefined && Number.isFinite(it.pe) && it.pe > 0 ? `${it.pe.toFixed(1)}x` : '—'}
                   </td>
                 ))}
               </tr>
@@ -625,7 +624,9 @@ export const CompareSymbolsDrawer: React.FC<{
                 <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>总市值 / 规模</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="num text-right">
-                    {it.marketCap && it.marketCap > 0 ? fmtCompactMoney(it.marketCap, false) : '—'}
+                    {it.marketCap !== null && it.marketCap !== undefined && Number.isFinite(it.marketCap) && it.marketCap > 0
+                      ? fmtCompactMoney(it.marketCap, false)
+                      : '—'}
                   </td>
                 ))}
               </tr>
@@ -633,11 +634,17 @@ export const CompareSymbolsDrawer: React.FC<{
                 <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>股息率 / Beta</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="num text-right text-xs">
-                    <span style={{ color: it.divYield ? 'var(--accent)' : 'var(--text-muted)' }}>
-                      {it.divYield !== null && it.divYield !== undefined ? `${it.divYield.toFixed(2)}%` : '—'}
+                    <span style={{ color: it.divYield && Number.isFinite(it.divYield) ? 'var(--accent)' : 'var(--text-muted)' }}>
+                      {it.divYield !== null && it.divYield !== undefined && Number.isFinite(it.divYield)
+                        ? `${it.divYield.toFixed(2)}%`
+                        : '—'}
                     </span>
                     <span className="mx-1" style={{ color: 'var(--text-faint)' }}>/</span>
-                    <span>{it.beta !== null && it.beta !== undefined ? `β ${it.beta.toFixed(2)}` : '—'}</span>
+                    <span>
+                      {it.beta !== null && it.beta !== undefined && Number.isFinite(it.beta)
+                        ? `β ${it.beta.toFixed(2)}`
+                        : '—'}
+                    </span>
                   </td>
                 ))}
               </tr>

@@ -92,6 +92,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	}
 
 	effectiveCfg := cfgMgr.Current()
+	configureLogging(effectiveCfg.App.LogLevel)
 	if effectiveCfg.Web.AuthEnabled() {
 		pwdDigest := security.HashToken(effectiveCfg.Web.EffectivePasswordHash())
 		prevDigest, hasPrev, mErr := store.GetSystemMeta(context.Background(), "_auth_pwd_digest")
@@ -224,6 +225,9 @@ func (b *runtimeBundle) Close() {
 	if b.coalescer != nil {
 		b.coalescer.Stop()
 	}
+	if b.tradeSvc != nil {
+		b.tradeSvc.Shutdown()
+	}
 	if b.bgCancel != nil {
 		b.bgCancel()
 	}
@@ -234,6 +238,21 @@ func (b *runtimeBundle) Close() {
 		b.hub.CloseAll()
 	}
 	_ = b.store.Close()
+}
+
+func configureLogging(rawLevel string) {
+	var lvl slog.Level
+	switch strings.ToLower(strings.TrimSpace(rawLevel)) {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn", "warning":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})))
 }
 
 func main() {

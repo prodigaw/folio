@@ -188,8 +188,8 @@ func (s *Server) handleSchwabOAuthComplete(w http.ResponseWriter, r *http.Reques
 	if strings.HasPrefix(strings.ToLower(rawInput), "http") {
 		if u, parseErr := url.Parse(rawInput); parseErr == nil {
 			q := u.Query()
-			if errCode := strings.TrimSpace(q.Get("error")); errCode != "" {
-				desc := strings.TrimSpace(q.Get("error_description"))
+			if errCode := sanitizeOAuthErrorParam(q.Get("error"), 64); errCode != "" {
+				desc := sanitizeOAuthErrorParam(q.Get("error_description"), 120)
 				msg := errCode
 				if desc != "" {
 					msg = errCode + ": " + desc

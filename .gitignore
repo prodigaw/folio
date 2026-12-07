@@ -34,3 +34,5 @@ master.key
 Thumbs.db
 .vscode/
 .idea/
+.workbuddy/
+preview/

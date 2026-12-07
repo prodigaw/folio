@@ -55,24 +55,36 @@ func RunLocalOAuthCallback(ctx context.Context, redirectURI, expectedState strin
 				e = e[:120]
 			}
 			http.Error(w, "Authorization denied", http.StatusBadRequest)
-			errCh <- fmt.Errorf("schwab authorization error: %s", e)
+			select {
+			case errCh <- fmt.Errorf("schwab authorization error: %s", e):
+			default:
+			}
 			return
 		}
 		gotState := q.Get("state")
 		if expectedState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1 {
 			http.Error(w, "Invalid CSRF state", http.StatusBadRequest)
-			errCh <- fmt.Errorf("CSRF state mismatch")
+			select {
+			case errCh <- fmt.Errorf("CSRF state mismatch"):
+			default:
+			}
 			return
 		}
 		code := strings.TrimSpace(q.Get("code"))
 		if code == "" {
 			http.Error(w, "Missing authorization code", http.StatusBadRequest)
-			errCh <- fmt.Errorf("missing authorization code")
+			select {
+			case errCh <- fmt.Errorf("missing authorization code"):
+			default:
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:system-ui;padding:48px;text-align:center"><h2>Folio 授权成功</h2><p>可以关闭此页面并返回终端。</p></body></html>`))
-		codeCh <- code
+		select {
+		case codeCh <- code:
+		default:
+		}
 	})
 
 	ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
@@ -108,12 +120,12 @@ func RunLocalOAuthCallback(ctx context.Context, redirectURI, expectedState strin
 // ExtractCodeFromManualInput accepts either a full callback URL or a raw code string.
 func ExtractCodeFromManualInput(raw string) string {
 	s := strings.TrimSpace(raw)
-	if strings.HasPrefix(strings.ToLower(s), "http") {
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
 		if u, err := url.Parse(s); err == nil {
-			if c := strings.TrimSpace(u.Query().Get("code")); c != "" {
-				return c
-			}
+			return strings.TrimSpace(u.Query().Get("code"))
 		}
+		return ""
 	}
 	return s
 }

@@ -104,6 +104,21 @@ func TestWebhookMaskingAndSanitizeErr(t *testing.T) {
 	svc := NewService(st, nil, metrics.New())
 	rawURL := "https://api.telegram.org/bot123456:SUPERSECRET/sendMessage"
 
+	// Without KeyRing attached, persisting a non-empty webhook URL must fail closed (no plaintext storage).
+	if _, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
+		Symbol:      "NVDA",
+		Kind:        "PRICE_ABOVE",
+		Threshold:   200,
+		Channel:     "telegram",
+		WebhookURL:  rawURL,
+		Enabled:     true,
+		CooldownSec: 1800,
+	}); err == nil {
+		t.Fatalf("expected SaveRule to reject plaintext webhook persistence when KeyRing is nil")
+	}
+
+	svc.AttachKeyRing(security.NewEphemeralKeyRing())
+
 	saved, err := svc.SaveRule(ctx, sqlite.AlertRuleRecord{
 		Symbol:      "NVDA",
 		Kind:        "PRICE_ABOVE",
@@ -150,8 +165,12 @@ func TestWebhookMaskingAndSanitizeErr(t *testing.T) {
 	if err != nil || len(stored) != 1 {
 		t.Fatalf("store.ListAlertRules failed: %v", err)
 	}
-	if stored[0].WebhookURL != rawURL {
-		t.Fatalf("expected raw webhook URL preserved in SQLite, got %q", stored[0].WebhookURL)
+	if strings.Contains(stored[0].WebhookURL, "SUPERSECRET") || !strings.HasPrefix(stored[0].WebhookURL, webhookEncPrefix) {
+		t.Fatalf("expected encrypted webhook URL in SQLite, got %q", stored[0].WebhookURL)
+	}
+	dec, err := svc.decryptWebhookURL(stored[0].WebhookURL)
+	if err != nil || dec != rawURL {
+		t.Fatalf("expected round-trip decrypted webhook URL %q, got %q (err=%v)", rawURL, dec, err)
 	}
 
 	sanitized := sanitizeWebhookErr(&url.Error{

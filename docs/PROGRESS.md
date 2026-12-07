@@ -1,6 +1,6 @@
 # Folio Workstation v4 · 版本演进与发布验收记录
 
-> 最后更新时间：2026-12-04  
+> 最后更新时间：2026-12-07  
 > 工程目录：项目根目录（v3 旧版 Python + Vue 逆向分析基线已归档至 [`docs/archive/rebuild-analysis/`](archive/rebuild-analysis/README.md)）
 
 ## 1. Workstation v4 演进里程碑总览
@@ -23,6 +23,7 @@
 | **死代码清理、部署链路根因修复与工程文档/验收同步**<br>`2026-12-01` | 清理 5 处零调用死代码（moomoo `CapitalFlowIntraday`/`NewsSearch`/`PostData`、前端 `KlineDateRange`/`usePulseQuery`）；对齐登录页与 MFA 设置卡的 12 位一次性恢复码提示格式（`XXXX-XXXX-XXXX`）；根治 `deploy.py` 多次上传卡死问题（自动检测 Clash/HK 发卡自回环并优先切换 JP 跳板、Windows 进程树 `taskkill /F /T` 防止超时假死、以带进度/限速看门狗/SHA-256 校验与多通道自动故障转移的 SSH 流式上传替代 `scp`、清理遗留 `/tmp` 断包与 `curl --max-time` 防挂起）；补齐 `verify-live.ps1` 对 X-Ray 健康体检/费率、CSV 列映射预览/模板下载及 IBKR Flex 状态字段的端到端验收；全面同步 `README.md`、`ARCHITECTURE.md`、`PROGRESS.md`、`config.example.yaml` 并重编本地 `folio.exe` | 已上线 | `gofmt -s`、`go mod tidy`、前后端全量门禁、`verify-live.ps1` 与默认 `deploy.py deploy` 原子部署全绿 |
 | **启动性能深度优化、只读 AI 开放接口生态（Schema v6）与前端视觉统一重构**<br>`2026-12-02` | 优化首屏启动、缓存、组件渲染与 K 线缓存延迟（`789fafe`）；SQLite 升至 **Schema v6（28 表）**新增可吊销 `ai_tokens` 表，上线同源只读 AI REST API（`/api/ai/v1/*`）、零 PII 公开自发现文档（`/llms.txt`、`/api/ai/v1/openapi.json`、`/api/ai/v1/catalog`）与工作台 **`/ai` 接入中心**（密钥生命周期管理、多客户端指南、在线 Playground 与一键 Markdown 快照）；重构前端语义主题令牌（`themeTokens.ts`）、跨页面账户切片引擎（`portfolioScope.ts`）、新增蒙特卡洛扇形图（`MonteCarloFanChart.tsx`）与 K 线十字光标涨跌幅展示；修复 DRIP 复投不冲减现金分红统计、交易白名单跨券商隔离、下单后持仓异步刷新兜底及账户能力显式透传 | 已上线 | `gofmt -s`、`go vet`、`go test`、`npm run typecheck`、`vitest`、`npm run build` 全绿 |
 | **Nova Bento 工作台、安全加固、PWA SW v4.15 与 K 线去重（Schema v7）**<br>`2026-12-02 ~ 12-04` | 落地 Nova Bento 布局与最小列宽安全保护（`925f23b`、`f80150e`、`620ca31`），新增 52 周价格区间条、持仓筛选条、组合脉搏卡、Tick 闪烁与暗黑/2K 精修（`8c0dfd2`），修复 SPX 市场广度双侧重复与百分比刻度（`56dabaf`）；全栈安全加固（`cc1b46b`）：加密告警 Webhook、强化 IBKR Flex/WSS/TLS、MFA/CSRF/防缓存投毒与 systemd 沙箱权限收敛；PWA Service Worker 升级至 Network-First + Navigation Preload（`v4.15`，`4ece6d1`、`22a7ed1`）消除发版后旧壳 404 白屏并大幅提升首屏与 K 线渲染速度；跨 Schwab/SQLite/前端 SWR 彻底去重日线/周期 K 线双时间戳（**Schema v7**，`76aee3d`） | 已上线 | 全量 `gofmt`、`go vet`、`go test`、`tsc`、`vitest`、`vite build` 与线上验收全绿 |
+| **Meridian 视觉升级与全栈审计缺陷修复（SW v4.19）**<br>`2026-12-07` | 完成全仓只读安全/架构/测试审计（[`docs/AUDIT_REPORT.md`](AUDIT_REPORT.md)）并落地 P1 全部 3 项 + P2/P3 核心修复：消除 Demo Logo 磁盘缓存成员探测侧信道、修复 IBKR 多页持仓错误静默截断与改单二次确认循环、补齐委托幂等读库 fail-closed / `ReplaceTradeOrder` 事务原子性 / 撤单账户锁 / 后台刷新生命周期回收、防止 `bootstrap` 降级响应写入缓存并接入 `singleflight` 与 `Vary: Authorization`、收紧 Schwab `verify_ssl=false` 至仅回环地址、强制告警 Webhook 加密 fail-closed 并移出 `evalMu` 外部 I/O、修正 `lots.go` 闰年自然年长期持有边界/部分窗口手续费按比例分摊与舍入守恒、加固 GZip `q=0`/`Range`/空体协议处理、解耦调度器保活任务启动；修复前端 `OrderTicketDrawer` 加载态截断碎股/按金额草稿与过期倒计时、`TaxHarvestPanel` 不足 1 整股按钮保护、`SettingsPage` 缩放重置响应式订阅、补齐 `--text-faint`/`--accent-border` 令牌与 SW `v4.19` 升级，补充前后端回归测试与 CI `gofmt` 门禁 | 已上线 | `gofmt`、`go vet`、`go test -race`、`tsc`、`vitest`、`vite build` 与 `deploy.py deploy` 全绿 |
 
 ---
 

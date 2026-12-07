@@ -43,7 +43,18 @@ def main() -> None:
         msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
         msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
 
-    host, port = sys.argv[1], int(sys.argv[2])
+    if len(sys.argv) < 3:
+        raise SystemExit("Usage: socks5_dial.py <host> <port>")
+    host = sys.argv[1].strip()
+    try:
+        port = int(sys.argv[2])
+    except ValueError as exc:
+        raise SystemExit(f"Invalid port: {sys.argv[2]!r}") from exc
+    if not host or not (1 <= port <= 65535):
+        raise SystemExit(f"Invalid target: {host!r}:{port}")
+    raw = host.encode("utf-8")
+    if len(raw) > 255:
+        raise SystemExit(f"Target hostname exceeds SOCKS5 255-byte limit ({len(raw)} bytes)")
     s = socket.create_connection((PROXY_HOST, PROXY_PORT), timeout=25)
     try:
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -53,7 +64,6 @@ def main() -> None:
     if recv_exact(s, 2) != b"\x05\x00":
         s.close()
         raise RuntimeError("SOCKS5 greeting rejected")
-    raw = host.encode("utf-8")
     s.sendall(b"\x05\x01\x00\x03" + bytes([len(raw)]) + raw + struct.pack(">H", port))
     head = recv_exact(s, 4)
     if head[1] != 0:

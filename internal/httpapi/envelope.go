@@ -69,6 +69,7 @@ func WriteOKCacheable(w http.ResponseWriter, r *http.Request, scope string, data
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
+	w.Header().Add("Vary", "Authorization")
 	w.Header().Set("ETag", etag)
 
 	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
@@ -105,6 +106,10 @@ func DecodeJSON(r *http.Request, maxBytes int64, dst any) error {
 	limited := io.LimitReader(r.Body, maxBytes+1)
 	raw, err := io.ReadAll(limited)
 	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return ErrBodyTooLarge
+		}
 		return errors.New("无法读取请求体")
 	}
 	if int64(len(raw)) > maxBytes {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -101,6 +102,10 @@ func (s *Service) TaxHarvest(ctx context.Context, stRate, ltRate float64, accoun
 	if err != nil {
 		return domain.TaxHarvestReport{}, err
 	}
+	return s.taxHarvestWithPortfolio(ctx, pf, stRate, ltRate, account, isDemo), nil
+}
+
+func (s *Service) taxHarvestWithPortfolio(ctx context.Context, pf domain.PortfolioSummary, stRate, ltRate float64, account string, isDemo bool) domain.TaxHarvestReport {
 	var openLots []domain.OpenTaxLot
 	var txs []domain.BrokerTransaction
 	if s.ledgerSvc != nil {
@@ -111,7 +116,7 @@ func (s *Service) TaxHarvest(ctx context.Context, stRate, ltRate float64, accoun
 		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "", isDemo)
 		txs, _ = s.ledgerSvc.Transactions(ctx, "", "", "", 60, isDemo)
 	}
-	return domain.ComputeTaxHarvest(pf, openLots, txs, stRate, ltRate, time.Now().UTC()), nil
+	return domain.ComputeTaxHarvest(pf, openLots, txs, stRate, ltRate, time.Now().UTC())
 }
 
 func (s *Service) Rebalance(ctx context.Context, req domain.RebalanceRequest, isDemo bool) (domain.RebalancePlan, error) {
@@ -172,7 +177,7 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, account string, isD
 	if err != nil {
 		return PortfolioBriefing{}, err
 	}
-	harvest, _ := s.TaxHarvest(ctx, 35, 15, account, isDemo)
+	harvest := s.taxHarvestWithPortfolio(ctx, pf, 35, 15, account, isDemo)
 	stress := domain.ComputeStressTest(pf, margins)
 	fx := domain.ComputeFXExposure(pf)
 
@@ -397,7 +402,7 @@ func (s *Service) tryOptionalLLM(ctx context.Context, headline string, mcpCtx ma
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&parsed) == nil && len(parsed.Choices) > 0 {
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed) == nil && len(parsed.Choices) > 0 {
 		return strings.TrimSpace(parsed.Choices[0].Message.Content), model
 	}
 	return "", ""

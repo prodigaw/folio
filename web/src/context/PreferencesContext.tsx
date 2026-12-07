@@ -501,7 +501,10 @@ function readKlineSettings(): KlineChartSettings {
 }
 
 export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setThemeState] = useState<ThemeMode>(() => readLS('folio.theme', 'light'));
+  const [theme, setThemeState] = useState<ThemeMode>(() => {
+    const saved = readLS<ThemeMode>('folio.theme', 'light');
+    return (['light', 'dark', 'system'] as ThemeMode[]).includes(saved) ? saved : 'light';
+  });
   const [lightSkin, setLightSkinState] = useState<LightSkin>(() =>
     readLS<string>('folio.lightSkin', 'paper') === 'porcelain' ? 'porcelain' : 'paper'
   );
@@ -518,19 +521,30 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
   );
-  const [updown, setUpdownState] = useState<UpDownMode>(() => readLS('folio.updown', 'us'));
+  const [updown, setUpdownState] = useState<UpDownMode>(() => {
+    const saved = readLS<UpDownMode>('folio.updown', 'us');
+    return saved === 'cn' ? 'cn' : 'us';
+  });
   const [privacy, setPrivacyState] = useState<boolean>(() => readLS<string>('folio.privacy', '0') === '1');
   const [refreshSec, setRefreshSecState] = useState<number>(() => {
     const n = Number(readLS<string>('folio.refreshSec', '10'));
     return [5, 10, 30, 60].includes(n) ? n : 10;
   });
-  const [tableView, setTableViewState] = useState<TableViewMode>(() => readLS<TableViewMode>('folio.tableView', 'detail'));
-  const [posLayout, setPosLayoutState] = useState<'table' | 'cards'>(() => readLS<'table' | 'cards'>('folio.posLayout', 'table'));
+  const [tableView, setTableViewState] = useState<TableViewMode>(() => {
+    const saved = readLS<TableViewMode>('folio.tableView', 'detail');
+    return (['detail', 'value', 'income'] as TableViewMode[]).includes(saved) ? saved : 'detail';
+  });
+  const [posLayout, setPosLayoutState] = useState<'table' | 'cards'>(() =>
+    readLS<string>('folio.posLayout', 'table') === 'cards' ? 'cards' : 'table'
+  );
   const [curveRange, setCurveRangeState] = useState<CurveRange>(() => {
     const saved = readLS<CurveRange>('folio.curveRange', '1m');
     return (['1d', '1w', '1m', '3m', '6m', 'ytd', '1y'] as CurveRange[]).includes(saved) ? saved : '1m';
   });
-  const [benchmark, setBenchmarkState] = useState<BenchmarkSymbol>(() => readLS<BenchmarkSymbol>('folio.curveBenchmark', ''));
+  const [benchmark, setBenchmarkState] = useState<BenchmarkSymbol>(() => {
+    const saved = readLS<BenchmarkSymbol>('folio.curveBenchmark', '');
+    return (['', 'SPY', 'QQQ'] as BenchmarkSymbol[]).includes(saved) ? saved : '';
+  });
   const [klineRange, setKlineRangeState] = useState<KlineRange>(() => {
     const saved = readLS<KlineRange>('folio.klineRange', 'day');
     return ALL_KLINE_RANGES.includes(saved) ? saved : 'day';
@@ -574,7 +588,10 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const showBoll = klineSettings.boll;
   const [accountScope, setAccountScopeState] = useState<string>(() => readLS<string>('folio.accountScope', 'ALL'));
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(() => readLS<string>('folio.sidebarCollapsed', '0') === '1');
-  const [ledgerMethod, setLedgerMethodState] = useState<CostBasisMethod>(() => readLS<CostBasisMethod>('folio.ledgerMethod', 'hifo'));
+  const [ledgerMethod, setLedgerMethodState] = useState<CostBasisMethod>(() => {
+    const saved = readLS<CostBasisMethod>('folio.ledgerMethod', 'hifo');
+    return (['hifo', 'fifo', 'avg'] as CostBasisMethod[]).includes(saved) ? saved : 'hifo';
+  });
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);

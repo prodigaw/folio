@@ -499,7 +499,7 @@ export const QuickPeekDrawer: React.FC<{
                         key={it.id || idx}
                         href={safeHref || undefined}
                         target={safeHref ? '_blank' : undefined}
-                        rel={safeHref ? 'noreferrer' : undefined}
+                        rel={safeHref ? 'noopener noreferrer' : undefined}
                         className="row-hover block rounded-xl px-1.5 py-3 transition-colors"
                         style={{ borderColor: 'var(--border)' }}
                       >

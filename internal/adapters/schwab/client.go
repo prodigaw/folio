@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -193,6 +195,24 @@ func (c *Client) Status(ctx context.Context) map[string]any {
 	return out
 }
 
+func allowInsecureTLSForURL(rawURL string, verifySSL bool) bool {
+	if verifySSL {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err == nil {
+		h := strings.ToLower(u.Hostname())
+		if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+			return true
+		}
+		if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
+	slog.Warn("ignoring schwab.verify_ssl=false for non-loopback endpoint", "url", rawURL)
+	return false
+}
+
 func (c *Client) httpClient() *http.Client {
 	c.httpMu.Lock()
 	defer c.httpMu.Unlock()
@@ -200,10 +220,11 @@ func (c *Client) httpClient() *http.Client {
 		return c.httpCli
 	}
 	scfg := c.cfgMgr.Current().Schwab
+	skipVerify := allowInsecureTLSForURL(c.baseURL(), scfg.VerifySSL)
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: !scfg.VerifySSL,
+			InsecureSkipVerify: skipVerify,
 		},
 	}
 	if scfg.Proxy != "" {

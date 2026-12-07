@@ -393,4 +393,45 @@ func TestResponseCachePrecompressesGzipAndServes304(t *testing.T) {
 	if rec3.Code != http.StatusNotModified || rec3.Body.Len() != 0 || computes != 1 {
 		t.Fatalf("expected 0-byte 304 without recompute, got code=%d len=%d computes=%d", rec3.Code, rec3.Body.Len(), computes)
 	}
+	if !headerContainsVary(rec1.Header(), "Authorization") || !headerContainsVary(rec1.Header(), "Cookie") {
+		t.Fatalf("expected Vary to include both Cookie and Authorization, got %v", rec1.Header().Values("Vary"))
+	}
+}
+
+func TestGzipMiddlewareRespectsQZeroRangeAndEmptyBody(t *testing.T) {
+	bodyHandler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hello world payload"))
+	}))
+
+	// 1. gzip;q=0 must NOT be gzipped
+	reqQ0 := httptest.NewRequest(http.MethodGet, "/api/v1/sample", nil)
+	reqQ0.Header.Set("Accept-Encoding", "gzip;q=0, identity;q=1")
+	recQ0 := httptest.NewRecorder()
+	bodyHandler.ServeHTTP(recQ0, reqQ0)
+	if enc := recQ0.Header().Get("Content-Encoding"); enc != "" {
+		t.Fatalf("expected uncompressed response for gzip;q=0, got Content-Encoding=%q", enc)
+	}
+
+	// 2. Range request must bypass gzip
+	reqRange := httptest.NewRequest(http.MethodGet, "/api/v1/sample", nil)
+	reqRange.Header.Set("Accept-Encoding", "gzip")
+	reqRange.Header.Set("Range", "bytes=0-4")
+	recRange := httptest.NewRecorder()
+	bodyHandler.ServeHTTP(recRange, reqRange)
+	if enc := recRange.Header().Get("Content-Encoding"); enc != "" {
+		t.Fatalf("expected Range request to bypass gzip, got Content-Encoding=%q", enc)
+	}
+
+	// 3. Empty 200 response must omit Content-Encoding: gzip
+	emptyHandler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	reqEmpty := httptest.NewRequest(http.MethodGet, "/api/v1/empty", nil)
+	reqEmpty.Header.Set("Accept-Encoding", "gzip")
+	recEmpty := httptest.NewRecorder()
+	emptyHandler.ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusOK || recEmpty.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("expected empty 200 without Content-Encoding, got code=%d enc=%q", recEmpty.Code, recEmpty.Header().Get("Content-Encoding"))
+	}
 }

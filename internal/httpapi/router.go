@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -729,10 +730,23 @@ func acceptsEncoding(r *http.Request, enc string) bool {
 	}
 	ae := strings.ToLower(r.Header.Get("Accept-Encoding"))
 	for _, part := range strings.Split(ae, ",") {
-		name := strings.TrimSpace(strings.Split(part, ";")[0])
-		if name == enc {
-			return true
+		segs := strings.Split(part, ";")
+		name := strings.TrimSpace(segs[0])
+		if name != enc {
+			continue
 		}
+		qVal := 1.0
+		for _, param := range segs[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.TrimSpace(kv[0]) == "q" {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil {
+					qVal = parsed
+				} else {
+					qVal = 0
+				}
+			}
+		}
+		return qVal > 0
 	}
 	return false
 }

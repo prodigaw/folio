@@ -171,27 +171,6 @@ func writeCachedLogo(cacheDir, sym, ext string, data []byte) {
 	}
 }
 
-// PurgeExpiredLogos removes expired cached logo files older than logoCacheTTL.
-func PurgeExpiredLogos(cacheDir string) {
-	entries, err := os.ReadDir(cacheDir)
-	if err != nil {
-		return
-	}
-	now := time.Now()
-	for _, ent := range entries {
-		if ent.IsDir() {
-			continue
-		}
-		info, err := ent.Info()
-		if err != nil {
-			continue
-		}
-		if now.Sub(info.ModTime()) > logoCacheTTL {
-			_ = os.Remove(filepath.Join(cacheDir, ent.Name()))
-		}
-	}
-}
-
 func pruneLogoCache(cacheDir string, maxFiles int, maxBytes int64) {
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
@@ -405,7 +384,11 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 		if lp.fetchSem != nil {
 			defer func() { <-lp.fetchSem }()
 		}
-		fetchCtx, cancel := context.WithTimeout(context.Background(), logoFetchTimeout*time.Duration(len(lp.sources)+1))
+		parentCtx := s.bgCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		fetchCtx, cancel := context.WithTimeout(parentCtx, logoFetchTimeout*time.Duration(len(lp.sources)+1))
 		data, ct, ext, ok = lp.fetchUpstream(fetchCtx, sym)
 		cancel()
 		if ok {
@@ -465,6 +448,13 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 	allowUpstream := true
 	if id.IsDemo {
 		allowUpstream = (s.demoSvc != nil && s.demoSvc.SymbolAllowedInDemo(sym)) || domain.IsKnownCatalogSymbol(sym)
+		if !allowUpstream {
+			// Prevent demo visitors from probing owner-cached private symbols on disk.
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+			w.Header().Add("Vary", "Cookie")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 	}
 	ip := ""
 	if s.authSvc != nil {
