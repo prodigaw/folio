@@ -33,7 +33,7 @@ import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Button, Card, EmptyState, ProgressBar, SegmentedControl, Skeleton } from '../components/ui/Primitives';
+import { Badge, Button, Card, EmptyState, hasOpenOverlay, ProgressBar, SegmentedControl, Skeleton } from '../components/ui/Primitives';
 import {
   fmtShareCount,
   RESEARCH_SECTIONS,
@@ -109,6 +109,29 @@ export const ResearchPage: React.FC<{
   const handleToggleExtendedHours = useCallback(() => {
     setKlineExtendedHours(!klineExtendedHours);
   }, [klineExtendedHours, setKlineExtendedHours]);
+
+  // Obsidian Pro keyboard synergy: `[` and `]` step smoothly through held positions without leaving Research
+  useEffect(() => {
+    if (positions.length < 2) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || hasOpenOverlay()) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      if (e.key !== '[' && e.key !== ']') return;
+      const syms = positions.map((p) => p.symbol.toUpperCase());
+      const curIdx = syms.indexOf(symbol);
+      const nextIdx =
+        e.key === ']'
+          ? curIdx === -1 ? 0 : (curIdx + 1) % syms.length
+          : curIdx === -1 ? syms.length - 1 : (curIdx - 1 + syms.length) % syms.length;
+      e.preventDefault();
+      handleSelectSymbol(syms[nextIdx]);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [positions, symbol, handleSelectSymbol]);
 
   const ktype = KLINE_RANGE_MAP[klineRange].ktype;
   const isIntraday = isIntradayKlineRange(klineRange);

@@ -90,42 +90,37 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
 
   return (
     <div className="relative min-h-dvh flex items-center justify-center overflow-hidden px-4 py-8 sm:px-6 sm:py-12 safe-top safe-bottom">
-      {/* Ambient Brand Glow Orbs */}
+      {/* Ambient Meridian Warm Parchment Wash */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-36 left-1/2 -translate-x-1/2 h-[420px] w-[760px] rounded-full blur-3xl opacity-70"
+        className="pointer-events-none absolute -top-36 left-1/2 -translate-x-1/2 h-[380px] w-[720px] rounded-full blur-3xl opacity-65"
         style={{
-          background: 'radial-gradient(circle, var(--accent-soft) 0%, transparent 70%)',
-        }}
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -bottom-40 -right-24 h-[360px] w-[520px] rounded-full blur-3xl opacity-60"
-        style={{
-          background: 'radial-gradient(circle, var(--status-info-soft) 0%, transparent 72%)',
+          background: 'radial-gradient(circle, var(--accent-soft) 0%, transparent 72%)',
         }}
       />
 
-      <div className="anim-page relative z-10 w-full max-w-[980px] grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-stretch">
+      <div className="anim-page relative z-10 w-full max-w-[960px] grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-stretch">
         {/* ==================== Left Brand & Architecture Showcase ==================== */}
         <section className="hero-surface lg:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-between gap-6">
           <div className="space-y-5">
-            {/* Brand Swiss Grid Mark */}
+            {/* Brand Lockup */}
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <BrandMark size={44} />
+                <BrandMark size={42} />
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[17px] font-bold tracking-tight">Folio · Meridian Ledger</span>
-                    <Badge tone="accent">v4</Badge>
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-[18px] font-bold tracking-tight">Folio</span>
+                    <span className="font-editorial italic text-[17px]" style={{ color: 'var(--accent)' }}>
+                      Meridian Ledger
+                    </span>
                   </div>
-                  <div className="eyebrow mt-0.5">Personal Cross-Border Cockpit</div>
+                  <div className="eyebrow mt-0.5">Private Cross-Border Equity Ledger</div>
                 </div>
               </div>
             </div>
 
             <div className="space-y-3 pt-1">
-              <h1 className="text-[24px] sm:text-[30px] lg:text-[32px] font-bold tracking-[-0.025em] leading-[1.2]">
+              <h1 className="editorial-display text-[26px] sm:text-[32px] lg:text-[34px] font-semibold tracking-[-0.025em] leading-[1.18]">
                 个人跨境美股资产账本与风控执行终端
               </h1>
               <p className="text-[13px] sm:text-[14px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -133,25 +128,25 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
               </p>
             </div>
 
-            {/* Key Capability Metric Strip */}
-            <div className="grid grid-cols-3 gap-2.5 pt-1">
+            {/* Key Capability Hairline Strip (de-cardified) */}
+            <div
+              className="grid grid-cols-3 pt-4"
+              style={{ borderTop: '1px solid var(--border)' }}
+            >
               {[
                 { label: '多券商协同', value: 'Schwab + IBKR', sub: '整股与碎股兼容' },
                 { label: '税务批次引擎', value: 'HIFO 默认', sub: 'TWR 净值归因' },
                 { label: '会话安全护盾', value: 'Argon2id + MFA', sub: 'TOTP 二步认证' },
-              ].map((m) => (
+              ].map((m, idx) => (
                 <div
                   key={m.label}
-                  className="rounded-2xl px-3.5 py-3 min-w-0"
-                  style={{
-                    backgroundColor: 'color-mix(in srgb, var(--surface) 75%, transparent)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                  }}
+                  className={`min-w-0 ${idx > 0 ? 'pl-3.5 sm:pl-4' : 'pr-2'}`}
+                  style={{ borderLeft: idx > 0 ? '1px solid var(--border)' : undefined }}
                 >
                   <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
                     {m.label}
                   </div>
-                  <div className="text-[14px] sm:text-[15px] font-semibold tracking-tight mt-0.5 truncate">
+                  <div className="text-[13.5px] sm:text-[14.5px] font-semibold tracking-tight mt-0.5 truncate">
                     {m.value}
                   </div>
                   <div className="hidden sm:block text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
@@ -162,30 +157,29 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
             </div>
           </div>
 
-          {/* Security & Sandbox Highlights (hidden on ultra-compact mobile to keep sign-in above fold, visible sm+) */}
-          <div className="hidden sm:grid grid-cols-1 gap-2.5 pt-2">
+          {/* Security & Sandbox Highlights (hairline ledger rows) */}
+          <div
+            className="hidden sm:block divide-y pt-2"
+            style={{ borderTop: '1px solid var(--border)', borderColor: 'var(--border)' }}
+          >
             {[
               {
-                icon: <Lock className="h-4 w-4" />,
+                icon: <Lock className="h-3.5 w-3.5" />,
                 text: 'Argon2id 密码验证 + 可吊销 HttpOnly Cookie 会话',
               },
               {
-                icon: <Layers className="h-4 w-4" />,
+                icon: <Layers className="h-3.5 w-3.5" />,
                 text: '规范化分账户账本、报价覆盖率护盾与 TWR 绩效分析',
               },
               {
-                icon: <ShieldCheck className="h-4 w-4" />,
+                icon: <ShieldCheck className="h-3.5 w-3.5" />,
                 text: '支持访客免登录只读演示沙盒，不暴露个人真实持仓',
               },
             ].map((item) => (
               <div
                 key={item.text}
-                className="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[12.5px]"
-                style={{
-                  backgroundColor: 'color-mix(in srgb, var(--surface) 60%, transparent)',
-                  boxShadow: 'inset 0 0 0 1px var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
+                className="flex items-center gap-3 py-2.5 text-[12.5px]"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
               >
                 <span style={{ color: 'var(--accent)' }}>{item.icon}</span>
                 <span>{item.text}</span>

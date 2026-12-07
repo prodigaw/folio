@@ -25,6 +25,7 @@ export type BuiltinWidgetType =
   | 'dividend_bars'
   | 'top_holdings'
   | 'portfolio_pulse'
+  | 'pnl_attribution'
   // Portfolio
   | 'portfolio_holdings'
   | 'portfolio_allocation'
@@ -95,6 +96,7 @@ const WIDGET_MIN_SPAN: Partial<Record<WidgetType, WidgetSpan>> = {
   recent_orders: 4,
   radar_calendar: 4,
   portfolio_pulse: 4,
+  pnl_attribution: 4,
 };
 
 export function getWidgetMinSpan(type: WidgetType): WidgetSpan {
@@ -196,6 +198,7 @@ const VALID_WIDGET_TYPES = new Set<WidgetType>([
   'dividend_bars',
   'top_holdings',
   'portfolio_pulse',
+  'pnl_attribution',
   'portfolio_holdings',
   'portfolio_allocation',
   'portfolio_sectors',
@@ -245,7 +248,7 @@ export const DEFAULT_COCKPIT_KPIS: KpiCardConfig[] = [
 export const DEFAULT_APPEARANCE: WorkspaceAppearance = {
   density: 'comfortable',
   canvasWidth: 'wide',
-  sidebarWidth: 208,
+  sidebarWidth: 216,
   fontScale: 'md',
 };
 
@@ -379,7 +382,7 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
     };
   }
 
-  // Default: 'balanced' — Clean Total NAV Equity Curve Hero + Nova Bento Panoramic Cockpit: 12 | 7+5 | 8+4 | 6+6 | 6+6
+  // Default: 'balanced' — Meridian Editorial Private Bank Cockpit: 12 | 7+5 | 8+4 | 7+5 | 6+6
   return {
     cockpit: [
       {
@@ -389,13 +392,13 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
         size: 'md',
         config: { compactHero: false, showSubChart: false, showAttribution: false },
       },
-      { id: 'ck-heatmap', type: 'heatmap', span: 7, size: 'md' },
-      { id: 'ck-movers', type: 'movers', span: 5, size: 'auto', config: { itemLimit: 6 } },
+      { id: 'ck-pnl', type: 'pnl_attribution', span: 7, size: 'auto', config: { itemLimit: 4 } },
+      { id: 'ck-pulse', type: 'portfolio_pulse', span: 5, size: 'auto' },
       { id: 'ck-top', type: 'top_holdings', span: 8, size: 'auto', config: { itemLimit: 8 } },
       { id: 'ck-alloc', type: 'allocation_donut', span: 4, size: 'auto' },
-      { id: 'ck-pulse', type: 'portfolio_pulse', span: 6, size: 'auto' },
+      { id: 'ck-heatmap', type: 'heatmap', span: 7, size: 'md' },
+      { id: 'ck-cat', type: 'catalysts', span: 5, size: 'auto', config: { itemLimit: 6 } },
       { id: 'ck-margin', type: 'margin_health', span: 6, size: 'auto' },
-      { id: 'ck-cat', type: 'catalysts', span: 6, size: 'auto', config: { itemLimit: 6 } },
       { id: 'ck-orders', type: 'recent_orders', span: 6, size: 'auto', config: { itemLimit: 5 } },
     ],
     portfolio: basePortfolio,
@@ -406,13 +409,13 @@ export function buildPresetPages(preset: LayoutPresetId): Record<PageKey, Widget
 }
 
 export const LAYOUT_PRESETS: Array<{ id: LayoutPresetId; label: string; desc: string; density: DensityMode }> = [
-  { id: 'balanced', label: '均衡全景', desc: '纯净总资产净值曲线 + Bento 全景热力图、重仓与组合脉搏', density: 'comfortable' },
+  { id: 'balanced', label: '均衡全景', desc: 'Meridian 总资产曲线 + 今日盈亏归因、核心重仓、分布与组合脉搏', density: 'comfortable' },
   { id: 'chart_focus', label: '大图沉浸', desc: '12 列全展净值曲线 + 放大版热力图与 9/3 宽幅 K 线', density: 'comfortable' },
   { id: 'compact_trader', label: '高密盯盘', desc: '8/4 净值与异动首屏 + 紧凑间距、热力图、重仓与委托', density: 'compact' },
   { id: 'income_dividend', label: '股息现金流', desc: '突出总资产净值曲线、12 个月派息柱图、配置与除息日历', density: 'comfortable' },
 ];
 
-const LAYOUT_SCHEMA_VERSION = 7;
+const LAYOUT_SCHEMA_VERSION = 8;
 
 export function buildDefaultState(): WorkspaceLayoutState {
   return {

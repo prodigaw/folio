@@ -1,11 +1,11 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, AlertTriangle, CheckCircle2, Info, AlertCircle, RefreshCw, Search } from 'lucide-react';
+import { X, AlertTriangle, Check, CheckCircle2, ChevronDown, Info, AlertCircle, RefreshCw, Search } from 'lucide-react';
 import { useOverlayNotifications } from '../../context/PreferencesContext';
 import { directionBg, directionColor } from '../../utils/format';
 
 /*
- * Folio "Nova" UI primitives.
+ * Folio "Meridian" UI primitives.
  * All colors flow through semantic CSS tokens (see styles/index.css).
  * Market up/down tokens and system status tokens are never mixed.
  */
@@ -141,29 +141,30 @@ export const Button: React.FC<ButtonProps> = ({
 }) => {
   const sizeCls =
     size === 'xs'
-      ? `h-7 px-2.5 text-xs gap-1 ${pill ? 'rounded-full' : 'rounded-lg'}`
+      ? `h-7 px-2.5 text-xs gap-1 ${pill ? 'rounded-full' : 'rounded-[8px]'}`
       : size === 'sm'
-      ? `h-8 px-3 text-[12.5px] gap-1.5 ${pill ? 'rounded-full' : 'rounded-[10px]'}`
+      ? `h-8 px-3 text-[12.5px] gap-1.5 ${pill ? 'rounded-full' : 'rounded-[9px]'}`
       : size === 'lg'
-      ? `h-12 px-5 text-[15px] gap-2 ${pill ? 'rounded-full' : 'rounded-2xl'}`
-      : `h-10 px-4 text-sm gap-2 ${pill ? 'rounded-full' : 'rounded-xl'}`;
+      ? `h-11 px-5 text-[14.5px] gap-2 ${pill ? 'rounded-full' : 'rounded-[11px]'}`
+      : `h-9.5 px-4 text-[13.5px] gap-2 ${pill ? 'rounded-full' : 'rounded-[10px]'}`;
 
   const variantStyle: Record<NonNullable<ButtonProps['variant']>, React.CSSProperties> = {
     primary: {
-      backgroundColor: 'var(--accent)',
-      color: 'var(--accent-contrast)',
+      backgroundColor: 'var(--cta-bg)',
+      color: 'var(--cta-text)',
       border: '1px solid transparent',
-      boxShadow: '0 6px 18px -8px var(--accent), inset 0 1px 0 rgba(255,255,255,0.18)',
+      boxShadow: '0 2px 8px -4px rgba(20, 18, 15, 0.35), inset 0 1px 0 rgba(255,255,255,0.12)',
     },
     secondary: {
-      backgroundColor: 'var(--surface-subtle)',
+      backgroundColor: 'var(--surface)',
       color: 'var(--text)',
       border: '1px solid var(--border)',
+      boxShadow: '0 1px 2px rgba(28, 25, 23, 0.03)',
     },
     soft: {
       backgroundColor: 'var(--accent-soft)',
       color: 'var(--accent)',
-      border: '1px solid transparent',
+      border: '1px solid color-mix(in srgb, var(--accent) 18%, transparent)',
     },
     ghost: { backgroundColor: 'transparent', color: 'var(--text-secondary)', border: '1px solid transparent' },
     // System danger ALWAYS crimson — completely decoupled from US/CN updown scheme!
@@ -186,8 +187,8 @@ export const Button: React.FC<ButtonProps> = ({
 
   const hoverCls =
     variant === 'secondary' || variant === 'ghost'
-      ? 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
-      : 'hover:brightness-110';
+      ? 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
+      : 'hover:opacity-92';
 
   return (
     <button
@@ -253,7 +254,7 @@ export const Badge: React.FC<{
   return (
     <span
       style={map[tone]}
-      className={`${numeric ? 'num ' : ''}inline-flex items-center gap-1 rounded-full px-2 py-[3px] text-[11px] font-semibold leading-none whitespace-nowrap ${className}`}
+      className={`${numeric ? 'num ' : ''}inline-flex items-center gap-1 rounded-[6px] px-1.5 py-[3px] text-[10.5px] font-semibold leading-none whitespace-nowrap ${className}`}
     >
       {dot && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
       {children}
@@ -277,7 +278,7 @@ export const DeltaPill: React.FC<{
   }
   return (
     <span
-      className={`num inline-flex items-center rounded-full px-2 py-[3px] text-xs font-semibold leading-none ${className}`}
+      className={`num inline-flex items-center rounded-[6px] px-1.5 py-[3px] text-[11.5px] font-semibold leading-none ${className}`}
       style={{ color: directionColor(value), backgroundColor: directionBg(value) }}
     >
       {text}
@@ -570,17 +571,56 @@ export function SegmentedControl<T extends string>({
   block?: boolean;
   ariaLabel?: string;
 }) {
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
   const enabledValues = options.filter((o) => !o.disabled).map((o) => o.value);
+
+  const measureThumb = useCallback(() => {
+    const container = groupRef.current;
+    if (!container) return;
+    const activeBtn = container.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]');
+    if (!activeBtn || activeBtn.offsetWidth <= 0) {
+      setThumb(null);
+      return;
+    }
+    setThumb({ left: activeBtn.offsetLeft, width: activeBtn.offsetWidth });
+  }, []);
+
+  useLayoutEffect(() => {
+    measureThumb();
+  }, [value, options.length, size, block, measureThumb]);
+
+  useEffect(() => {
+    const container = groupRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measureThumb);
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [measureThumb]);
+
   return (
     <div
+      ref={groupRef}
       role="radiogroup"
       aria-label={ariaLabel}
       onKeyDown={(e) =>
         handleGroupKeyDown(e, enabledValues, value, onChange, '[role="radio"]:not([disabled])')
       }
-      className={`${block ? 'flex w-full' : 'inline-flex'} max-w-full overflow-x-auto no-scrollbar items-center rounded-full p-[3px] gap-[2px]`}
+      className={`relative ${block ? 'flex w-full' : 'inline-flex'} max-w-full overflow-x-auto no-scrollbar items-center rounded-[10px] p-[3px] gap-[2px]`}
       style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
     >
+      {thumb && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-[3px] bottom-[3px] left-0 rounded-[7.5px] transition-[transform,width] duration-200 ease-out"
+          style={{
+            width: `${thumb.width}px`,
+            transform: `translateX(${thumb.left}px)`,
+            backgroundColor: 'var(--surface-raised)',
+            boxShadow: '0 1px 3px rgba(20,18,15,0.12), inset 0 0 0 1px var(--border-strong)',
+          }}
+        />
+      )}
       {options.map((opt) => {
         const active = opt.value === value;
         return (
@@ -598,20 +638,24 @@ export function SegmentedControl<T extends string>({
             style={
               active
                 ? {
-                    backgroundColor: 'var(--surface-raised)',
                     color: 'var(--text)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
+                    ...(thumb
+                      ? {}
+                      : {
+                          backgroundColor: 'var(--surface-raised)',
+                          boxShadow: '0 1px 3px rgba(20,18,15,0.12), inset 0 0 0 1px var(--border-strong)',
+                        }),
                   }
                 : { color: 'var(--text-muted)' }
             }
-            className={`${block ? 'flex-1 justify-center' : ''} inline-flex items-center gap-1.5 rounded-full font-semibold whitespace-nowrap transition-all cursor-pointer hover:text-[var(--text)] disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:text-[var(--text-muted)] ${
-              size === 'xs' ? 'px-2.5 py-1 text-[11.5px]' : 'px-3.5 py-1.5 text-[12.5px]'
+            className={`relative z-[1] ${block ? 'flex-1 justify-center' : ''} inline-flex items-center gap-1.5 rounded-[7.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer hover:text-[var(--text)] disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:text-[var(--text-muted)] ${
+              size === 'xs' ? 'px-2.5 py-1 text-[11.5px]' : 'px-3 py-1.5 text-[12.5px]'
             }`}
           >
             <span>{opt.label}</span>
             {opt.badge !== undefined && (
               <span
-                className="num text-[10px] px-1.5 rounded-full leading-[16px]"
+                className="num text-[10px] px-1.5 rounded-md leading-[15px]"
                 style={{ backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }}
               >
                 {opt.badge}
@@ -621,6 +665,235 @@ export function SegmentedControl<T extends string>({
         );
       })}
     </div>
+  );
+}
+
+// --- Custom Accessible SelectPopover (replaces native OS <select> with Meridian styling) ---
+export interface SelectOption<T extends string = string> {
+  value: T;
+  label: string;
+  description?: string;
+  badge?: string;
+  badgeTone?: 'neutral' | 'accent' | 'info' | 'success' | 'warning';
+  disabled?: boolean;
+}
+
+export function SelectPopover<T extends string = string>({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  placeholder = '请选择',
+  leadingIcon,
+  size = 'sm',
+  align = 'left',
+  fullWidth = false,
+  disabled = false,
+  className = '',
+  popoverMinWidth = 210,
+}: {
+  value: T;
+  onChange: (val: T) => void;
+  options: Array<SelectOption<T>>;
+  ariaLabel?: string;
+  placeholder?: string;
+  leadingIcon?: React.ReactNode;
+  size?: 'xs' | 'sm' | 'md';
+  align?: 'left' | 'right';
+  fullWidth?: boolean;
+  disabled?: boolean;
+  className?: string;
+  popoverMinWidth?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const [focusIdx, setFocusIdx] = useState(0);
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number; placeAbove: boolean } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const listId = useId();
+
+  const selectedOpt = options.find((o) => o.value === value);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const width = Math.max(rect.width, popoverMinWidth);
+    const estH = Math.min(320, options.length * 44 + 16);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const placeAbove = spaceBelow < estH && rect.top > estH;
+    let left = align === 'right' ? rect.right - width : rect.left;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    const top = placeAbove ? Math.max(8, rect.top - 6) : Math.min(window.innerHeight - 16, rect.bottom + 6);
+    setCoords({ top, left, width, placeAbove });
+  }, [align, options.length, popoverMinWidth]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const selIdx = Math.max(0, options.findIndex((o) => o.value === value && !o.disabled));
+    setFocusIdx(selIdx);
+  }, [open, updatePosition, options, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onScrollOrResize = () => updatePosition();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setFocusIdx((i) => {
+          for (let step = 1; step <= options.length; step++) {
+            const next = (i + step) % options.length;
+            if (!options[next]?.disabled) return next;
+          }
+          return i;
+        });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setFocusIdx((i) => {
+          for (let step = 1; step <= options.length; step++) {
+            const next = (i - step + options.length) % options.length;
+            if (!options[next]?.disabled) return next;
+          }
+          return i;
+        });
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        const picked = options[focusIdx];
+        if (picked && !picked.disabled) {
+          e.preventDefault();
+          onChange(picked.value);
+          setOpen(false);
+          triggerRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, options, focusIdx, onChange, updatePosition]);
+
+  const heightCls = size === 'xs' ? 'h-8 px-2.5 text-[12px]' : size === 'md' ? 'h-10 px-3 text-[13.5px]' : 'h-9 px-3 text-[12.5px]';
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="combobox"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        className={`press inline-flex items-center justify-between gap-2 rounded-[var(--radius-control)] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)] disabled:opacity-45 disabled:cursor-not-allowed ${heightCls} ${
+          fullWidth ? 'w-full' : 'w-auto'
+        } ${className}`}
+        style={{
+          backgroundColor: 'var(--surface)',
+          border: `1px solid ${open ? 'var(--accent)' : 'var(--border)'}`,
+          color: 'var(--text)',
+          boxShadow: open ? '0 0 0 3px var(--accent-soft)' : undefined,
+        }}
+      >
+        <span className="flex items-center gap-1.5 min-w-0 truncate">
+          {leadingIcon && (
+            <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+              {leadingIcon}
+            </span>
+          )}
+          <span className="truncate">{selectedOpt?.label ?? placeholder}</span>
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+          style={{ color: 'var(--text-muted)' }}
+        />
+      </button>
+
+      {open &&
+        coords &&
+        renderPortal(
+          <div
+            ref={menuRef}
+            id={listId}
+            role="listbox"
+            aria-label={ariaLabel}
+            className="anim-pop popover-surface fixed z-[70] rounded-[12px] p-1.5 max-h-[320px] overflow-y-auto"
+            style={{
+              top: coords.top,
+              left: coords.left,
+              width: coords.width,
+              transform: coords.placeAbove ? 'translateY(-100%)' : undefined,
+            }}
+          >
+            {options.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              const isFocused = idx === focusIdx;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  disabled={opt.disabled}
+                  onMouseEnter={() => setFocusIdx(idx)}
+                  onClick={() => {
+                    if (opt.disabled) return;
+                    onChange(opt.value);
+                    setOpen(false);
+                    triggerRef.current?.focus();
+                  }}
+                  className="w-full flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  style={{
+                    backgroundColor: isSelected
+                      ? 'var(--accent-soft)'
+                      : isFocused
+                      ? 'var(--surface-hover)'
+                      : 'transparent',
+                    color: isSelected ? 'var(--text)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`text-[12.5px] truncate ${isSelected ? 'font-semibold' : 'font-medium'}`}>
+                        {opt.label}
+                      </span>
+                      {opt.badge && (
+                        <Badge tone={opt.badgeTone ?? 'neutral'} className="shrink-0">
+                          {opt.badge}
+                        </Badge>
+                      )}
+                    </div>
+                    {opt.description && (
+                      <div className="text-[11px] truncate mt-0.5 num" style={{ color: 'var(--text-muted)' }}>
+                        {opt.description}
+                      </div>
+                    )}
+                  </div>
+                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />}
+                </button>
+              );
+            })}
+          </div>
+        )}
+    </>
   );
 }
 
@@ -1093,7 +1366,7 @@ export const ConfirmDialogHost: React.FC = () => {
 };
 
 export const Skeleton: React.FC<{ className?: string }> = ({ className = 'h-5 w-full' }) => (
-  <div className={`animate-pulse rounded-xl ${className}`} style={{ backgroundColor: 'var(--surface-subtle)' }} />
+  <div className={`skeleton-shimmer rounded-[10px] ${className}`} />
 );
 
 // --- Unified Page Header + Integrated Primary Section Tabs ---
@@ -1162,8 +1435,10 @@ export function PageHeaderCard<T extends string = string>({
           } flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 md:pt-0`}
         >
           <div className="space-y-0.5 min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-[21px] sm:text-[24px] font-bold tracking-[-0.025em] leading-tight">{title}</h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="editorial-display text-[22px] sm:text-[26px] font-semibold tracking-[-0.02em] leading-tight">
+                {title}
+              </h1>
               {badge}
             </div>
             {subtitle && (
@@ -1216,12 +1491,12 @@ export function PageHeaderCard<T extends string = string>({
             )
           }
           className={`sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] md:static z-20 -mx-3 sm:-mx-5 lg:-mx-6 md:mx-0 px-3 sm:px-5 lg:px-6 md:px-0 ${
-            tabSize === 'lg' ? 'py-2.5 md:py-0 gap-2 md:gap-1.5' : 'py-2 md:py-0 gap-1.5'
-          } flex items-center overflow-x-auto no-scrollbar md:!bg-transparent md:!backdrop-blur-none md:!border-b-0`}
+            tabSize === 'lg' ? 'py-2 md:py-0 gap-1.5 md:gap-1' : 'py-1.5 md:py-0 gap-1'
+          } flex items-center overflow-x-auto no-scrollbar md:!bg-transparent md:!backdrop-blur-none`}
           style={{
-            backgroundColor: 'color-mix(in srgb, var(--bg) 97%, transparent)',
-            backdropFilter: 'saturate(150%) blur(16px)',
-            WebkitBackdropFilter: 'saturate(150%) blur(16px)',
+            backgroundColor: 'color-mix(in srgb, var(--bg) 95%, transparent)',
+            backdropFilter: 'saturate(140%) blur(16px)',
+            WebkitBackdropFilter: 'saturate(140%) blur(16px)',
             borderBottom: '1px solid var(--border)',
           }}
         >
@@ -1236,18 +1511,22 @@ export function PageHeaderCard<T extends string = string>({
                 aria-selected={active}
                 data-page-tab={t.value}
                 onClick={() => onTabChange(t.value)}
-                className={`press relative inline-flex items-center rounded-full font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`press relative inline-flex items-center font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                   tabSize === 'lg'
-                    ? 'gap-2 md:gap-1.5 h-[42px] md:h-9 px-4 md:px-3.5 text-[14px] md:text-[13px]'
-                    : 'gap-1.5 h-8 md:h-9 px-3 md:px-3.5 text-[12px] md:text-[13px]'
+                    ? 'gap-2 md:gap-1.5 h-[42px] md:h-10 px-3.5 md:px-3 text-[14px] md:text-[13px]'
+                    : 'gap-1.5 h-8 md:h-9 px-3 text-[12px] md:text-[13px]'
                 }`}
                 style={
                   active
-                    ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
+                    ? {
+                        color: 'var(--text)',
+                        borderBottom: '2px solid var(--accent)',
+                        marginBottom: '-1px',
+                      }
                     : {
-                        color: 'var(--text-secondary)',
-                        backgroundColor: 'var(--surface)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                        color: 'var(--text-muted)',
+                        borderBottom: '2px solid transparent',
+                        marginBottom: '-1px',
                       }
                 }
               >
@@ -1256,6 +1535,7 @@ export function PageHeaderCard<T extends string = string>({
                     className={`shrink-0 inline-flex items-center ${
                       tabSize === 'lg' ? '[&>svg]:h-4 [&>svg]:w-4 md:[&>svg]:h-3.5 md:[&>svg]:w-3.5' : '[&>svg]:h-3.5 [&>svg]:w-3.5'
                     }`}
+                    style={{ color: active ? 'var(--accent)' : undefined }}
                   >
                     {t.icon}
                   </span>
@@ -1263,15 +1543,15 @@ export function PageHeaderCard<T extends string = string>({
                 <span>{t.label}</span>
                 {t.badge !== undefined && (
                   <span
-                    className={`num rounded-full font-bold ${
-                      tabSize === 'lg' ? 'px-2 md:px-1.5 text-[11.5px] md:text-[10.5px] leading-[19px] md:leading-[16px]' : 'px-1.5 text-[10px] leading-[16px]'
+                    className={`num rounded-[6px] font-semibold ${
+                      tabSize === 'lg' ? 'px-1.5 text-[11px] md:text-[10.5px] leading-[17px] md:leading-[16px]' : 'px-1.5 text-[10px] leading-[15px]'
                     }`}
                     style={
                       active
-                        ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
                         : t.badgeTone === 'accent'
                         ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }
+                        : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }
                     }
                   >
                     {t.badge}

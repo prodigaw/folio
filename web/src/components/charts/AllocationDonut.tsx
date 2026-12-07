@@ -121,9 +121,9 @@ export const AllocationDonut: React.FC<{
         </div>
       ) : (
         <div className="flex flex-col @[440px]:flex-row items-center gap-3.5">
-          <div className="relative h-[144px] w-[144px] shrink-0">
+          <div className="relative h-[142px] w-[142px] shrink-0">
             <svg viewBox="0 0 160 160" className="h-full w-full -rotate-90">
-              <circle cx="80" cy="80" r={radius} fill="none" stroke="var(--surface-subtle)" strokeWidth="18" />
+              <circle cx="80" cy="80" r={radius} fill="none" stroke="var(--surface-inset)" strokeWidth="14" />
               {slices.map((s) => {
                 const dash = (s.pct / 100) * circ;
                 const offset = -((s.start / 100) * circ);
@@ -137,10 +137,10 @@ export const AllocationDonut: React.FC<{
                     r={radius}
                     fill="none"
                     stroke={s.color}
-                    strokeWidth={isHovered ? '22' : '18'}
+                    strokeWidth={isHovered ? '18' : '14'}
                     strokeDasharray={`${Math.max(0, dash - (slices.length > 1 ? 2 : 0))} ${circ}`}
                     strokeDashoffset={offset}
-                    style={{ opacity: isDimmed ? 0.42 : 1 }}
+                    style={{ opacity: isDimmed ? 0.38 : 1 }}
                     className="transition-all duration-150 cursor-pointer"
                     onMouseEnter={() => setHovered(s.key)}
                     onMouseLeave={() => setHovered(null)}
@@ -162,39 +162,38 @@ export const AllocationDonut: React.FC<{
             </div>
           </div>
 
-          <ul className="w-full min-w-0 space-y-1 text-xs">
+          <ul className="w-full min-w-0 divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
             {slices.map((s) => {
               const isHovered = hovered === s.key;
               return (
-                <li key={s.key}>
+                <li key={s.key} style={{ borderColor: 'var(--border)' }}>
                   <button
                     type="button"
                     onMouseEnter={() => setHovered(s.key)}
                     onMouseLeave={() => setHovered(null)}
                     onClick={() => s.link && navigate(s.link)}
                     style={{
-                      backgroundColor: isHovered ? 'var(--surface-hover)' : 'var(--surface-subtle)',
-                      boxShadow: isHovered ? 'inset 0 0 0 1px var(--border-strong)' : 'inset 0 0 0 1px var(--border)',
+                      backgroundColor: isHovered ? 'var(--surface-hover)' : 'transparent',
                     }}
-                    className={`press flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 min-h-[32px] py-1.5 transition-all ${
+                    className={`press flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2 min-h-[33px] py-1.5 transition-colors ${
                       s.link ? 'cursor-pointer' : 'cursor-default'
                     }`}
                   >
                     <span className="flex items-center gap-2 min-w-0 flex-1">
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: s.color }} />
+                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: s.color }} />
                       <span className="text-[12.5px] font-semibold truncate">{s.label}</span>
                     </span>
-                    <span className="num shrink-0 flex items-center gap-2">
-                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    <span className="num shrink-0 flex items-center gap-2.5">
+                      <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                         {fmtMoney(s.value, privacy)}
                       </span>
                       <span
-                        className="rounded-full px-2 py-0.5 text-[11.5px] font-semibold min-w-[46px] text-right"
-                        style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
+                        className="text-[12px] font-semibold min-w-[42px] text-right"
+                        style={{ color: isHovered ? 'var(--accent)' : 'var(--text)' }}
                       >
                         {s.pct.toFixed(1)}%
                       </span>
-                      {s.link && <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />}
+                      {s.link && <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" style={{ color: 'var(--text-muted)' }} />}
                     </span>
                   </button>
                 </li>

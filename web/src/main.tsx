@@ -6,6 +6,7 @@ import { PreferencesProvider } from './context/PreferencesContext';
 import { WorkspaceLayoutProvider } from './context/WorkspaceLayoutContext';
 import { App } from './App';
 import { prefetchRoute } from './utils/routePrefetch';
+import './styles/fonts.css';
 import './styles/index.css';
 
 // Start downloading the active route chunk immediately in parallel with bootstrap API calls.

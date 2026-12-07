@@ -21,7 +21,7 @@ import {
 import type { OrderInput, StateResponse, TradePreviewResponse } from '../../types/api';
 import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import { isValidTickerSyntax } from '../../utils/fuzzySearch';
-import { Badge, Button, DeltaPill, Drawer, IconButton, PriceTick, SegmentedControl } from '../ui/Primitives';
+import { Badge, Button, DeltaPill, Drawer, IconButton, PriceTick, SegmentedControl, SelectPopover } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
 
 function formatTickInput(px: number): string {
@@ -428,24 +428,26 @@ export const OrderTicketDrawer: React.FC<{
                 )}
               </div>
 
-              <select
+              <SelectPopover<string>
+                ariaLabel="选择交易账户"
+                fullWidth
+                size="md"
                 disabled={acctsLoading || Boolean(replaceId)}
                 value={selectedAcct?.account_hash || ''}
-                onChange={(e) => {
-                  setAccountHash(e.target.value);
+                onChange={(val) => {
+                  setAccountHash(val);
                   invalidatePrev();
                 }}
-                className="field text-[13px] font-medium cursor-pointer disabled:opacity-50"
-              >
-                {explicitAcctMissing && (
-                  <option value="">请选择有效交易账户（原账户不可用）</option>
-                )}
-                {accounts.map((a) => (
-                  <option key={a.account_hash} value={a.account_hash}>
-                    {a.account} · {a.broker_label} ({a.capabilities?.fractional_shares ? '支持碎股 / 按金额' : '仅整股'})
-                  </option>
-                ))}
-              </select>
+                placeholder={explicitAcctMissing ? '请选择有效交易账户（原账户不可用）' : '选择交易账户'}
+                popoverMinWidth={320}
+                options={accounts.map((a) => ({
+                  value: a.account_hash,
+                  label: `${a.account} · ${a.broker_label}`,
+                  badge: a.capabilities?.fractional_shares ? '碎股 / USD' : '仅整股',
+                  badgeTone: a.capabilities?.fractional_shares ? 'info' : 'neutral',
+                  description: `购买力 ${fmtMoney(a.buying_power, privacy)}`,
+                }))}
+              />
 
               {explicitAcctMissing && (
                 <div
@@ -648,53 +650,66 @@ export const OrderTicketDrawer: React.FC<{
                   <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                     委托类型
                   </label>
-                  <select
+                  <SelectPopover<'MARKET' | 'LIMIT' | 'STOP' | 'STOP_LIMIT'>
+                    ariaLabel="委托类型"
+                    fullWidth
+                    size="sm"
+                    popoverMinWidth={160}
                     value={orderType}
-                    onChange={(e) => {
-                      setOrderType(e.target.value as typeof orderType);
+                    onChange={(v) => {
+                      setOrderType(v);
                       invalidatePrev();
                     }}
-                    className="field text-[13px] font-medium cursor-pointer"
-                  >
-                    <option value="MARKET">市价 MARKET</option>
-                    <option value="LIMIT">限价 LIMIT</option>
-                    <option value="STOP">止损 STOP</option>
-                    <option value="STOP_LIMIT">止损限价</option>
-                  </select>
+                    options={[
+                      { value: 'MARKET', label: '市价 MARKET' },
+                      { value: 'LIMIT', label: '限价 LIMIT' },
+                      { value: 'STOP', label: '止损 STOP' },
+                      { value: 'STOP_LIMIT', label: '止损限价' },
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                     交易时段
                   </label>
-                  <select
+                  <SelectPopover<'NORMAL' | 'AM' | 'PM' | 'SEAMLESS'>
+                    ariaLabel="交易时段"
+                    fullWidth
+                    size="sm"
+                    popoverMinWidth={170}
                     value={session}
-                    onChange={(e) => {
-                      setSession(e.target.value as typeof session);
+                    onChange={(v) => {
+                      setSession(v);
                       invalidatePrev();
                     }}
-                    className="field text-[13px] font-medium cursor-pointer"
-                  >
-                    <option value="NORMAL">盘中 NORMAL</option>
-                    <option value="AM">盘前 AM</option>
-                    <option value="PM">盘后 PM</option>
-                    <option value="SEAMLESS">全时段 SEAMLESS</option>
-                  </select>
+                    options={[
+                      { value: 'NORMAL', label: '盘中 NORMAL' },
+                      { value: 'AM', label: '盘前 AM' },
+                      { value: 'PM', label: '盘后 PM' },
+                      { value: 'SEAMLESS', label: '全时段 SEAMLESS' },
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                     有效期
                   </label>
-                  <select
+                  <SelectPopover<'DAY' | 'GOOD_TILL_CANCEL'>
+                    ariaLabel="有效期"
+                    fullWidth
+                    size="sm"
+                    align="right"
+                    popoverMinWidth={160}
                     value={duration}
-                    onChange={(e) => {
-                      setDuration(e.target.value as typeof duration);
+                    onChange={(v) => {
+                      setDuration(v);
                       invalidatePrev();
                     }}
-                    className="field text-[13px] font-medium cursor-pointer"
-                  >
-                    <option value="DAY">当日有效 DAY</option>
-                    <option value="GOOD_TILL_CANCEL">撤前有效 GTC</option>
-                  </select>
+                    options={[
+                      { value: 'DAY', label: '当日有效 DAY' },
+                      { value: 'GOOD_TILL_CANCEL', label: '撤前有效 GTC' },
+                    ]}
+                  />
                 </div>
               </div>
 

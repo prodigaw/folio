@@ -28,7 +28,7 @@ export function colorWithAlpha(color: string, alpha: number): string {
   if (m) {
     return `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${alpha})`;
   }
-  return c || `rgba(91, 77, 255, ${alpha})`;
+  return c || `rgba(138, 93, 36, ${alpha})`;
 }
 
 export type OverlayIndicatorSwatchKey =
@@ -47,25 +47,25 @@ export const INDICATOR_SWATCH_PALETTE: Record<'light' | 'dark', Record<OverlayIn
   light: {
     ma5: '#b26a00',
     ma10: '#0891b2',
-    ma20: '#5b4dff',
-    ma50: '#2563eb',
-    ma120: '#db2777',
-    ma200: '#434a5a',
-    ema12: '#0d9488',
-    ema26: '#ea580c',
-    boll: '#0284c7',
-    vwap: '#ca8a04',
+    ma20: '#8a5d24',
+    ma50: '#2457a6',
+    ma120: '#9d446e',
+    ma200: '#4e4a44',
+    ema12: '#0f766e',
+    ema26: '#c2590a',
+    boll: '#2b5b84',
+    vwap: '#a16207',
   },
   dark: {
     ma5: '#ffb224',
     ma10: '#22d3ee',
-    ma20: '#8b7dff',
-    ma50: '#5eb0ff',
-    ma120: '#f472b6',
-    ma200: '#adb3c0',
-    ema12: '#14b8a6',
+    ma20: '#d9a760',
+    ma50: '#6ca6d9',
+    ma120: '#e879a9',
+    ma200: '#b7b1a6',
+    ema12: '#2dd4bf',
     ema26: '#fb923c',
-    boll: '#38bdf8',
+    boll: '#5eb0ff',
     vwap: '#eab308',
   },
 };
@@ -151,17 +151,17 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
 
   const upColor = readCssToken(rootStyles, '--market-up', fallbackUp);
   const downColor = readCssToken(rootStyles, '--market-down', fallbackDown);
-  const accentColor = readCssToken(rootStyles, '--accent', isDark ? '#8b7dff' : '#5b4dff');
+  const accentColor = readCssToken(rootStyles, '--accent', isDark ? '#d9a760' : '#8a5d24');
   const warningColor = readCssToken(rootStyles, '--status-warning', isDark ? '#ffb224' : '#b26a00');
-  const infoColor = readCssToken(rootStyles, '--status-info', isDark ? '#5eb0ff' : '#2563eb');
-  const textColor = readCssToken(rootStyles, '--text', isDark ? '#f4f5f7' : '#0b0d12');
-  const textSecondary = readCssToken(rootStyles, '--text-secondary', isDark ? '#adb3c0' : '#434a5a');
-  const textMuted = readCssToken(rootStyles, '--text-muted', isDark ? '#8790a2' : '#5e6573');
-  const surfaceRaised = readCssToken(rootStyles, '--surface-raised', isDark ? '#151820' : '#ffffff');
+  const infoColor = readCssToken(rootStyles, '--status-info', isDark ? '#6ca6d9' : '#2457a6');
+  const textColor = readCssToken(rootStyles, '--text', isDark ? '#f4f1ea' : '#181715');
+  const textSecondary = readCssToken(rootStyles, '--text-secondary', isDark ? '#b7b1a6' : '#4e4a44');
+  const textMuted = readCssToken(rootStyles, '--text-muted', isDark ? '#878177' : '#78736a');
+  const surfaceRaised = readCssToken(rootStyles, '--surface-raised', isDark ? '#1b1a17' : '#ffffff');
   const borderStrong = readCssToken(
     rootStyles,
     '--border-strong',
-    isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 18, 30, 0.15)'
+    isDark ? 'rgba(245, 240, 232, 0.15)' : 'rgba(28, 25, 23, 0.16)'
   );
   const swatches = INDICATOR_SWATCH_PALETTE[isDark ? 'dark' : 'light'];
 
@@ -175,10 +175,10 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
     textSecondary,
     surfaceRaised,
     borderStrong,
-    crosshairLine: colorWithAlpha(textSecondary, isDark ? 0.58 : 0.5),
-    crosshairBadgeBg: isDark ? '#232836' : '#1f2430',
-    crosshairBadgeBorder: isDark ? 'rgba(255, 255, 255, 0.14)' : '#1f2430',
-    crosshairBadgeText: '#f4f5f7',
+    crosshairLine: colorWithAlpha(textSecondary, isDark ? 0.56 : 0.48),
+    crosshairBadgeBg: isDark ? '#25231f' : '#1c1917',
+    crosshairBadgeBorder: isDark ? 'rgba(245, 240, 232, 0.16)' : '#1c1917',
+    crosshairBadgeText: '#f4f1ea',
     ma5Color: warningColor,
     ma10Color: swatches.ma10,
     ma20Color: accentColor,
@@ -218,10 +218,10 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
     fontFamily: readCssToken(
       rootStyles,
       '--font-num',
-      '"Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", sans-serif'
+      '"Plus Jakarta Sans Variable", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", sans-serif'
     ),
-    gridColor: isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.075)',
-    axisBorderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.12)',
-    sepColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.1)',
+    gridColor: isDark ? 'rgba(245, 240, 232, 0.06)' : 'rgba(28, 25, 23, 0.065)',
+    axisBorderColor: isDark ? 'rgba(245, 240, 232, 0.1)' : 'rgba(28, 25, 23, 0.11)',
+    sepColor: isDark ? 'rgba(245, 240, 232, 0.085)' : 'rgba(28, 25, 23, 0.095)',
   };
 }

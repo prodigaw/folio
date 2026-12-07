@@ -246,17 +246,16 @@ export const RadarPage: React.FC<{
                     <div className="eyebrow flex items-center gap-1.5" style={{ color: 'var(--status-warning)' }}>
                       <Flame className="h-3.5 w-3.5" /> Form 4 高管内幕交易提醒
                     </div>
-                    <div className="grid grid-cols-1 @[640px]:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 @[640px]:grid-cols-2 divide-y @[640px]:divide-y-0 gap-x-4" style={{ borderColor: 'var(--border)' }}>
                       {radar!.smart_money.slice(0, 4).map((s, i) => (
                         <button
                           key={i}
                           type="button"
                           {...getPrefetchHandlers(s.symbol)}
                           onClick={() => onQuickPeek(s.symbol)}
-                          className="press row-hover text-left rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer min-h-[54px]"
+                          className="press row-hover text-left rounded-[10px] px-2.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer min-h-[50px]"
                           style={{
-                            backgroundColor: 'var(--surface-subtle)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
+                            borderBottom: '1px solid var(--border)',
                           }}
                         >
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -395,7 +394,7 @@ export const RadarPage: React.FC<{
             ) : sessionList.length === 0 ? (
               <EmptyState compact title="该时段暂无持仓报价异动" description="可切换盘前、盘中、盘后或夜盘查看对应时段活跃报价" />
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5">
                 {sessionList.slice(0, limit).map((item) => {
                   return (
                     <button
@@ -403,28 +402,27 @@ export const RadarPage: React.FC<{
                       type="button"
                       {...getPrefetchHandlers(item.symbol)}
                       onClick={() => onQuickPeek(item.symbol)}
-                      className="press row-hover relative flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 cursor-pointer min-h-[60px] overflow-hidden"
+                      className="press row-hover relative flex items-center justify-between gap-3 rounded-[8px] px-2.5 py-2.5 cursor-pointer min-h-[54px] overflow-hidden"
                       style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                        borderBottom: '1px solid var(--border)',
                       }}
                     >
                       <span
                         aria-hidden="true"
-                        className="absolute left-0 top-3 bottom-3 w-[3px] rounded-r-full"
+                        className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full"
                         style={{ backgroundColor: directionColor(item.pct) }}
                       />
                       <div className="flex items-center gap-2.5 text-left min-w-0 pl-1.5">
                         <TickerBadge symbol={item.symbol} size="sm" />
                         <div className="min-w-0">
-                          <div className="num text-[15px] font-bold tracking-tight">{item.symbol}</div>
-                          <div className="text-[12px] truncate max-w-[140px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          <div className="num text-[14px] font-bold tracking-tight">{item.symbol}</div>
+                          <div className="text-[11.5px] truncate max-w-[140px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                             {item.name || 'US Equity'}
                           </div>
                         </div>
                       </div>
                       <div className="text-right shrink-0 flex flex-col items-end gap-1">
-                        <div className="num text-[15px] font-semibold tracking-tight">{fmtPrice(item.price)}</div>
+                        <div className="num text-[14px] font-semibold tracking-tight">{fmtPrice(item.price)}</div>
                         <DeltaPill value={item.pct} text={fmtPct(item.pct)} />
                       </div>
                     </button>
@@ -485,16 +483,12 @@ export const RadarPage: React.FC<{
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                  <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                     {gainers.length === 0 ? (
                       <div
-                        className="rounded-xl px-3 py-6 text-center text-xs"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          color: 'var(--text-muted)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="py-6 text-center text-xs"
+                        style={{ color: 'var(--text-muted)' }}
                       >
                         当前时段暂无上涨领涨标的
                       </div>
@@ -505,11 +499,8 @@ export const RadarPage: React.FC<{
                           type="button"
                           {...getPrefetchHandlers(g.symbol)}
                           onClick={() => navigate(`/research/${encodeURIComponent(g.symbol)}`)}
-                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
-                          style={{
-                            backgroundColor: 'var(--surface-subtle)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }}
+                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-[8px] px-2 py-2.5 cursor-pointer min-h-[44px]"
+                          style={{ borderColor: 'var(--border)' }}
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
@@ -538,15 +529,11 @@ export const RadarPage: React.FC<{
                     )}
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="divide-y sm:pl-5 sm:border-l" style={{ borderColor: 'var(--border)' }}>
                     {losers.length === 0 ? (
                       <div
-                        className="rounded-xl px-3 py-6 text-center text-xs"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          color: 'var(--text-muted)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="py-6 text-center text-xs"
+                        style={{ color: 'var(--text-muted)' }}
                       >
                         当前时段暂无下跌领跌标的
                       </div>
@@ -557,11 +544,8 @@ export const RadarPage: React.FC<{
                           type="button"
                           {...getPrefetchHandlers(l.symbol)}
                           onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
-                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 cursor-pointer min-h-[46px]"
-                          style={{
-                            backgroundColor: 'var(--surface-subtle)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }}
+                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-[8px] px-2 py-2.5 cursor-pointer min-h-[44px]"
+                          style={{ borderColor: 'var(--border)' }}
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>

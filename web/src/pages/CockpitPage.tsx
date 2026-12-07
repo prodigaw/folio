@@ -33,8 +33,10 @@ import { EquityCurveChart } from '../components/charts/EquityCurveChart';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { DailyPnlAttributionCard } from '../components/workspace/DailyPnlAttributionCard';
 import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
+import { CopyAiMarkdownButton } from '../components/ui/CopyAiMarkdownButton';
 import {
   Badge,
   Button,
@@ -507,6 +509,7 @@ export const CockpitPage: React.FC<{
               title={widget.title || '含现金总资产曲线与净值归因'}
               subtitle={widget.subtitle}
               icon={<Activity className="h-4 w-4" />}
+              action={<CopyAiMarkdownButton compact label="导出 AI 简报" className="hidden sm:inline-flex" />}
             >
               {curveError && !curveData ? (
                 <QueryErrorPanel title="净值曲线加载失败" error={curveErrObj} onRetry={refetchCurve} />
@@ -869,8 +872,9 @@ export const CockpitPage: React.FC<{
         return (
           <Card
             title={widget.title || '核心重仓速览表'}
-            subtitle={widget.subtitle || '按当前市值降序排列（点击行直达个股投研）'}
+            subtitle={widget.subtitle || '按当前市值降序排列（单击速览，双击直达投研）'}
             icon={<Layers className="h-4 w-4" />}
+            headerDivider
             action={
               <Button variant="ghost" size="xs" onClick={() => navigate('/portfolio')}>
                 完整持仓 →
@@ -881,19 +885,16 @@ export const CockpitPage: React.FC<{
               <EmptyState compact title="暂无持仓数据" />
             ) : (
               <>
-                {/* Mobile-first stacked holding cards (no horizontal squeeze) */}
-                <div className="md:hidden space-y-2">
+                {/* Mobile-first editorial hairline holding list */}
+                <div className="md:hidden divide-y -mx-1" style={{ borderColor: 'var(--border)' }}>
                   {topList.map((p) => (
                     <button
                       key={p.symbol}
                       type="button"
                       {...getPrefetchHandlers(p.symbol)}
                       onClick={() => onQuickPeek(p.symbol)}
-                      className="press row-hover w-full flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
+                      className="press row-hover w-full flex items-center justify-between gap-3 rounded-[10px] px-2 py-2.5 text-left cursor-pointer"
+                      style={{ borderColor: 'var(--border)' }}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="md" />
@@ -953,6 +954,7 @@ export const CockpitPage: React.FC<{
                           key={p.symbol}
                           {...getPrefetchHandlers(p.symbol)}
                           onClick={() => onQuickPeek(p.symbol)}
+                          onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
@@ -1062,6 +1064,23 @@ export const CockpitPage: React.FC<{
           />
         );
 
+      case 'pnl_attribution': {
+        const limit = Number(widget.config?.itemLimit ?? 4);
+        return (
+          <DailyPnlAttributionCard
+            title={widget.title}
+            subtitle={widget.subtitle}
+            positions={scoped.positions}
+            totalDayChange={scoped.dayChg}
+            totalUnrealizedPl={scoped.unPl}
+            privacy={privacy}
+            limit={limit}
+            onQuickPeek={onQuickPeek}
+            getPrefetchHandlers={getPrefetchHandlers}
+          />
+        );
+      }
+
       default:
         return null;
     }
@@ -1074,7 +1093,7 @@ export const CockpitPage: React.FC<{
       tab === 'overview'
         ? ['kpi_ribbon', 'equity_curve'].includes(widget.type) || widget.type.startsWith('custom_')
         : tab === 'holdings'
-        ? ['heatmap', 'movers', 'top_holdings'].includes(widget.type)
+        ? ['heatmap', 'movers', 'pnl_attribution', 'top_holdings'].includes(widget.type)
         : tab === 'accounts'
         ? ['margin_health', 'allocation_donut', 'dividend_bars', 'portfolio_pulse'].includes(widget.type)
         : tab === 'activity'

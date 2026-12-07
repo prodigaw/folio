@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   ListOrdered,
   RefreshCw,
+  Scissors,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
@@ -37,6 +38,7 @@ import {
   QueryErrorPanel,
   SectionHeader,
   SegmentedControl,
+  SelectPopover,
   Skeleton,
   StatTile,
 } from '../components/ui/Primitives';
@@ -175,13 +177,11 @@ export const LedgerPage: React.FC<{
         const winRate =
           summary?.win_rate_pct !== null && summary?.win_rate_pct !== undefined ? summary.win_rate_pct : null;
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <section className="metric-ribbon grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 overflow-hidden">
             {/* Hero Realized P&L */}
-            <div className="hero-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div className="p-4 sm:p-5 flex flex-col justify-between gap-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  已实现总盈亏 ({ledgerMethod.toUpperCase()})
-                </span>
+                <span className="eyebrow">已实现总盈亏 ({ledgerMethod.toUpperCase()})</span>
                 <Badge tone="accent">{ledgerMethod.toUpperCase()}</Badge>
               </div>
               <div
@@ -201,34 +201,29 @@ export const LedgerPage: React.FC<{
             </div>
 
             {/* Short vs Long Term Capital Gains */}
-            <div className="card-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
-              <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                短期 vs 长期资本利得
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div
-                  className="rounded-xl p-2.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+            <div
+              className="p-4 sm:p-5 flex flex-col justify-between gap-2.5 border-t sm:border-t-0 sm:border-l"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <div className="eyebrow">短期 vs 长期资本利得</div>
+              <div className="grid grid-cols-2 gap-3 pt-0.5">
+                <div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     短期 (&le;365d)
                   </div>
                   <div
-                    className="num text-[16px] font-semibold tracking-tight mt-0.5 truncate"
+                    className="num text-[17px] font-semibold tracking-tight mt-0.5 truncate"
                     style={{ color: directionColor(summary?.short_term_pl) }}
                   >
                     {fmtMoney(summary?.short_term_pl ?? 0, privacy, true)}
                   </div>
                 </div>
-                <div
-                  className="rounded-xl p-2.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="pl-3" style={{ borderLeft: '1px solid var(--border)' }}>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     长期 (&gt;365d)
                   </div>
                   <div
-                    className="num text-[16px] font-semibold tracking-tight mt-0.5 truncate"
+                    className="num text-[17px] font-semibold tracking-tight mt-0.5 truncate"
                     style={{ color: directionColor(summary?.long_term_pl) }}
                   >
                     {fmtMoney(summary?.long_term_pl ?? 0, privacy, true)}
@@ -238,13 +233,14 @@ export const LedgerPage: React.FC<{
             </div>
 
             {/* Win Rate & Profit Factor */}
-            <div className="card-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div
+              className="p-4 sm:p-5 flex flex-col justify-between gap-2.5 border-t xl:border-t-0 xl:border-l"
+              style={{ borderColor: 'var(--border)' }}
+            >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  交易胜率 / 盈亏比
-                </span>
+                <span className="eyebrow">交易胜率 / 盈亏比</span>
                 <span className="num text-[11.5px] font-semibold" style={{ color: 'var(--accent)' }}>
-                  Profit Factor {summary?.profit_factor?.toFixed(2) ?? '—'}
+                  PF {summary?.profit_factor?.toFixed(2) ?? '—'}
                 </span>
               </div>
               <div className="num text-[26px] sm:text-[28px] font-semibold tracking-tight leading-none">
@@ -260,10 +256,11 @@ export const LedgerPage: React.FC<{
             </div>
 
             {/* Fees & Margin Interest */}
-            <div className="card-surface p-4 sm:p-5 flex flex-col justify-between gap-3">
-              <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                手续费 & 融资利息支出
-              </div>
+            <div
+              className="p-4 sm:p-5 flex flex-col justify-between gap-2.5 border-t sm:border-l xl:border-t-0"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <div className="eyebrow">手续费 & 融资利息支出</div>
               <div className="num text-[26px] sm:text-[28px] font-semibold tracking-tight leading-none">
                 {fmtMoney(summary?.total_fees ?? 0, privacy)}
               </div>
@@ -272,7 +269,7 @@ export const LedgerPage: React.FC<{
                 <span>· 净入金 {fmtMoney(summary?.net_deposits ?? 0, privacy)}</span>
               </div>
             </div>
-          </div>
+          </section>
         );
       }
 
@@ -538,6 +535,11 @@ export const LedgerPage: React.FC<{
             icon={<CalendarClock className="h-4 w-4" />}
             title={widget.title || '未平仓库存税务批次 (Open Tax Lots)'}
             subtitle={widget.subtitle || '按当前算法排出下一笔卖出将最先扣减的批次'}
+            action={
+              <Button variant="soft" size="xs" onClick={() => navigate('/lab?tab=harvest')}>
+                <Scissors className="h-3.5 w-3.5" /> 税损收割与洗售扫描 →
+              </Button>
+            }
           >
             {lotsLoading ? (
               <Skeleton className="h-56" />
@@ -835,9 +837,12 @@ export const LedgerPage: React.FC<{
             subtitle={widget.subtitle || '真实到账现金分红与持仓除息日程跟踪'}
           >
             <div className="space-y-5">
-              {/* Top 4 Dividend KPIs */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="hero-surface p-4 rounded-2xl">
+              {/* De-cardified 4-Column Hairline Dividend KPI Strip */}
+              <div
+                className="grid grid-cols-2 lg:grid-cols-4 pb-4"
+                style={{ borderBottom: '1px solid var(--border)' }}
+              >
+                <div className="pr-3 py-1">
                   <StatTile
                     size="lg"
                     label="已真实入账股息"
@@ -846,10 +851,7 @@ export const LedgerPage: React.FC<{
                     hint={`共 ${received.length} 笔入账记录`}
                   />
                 </div>
-                <div
-                  className="rounded-2xl p-4"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
                   <StatTile
                     size="lg"
                     label="未来 45 天预计派息"
@@ -858,10 +860,7 @@ export const LedgerPage: React.FC<{
                     hint={`${upcoming.length} 笔除息预告`}
                   />
                 </div>
-                <div
-                  className="rounded-2xl p-4"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="pr-3 lg:px-3 py-1 lg:border-l" style={{ borderColor: 'var(--border)' }}>
                   <StatTile
                     size="lg"
                     label="预估年化现金股息"
@@ -869,10 +868,7 @@ export const LedgerPage: React.FC<{
                     hint="按当前持股推算"
                   />
                 </div>
-                <div
-                  className="rounded-2xl p-4"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
                   <StatTile
                     size="lg"
                     label="组合综合股息率"
@@ -887,12 +883,9 @@ export const LedgerPage: React.FC<{
               ) : divLoading ? (
                 <Skeleton className="h-48" />
               ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {/* Received Dividends Panel */}
-                  <div
-                    className="rounded-2xl p-4 space-y-3"
-                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                  >
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* Received Dividends Panel (de-cardified hairline column) */}
+                  <div className="space-y-3">
                     <SectionHeader
                       title="已收股息流水（真实入账）"
                       action={<Badge tone="neutral">{received.length} 笔</Badge>}
@@ -903,7 +896,7 @@ export const LedgerPage: React.FC<{
                       <>
                         <div className="hidden md:block overflow-x-auto max-h-[340px] overflow-y-auto">
                           <table className="w-full dense-table text-left">
-                            <thead className="sticky top-0 z-10 [--table-head-bg:var(--surface-subtle)]">
+                            <thead className="sticky top-0 z-10">
                               <tr>
                                 <th>到账日</th>
                                 <th>标的</th>
@@ -993,10 +986,10 @@ export const LedgerPage: React.FC<{
                     )}
                   </div>
 
-                  {/* Upcoming Ex-Dividend Panel */}
+                  {/* Upcoming Ex-Dividend Panel (de-cardified hairline column) */}
                   <div
-                    className="rounded-2xl p-4 space-y-3"
-                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    className="space-y-3 lg:pl-6 lg:border-l"
+                    style={{ borderColor: 'var(--border)' }}
                   >
                     <SectionHeader
                       title="未来 45 天预计除息"
@@ -1008,7 +1001,7 @@ export const LedgerPage: React.FC<{
                       <>
                         <div className="hidden md:block overflow-x-auto max-h-[340px] overflow-y-auto">
                           <table className="w-full dense-table text-left">
-                            <thead className="sticky top-0 z-10 [--table-head-bg:var(--surface-subtle)]">
+                            <thead className="sticky top-0 z-10">
                               <tr>
                                 <th>除息日</th>
                                 <th>标的</th>
@@ -1154,19 +1147,22 @@ export const LedgerPage: React.FC<{
                   { value: 'avg', label: '均价' },
                 ]}
               />
-              <select
-                aria-label="统计时间窗口"
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="field !h-9 !w-auto !rounded-full px-3.5 text-[12.5px] font-medium cursor-pointer"
-              >
-                <option value={0}>全部历史</option>
-                <option value={30}>近 30 天</option>
-                <option value={90}>近 90 天</option>
-                <option value={365}>近 1 年</option>
-              </select>
+              <SelectPopover<string>
+                ariaLabel="统计时间窗口"
+                size="sm"
+                align="right"
+                popoverMinWidth={140}
+                value={String(days)}
+                onChange={(v) => setDays(Number(v))}
+                options={[
+                  { value: '0', label: '全部历史' },
+                  { value: '30', label: '近 30 天' },
+                  { value: '90', label: '近 90 天' },
+                  { value: '365', label: '近 1 年' },
+                ]}
+              />
               {!isDemo && (
-                <Button variant="secondary" size="sm" className="h-9 rounded-full px-3.5" loading={syncingTx} onClick={handleSyncTx}>
+                <Button variant="secondary" size="sm" className="h-9 px-3.5" loading={syncingTx} onClick={handleSyncTx}>
                   <RefreshCw className="h-3.5 w-3.5" /> 同步流水
                 </Button>
               )}

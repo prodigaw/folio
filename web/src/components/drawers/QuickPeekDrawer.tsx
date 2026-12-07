@@ -141,11 +141,11 @@ export const QuickPeekDrawer: React.FC<{
         </div>
       }
     >
-          {/* Headline Price + Position KPI Hero Card */}
+          {/* Headline Price + Position KPI Editorial Section (de-cardified hairline band) */}
           {position ? (
-            <div className="hero-surface p-4 space-y-3.5">
+            <div className="pb-3.5 space-y-3.5" style={{ borderBottom: '1px solid var(--border)' }}>
               <div className="flex items-baseline justify-between gap-3 flex-wrap">
-                <PriceTick value={position.last_price} className="num text-[32px] font-semibold tracking-tight leading-none">
+                <PriceTick value={position.last_price} className="num text-[34px] font-semibold tracking-tight leading-none">
                   {fmtPrice(position.last_price)}
                 </PriceTick>
                 <div className="flex items-center gap-2">
@@ -354,10 +354,9 @@ export const QuickPeekDrawer: React.FC<{
                             onClose();
                             onOpenTrade({ symbol: sym, side: 'BUY', price: b.price, order_type: 'LIMIT' });
                           }}
-                          className="press relative overflow-hidden w-full flex items-center justify-between px-3 h-9 rounded-xl text-xs num cursor-pointer disabled:cursor-default"
+                          className="press relative overflow-hidden w-full flex items-center justify-between px-2.5 h-8.5 rounded-[8px] text-xs num cursor-pointer disabled:cursor-default hover:brightness-105"
                           style={{
                             backgroundColor: 'var(--surface-subtle)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
                           }}
                         >
                           <span
@@ -392,10 +391,9 @@ export const QuickPeekDrawer: React.FC<{
                             onClose();
                             onOpenTrade({ symbol: sym, side: 'SELL', price: a.price, order_type: 'LIMIT' });
                           }}
-                          className="press relative overflow-hidden w-full flex items-center justify-between px-3 h-9 rounded-xl text-xs num cursor-pointer disabled:cursor-default"
+                          className="press relative overflow-hidden w-full flex items-center justify-between px-2.5 h-8.5 rounded-[8px] text-xs num cursor-pointer disabled:cursor-default hover:brightness-105"
                           style={{
                             backgroundColor: 'var(--surface-subtle)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
                           }}
                         >
                           <span

@@ -30,6 +30,7 @@ import {
   fmtQty,
 } from '../../utils/format';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
+import { CopyAiMarkdownButton } from '../ui/CopyAiMarkdownButton';
 import { Badge, Button, DeltaPill, PriceTick } from '../ui/Primitives';
 import { SymbolSearchInput } from '../ui/SymbolSearchInput';
 import { TickerBadge } from '../ui/TickerBadge';
@@ -418,8 +419,29 @@ export const ResearchHeroHeader: React.FC<{
     ...(heldPos ? [{ label: '持仓市值', value: fmtMoney(heldPos.market_value, privacy) }] : []),
   ];
 
+  const buildSymbolAiBrief = useCallback(() => {
+    const lines: string[] = [
+      `# ${symbol}${companyDisplayName ? ` (${companyDisplayName})` : ''} 投研速递`,
+      `- **现价**: ${fmtPrice(lastPx)}${dayPct !== null ? ` (${fmtPct(dayPct)})` : ''}`,
+    ];
+    if (mcapVal) lines.push(`- **${isETF ? '基金规模' : '总市值'}**: ${fmtCompactMoney(Number(mcapVal), false)}`);
+    if (!isETF && peVal !== null && Number.isFinite(peVal) && peVal > 0) lines.push(`- **PE (TTM)**: ${peVal.toFixed(1)}x`);
+    if (divyVal !== null && Number.isFinite(divyVal) && divyVal > 0) lines.push(`- **股息率**: ${divyVal.toFixed(2)}%`);
+    if (w52Pct !== null) lines.push(`- **52周区间**: ${fmtPrice(w52L)} – ${fmtPrice(w52H)} (当前分位 ${w52Pct.toFixed(0)}%)`);
+    if (overview?.analyst?.avg) {
+      lines.push(`- **分析师一致目标价**: ${fmtPrice(overview.analyst.avg)} (高 ${fmtPrice(overview.analyst.high)} / 低 ${fmtPrice(overview.analyst.low)})`);
+    }
+    if (heldPos) {
+      lines.push(
+        `- **我的持仓**: ${fmtQty(heldPos.quantity, privacy)} 股 · 市值 ${fmtMoney(heldPos.market_value, privacy)} · 均价 ${fmtPrice(heldPos.avg_cost, privacy)} · 浮盈 ${fmtPct(heldPos.unrealized_pct)}`
+      );
+    }
+    lines.push('', '请基于以上最新数据，为我分析其估值安全边际、核心催化与仓位管理建议。');
+    return lines.join('\n');
+  }, [symbol, companyDisplayName, lastPx, dayPct, mcapVal, isETF, peVal, divyVal, w52Pct, w52L, w52H, overview?.analyst, heldPos, privacy]);
+
   return (
-    <div className="space-y-2 md:space-y-3.5">
+    <div className="space-y-2 md:space-y-2.5">
       {/* ================= Mobile Scheme A Compact Header & Quote (< md) ================= */}
       <div className="md:hidden -mx-3" data-testid="mobile-research-header">
         {/* Compact Symbol Bar */}
@@ -762,14 +784,14 @@ export const ResearchHeroHeader: React.FC<{
         />
       </div>
 
-      {/* Row 2: Compact Directional Stock Hero (Desktop >= md) */}
+      {/* Row 2: Compact Directional Stock Hero (Desktop >= md, Meridian Editorial Chrome) */}
       <section
         className="hidden md:block hero-surface"
         style={{
-          background: `radial-gradient(110% 145% at 0% 0%, ${ambientGlow}, transparent 58%), linear-gradient(180deg, var(--surface-raised), var(--surface))`,
+          background: `radial-gradient(95% 130% at 0% 0%, ${ambientGlow}, transparent 54%), linear-gradient(180deg, var(--surface-raised), var(--surface))`,
         }}
       >
-        <div className="px-5 py-3.5 space-y-2.5">
+        <div className="px-5 py-3 space-y-2">
           {/* Sub-row A: Ticker Identity, Badges & Trade Action Cluster */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1 flex items-center gap-3 flex-wrap">
@@ -805,7 +827,7 @@ export const ResearchHeroHeader: React.FC<{
                     type="button"
                     onClick={() => onChangeSection('position')}
                     title="查看我的持仓与 HIFO 税批明细"
-                    className="press inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    className="press inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                     style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
                     <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -820,26 +842,29 @@ export const ResearchHeroHeader: React.FC<{
               </div>
             </div>
 
-            {canTrade && (
-              <div className="flex items-center gap-2 shrink-0">
-                <Button
-                  variant="market-buy"
-                  size="sm"
-                  className="h-8 px-4 rounded-full text-[12.5px] shadow-sm"
-                  onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
-                >
-                  买入
-                </Button>
-                <Button
-                  variant="market-sell"
-                  size="sm"
-                  className="h-8 px-4 rounded-full text-[12.5px] shadow-sm"
-                  onClick={() => onOpenTrade({ symbol, side: 'SELL', price: lastPx ?? undefined })}
-                >
-                  卖出
-                </Button>
-              </div>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <CopyAiMarkdownButton compact label="复制给 AI" buildMarkdown={buildSymbolAiBrief} />
+              {canTrade && (
+                <>
+                  <Button
+                    variant="market-buy"
+                    size="sm"
+                    className="h-8 px-3.5 text-[12.5px]"
+                    onClick={() => onOpenTrade({ symbol, side: 'BUY', price: lastPx ?? undefined })}
+                  >
+                    买入
+                  </Button>
+                  <Button
+                    variant="market-sell"
+                    size="sm"
+                    className="h-8 px-3.5 text-[12.5px]"
+                    onClick={() => onOpenTrade({ symbol, side: 'SELL', price: lastPx ?? undefined })}
+                  >
+                    卖出
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Sub-row B: Crisp Live Price + Colored Delta + Extended Hours + Right Hairline Stats & 52W Gauge */}
@@ -966,20 +991,14 @@ export const ResearchHeroHeader: React.FC<{
               )}
             </div>
 
-            {/* Right cluster on desktop: Unified Hairline Stats + Compact 52W Gauge */}
+            {/* Right cluster on desktop: De-cardified Hairline Stats + Compact 52W Gauge */}
             <div className="hidden sm:flex items-center gap-3 lg:justify-end shrink-0">
               {headlineStats.length > 0 && (
-                <div
-                  className="flex items-center rounded-xl overflow-hidden"
-                  style={{
-                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 72%, transparent)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                  }}
-                >
+                <div className="flex items-center">
                   {headlineStats.map((st, idx) => (
                     <div
                       key={st.label}
-                      className="px-3 py-1.5 min-w-[82px]"
+                      className="px-3 py-0.5 min-w-[78px]"
                       style={{ borderLeft: idx > 0 ? '1px solid var(--border)' : undefined }}
                     >
                       <div className="text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -993,11 +1012,8 @@ export const ResearchHeroHeader: React.FC<{
 
               {w52Pct !== null && (
                 <div
-                  className="w-44 rounded-xl px-3 py-1.5 shrink-0"
-                  style={{
-                    backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 72%, transparent)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                  }}
+                  className="w-40 pl-3 py-0.5 shrink-0"
+                  style={{ borderLeft: '1px solid var(--border)' }}
                 >
                   <div className="flex justify-between num text-[10.5px] mb-1.5" style={{ color: 'var(--text-muted)' }}>
                     <span>52W {fmtPrice(w52L)}</span>
@@ -1024,11 +1040,11 @@ export const ResearchHeroHeader: React.FC<{
         </div>
       </section>
 
-      {/* Row 3: Responsive Section Tabs (Sticky Underline on Mobile < md, Static Inline Pills on Desktop >= md) */}
+      {/* Row 3: Responsive Architectural Underline Tabs (Mobile & Desktop unified Meridian hairline) */}
       <div
         role="tablist"
         aria-label="个股视图切换"
-        className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] md:static z-20 -mx-3 md:mx-0 px-3 md:px-0 py-0 flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar glass-topbar md:!bg-transparent md:!backdrop-blur-none border-b border-[var(--border)] md:border-b-0"
+        className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] md:static z-20 -mx-3 md:mx-0 px-3 md:px-0 py-0 flex items-center gap-1 md:gap-2 overflow-x-auto no-scrollbar glass-topbar md:!bg-transparent md:!backdrop-blur-none border-b border-[var(--border)]"
       >
         {tabs.map((t) => {
           const Icon = t.icon;

@@ -16,6 +16,7 @@ import { useLiveStream } from './hooks/useLiveStream';
 import { useGlobalHotkeys } from './hooks/useHotkeys';
 import { WorkstationShell } from './components/layout/WorkstationShell';
 import type { TradeDraft } from './components/drawers/OrderTicketDrawer';
+import { BrandMark } from './components/ui/BrandMark';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import {
@@ -49,6 +50,9 @@ const LoginPage = lazy(() => loadLoginPage().then((m) => ({ default: m.LoginPage
 const OrderTicketDrawer = lazy(() =>
   import('./components/drawers/OrderTicketDrawer').then((m) => ({ default: m.OrderTicketDrawer }))
 );
+const QuickPeekDrawer = lazy(() =>
+  import('./components/drawers/QuickPeekDrawer').then((m) => ({ default: m.QuickPeekDrawer }))
+);
 const CommandPalette = lazy(() =>
   import('./components/modals/CommandPalette').then((m) => ({ default: m.CommandPalette }))
 );
@@ -61,11 +65,11 @@ const WorkspaceStudioModals = lazy(() =>
 
 const PageFallback: React.FC = () => (
   <div className="space-y-4 py-2" aria-busy="true">
-    <div className="h-8 w-48 rounded-xl animate-pulse" style={{ backgroundColor: 'var(--surface-subtle)' }} />
-    <div className="h-36 rounded-[var(--radius-card)] animate-pulse" style={{ backgroundColor: 'var(--surface)' }} />
+    <div className="h-7 w-44 rounded-[10px] skeleton-shimmer" />
+    <div className="h-36 rounded-[var(--radius-card)] skeleton-shimmer" />
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <div className="h-48 rounded-[var(--radius-card)] animate-pulse" style={{ backgroundColor: 'var(--surface)' }} />
-      <div className="h-48 rounded-[var(--radius-card)] animate-pulse" style={{ backgroundColor: 'var(--surface)' }} />
+      <div className="h-48 rounded-[var(--radius-card)] skeleton-shimmer" />
+      <div className="h-48 rounded-[var(--radius-card)] skeleton-shimmer" />
     </div>
     <p className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
       正在加载工作台模块…
@@ -173,7 +177,12 @@ export const App: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
   const [tradeDraft, setTradeDraft] = useState<TradeDraft | null>(null);
   const [tradeOpen, setTradeOpen] = useState(false);
+  const [globalPeekSymbol, setGlobalPeekSymbol] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    setGlobalPeekSymbol(null);
+  }, [location.pathname]);
 
   useEffect(() => {
     if (!session) return;
@@ -306,14 +315,11 @@ export const App: React.FC = () => {
     setImportOpen(true);
   }, [isDemoMode, toast]);
 
-  const handleOpenResearch = useCallback(
-    (sym: string) => {
-      const clean = sym.trim().toUpperCase();
-      if (!clean) return;
-      navigate(`/research/${encodeURIComponent(clean)}`);
-    },
-    [navigate]
-  );
+  const handleQuickPeek = useCallback((sym: string) => {
+    const clean = sym.trim().toUpperCase();
+    if (!clean) return;
+    setGlobalPeekSymbol(clean);
+  }, []);
 
   if (location.pathname === '/login') {
     return (
@@ -329,16 +335,17 @@ export const App: React.FC = () => {
   if (sessionLoading || (canLoadPortfolio && stateLoading && !state)) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-4" style={{ color: 'var(--text-muted)' }}>
-        <span
-          className="inline-flex h-12 w-12 items-center justify-center rounded-2xl text-xl font-black text-white animate-pulse"
-          style={{
-            background: 'linear-gradient(135deg, var(--accent) 0%, #c26bff 100%)',
-            boxShadow: '0 12px 32px -10px var(--accent)',
-          }}
+        <BrandMark size={44} />
+        <div
+          className="h-[3px] w-32 rounded-full overflow-hidden"
+          style={{ backgroundColor: 'var(--surface-hover)' }}
         >
-          F
-        </span>
-        <span className="text-[13px] font-medium">正在初始化 Folio Workstation v4…</span>
+          <span
+            className="block h-full w-1/2 rounded-full animate-pulse"
+            style={{ backgroundColor: 'var(--accent)' }}
+          />
+        </div>
+        <span className="text-[12.5px] font-medium tracking-wide">正在初始化 Folio · Meridian Ledger…</span>
       </div>
     );
   }
@@ -378,7 +385,7 @@ export const App: React.FC = () => {
                 <CockpitPage
                   state={state}
                   canTrade={canTrade}
-                  onQuickPeek={handleOpenResearch}
+                  onQuickPeek={handleQuickPeek}
                   onOpenTrade={handleOpenTrade}
                   onSync={() => void handleSync('full')}
                 />
@@ -390,7 +397,7 @@ export const App: React.FC = () => {
                 <PortfolioPage
                   state={state}
                   canTrade={canTrade}
-                  onQuickPeek={handleOpenResearch}
+                  onQuickPeek={handleQuickPeek}
                   onOpenTrade={handleOpenTrade}
                   onSync={() => void handleSync('full')}
                 />
@@ -436,7 +443,7 @@ export const App: React.FC = () => {
                 <RadarPage
                   state={state}
                   canTrade={canTrade}
-                  onQuickPeek={handleOpenResearch}
+                  onQuickPeek={handleQuickPeek}
                   onOpenTrade={handleOpenTrade}
                   onSync={() => void handleSync('full')}
                 />
@@ -507,6 +514,16 @@ export const App: React.FC = () => {
             draft={tradeDraft}
             state={state}
             onClose={() => setTradeOpen(false)}
+          />
+        )}
+
+        {globalPeekSymbol && (
+          <QuickPeekDrawer
+            symbol={globalPeekSymbol}
+            position={positions.find((p) => p.symbol.toUpperCase() === globalPeekSymbol)}
+            canTrade={canTrade}
+            onClose={() => setGlobalPeekSymbol(null)}
+            onOpenTrade={handleOpenTrade}
           />
         )}
 

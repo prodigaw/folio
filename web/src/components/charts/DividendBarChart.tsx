@@ -108,15 +108,15 @@ export const DividendBarChart: React.FC<{
           />
         </div>
       ) : (
-        <div className="subtle-surface rounded-2xl px-3 sm:px-4 pt-5 pb-3">
-          <div className="relative flex items-end gap-1.5 sm:gap-2.5" style={{ height: `${barAreaH}px` }}>
+        <div className="pt-3 pb-1" style={{ borderTop: '1px solid var(--border)' }}>
+          <div className="relative flex items-end gap-1.5 sm:gap-3" style={{ height: `${barAreaH}px` }}>
             {avgVal > 0 && (
-              <div className="pointer-events-none absolute left-0 right-0 top-0 sm:top-[22px] bottom-[20px] z-10">
+              <div className="pointer-events-none absolute left-0 right-0 top-0 sm:top-[22px] bottom-[22px] z-10">
                 <div
                   className="absolute left-0 right-0 border-t border-dashed"
                   style={{
                     bottom: `${avgPct}%`,
-                    borderColor: 'color-mix(in srgb, var(--accent) 65%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--accent) 68%, transparent)',
                   }}
                 />
               </div>
@@ -135,7 +135,7 @@ export const DividendBarChart: React.FC<{
                   onClick={() => setActiveKey((prev) => (prev === m.key ? null : m.key))}
                   title={`${m.key}: ${fmtMoney(m.total, privacy)}`}
                   className="group flex-1 flex flex-col items-center gap-1.5 h-full justify-end cursor-pointer focus:outline-none min-w-0"
-                  style={{ opacity: isDimmed ? 0.52 : 1 }}
+                  style={{ opacity: isDimmed ? 0.45 : 1 }}
                 >
                   <span
                     className="hidden sm:block h-[16px] leading-[16px] num text-[11px] font-medium truncate max-w-full"
@@ -144,8 +144,8 @@ export const DividendBarChart: React.FC<{
                     {m.total > 0 ? (privacy ? '••••' : fmtBarTop(m.total)) : ''}
                   </span>
                   <div
-                    className="w-full flex-1 flex items-end rounded-xl overflow-hidden p-[1px]"
-                    style={{ backgroundColor: 'var(--surface-inset)' }}
+                    className="w-full flex-1 flex items-end pb-[1px]"
+                    style={{ borderBottom: '1px solid var(--border)' }}
                   >
                     {pct > 0 && (
                       <div
@@ -153,10 +153,9 @@ export const DividendBarChart: React.FC<{
                           height: `${pct}%`,
                           background: isSelected
                             ? 'var(--accent)'
-                            : 'linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 52%, transparent) 100%)',
-                          boxShadow: isSelected ? '0 4px 14px -4px var(--accent)' : undefined,
+                            : 'linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 55%, transparent) 100%)',
                         }}
-                        className="w-full rounded-[10px] transition-all duration-150 group-hover:brightness-110"
+                        className="w-full rounded-t-[6px] transition-all duration-150 group-hover:brightness-110"
                       />
                     )}
                   </div>

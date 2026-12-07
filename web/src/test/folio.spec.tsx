@@ -28,7 +28,8 @@ import { layoutTreemap } from '../utils/treemap';
 import { fmtDate, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute } from '../utils/url';
 import { fuzzyMatchScore } from '../utils/fuzzySearch';
-import { EmptyState, Button } from '../components/ui/Primitives';
+import { EmptyState, Button, SelectPopover } from '../components/ui/Primitives';
+import { DailyPnlAttributionCard } from '../components/workspace/DailyPnlAttributionCard';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
 import { resetTickerLogoCacheForTest, TickerBadge } from '../components/ui/TickerBadge';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
@@ -2078,22 +2079,22 @@ describe('ResearchPage tabbed stock view', () => {
     const btn = screen.getByTestId('topbar-theme-toggle');
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(btn).toHaveAttribute('aria-label', '切换到夜晚模式');
-    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#f4f5f7');
-    expect(setSystemBars).toHaveBeenLastCalledWith('#f4f5f7', true);
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#f7f6f2');
+    expect(setSystemBars).toHaveBeenLastCalledWith('#f7f6f2', true);
 
     fireEvent.click(btn);
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     expect(btn).toHaveAttribute('aria-label', '切换到日间模式');
     expect(window.localStorage.getItem('folio.theme')).toBe('dark');
-    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#07080b');
-    expect(setSystemBars).toHaveBeenLastCalledWith('#07080b', false);
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#0e0e0d');
+    expect(setSystemBars).toHaveBeenLastCalledWith('#0e0e0d', false);
 
     fireEvent.click(btn);
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(btn).toHaveAttribute('aria-label', '切换到夜晚模式');
     expect(window.localStorage.getItem('folio.theme')).toBe('light');
-    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#f4f5f7');
-    expect(setSystemBars).toHaveBeenLastCalledWith('#f4f5f7', true);
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#f7f6f2');
+    expect(setSystemBars).toHaveBeenLastCalledWith('#f7f6f2', true);
 
     delete window.FolioApp;
     unmount();
@@ -3463,6 +3464,175 @@ describe('DividendBarChart sub-dollar precision & LedgerPage dividend symbol fal
     expect(await screen.findAllByText('TXN')).not.toHaveLength(0);
     expect(await screen.findAllByText('MYSTERY CO INC')).not.toHaveLength(0);
     expect(divSpy).toHaveBeenCalled();
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('Meridian Private Bank UI upgrades', () => {
+  it('renders DailyPnlAttributionCard contributors/detractors, switches day/total modes, and triggers QuickPeek', () => {
+    const onQuickPeek = vi.fn();
+    const positions = [
+      {
+        symbol: 'NVDA',
+        asset_type: 'EQUITY',
+        description: 'NVIDIA Corp',
+        cn_name: '英伟达',
+        currency: 'USD',
+        account: 'Schwab',
+        brokers: ['schwab'],
+        quantity: 50,
+        quantity_text: '50',
+        avg_cost: 100,
+        cost_basis: 5000,
+        last_price: 140,
+        prev_close: 132,
+        market_value: 7000,
+        day_change: 400,
+        day_change_pct: 6.06,
+        unrealized_pl: 2000,
+        unrealized_pct: 40,
+        weight: 60,
+        annual_dividend: 0,
+        dividend_yield: 0,
+        quote_source: 'test',
+        quote_as_of: '',
+        position_as_of: '',
+        last_verified_at: '',
+        fund: {},
+        lots: [],
+      },
+      {
+        symbol: 'MSFT',
+        asset_type: 'EQUITY',
+        description: 'Microsoft Corp',
+        cn_name: '微软',
+        currency: 'USD',
+        account: 'IBKR',
+        brokers: ['ibkr'],
+        quantity: 10,
+        quantity_text: '10',
+        avg_cost: 440,
+        cost_basis: 4400,
+        last_price: 420,
+        prev_close: 432,
+        market_value: 4200,
+        day_change: -120,
+        day_change_pct: -2.78,
+        unrealized_pl: -200,
+        unrealized_pct: -4.55,
+        weight: 40,
+        annual_dividend: 30,
+        dividend_yield: 0.71,
+        quote_source: 'test',
+        quote_as_of: '',
+        position_as_of: '',
+        last_verified_at: '',
+        fund: {},
+        lots: [],
+      },
+    ];
+
+    const { unmount } = render(
+      <DailyPnlAttributionCard
+        positions={positions}
+        totalDayChange={280}
+        totalUnrealizedPl={1800}
+        privacy={false}
+        onQuickPeek={onQuickPeek}
+      />
+    );
+
+    expect(screen.getByTestId('pnl-attribution-card')).toBeInTheDocument();
+    expect(screen.getAllByText('NVDA').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('MSFT').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByText('NVDA')[0]);
+    expect(onQuickPeek).toHaveBeenCalledWith('NVDA');
+
+    // Switch to cumulative unrealized P&L mode
+    fireEvent.click(screen.getByRole('radio', { name: '累计浮盈' }));
+    expect(screen.getByText('持仓累计净浮盈')).toBeInTheDocument();
+
+    unmount();
+  });
+
+  it('supports accessible SelectPopover selection and keyboard closing', () => {
+    const onChange = vi.fn();
+    const { unmount } = render(
+      <SelectPopover
+        ariaLabel="测试下拉选择"
+        value="ALL"
+        onChange={onChange}
+        options={[
+          { value: 'ALL', label: '全部账户' },
+          { value: 'Schwab', label: 'Schwab Main', badge: '整股' },
+          { value: 'IBKR', label: 'IBKR Margin', badge: '碎股' },
+        ]}
+      />
+    );
+
+    const trigger = screen.getByRole('combobox', { name: '测试下拉选择' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('option', { name: /IBKR Margin/ }));
+    expect(onChange).toHaveBeenCalledWith('IBKR');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    unmount();
+  });
+
+  it('persists Meridian accent preset and editorial serif toggle in SettingsPage', async () => {
+    window.localStorage.clear();
+    vi.spyOn(api, 'settings').mockResolvedValue({
+      readonly: true,
+      values: {} as never,
+      defaults: {} as never,
+      overrides: {},
+      limits: {},
+      options: {
+        quotes_provider: [],
+        cost_basis_method: [],
+        manage_mode: [],
+        prune_scope: [],
+        display_timezone: [],
+        moomoo_groups: [],
+      },
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/settings']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <SettingsPage
+                isDemo={false}
+                sseConnected={true}
+                onSync={async () => {}}
+                onExportCsv={() => {}}
+                onOpenImportCsv={() => {}}
+                onLogout={() => {}}
+              />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(document.documentElement.getAttribute('data-accent')).toBe('bronze');
+    expect(document.documentElement.getAttribute('data-editorial-serif')).toBe('1');
+    fireEvent.click(screen.getByRole('radio', { name: '钴蓝' }));
+    expect(document.documentElement.getAttribute('data-accent')).toBe('cobalt');
+    expect(window.localStorage.getItem('folio.accent')).toBe('cobalt');
+
+    const serifSwitch = screen.getByRole('switch', { name: '私人银行衬线标题' });
+    fireEvent.click(serifSwitch);
+    expect(document.documentElement.getAttribute('data-editorial-serif')).toBe('0');
+    expect(window.localStorage.getItem('folio.editorialSerif')).toBe('0');
+
+    // AI integration card is present inside Settings
+    expect(screen.getByText('Folio AI OpenAPI & MCP Server')).toBeInTheDocument();
 
     unmount();
     vi.restoreAllMocks();

@@ -115,8 +115,18 @@ export const WIDGET_CATALOG: WidgetCatalogMeta[] = [
     description: '一屏汇总前五大仓位集中度、现金安全垫、月度预计派息与最近财报/除息倒计时',
     category: 'cockpit',
     pages: ['cockpit', 'portfolio'],
-    defaultSpan: 6,
+    defaultSpan: 5,
     defaultSize: 'auto',
+  },
+  {
+    type: 'pnl_attribution',
+    name: '组合盈亏归因拆解',
+    description: '按美元金额影响直观拆解今日或累计盈亏的核心贡献与主要拖累标的',
+    category: 'cockpit',
+    pages: ['cockpit'],
+    defaultSpan: 7,
+    defaultSize: 'auto',
+    defaultConfig: { itemLimit: 4 },
   },
 
   // Portfolio

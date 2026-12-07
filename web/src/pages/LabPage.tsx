@@ -965,13 +965,60 @@ export const LabPage: React.FC<{
               }
             >
               <div className="space-y-4 text-xs">
-                {/* Allocation meter */}
-                <div className="space-y-1.5">
-                  <ProgressBar
-                    value={Math.min(100, Math.max(0, targetSum))}
-                    color={targetSum > 100 ? 'var(--status-danger)' : 'var(--accent)'}
-                    height="sm"
-                  />
+                {/* Multi-color stacked live target allocation bar */}
+                <div className="space-y-2">
+                  {(() => {
+                    const barColors = [
+                      'var(--chart-1)',
+                      'var(--chart-2)',
+                      'var(--chart-3)',
+                      'var(--chart-4)',
+                      'var(--chart-5)',
+                      'var(--chart-6)',
+                      'var(--chart-7)',
+                    ];
+                    const weightedSlices = positions
+                      .map((p, idx) => ({
+                        symbol: p.symbol,
+                        w: Math.max(0, parseStrictNumber(targetWeightTexts[p.symbol] ?? '') ?? 0),
+                        color: barColors[idx % barColors.length],
+                      }))
+                      .filter((s) => s.w > 0);
+                    const cashSlice = Math.max(0, 100 - targetSum);
+                    const denom = Math.max(100, targetSum);
+                    return (
+                      <div className="space-y-1.5">
+                        <div
+                          data-testid="rebalance-allocation-bar"
+                          className="h-2.5 w-full rounded-full overflow-hidden flex gap-[1.5px]"
+                          style={{
+                            backgroundColor: 'var(--surface-inset)',
+                            boxShadow: targetSum > 100 ? '0 0 0 1.5px var(--status-danger)' : undefined,
+                          }}
+                        >
+                          {weightedSlices.map((s) => (
+                            <div
+                              key={s.symbol}
+                              title={`${s.symbol} 目标 ${s.w.toFixed(1)}%`}
+                              className="h-full transition-[width] duration-200 first:rounded-l-full last:rounded-r-full"
+                              style={{ width: `${(s.w / denom) * 100}%`, backgroundColor: s.color }}
+                            />
+                          ))}
+                          {cashSlice > 0 && (
+                            <div
+                              title={`目标现金 ${cashSlice.toFixed(1)}%`}
+                              className="h-full flex-1 transition-[width] duration-200"
+                              style={{ backgroundColor: 'var(--surface-hover)' }}
+                            />
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] num" style={{ color: 'var(--text-muted)' }}>
+                          <span>已分配股票 {targetSum.toFixed(1)}%</span>
+                          <span>现金预留 {cashSlice.toFixed(1)}%</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                   {targetSum > 100 && (
                     <div role="alert" className="text-[11.5px] font-medium" style={{ color: 'var(--status-danger)' }}>
                       目标权重合计 {targetSum.toFixed(1)}% 超过 100%，请调低部分标的后再生成计划。
@@ -1084,69 +1131,113 @@ export const LabPage: React.FC<{
                   />
                 )}
 
-                <div className="max-h-[360px] overflow-y-auto space-y-2 pr-1">
-                  {filteredRebalPositions.map((p) => {
+                <div className="max-h-[380px] overflow-y-auto divide-y pr-1" style={{ borderColor: 'var(--border)' }}>
+                  {filteredRebalPositions.map((p, idx) => {
                     const curAssetW = assetWeightPct(p, totalAssets);
                     const rawTgt = targetWeightTexts[p.symbol] ?? '';
+                    const parsedTgt = parseStrictNumber(rawTgt) ?? 0;
+                    const deltaW = parsedTgt - curAssetW;
                     const isBad = weightValidation.badSymbols.includes(p.symbol);
+                    const barColors = [
+                      'var(--chart-1)',
+                      'var(--chart-2)',
+                      'var(--chart-3)',
+                      'var(--chart-4)',
+                      'var(--chart-5)',
+                      'var(--chart-6)',
+                      'var(--chart-7)',
+                    ];
+                    const dotColor = barColors[idx % barColors.length];
+                    const sliderMax = Math.max(50, Math.min(100, Math.ceil(Math.max(curAssetW, parsedTgt) / 10) * 10 + 10));
                     return (
                       <div
                         key={p.symbol}
-                        className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: isBad
-                            ? 'inset 0 0 0 1px var(--status-danger)'
-                            : 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="py-3 first:pt-1 space-y-2"
+                        style={{ borderColor: 'var(--border)' }}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <Link
-                                to={`/research/${encodeURIComponent(p.symbol)}`}
-                                className="num text-[14px] font-bold tracking-tight hover:underline"
-                              >
-                                {p.symbol}
-                              </Link>
-                              <span className="num text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                                {fmtPrice(p.last_price)}
-                              </span>
-                            </div>
-                            <div className="text-[11.5px] num mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
-                              占总资产 {curAssetW.toFixed(1)}%
-                              {currentCashPct >= 0.5 && p.weight != null && (
-                                <span style={{ color: 'var(--text-muted)' }}> · 持仓内 {p.weight.toFixed(1)}%</span>
-                              )}
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: dotColor }}
+                            />
+                            <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <Link
+                                  to={`/research/${encodeURIComponent(p.symbol)}`}
+                                  className="num text-[14px] font-bold tracking-tight hover:underline"
+                                >
+                                  {p.symbol}
+                                </Link>
+                                <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                                  {fmtPrice(p.last_price)}
+                                </span>
+                                {!isBad && Math.abs(deltaW) >= 0.2 && (
+                                  <span
+                                    className="num text-[11px] font-semibold"
+                                    style={{ color: directionColor(deltaW) }}
+                                  >
+                                    {deltaW > 0 ? `+${deltaW.toFixed(1)}%` : `${deltaW.toFixed(1)}%`}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] num mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                                当前占总资产 {curAssetW.toFixed(1)}%
+                                {currentCashPct >= 0.5 && p.weight != null && (
+                                  <span> · 持仓内 {p.weight.toFixed(1)}%</span>
+                                )}
+                              </div>
                             </div>
                           </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={0.1}
+                              aria-label={`${p.symbol} 目标权重`}
+                              aria-invalid={isBad}
+                              value={rawTgt}
+                              onChange={(e) =>
+                                setTargetWeightTexts((prev) => ({
+                                  ...prev,
+                                  [p.symbol]: e.target.value,
+                                }))
+                              }
+                              className="num h-8.5 w-19 rounded-[8px] px-2 text-right text-[13px] font-semibold outline-none"
+                              style={{
+                                backgroundColor: 'var(--surface-inset)',
+                                boxShadow: isBad
+                                  ? 'inset 0 0 0 1px var(--status-danger)'
+                                  : 'inset 0 0 0 1px var(--border)',
+                              }}
+                            />
+                            <span className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                              %
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+
+                        {/* Interactive Slider synchronized with numeric input */}
+                        <div className="flex items-center gap-2.5 pl-5">
                           <input
-                            type="number"
+                            type="range"
                             min={0}
-                            max={100}
-                            step={0.1}
-                            aria-label={`${p.symbol} 目标权重`}
-                            aria-invalid={isBad}
-                            value={rawTgt}
+                            max={sliderMax}
+                            step={0.5}
+                            aria-label={`${p.symbol} 目标权重滑块`}
+                            value={Math.max(0, Math.min(sliderMax, parsedTgt))}
                             onChange={(e) =>
                               setTargetWeightTexts((prev) => ({
                                 ...prev,
-                                [p.symbol]: e.target.value,
+                                [p.symbol]: formatWeightDraft(Number(e.target.value)),
                               }))
                             }
-                            className="num h-9 w-20 rounded-xl px-2.5 text-right text-[13.5px] font-semibold outline-none"
-                            style={{
-                              backgroundColor: 'var(--surface-inset)',
-                              boxShadow: isBad
-                                ? 'inset 0 0 0 1px var(--status-danger)'
-                                : 'inset 0 0 0 1px var(--border)',
-                            }}
+                            className="meridian-slider flex-1"
                           />
-                          <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                            %
+                          <span className="num text-[10.5px] w-9 text-right shrink-0" style={{ color: 'var(--text-muted)' }}>
+                            /{sliderMax}%
                           </span>
                         </div>
                       </div>
@@ -1175,8 +1266,11 @@ export const LabPage: React.FC<{
                 />
               ) : (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="hero-surface p-4">
+                  <div
+                    className="grid grid-cols-1 sm:grid-cols-3 pb-4"
+                    style={{ borderBottom: '1px solid var(--border)' }}
+                  >
+                    <div className="sm:pr-4 py-1">
                       <StatTile
                         label={rebalPlan.extra_cash > 0 ? '调仓后总资产（含新入金）' : '调仓基准总资产'}
                         value={fmtMoney(rebalPlan.projected_total, privacy)}
@@ -1184,8 +1278,8 @@ export const LabPage: React.FC<{
                       />
                     </div>
                     <div
-                      className="rounded-2xl p-4"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      className="sm:px-4 py-1 border-t sm:border-t-0 sm:border-l mt-2 sm:mt-0 pt-2 sm:pt-1"
+                      style={{ borderColor: 'var(--border)' }}
                     >
                       <StatTile
                         label="拟买入 / 拟卖出"
@@ -1194,8 +1288,8 @@ export const LabPage: React.FC<{
                       />
                     </div>
                     <div
-                      className="rounded-2xl p-4"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                      className="sm:pl-4 py-1 border-t sm:border-t-0 sm:border-l mt-2 sm:mt-0 pt-2 sm:pt-1"
+                      style={{ borderColor: 'var(--border)' }}
                     >
                       <StatTile
                         label="预计剩余现金"

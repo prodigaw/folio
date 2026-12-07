@@ -680,8 +680,8 @@ export const EquityCurveChart: React.FC<{
 
           <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
             <div
-              className={`num font-bold tracking-[-0.025em] leading-none ${
-                compactHero ? 'text-[28px] sm:text-[32px]' : 'text-[32px] sm:text-[40px]'
+              className={`num font-semibold tracking-[-0.03em] leading-none ${
+                compactHero ? 'text-[30px] sm:text-[34px]' : 'text-[34px] sm:text-[42px]'
               }`}
               style={{ color: 'var(--text)' }}
             >
@@ -738,13 +738,15 @@ export const EquityCurveChart: React.FC<{
           </div>
         </div>
 
-        {/* Right: Soft Inset Asset Composition Card (Holdings MV + Cash) */}
+        {/* Right: De-cardified Hairline Asset Composition Strip (Holdings MV + Cash) */}
         {activePt && (
           <div
-            className={`${isWideHero ? 'w-[360px] xl:w-[410px] shrink-0' : 'w-full'} rounded-2xl p-3.5 space-y-2.5`}
+            className={`${
+              isWideHero ? 'w-[360px] xl:w-[400px] shrink-0 pl-5' : 'w-full pt-3'
+            } space-y-2.5`}
             style={{
-              backgroundColor: 'var(--surface-subtle)',
-              boxShadow: 'inset 0 0 0 1px var(--border)',
+              borderLeft: isWideHero ? '1px solid var(--border)' : undefined,
+              borderTop: !isWideHero ? '1px solid var(--border)' : undefined,
             }}
           >
             <div className="flex items-center justify-between gap-3 text-xs num">
@@ -816,7 +818,7 @@ export const EquityCurveChart: React.FC<{
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div className="flex items-center overflow-x-auto no-scrollbar -mx-1 px-1">
           <div
-            className="grid grid-cols-5 sm:inline-flex items-center gap-1 rounded-full p-1 w-full sm:w-auto shrink-0"
+            className="grid grid-cols-5 sm:inline-flex items-center gap-0.5 rounded-[10px] p-[3px] w-full sm:w-auto shrink-0"
             style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
             {RANGES.map((r) => {
@@ -832,11 +834,11 @@ export const EquityCurveChart: React.FC<{
                       ? {
                           backgroundColor: 'var(--surface-raised)',
                           color: 'var(--text)',
-                          boxShadow: '0 1px 3px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border-strong)',
+                          boxShadow: '0 1px 3px rgba(20,18,15,0.12), inset 0 0 0 1px var(--border-strong)',
                         }
                       : { color: 'var(--text-muted)' }
                   }
-                  className="press rounded-full px-4 sm:px-4.5 min-w-[54px] h-8 text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
+                  className="press rounded-[7.5px] px-3.5 sm:px-4 min-w-[50px] h-7.5 text-[12.5px] font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
                 >
                   {r.label}
                 </button>

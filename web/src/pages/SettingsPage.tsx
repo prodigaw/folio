@@ -40,6 +40,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, downloadEndpointFile } from '../api/client';
 import {
   usePreferences,
+  type AccentPreset,
   type BenchmarkSymbol,
   type KlineRange,
   type SubIndicator,
@@ -71,6 +72,7 @@ import {
 } from '../components/ui/Primitives';
 import { ChartIndicatorModal, countActiveKlineIndicators } from '../components/charts/ChartIndicatorModal';
 import { MfaSecurityCard } from '../components/settings/MfaSecurityCard';
+import { CopyAiMarkdownButton } from '../components/ui/CopyAiMarkdownButton';
 
 type SettingsTab = 'prefs' | 'brokers' | 'system';
 const SETTINGS_TABS: SettingsTab[] = ['prefs', 'brokers', 'system'];
@@ -103,6 +105,10 @@ export const SettingsPage: React.FC<{
   const {
     theme,
     setTheme,
+    accentPreset,
+    setAccentPreset,
+    editorialSerif,
+    setEditorialSerif,
     updown,
     setUpdown,
     privacy,
@@ -406,6 +412,65 @@ export const SettingsPage: React.FC<{
               </SettingRow>
 
               <SettingRow
+                icon={<Palette className="h-4 w-4" />}
+                tone="accent"
+                label="Meridian 强调色"
+                desc="自定义焦点高亮色，与行情涨跌色与系统告警完全隔离"
+              >
+                <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="界面强调色">
+                  {(
+                    [
+                      { id: 'bronze', label: '古铜金', swatch: '#8a5d24' },
+                      { id: 'obsidian', label: '炭墨', swatch: '#3f3b36' },
+                      { id: 'cobalt', label: '钴蓝', swatch: '#2457a6' },
+                      { id: 'emerald', label: '翡翠', swatch: '#0f766e' },
+                    ] as Array<{ id: AccentPreset; label: string; swatch: string }>
+                  ).map((preset) => {
+                    const active = accentPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setAccentPreset(preset.id)}
+                        className="press inline-flex items-center gap-1.5 h-7 rounded-[8px] px-2.5 text-[11.5px] font-semibold cursor-pointer transition-colors"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: 'var(--surface-raised)',
+                                color: 'var(--text)',
+                                boxShadow: 'inset 0 0 0 1.5px var(--accent)',
+                              }
+                            : {
+                                backgroundColor: 'var(--surface-subtle)',
+                                color: 'var(--text-secondary)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }
+                        }
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: preset.swatch }}
+                        />
+                        <span>{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </SettingRow>
+
+              <SettingRow
+                icon={<Type className="h-4 w-4" />}
+                tone="neutral"
+                label="私人银行衬线标题"
+                desc="使用 Instrument Serif 修饰页面标题与品牌字标，数据数字保持等宽清晰"
+                inlineControl
+              >
+                <Switch checked={editorialSerif} onChange={setEditorialSerif} label="私人银行衬线标题" />
+              </SettingRow>
+
+              <SettingRow
                 icon={<EyeOff className="h-4 w-4" />}
                 tone="info"
                 label="隐私金额遮罩"
@@ -541,6 +606,36 @@ export const SettingsPage: React.FC<{
               </SettingRow>
               <ChartIndicatorModal open={indicatorModalOpen} onClose={() => setIndicatorModalOpen(false)} />
             </SettingsGroup>
+          </div>
+
+          {/* AI & MCP Open Integration Hub (Meridian Streamlined IA) */}
+          <div className="space-y-3">
+            <SectionHeader
+              title="AI 助手与 MCP 开放集成"
+              description="一键导出持仓 Markdown 给任意大模型，或配置只读 Token 接入 Claude / Cursor / MCP 客户端"
+            />
+            <div className="card-surface p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <span
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px]"
+                  style={ICON_TONE_STYLE.accent}
+                >
+                  <Bot className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-semibold tracking-tight">Folio AI OpenAPI &amp; MCP Server</div>
+                  <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    管理只读访问密钥、查阅 <span className="mono">/llms.txt</span> 与 <span className="mono">/mcp</span> 端点并在浏览器在线试调工具。
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <CopyAiMarkdownButton label="一键复制 Markdown" />
+                <Button variant="primary" size="sm" onClick={() => navigate('/ai')}>
+                  <Bot className="h-3.5 w-3.5" /> 打开 AI 集成中心
+                </Button>
+              </div>
+            </div>
           </div>
 
           {/* Studio Hero + Appearance Group */}

@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 import type { CostBasisMethod, CurveRange } from '../types/api';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type AccentPreset = 'bronze' | 'obsidian' | 'cobalt' | 'emerald';
 export type UpDownMode = 'us' | 'cn';
 export type TableViewMode = 'detail' | 'value' | 'income';
 export type KlineRange =
@@ -232,6 +233,12 @@ interface PreferencesContextValue {
   resolvedTheme: 'light' | 'dark';
   setTheme: (m: ThemeMode) => void;
   cycleTheme: () => void;
+
+  accentPreset: AccentPreset;
+  setAccentPreset: (a: AccentPreset) => void;
+
+  editorialSerif: boolean;
+  setEditorialSerif: (v: boolean) => void;
 
   updown: UpDownMode;
   setUpdown: (m: UpDownMode) => void;
@@ -487,6 +494,13 @@ function readKlineSettings(): KlineChartSettings {
 
 export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(() => readLS('folio.theme', 'light'));
+  const [accentPreset, setAccentPresetState] = useState<AccentPreset>(() => {
+    const saved = readLS<AccentPreset>('folio.accent', 'bronze');
+    return (['bronze', 'obsidian', 'cobalt', 'emerald'] as AccentPreset[]).includes(saved) ? saved : 'bronze';
+  });
+  const [editorialSerif, setEditorialSerifState] = useState<boolean>(
+    () => readLS<string>('folio.editorialSerif', '1') !== '0'
+  );
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
   );
@@ -582,9 +596,11 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   useLayoutEffect(() => {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
+    document.documentElement.setAttribute('data-accent', accentPreset);
+    document.documentElement.setAttribute('data-editorial-serif', editorialSerif ? '1' : '0');
     document.documentElement.setAttribute('data-updown', updown);
 
-    const barColor = resolvedTheme === 'light' ? '#f4f5f7' : '#07080b';
+    const barColor = resolvedTheme === 'light' ? '#f7f6f2' : '#0e0e0d';
     const isLightSurface = resolvedTheme === 'light';
     const metas = document.querySelectorAll('meta[name="theme-color"]');
     if (metas.length > 0) {
@@ -604,9 +620,11 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     } catch {
       // Older Android APK builds may not expose setSystemBars
     }
-  }, [resolvedTheme, updown]);
+  }, [resolvedTheme, accentPreset, editorialSerif, updown]);
 
   const setTheme = useCallback((m: ThemeMode) => { setThemeState(m); writeLS('folio.theme', m); }, []);
+  const setAccentPreset = useCallback((a: AccentPreset) => { setAccentPresetState(a); writeLS('folio.accent', a); }, []);
+  const setEditorialSerif = useCallback((v: boolean) => { setEditorialSerifState(v); writeLS('folio.editorialSerif', v ? '1' : '0'); }, []);
   const cycleTheme = useCallback(() => { setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'); }, [resolvedTheme, setTheme]);
   const setUpdown = useCallback((m: UpDownMode) => { setUpdownState(m); writeLS('folio.updown', m); }, []);
   const setPrivacy = useCallback((v: boolean) => { setPrivacyState(v); writeLS('folio.privacy', v ? '1' : '0'); }, []);
@@ -795,6 +813,8 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const value = useMemo<PreferencesContextValue>(
     () => ({
       theme, resolvedTheme, setTheme, cycleTheme,
+      accentPreset, setAccentPreset,
+      editorialSerif, setEditorialSerif,
       updown, setUpdown,
       privacy, setPrivacy, togglePrivacy,
       refreshSec, setRefreshSec,
@@ -830,6 +850,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }),
     [
       theme, resolvedTheme, setTheme, cycleTheme,
+      accentPreset, setAccentPreset, editorialSerif, setEditorialSerif,
       updown, setUpdown, privacy, setPrivacy, togglePrivacy,
       refreshSec, setRefreshSec, tableView, setTableView,
       posLayout, setPosLayout, curveRange, setCurveRange,
@@ -861,6 +882,10 @@ export function usePreferences() {
   const ctx = useContext(PreferencesContext);
   if (!ctx) throw new Error('usePreferences must be used within PreferencesProvider');
   return ctx;
+}
+
+export function useOptionalToast() {
+  return useContext(PreferencesContext)?.toast;
 }
 
 export function useKlineZoom() {

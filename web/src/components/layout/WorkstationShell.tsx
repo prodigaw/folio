@@ -25,6 +25,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sun,
+  Wallet,
   WifiOff,
   X,
   type LucideIcon,
@@ -32,7 +33,7 @@ import {
 import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
-import { directionColor, fmtPct } from '../../utils/format';
+import { directionColor, fmtCompactMoney, fmtPct } from '../../utils/format';
 import {
   cancelHoverPrefetch,
   prefetchRouteWithData,
@@ -40,7 +41,8 @@ import {
   type RoutePrefetchContext,
 } from '../../utils/routePrefetch';
 import { BrandMark } from '../ui/BrandMark';
-import { Drawer, PriceTick } from '../ui/Primitives';
+import { CopyAiMarkdownButton } from '../ui/CopyAiMarkdownButton';
+import { Drawer, PriceTick, SelectPopover, type SelectOption } from '../ui/Primitives';
 
 const NAV_ICON_MAP: Record<PageKey, LucideIcon> = {
   cockpit: Activity,
@@ -57,16 +59,17 @@ const IS_APPLE_PLATFORM =
 const PALETTE_SHORTCUT_LABEL = IS_APPLE_PLATFORM ? '⌘K' : 'Ctrl K';
 
 const sideItemCls = (active: boolean, collapsed: boolean) =>
-  `group relative flex items-center gap-3 rounded-xl h-10 text-[13px] font-medium transition-colors ${
+  `group relative flex items-center gap-3 rounded-[10px] h-9.5 text-[13px] font-medium transition-colors ${
     collapsed ? 'justify-center px-0' : 'px-3'
   } ${active ? '' : 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'}`;
 
 const sideItemStyle = (active: boolean): React.CSSProperties =>
   active
     ? {
-        backgroundColor: 'var(--surface-raised)',
+        backgroundColor: 'var(--surface)',
         color: 'var(--text)',
-        boxShadow: 'inset 0 0 0 1px var(--border-strong), 0 4px 12px -6px rgba(0,0,0,0.35)',
+        fontWeight: 600,
+        boxShadow: 'inset 0 0 0 1px var(--border), 0 1px 3px rgba(28, 25, 23, 0.04)',
       }
     : { color: 'var(--text-secondary)' };
 
@@ -87,7 +90,14 @@ const SideLink: React.FC<{
     onMouseLeave={() => cancelHoverPrefetch(to)}
     onFocus={() => prefetchRouteWithData(to, prefetchCtx)}
   >
-    <Icon className="h-[18px] w-[18px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
+    {active && !collapsed && (
+      <span
+        aria-hidden="true"
+        className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full"
+        style={{ backgroundColor: 'var(--accent)' }}
+      />
+    )}
+    <Icon className="h-[17px] w-[17px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
     {!collapsed && <span className="truncate">{label}</span>}
   </NavLink>
 ));
@@ -292,27 +302,48 @@ export const WorkstationShell: React.FC<{
     window.addEventListener('pointercancel', onUp);
   };
 
-  const accountSelect = (cls: string) => (
-    <select
-      aria-label="全局账户范围"
+  const accountOptions = useMemo<Array<SelectOption<string>>>(() => {
+    const count = acctOptions.length || fallbackAccounts.length || 1;
+    const opts: Array<SelectOption<string>> = [
+      {
+        value: 'ALL',
+        label: `全部账户 (${count})`,
+        description:
+          state?.portfolio?.total_assets != null
+            ? `合计 ${fmtCompactMoney(state.portfolio.total_assets, privacy)}`
+            : '合并全券商视角',
+      },
+    ];
+    if (acctOptions.length > 0) {
+      for (const a of acctOptions) {
+        opts.push({
+          value: a.account_label,
+          label: a.account_label,
+          badge: a.capabilities?.fractional_shares ? '碎股' : (a.broker || 'schwab').toUpperCase(),
+          badgeTone: a.broker === 'ibkr' ? 'info' : 'neutral',
+          description: `净值 ${fmtCompactMoney(a.liquidation_value, privacy)} · 现金 ${fmtCompactMoney(a.cash, privacy)}`,
+        });
+      }
+    } else {
+      for (const name of fallbackAccounts) {
+        opts.push({ value: name, label: name });
+      }
+    }
+    return opts;
+  }, [acctOptions, fallbackAccounts, state?.portfolio?.total_assets, privacy]);
+
+  const accountSelect = (cls: string, fullWidth = false) => (
+    <SelectPopover
+      ariaLabel="全局账户范围"
       value={accountScope}
-      onChange={(e) => setAccountScope(e.target.value)}
-      className={`field !w-auto !px-3 text-[12.5px] font-medium cursor-pointer ${cls}`}
-      style={{ backgroundColor: 'var(--surface-subtle)' }}
-    >
-      <option value="ALL">全部账户 ({acctOptions.length || fallbackAccounts.length || 1})</option>
-      {acctOptions.length > 0
-        ? acctOptions.map((a) => (
-            <option key={a.account_id} value={a.account_label}>
-              {a.account_label}
-            </option>
-          ))
-        : fallbackAccounts.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-    </select>
+      onChange={setAccountScope}
+      options={accountOptions}
+      leadingIcon={<Wallet className="h-3.5 w-3.5" />}
+      align="right"
+      fullWidth={fullWidth}
+      popoverMinWidth={240}
+      className={cls}
+    />
   );
 
   return (
@@ -327,8 +358,8 @@ export const WorkstationShell: React.FC<{
           liveSidebarW === null ? 'transition-[width] duration-200' : ''
         }`}
         style={{
-          width: sidebarCollapsed ? '72px' : `${sidebarW}px`,
-          backgroundColor: 'color-mix(in srgb, var(--surface) 55%, transparent)',
+          width: sidebarCollapsed ? '66px' : `${sidebarW}px`,
+          backgroundColor: 'color-mix(in srgb, var(--surface) 64%, var(--bg))',
           borderRight: '1px solid var(--border)',
         }}
       >
@@ -337,20 +368,21 @@ export const WorkstationShell: React.FC<{
             <button
               type="button"
               onClick={() => navigate('/cockpit')}
-              className="flex items-center gap-2.5 cursor-pointer min-w-0"
+              className="flex items-center gap-2.5 cursor-pointer min-w-0 text-left"
             >
-              <BrandMark />
-              <span className="text-[15px] font-bold tracking-tight">Folio</span>
-              <span
-                className="rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider"
-                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-              >
-                v4
-              </span>
+              <BrandMark size={28} />
+              <div className="min-w-0 leading-none">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-[15.5px] font-bold tracking-[-0.02em]">Folio</span>
+                  <span className="font-editorial italic text-[13px]" style={{ color: 'var(--accent)' }}>
+                    Meridian
+                  </span>
+                </div>
+              </div>
             </button>
           ) : (
             <button type="button" onClick={() => navigate('/cockpit')} className="cursor-pointer" aria-label="Folio 首页">
-              <BrandMark />
+              <BrandMark size={28} />
             </button>
           )}
           {!sidebarCollapsed && (
@@ -367,8 +399,8 @@ export const WorkstationShell: React.FC<{
           )}
         </div>
 
-        <nav className="flex-1 px-3 pt-2 pb-3 space-y-1 overflow-y-auto no-scrollbar">
-          {!sidebarCollapsed && <div className="eyebrow px-3 pt-1 pb-2">工作台</div>}
+        <nav className="flex-1 px-3 pt-2 pb-3 space-y-0.5 overflow-y-auto no-scrollbar">
+          {!sidebarCollapsed && <div className="eyebrow px-3 pt-1.5 pb-2">财富工作台</div>}
           {activeNavItems.map((item) => (
             <SideLink
               key={item.id}
@@ -380,8 +412,10 @@ export const WorkstationShell: React.FC<{
               prefetchCtx={prefetchCtx}
             />
           ))}
-          {!sidebarCollapsed && <div className="eyebrow px-3 pt-5 pb-2">工具</div>}
-          {sidebarCollapsed && <div className="h-3" />}
+          {!sidebarCollapsed && <div className="eyebrow px-3 pt-5 pb-2">策略与系统</div>}
+          {sidebarCollapsed && (
+            <div className="my-3 mx-2" style={{ borderTop: '1px solid var(--border)' }} />
+          )}
           <SideLink
             to="/lab"
             active={location.pathname.startsWith('/lab')}
@@ -391,26 +425,25 @@ export const WorkstationShell: React.FC<{
             prefetchCtx={prefetchCtx}
           />
           <SideLink
-            to="/ai"
-            active={location.pathname.startsWith('/ai')}
-            collapsed={sidebarCollapsed}
-            icon={Bot}
-            label="AI 开放接口"
-            prefetchCtx={prefetchCtx}
-          />
-          <SideLink
             to="/settings"
-            active={location.pathname.startsWith('/settings')}
+            active={location.pathname.startsWith('/settings') || location.pathname.startsWith('/ai')}
             collapsed={sidebarCollapsed}
             icon={Settings}
-            label="系统设置"
+            label="系统与集成"
             prefetchCtx={prefetchCtx}
           />
         </nav>
 
-        <div className="p-3">
+        <div className="p-3 space-y-2">
+          {!sidebarCollapsed && (
+            <CopyAiMarkdownButton
+              compact
+              label="复制持仓给 AI"
+              className="w-full justify-center"
+            />
+          )}
           <div
-            className={`rounded-2xl p-1.5 flex items-center gap-1 ${sidebarCollapsed ? 'flex-col' : 'justify-between'}`}
+            className={`rounded-[12px] p-1 flex items-center gap-1 ${sidebarCollapsed ? 'flex-col' : 'justify-between'}`}
             style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
             {sidebarCollapsed ? (
@@ -600,7 +633,7 @@ export const WorkstationShell: React.FC<{
                 </kbd>
               </button>
 
-              {topBar.showAccountScope && accountSelect('hidden md:block h-9 max-w-[148px] 2xl:max-w-[180px]')}
+              {topBar.showAccountScope && accountSelect('hidden md:inline-flex h-9 max-w-[168px] 2xl:max-w-[200px]')}
 
               {isCustomizableRoute && (
                 <button
@@ -608,21 +641,21 @@ export const WorkstationShell: React.FC<{
                   onClick={toggleEditMode}
                   title={editMode ? '完成工作台布局编辑' : '自定义布局、尺寸与增删组件'}
                   aria-label={editMode ? '完成布局' : '自定义布局'}
-                  className={`press items-center justify-center gap-1.5 rounded-xl h-9 text-[12.5px] font-semibold cursor-pointer transition-colors ${
-                    editMode ? 'inline-flex px-3' : 'hidden md:inline-flex w-9 2xl:w-auto 2xl:px-3 hover:bg-[var(--surface-hover)]'
+                  className={`press items-center justify-center gap-1.5 rounded-[var(--radius-control)] h-9 text-[12.5px] font-semibold cursor-pointer transition-colors ${
+                    editMode ? 'inline-flex px-3' : 'hidden md:inline-flex w-9 hover:bg-[var(--surface-hover)]'
                   }`}
                   style={
                     editMode
-                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                      ? { backgroundColor: 'var(--cta-bg)', color: 'var(--cta-text)' }
                       : {
-                          backgroundColor: 'var(--surface-subtle)',
+                          backgroundColor: 'var(--surface)',
                           border: '1px solid var(--border)',
-                          color: 'var(--text-secondary)',
+                          color: 'var(--text-muted)',
                         }
                   }
                 >
                   {editMode ? <Check className="h-4 w-4" /> : <LayoutGrid className="h-4 w-4" />}
-                  <span className={editMode ? 'inline' : 'hidden 2xl:inline'}>{editMode ? '完成布局' : '自定义布局'}</span>
+                  {editMode && <span>完成布局</span>}
                 </button>
               )}
 
@@ -632,9 +665,9 @@ export const WorkstationShell: React.FC<{
                 title={resolvedTheme === 'dark' ? '切换到日间模式' : '切换到夜晚模式'}
                 aria-label={resolvedTheme === 'dark' ? '切换到日间模式' : '切换到夜晚模式'}
                 data-testid="topbar-theme-toggle"
-                className="press inline-flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)]"
+                className="press inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] cursor-pointer hover:bg-[var(--surface-hover)]"
                 style={{
-                  backgroundColor: 'var(--surface-subtle)',
+                  backgroundColor: 'var(--surface)',
                   border: '1px solid var(--border)',
                   color: 'var(--text-secondary)',
                 }}
@@ -646,9 +679,9 @@ export const WorkstationShell: React.FC<{
                 type="button"
                 onClick={togglePrivacy}
                 aria-label={privacy ? '显示金额' : '隐藏金额'}
-                className="md:hidden press inline-flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer"
+                className="md:hidden press inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] cursor-pointer"
                 style={{
-                  backgroundColor: 'var(--surface-subtle)',
+                  backgroundColor: 'var(--surface)',
                   border: '1px solid var(--border)',
                   color: privacy ? 'var(--accent)' : 'var(--text-muted)',
                 }}
@@ -661,11 +694,11 @@ export const WorkstationShell: React.FC<{
                   type="button"
                   onClick={onOpenTrade}
                   aria-label="下单"
-                  className="press inline-flex items-center justify-center gap-1.5 rounded-xl h-9 w-9 sm:w-auto sm:px-3.5 text-[13px] font-semibold cursor-pointer hover:brightness-110"
+                  className="press inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] h-9 w-9 sm:w-auto sm:px-3.5 text-[12.5px] font-semibold cursor-pointer hover:opacity-92"
                   style={{
-                    backgroundColor: 'var(--accent)',
-                    color: 'var(--accent-contrast)',
-                    boxShadow: '0 6px 18px -8px var(--accent)',
+                    backgroundColor: 'var(--cta-bg)',
+                    color: 'var(--cta-text)',
+                    boxShadow: '0 2px 8px -4px rgba(20,18,15,0.35)',
                   }}
                 >
                   <Plus className="h-4 w-4" />
@@ -876,7 +909,7 @@ export const WorkstationShell: React.FC<{
             {topBar.showAccountScope && (
               <div className="px-4 pt-4">
                 <div className="eyebrow px-1 pb-2">账户范围</div>
-                {accountSelect('!w-full h-11 text-[14px]')}
+                {accountSelect('h-11 text-[14px]', true)}
               </div>
             )}
 

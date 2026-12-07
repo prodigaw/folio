@@ -55,6 +55,7 @@ import {
   Range52WBar,
   SearchInput,
   SegmentedControl,
+  SelectPopover,
   Skeleton,
   StatTile,
 } from '../components/ui/Primitives';
@@ -560,7 +561,7 @@ export const PortfolioPage: React.FC<{
       return ['portfolio_allocation', 'portfolio_sectors', 'portfolio_xray_stocks', 'allocation_donut', 'portfolio_pulse'].includes(widget.type);
     }
     if (tab === 'dividends') {
-      return ['dividend_bars', 'heatmap'].includes(widget.type);
+      return widget.type === 'dividend_bars';
     }
     if (tab === 'orders') {
       return widget.type === 'portfolio_orders';
@@ -980,7 +981,7 @@ export const PortfolioPage: React.FC<{
             title={widget.title || '多券商聚合持仓矩阵'}
             subtitle={
               widget.subtitle ||
-              (acctQuery ? `当前账户筛选：${acctQuery}` : '支持 Schwab 整股 + IBKR 碎股合分账展示（点击行直达个股投研）')
+              (acctQuery ? `当前账户筛选：${acctQuery}` : '支持 Schwab 整股 + IBKR 碎股合分账（单击速览，双击直达投研）')
             }
             action={
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -1016,9 +1017,9 @@ export const PortfolioPage: React.FC<{
               </div>
             }
           >
-            {/* Hero Summary Banner */}
+            {/* De-cardified Editorial Summary Band (eliminates card-inside-card) */}
             {positions.length > 0 && (
-              <div className="hero-surface p-4 sm:p-5 mb-4 space-y-4">
+              <div className="editorial-band pt-1 space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
                   <div className="space-y-1.5 min-w-0">
                     <div className="eyebrow flex items-center gap-2">
@@ -1026,7 +1027,7 @@ export const PortfolioPage: React.FC<{
                       <Badge tone="accent">{filteredPositions.length} 只标的</Badge>
                     </div>
                     <div className="flex flex-wrap items-baseline gap-3">
-                      <span className="num text-[28px] sm:text-[36px] font-semibold tracking-tight leading-none">
+                      <span className="num text-[30px] sm:text-[38px] font-semibold tracking-[-0.03em] leading-none">
                         {fmtMoney(filteredStats.mv, privacy)}
                       </span>
                       <div className="inline-flex items-center gap-1.5">
@@ -1041,7 +1042,10 @@ export const PortfolioPage: React.FC<{
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3 sm:gap-6 pt-3 lg:pt-0" style={{ borderTop: undefined }}>
+                  <div
+                    className="grid grid-cols-3 gap-4 sm:gap-6 pt-3 lg:pt-0 lg:pl-6"
+                    style={{ borderLeft: '1px solid var(--border)' }}
+                  >
                     <StatTile
                       label="累计浮盈"
                       value={fmtMoney(filteredStats.unrealizedPl, privacy, true)}
@@ -1063,10 +1067,20 @@ export const PortfolioPage: React.FC<{
 
                 {filteredPositions.length > 0 && (() => {
                   const byMV = [...filteredPositions].sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0));
+                  const barColors = [
+                    'var(--chart-1)',
+                    'var(--chart-2)',
+                    'var(--chart-3)',
+                    'var(--chart-4)',
+                    'var(--chart-5)',
+                    'var(--chart-6)',
+                    'var(--chart-7)',
+                    'var(--text-muted)',
+                  ];
                   return (
                     <div className="space-y-1.5">
                       <div
-                        className="flex h-2 w-full overflow-hidden rounded-full gap-[2px]"
+                        className="flex h-[7px] w-full overflow-hidden rounded-full gap-[2px]"
                         style={{ backgroundColor: 'var(--surface-inset)' }}
                       >
                         {byMV.slice(0, 8).map((p, i) => {
@@ -1074,7 +1088,6 @@ export const PortfolioPage: React.FC<{
                             filteredStats.mv > 0
                               ? Math.max(2, ((p.market_value ?? 0) / filteredStats.mv) * 100)
                               : 0;
-                          const opacity = Math.max(0.32, 1 - i * 0.09);
                           return (
                             <div
                               key={p.symbol}
@@ -1082,15 +1095,19 @@ export const PortfolioPage: React.FC<{
                               className="h-full first:rounded-l-full last:rounded-r-full transition-all"
                               style={{
                                 width: `${w}%`,
-                                backgroundColor: `color-mix(in srgb, var(--accent) ${Math.round(opacity * 100)}%, transparent)`,
+                                backgroundColor: barColors[i % barColors.length],
                               }}
                             />
                           );
                         })}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {byMV.slice(0, 5).map((p) => (
-                          <span key={p.symbol} className="inline-flex items-center gap-1 num">
+                      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        {byMV.slice(0, 5).map((p, i) => (
+                          <span key={p.symbol} className="inline-flex items-center gap-1.5 num">
+                            <span
+                              className="h-2 w-2 rounded-full shrink-0"
+                              style={{ backgroundColor: barColors[i % barColors.length] }}
+                            />
                             <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
                               {p.symbol}
                             </span>
@@ -1243,6 +1260,7 @@ export const PortfolioPage: React.FC<{
                             <tr
                               {...getPrefetchHandlers(p.symbol)}
                               onClick={() => onQuickPeek(p.symbol)}
+                              onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
                               tabIndex={0}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
@@ -1487,15 +1505,12 @@ export const PortfolioPage: React.FC<{
             ) : (xrayData?.sectors ?? []).length === 0 ? (
               <EmptyState compact title="暂无行业暴露数据" />
             ) : (
-              <div className="space-y-2.5">
+              <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                 {(xrayData?.sectors ?? []).slice(0, limit).map((sec, idx) => (
                   <div
                     key={sec.sector}
-                    className="rounded-xl px-3.5 py-2.5 space-y-1.5"
-                    style={{
-                      backgroundColor: 'var(--surface-subtle)',
-                      boxShadow: 'inset 0 0 0 1px var(--border)',
-                    }}
+                    className="py-2.5 first:pt-0.5 last:pb-0.5 space-y-1.5"
+                    style={{ borderColor: 'var(--border)' }}
                   >
                     <div className="flex items-center justify-between gap-2 text-[13px]">
                       <div className="flex items-center gap-2 min-w-0">
@@ -1507,9 +1522,14 @@ export const PortfolioPage: React.FC<{
                         </span>
                         <span className="font-semibold truncate">{sec.sector}</span>
                       </div>
-                      <div className="num flex items-center gap-2 shrink-0 text-xs">
-                        <span style={{ color: 'var(--text-secondary)' }}>{fmtMoney(sec.amount, privacy)}</span>
-                        <Badge tone={idx === 0 ? 'accent' : 'neutral'}>{sec.weight_pct.toFixed(1)}%</Badge>
+                      <div className="num flex items-center gap-2.5 shrink-0 text-xs">
+                        <span style={{ color: 'var(--text-muted)' }}>{fmtMoney(sec.amount, privacy)}</span>
+                        <span
+                          className="font-semibold min-w-[42px] text-right"
+                          style={{ color: idx === 0 ? 'var(--accent)' : 'var(--text)' }}
+                        >
+                          {sec.weight_pct.toFixed(1)}%
+                        </span>
                       </div>
                     </div>
                     <ProgressBar value={Math.min(100, sec.weight_pct)} height="xs" />
@@ -1540,33 +1560,24 @@ export const PortfolioPage: React.FC<{
             ) : (
               <div className="space-y-4">
                 {xrayData && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
+                  <div
+                    className="grid grid-cols-2 sm:grid-cols-4 pb-3.5"
+                    style={{ borderBottom: '1px solid var(--border)' }}
+                  >
+                    <div className="pr-3 py-1">
                       <StatTile label="穿透总市值" value={fmtMoney(xrayData.total_value, privacy)} />
                     </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
+                    <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
                       <StatTile label="直接持仓暴露" value={fmtMoney(xrayData.direct_value, privacy)} />
                     </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
+                    <div className="pr-3 sm:px-3 py-1 sm:border-l" style={{ borderColor: 'var(--border)' }}>
                       <StatTile
                         label="ETF 底层穿透"
                         value={fmtMoney(xrayData.indirect_value, privacy)}
                         valueColor="var(--accent)"
                       />
                     </div>
-                    <div
-                      className="rounded-2xl p-3.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                    >
+                    <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
                       <StatTile
                         label="直持/ETF 重叠"
                         value={`${xrayData.overlap_count} 只`}
@@ -1906,17 +1917,20 @@ export const PortfolioPage: React.FC<{
                     { value: 'CLOSED', label: '已结束' },
                   ]}
                 />
-                <select
-                  aria-label="委托时间窗口"
-                  value={orderDays}
-                  onChange={(e) => setOrderDays(Number(e.target.value))}
-                  className="field !h-9 !w-auto !rounded-full px-3.5 text-[12.5px] font-medium cursor-pointer"
-                >
-                  <option value={7}>近 7 天</option>
-                  <option value={14}>近 14 天</option>
-                  <option value={30}>近 30 天</option>
-                  <option value={60}>近 60 天</option>
-                </select>
+                <SelectPopover<string>
+                  ariaLabel="委托时间窗口"
+                  size="sm"
+                  align="right"
+                  popoverMinWidth={136}
+                  value={String(orderDays)}
+                  onChange={(v) => setOrderDays(Number(v))}
+                  options={[
+                    { value: '7', label: '近 7 天' },
+                    { value: '14', label: '近 14 天' },
+                    { value: '30', label: '近 30 天' },
+                    { value: '60', label: '近 60 天' },
+                  ]}
+                />
               </div>
             }
           >
@@ -2171,13 +2185,85 @@ export const PortfolioPage: React.FC<{
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 184, lg: 240, xl: 300, auto: 184 });
+        const dividendPayers = [...filteredPositions]
+          .filter((p) => (p.annual_dividend ?? 0) > 0 || (p.dividend_yield ?? 0) > 0)
+          .sort((a, b) => (b.annual_dividend ?? 0) - (a.annual_dividend ?? 0));
         return (
           <Card
             icon={<Coins className="h-4 w-4" />}
             title={widget.title || '近 12 个月派息现金流'}
-            subtitle={widget.subtitle || '基于当前持仓回溯月度现金分红节奏'}
+            subtitle={widget.subtitle || '基于当前持仓回溯月度现金分红节奏与单标年化股息明细'}
+            action={
+              <Button variant="ghost" size="xs" onClick={() => navigate('/ledger?tab=dividends')}>
+                股息总账与除息预告 →
+              </Button>
+            }
           >
-            <DividendBarChart positions={filteredPositions} privacy={privacy} height={h} />
+            <div className="space-y-5">
+              <DividendBarChart positions={filteredPositions} privacy={privacy} height={h} />
+
+              {dividendPayers.length > 0 && (
+                <div className="pt-4 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="eyebrow">持仓年化派息贡献排行</span>
+                    <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {dividendPayers.length} 只派息标的
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full dense-table text-left">
+                      <thead>
+                        <tr>
+                          <th>标的</th>
+                          <th className="text-right">持股数</th>
+                          <th className="text-right">股息率</th>
+                          <th className="text-right">预估月均</th>
+                          <th className="text-right">预估年化派息</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dividendPayers.slice(0, 12).map((p) => (
+                          <tr
+                            key={p.symbol}
+                            {...getPrefetchHandlers(p.symbol)}
+                            onClick={() => onQuickPeek(p.symbol)}
+                            onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
+                            className="cursor-pointer"
+                          >
+                            <td>
+                              <div className="flex items-center gap-2">
+                                <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="xs" />
+                                <span className="num font-bold text-[13px]">{p.symbol}</span>
+                                {(p.cn_name || p.description) && (
+                                  <span
+                                    className="hidden sm:inline text-xs truncate max-w-[160px]"
+                                    style={{ color: 'var(--text-muted)' }}
+                                  >
+                                    {p.cn_name || p.description}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="num text-right" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtQty(p.quantity, privacy)}
+                            </td>
+                            <td className="num text-right font-medium" style={{ color: 'var(--accent)' }}>
+                              {p.dividend_yield != null ? `${p.dividend_yield.toFixed(2)}%` : '—'}
+                            </td>
+                            <td className="num text-right" style={{ color: 'var(--text-secondary)' }}>
+                              {fmtMoney((p.annual_dividend ?? 0) / 12, privacy)}
+                            </td>
+                            <td className="num text-right font-semibold" style={{ color: 'var(--text)' }}>
+                              {fmtMoney(p.annual_dividend ?? 0, privacy)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
           </Card>
         );
       }
