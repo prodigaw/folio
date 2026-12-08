@@ -15,19 +15,6 @@ import {
 import type { KlineCompareSymbol, KlineRange, KlineScaleType } from '../../context/PreferencesContext';
 import { ALL_MINUTE_OPTIONS, DRAWING_TOOLS, KLINE_PERIOD_BUTTONS } from './klineUtils';
 
-  const chipStyle = (active: boolean): React.CSSProperties =>
-    active
-      ? {
-          backgroundColor: 'var(--accent-soft)',
-          color: 'var(--accent)',
-          boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent)',
-        }
-      : {
-          backgroundColor: 'var(--surface-subtle)',
-          color: 'var(--text-secondary)',
-          boxShadow: 'inset 0 0 0 1px var(--border)',
-        };
-
 export interface KlineToolbarProps {
   title?: string;
   subtitle?: string;
@@ -115,8 +102,8 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
               title="画线"
               aria-label="画线"
               aria-pressed={drawBarOpen}
-              style={chipStyle(drawBarOpen || Boolean(activeDrawTool) || drawingCount > 0)}
-              className="press shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full cursor-pointer"
+              data-active={drawBarOpen || Boolean(activeDrawTool) || drawingCount > 0 ? 'true' : undefined}
+              className="kline-chip-btn press shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full cursor-pointer"
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
@@ -126,8 +113,8 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
               data-testid="kline-mobile-indicator-manager-btn"
               title="指标管理"
               aria-label="指标管理"
-              style={chipStyle(activeIndicatorCount > 0)}
-              className="press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
+              data-active={activeIndicatorCount > 0 ? 'true' : undefined}
+              className="kline-chip-btn press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
             >
               <SlidersHorizontal className="h-3 w-3" />
               <span>指标</span>
@@ -158,21 +145,13 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
               <button
                 key={p.value}
                 type="button"
+                aria-pressed={active}
+                data-active={active ? 'true' : undefined}
                 onClick={() => {
                   setMinuteMenuOpen(false);
                   setKlineRange(p.value);
                 }}
-                style={
-                  active
-                    ? {
-                        backgroundColor: 'var(--accent-soft)',
-                        color: 'var(--accent)',
-                      }
-                    : {
-                        color: 'var(--text-secondary)',
-                      }
-                }
-                className="press shrink-0 h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                className="kline-period-btn press shrink-0 h-7 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
               >
                 {p.label}
               </button>
@@ -184,6 +163,8 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
             type="button"
             data-testid="kline-more-minutes-btn"
             aria-expanded={minuteMenuOpen}
+            aria-pressed={Boolean(activeExtraMinute) || minuteMenuOpen}
+            data-active={activeExtraMinute || minuteMenuOpen ? 'true' : undefined}
             onClick={() => {
               setMinuteMenuOpen((v) => {
                 const next = !v;
@@ -191,12 +172,7 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
                 return next;
               });
             }}
-            style={
-              activeExtraMinute || minuteMenuOpen
-                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                : { color: 'var(--text-secondary)' }
-            }
-            className="press shrink-0 inline-flex items-center gap-0.5 h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            className="kline-period-btn press shrink-0 inline-flex items-center gap-0.5 h-7 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
           >
             <span>{activeExtraMinute ? activeExtraMinute.label : '分钟'}</span>
             <ChevronDown
@@ -208,10 +184,11 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
             <button
               type="button"
               data-testid="kline-extended-hours-btn"
+              aria-pressed={Boolean(extendedHours)}
+              data-active={extendedHours ? 'true' : undefined}
               onClick={onToggleExtendedHours}
               title="切换盘前、盘后与夜盘（24小时）分时/分钟 K 线"
-              style={chipStyle(Boolean(extendedHours))}
-              className="press shrink-0 inline-flex items-center h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+              className="kline-chip-btn press shrink-0 inline-flex items-center h-7 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
             >
               {extendedHours ? '盘前/夜盘' : '仅盘中'}
             </button>
@@ -225,8 +202,9 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
             data-testid="kline-scale-toggle-btn"
             onClick={handleCycleScale}
             title="切换 Y 轴坐标（线性 / 对数 / 百分比）"
-            style={chipStyle(effectiveScale !== 'normal')}
-            className="press shrink-0 inline-flex items-center h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
+            aria-pressed={effectiveScale !== 'normal'}
+            data-active={effectiveScale !== 'normal' ? 'true' : undefined}
+            className="kline-chip-btn press shrink-0 inline-flex items-center h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
           >
             {scaleLabel}
           </button>
@@ -237,8 +215,8 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
               type="button"
               onClick={() => setKlineCompare('')}
               title="点击取消叠加对比"
-              style={chipStyle(true)}
-              className="press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+              data-active="true"
+              className="kline-chip-btn press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
             >
               <span>对比 {activeCompareSymbol} ×</span>
             </button>
@@ -255,8 +233,9 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
               })
             }
             data-testid="kline-draw-toggle-btn"
-            style={chipStyle(drawBarOpen || Boolean(activeDrawTool) || drawingCount > 0)}
-            className="press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
+            aria-pressed={drawBarOpen}
+            data-active={drawBarOpen || Boolean(activeDrawTool) || drawingCount > 0 ? 'true' : undefined}
+            className="kline-chip-btn press shrink-0 inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
           >
             <Pencil className="h-3 w-3" />
             <span>画线</span>
@@ -275,8 +254,8 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
             type="button"
             onClick={() => setIndicatorModalOpen(true)}
             data-testid="kline-indicator-manager-btn"
-            style={chipStyle(activeIndicatorCount > 0)}
-            className="press shrink-0 inline-flex items-center gap-1.5 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
+            data-active={activeIndicatorCount > 0 ? 'true' : undefined}
+            className="kline-chip-btn press shrink-0 inline-flex items-center gap-1.5 h-7 rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
           >
             <SlidersHorizontal className="h-3 w-3" />
             <span>指标管理</span>
@@ -300,8 +279,9 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
             onClick={() => setIsFullscreen((v) => !v)}
             title={isFullscreen ? '退出全屏 (Esc)' : '全屏看盘'}
             aria-label={isFullscreen ? '退出全屏' : '全屏看盘'}
-            style={chipStyle(isFullscreen)}
-            className="press shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full cursor-pointer"
+            aria-pressed={isFullscreen}
+            data-active={isFullscreen ? 'true' : undefined}
+            className="kline-chip-btn press shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full cursor-pointer"
           >
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
@@ -325,24 +305,13 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={active}
+                  data-active={active ? 'true' : undefined}
                   onClick={() => {
                     setKlineRange(opt.value);
                     setMinuteMenuOpen(false);
                   }}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--accent-soft)',
-                          color: 'var(--accent)',
-                          boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent)',
-                        }
-                      : {
-                          backgroundColor: 'var(--surface-raised)',
-                          color: 'var(--text-secondary)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }
-                  }
-                  className="press h-8 sm:h-6 rounded-lg sm:rounded-full px-2 sm:px-3 text-xs sm:text-[11px] font-semibold whitespace-nowrap cursor-pointer text-center hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                  className="kline-chip-btn press h-8 sm:h-7 rounded-lg sm:rounded-full px-2 sm:px-3 text-xs sm:text-[11px] font-semibold whitespace-nowrap cursor-pointer text-center"
                 >
                   {opt.label}
                 </button>
@@ -352,9 +321,10 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
           {onToggleExtendedHours && (
             <button
               type="button"
+              aria-pressed={Boolean(extendedHours)}
+              data-active={extendedHours ? 'true' : undefined}
               onClick={onToggleExtendedHours}
-              style={chipStyle(Boolean(extendedHours))}
-              className="press self-end sm:self-auto shrink-0 inline-flex items-center h-6 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+              className="kline-chip-btn press self-end sm:self-auto shrink-0 inline-flex items-center h-7 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
             >
               盘前/盘后/夜盘：{extendedHours ? '已开启' : '关闭'}
             </button>
@@ -379,13 +349,10 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
                 <button
                   key={tool.id}
                   type="button"
+                  aria-pressed={active}
+                  data-active={active ? 'true' : undefined}
                   onClick={() => handleStartDrawing(tool.id)}
-                  style={
-                    active
-                      ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                      : { color: 'var(--text-secondary)' }
-                  }
-                  className="press inline-flex items-center gap-1 h-6 rounded-full px-2.5 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                  className="kline-period-btn press inline-flex items-center gap-1 h-7 rounded-full px-2.5 text-[11px] font-semibold cursor-pointer"
                 >
                   {tool.isMeasure && <Ruler className="h-3 w-3" />}
                   {tool.label}
@@ -402,8 +369,7 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
               disabled={drawingCount === 0}
               onClick={handleUndoDrawing}
               title="撤销上一条画线"
-              className="press inline-flex items-center gap-1 h-6 rounded-full px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40 disabled:cursor-default"
-              style={{ color: 'var(--text-secondary)' }}
+              className="kline-period-btn press inline-flex items-center gap-1 h-7 rounded-full px-2 text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default"
             >
               <Undo2 className="h-3 w-3" />
               撤销
@@ -411,10 +377,11 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
             <button
               type="button"
               disabled={drawingCount === 0}
+              aria-pressed={drawingsHidden}
+              data-active={drawingsHidden ? 'true' : undefined}
               onClick={() => setDrawingsHidden((v) => !v)}
               title={drawingsHidden ? '显示全部画线' : '暂时隐藏画线'}
-              className="press inline-flex items-center gap-1 h-6 rounded-full px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40 disabled:cursor-default"
-              style={{ color: drawingsHidden ? 'var(--accent)' : 'var(--text-secondary)' }}
+              className="kline-period-btn press inline-flex items-center gap-1 h-7 rounded-full px-2 text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default"
             >
               {drawingsHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
               {drawingsHidden ? '显示' : '隐藏'}
@@ -423,7 +390,7 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
               type="button"
               disabled={drawingCount === 0}
               onClick={handleClearDrawings}
-              className="press inline-flex items-center gap-1 h-6 rounded-full px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40 disabled:cursor-default"
+              className="press inline-flex items-center gap-1 h-7 rounded-full px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--status-danger-soft)] disabled:opacity-40 disabled:cursor-default"
               style={{ color: 'var(--status-danger)' }}
             >
               <Trash2 className="h-3 w-3" />

@@ -181,21 +181,38 @@ export const ToastHost: React.FC = () => {
     info: <Info className="h-4 w-4 shrink-0" style={{ color: 'var(--status-info)' }} />,
   };
 
+  const toneAccent = {
+    success: { color: 'var(--status-success)', bg: 'var(--status-success-soft)' },
+    danger: { color: 'var(--status-danger)', bg: 'var(--status-danger-soft)' },
+    warning: { color: 'var(--status-warning)', bg: 'var(--status-warning-soft)' },
+    info: { color: 'var(--status-info)', bg: 'var(--status-info-soft)' },
+  };
+
   return renderPortal(
     <div className="fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top)+12px)] md:left-auto md:translate-x-0 md:top-auto md:bottom-6 md:right-6 z-[75] flex flex-col gap-2 max-w-sm w-[calc(100vw-1.5rem)]">
       {toasts.map((t) => (
         <div
           key={t.id}
           role="status"
-          className="anim-pop glass-dock flex items-center gap-3 rounded-2xl px-4 py-3 text-sm"
+          className="anim-pop glass-dock relative overflow-hidden flex items-center gap-3 rounded-2xl pl-4 pr-3 py-3 text-sm"
         >
-          {iconMap[t.tone]}
+          <span
+            aria-hidden="true"
+            className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full"
+            style={{ backgroundColor: toneAccent[t.tone].color }}
+          />
+          <span
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl"
+            style={{ backgroundColor: toneAccent[t.tone].bg }}
+          >
+            {iconMap[t.tone]}
+          </span>
           <span className="flex-1 text-[13px] leading-snug font-medium">{t.message}</span>
           <button
             type="button"
             onClick={() => dismissToast(t.id)}
             aria-label="关闭提示"
-            className="p-1 rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
+            className="p-1 rounded-full cursor-pointer hover:bg-[var(--surface-hover)] transition-colors"
             style={{ color: 'var(--text-muted)' }}
           >
             <X className="h-3.5 w-3.5" />
@@ -212,9 +229,19 @@ export const ConfirmDialogHost: React.FC = () => {
   if (!confirmState) return null;
   return (
     <Modal open onClose={() => resolveConfirm(false)} title={confirmState.title} maxWidth="max-w-md" zIndexClass="z-[65]">
-      <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-        {confirmState.message}
-      </p>
+      <div className="flex items-start gap-3">
+        {confirmState.danger && (
+          <span
+            className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+            style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
+          >
+            <AlertTriangle className="h-4.5 w-4.5" />
+          </span>
+        )}
+        <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+          {confirmState.message}
+        </p>
+      </div>
       <div className="mt-6 grid grid-cols-2 sm:flex sm:justify-end gap-2.5">
         <Button variant="secondary" onClick={() => resolveConfirm(false)}>
           {confirmState.cancelLabel || '取消'}

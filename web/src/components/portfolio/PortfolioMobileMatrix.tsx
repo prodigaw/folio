@@ -144,16 +144,9 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                     onClick={() =>
                       setBrokerFilter((prev) => (prev === 'ALL' ? 'schwab' : prev === 'schwab' ? 'ibkr' : 'ALL'))
                     }
-                    className="press shrink-0 h-8 rounded-full px-2.5 text-[11.5px] font-semibold cursor-pointer"
-                    style={
-                      brokerFilter !== 'ALL'
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : {
-                            backgroundColor: 'var(--surface-subtle)',
-                            color: 'var(--text-secondary)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }
-                    }
+                    className="kline-chip-btn press shrink-0 h-8 rounded-full px-2.5 text-[11.5px] font-semibold cursor-pointer"
+                    data-active={brokerFilter !== 'ALL' ? 'true' : undefined}
+                    aria-pressed={brokerFilter !== 'ALL'}
                   >
                     {brokerFilter === 'ALL' ? '全券商' : brokerFilter.toUpperCase()}
                   </button>
@@ -163,16 +156,8 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                     onClick={() => setColOrderOpen((v) => !v)}
                     aria-label="自定义列顺序"
                     aria-expanded={colOrderOpen}
-                    className="press shrink-0 h-8 rounded-full px-2.5 inline-flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer"
-                    style={
-                      colOrderOpen
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : {
-                            backgroundColor: 'var(--surface-subtle)',
-                            color: 'var(--text-secondary)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }
-                    }
+                    data-active={colOrderOpen ? 'true' : undefined}
+                    className="kline-chip-btn press shrink-0 h-8 rounded-full px-2.5 inline-flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer"
                   >
                     <SlidersHorizontal className="h-3 w-3" />
                     <span>列序</span>
@@ -214,15 +199,17 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                         恢复默认
                       </button>
                     </div>
-                    <div className="space-y-1">
+                    <div
+                      className="rounded-xl overflow-hidden divide-y"
+                      style={{
+                        backgroundColor: 'var(--surface)',
+                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                      }}
+                    >
                       {activeMobileCols.map((colId, idx) => (
                         <div
                           key={colId}
-                          className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5"
-                          style={{
-                            backgroundColor: 'var(--surface)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }}
+                          className="flex items-center justify-between gap-2 px-2.5 py-2"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span
@@ -331,7 +318,7 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                         className="sticky left-0 z-[1] pl-2.5 pr-1.5 py-1.5"
                         style={{
                           backgroundColor: 'var(--surface-inset)',
-                          boxShadow: mobileScrolledX ? 'var(--sticky-col-shadow)' : undefined,
+                          boxShadow: mobileScrolledX ? '6px 0 12px -6px var(--sticky-col-shadow)' : undefined,
                           borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
                         }}
                       >
@@ -379,8 +366,10 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                             <div
                               className="sticky left-0 z-[1] min-w-0 pl-2.5 pr-1.5 py-2.5"
                               style={{
-                                backgroundColor: activeRow ? 'var(--surface-raised)' : 'var(--bg)',
-                                boxShadow: mobileScrolledX ? 'var(--sticky-col-shadow)' : undefined,
+                                backgroundColor: activeRow
+                                  ? 'color-mix(in srgb, var(--accent) 11%, var(--bg))'
+                                  : 'var(--bg)',
+                                boxShadow: mobileScrolledX ? '6px 0 12px -6px var(--sticky-col-shadow)' : undefined,
                                 borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
                               }}
                             >

@@ -105,7 +105,7 @@ const SURFACE_SKINS: SkinOption[] = [
     sublabel: '清冷玉瓷银灰',
     bg: '#f5f7fa',
     surface: '#ffffff',
-    ink: '#111827',
+    ink: '#0f172a',
     border: '#d5dde7',
     modeTag: '浅',
   },
@@ -114,8 +114,8 @@ const SURFACE_SKINS: SkinOption[] = [
     label: '深石墨 Graphite',
     sublabel: '温润曜石炭黑',
     bg: '#0e0e0d',
-    surface: '#161614',
-    ink: '#f3f1ec',
+    surface: '#151412',
+    ink: '#f4f1ea',
     border: '#2c2a26',
     modeTag: '深',
   },
@@ -124,23 +124,24 @@ const SURFACE_SKINS: SkinOption[] = [
     label: '午夜蓝 Midnight',
     sublabel: '深海量化终端',
     bg: '#0b1120',
-    surface: '#111a2e',
-    ink: '#eef2f9',
+    surface: '#111827',
+    ink: '#f1f5f9',
     border: '#24324d',
     modeTag: '深',
   },
 ];
 
-const ACCENT_PRESETS: Array<{ id: AccentPreset; label: string; swatch: string }> = [
-  { id: 'bronze', label: '古铜金', swatch: '#8a5d24' },
-  { id: 'obsidian', label: '炭墨', swatch: '#3f3b36' },
-  { id: 'cobalt', label: '钴蓝', swatch: '#2457a6' },
-  { id: 'emerald', label: '翡翠', swatch: '#0f766e' },
+const ACCENT_PRESETS: Array<{ id: AccentPreset; label: string; swatchLight: string; swatchDark: string }> = [
+  { id: 'bronze', label: '古铜金', swatchLight: '#8a5d24', swatchDark: '#d9a760' },
+  { id: 'obsidian', label: '炭墨', swatchLight: '#3f3b36', swatchDark: '#d4cfc7' },
+  { id: 'cobalt', label: '钴蓝', swatchLight: '#2457a6', swatchDark: '#60a5fa' },
+  { id: 'emerald', label: '翡翠', swatchLight: '#0f766e', swatchDark: '#2dd4bf' },
 ];
 
 export const SettingsAppearanceSection: React.FC = () => {
   const {
     theme,
+    resolvedTheme,
     setTheme,
     activeSkin,
     setSurfaceSkin,
@@ -305,7 +306,10 @@ export const SettingsAppearanceSection: React.FC = () => {
               >
                 <span
                   className="h-2.5 w-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: preset.swatch }}
+                  style={{
+                    backgroundColor: resolvedTheme === 'dark' ? preset.swatchDark : preset.swatchLight,
+                    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent)',
+                  }}
                 />
                 <span>{preset.label}</span>
               </button>

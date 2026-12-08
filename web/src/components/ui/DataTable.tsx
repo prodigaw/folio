@@ -162,7 +162,7 @@ export function ColumnVisibilityMenu<K extends string>({
   ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; placeAbove: boolean } | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuId = useId();
@@ -172,10 +172,13 @@ export function ColumnVisibilityMenu<K extends string>({
     if (!el || typeof window === 'undefined') return;
     const rect = el.getBoundingClientRect();
     const width = 220;
+    const estH = Math.min(310, columns.length * 32 + 52);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const placeAbove = spaceBelow < estH && rect.top > estH;
     const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-    const top = Math.min(window.innerHeight - 16, rect.bottom + 6);
-    setCoords({ top, left });
-  }, []);
+    const top = placeAbove ? Math.max(8, rect.top - 6) : Math.min(window.innerHeight - 16, rect.bottom + 6);
+    setCoords({ top, left, placeAbove });
+  }, [columns.length]);
 
   useLayoutEffect(() => {
     if (open) updatePos();
@@ -250,7 +253,11 @@ export function ColumnVisibilityMenu<K extends string>({
             id={menuId}
             data-testid="desktop-column-picker-menu"
             className="anim-pop popover-surface fixed z-[70] w-[220px] rounded-[12px] p-2 space-y-1.5"
-            style={{ top: coords.top, left: coords.left }}
+            style={{
+              top: coords.top,
+              left: coords.left,
+              transform: coords.placeAbove ? 'translateY(-100%)' : undefined,
+            }}
           >
             <div className="flex items-center justify-between px-2 py-1" style={{ borderBottom: '1px solid var(--border)' }}>
               <span className="text-[11.5px] font-semibold" style={{ color: 'var(--text-secondary)' }}>

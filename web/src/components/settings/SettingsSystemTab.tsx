@@ -175,7 +175,7 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
               <Badge tone="info">Streamable HTTP MCP</Badge>
               <Badge tone="neutral">OpenAPI 3.1</Badge>
               <Badge tone="neutral">llms.txt 自动发现</Badge>
-              <span className="ml-auto text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="sm:ml-auto text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                 支持网页在线创建/吊销密钥与免代码试调
               </span>
             </div>
@@ -269,11 +269,11 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
             icon={<Wifi className="h-4 w-4" />}
           >
             <div className="space-y-5">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div
-                  className="rounded-2xl p-3.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+              <div
+                className="grid grid-cols-2 lg:grid-cols-4 rounded-[var(--radius-card)] overflow-hidden"
+                style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+              >
+                <div className="p-3.5">
                   <StatTile
                     size="md"
                     label="SSE 实时通道"
@@ -282,10 +282,7 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                     hint={`${state?.status?.sse_clients ?? 0} 个活跃客户端`}
                   />
                 </div>
-                <div
-                  className="rounded-2xl p-3.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="p-3.5 border-l">
                   <StatTile
                     size="md"
                     label="行情源 / 覆盖"
@@ -293,10 +290,7 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                     hint={`已定价 ${state?.status?.quotes?.priced ?? 0} / ${state?.status?.quotes?.total ?? 0}`}
                   />
                 </div>
-                <div
-                  className="rounded-2xl p-3.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="p-3.5 border-t lg:border-t-0 lg:border-l">
                   <StatTile
                     size="md"
                     label="moomoo 自选分组"
@@ -304,10 +298,7 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                     hint={`池内 ${state?.status?.moomoo?.present ?? 0} 项标的`}
                   />
                 </div>
-                <div
-                  className="rounded-2xl p-3.5"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="p-3.5 border-t lg:border-t-0 border-l">
                   <StatTile
                     size="md"
                     label="服务端版本"
@@ -318,10 +309,7 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
               </div>
 
               {metricsData && (
-                <div
-                  className="rounded-2xl p-4 space-y-3"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="border-t pt-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[13px] font-semibold flex items-center gap-2">
                       <Gauge className="h-4 w-4" style={{ color: 'var(--accent)' }} />
@@ -337,51 +325,51 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                       Prometheus /metrics ↗
                     </a>
                   </div>
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    <StatTile
-                      size="md"
-                      label="HTTP 请求 / 平均耗时"
-                      value={`${metricsData.http_requests_total}`}
-                      hint={`平均 ${metricsData.http_avg_latency_ms} ms`}
-                    />
-                    <StatTile
-                      size="md"
-                      label="读模型缓存命中率"
-                      value={`${metricsData.portfolio_hit_rate_pct}%`}
-                      valueColor="var(--status-success)"
-                      hint="内存快照直出"
-                    />
-                    <StatTile
-                      size="md"
-                      label="SQLite 写入 / 均耗"
-                      value={`${metricsData.sqlite_writes_total}`}
-                      hint={`均耗 ${metricsData.sqlite_avg_write_ms} ms`}
-                    />
-                    <StatTile
-                      size="md"
-                      label="Go 堆内存 / 协程"
-                      value={`${metricsData.heap_alloc_mb} MB`}
-                      hint={`${metricsData.goroutines} Goroutines`}
-                    />
+                  <div className="grid grid-cols-2 lg:grid-cols-4">
+                    <div className="pr-3 py-1">
+                      <StatTile
+                        size="md"
+                        label="HTTP 请求 / 平均耗时"
+                        value={`${metricsData.http_requests_total}`}
+                        hint={`平均 ${metricsData.http_avg_latency_ms} ms`}
+                      />
+                    </div>
+                    <div className="px-3 py-1 border-l">
+                      <StatTile
+                        size="md"
+                        label="读模型缓存命中率"
+                        value={`${metricsData.portfolio_hit_rate_pct}%`}
+                        valueColor="var(--status-success)"
+                        hint="内存快照直出"
+                      />
+                    </div>
+                    <div className="pr-3 lg:px-3 py-1 border-t lg:border-t-0 lg:border-l">
+                      <StatTile
+                        size="md"
+                        label="SQLite 写入 / 均耗"
+                        value={`${metricsData.sqlite_writes_total}`}
+                        hint={`均耗 ${metricsData.sqlite_avg_write_ms} ms`}
+                      />
+                    </div>
+                    <div className="px-3 py-1 border-t lg:border-t-0 border-l">
+                      <StatTile
+                        size="md"
+                        label="Go 堆内存 / 协程"
+                        value={`${metricsData.heap_alloc_mb} MB`}
+                        hint={`${metricsData.goroutines} Goroutines`}
+                      />
+                    </div>
                   </div>
                 </div>
               )}
 
-              <div className="space-y-2.5">
+              <div className="border-t pt-4 space-y-2">
                 <div className="eyebrow">最近 10 条系统审计事件</div>
-                <ul
-                  className="rounded-2xl overflow-hidden divide-y"
-                  style={{
-                    backgroundColor: 'var(--surface-subtle)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
+                <ul className="divide-y -mx-2">
                   {(state?.events ?? []).slice(0, 10).map((ev) => (
                     <li
                       key={ev.id}
-                      className="row-hover flex items-center justify-between gap-3 px-4 py-3 text-[12.5px]"
-                      style={{ borderColor: 'var(--border)' }}
+                      className="row-hover flex items-center justify-between gap-3 px-2.5 py-2.5 text-[12.5px]"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Badge tone={ev.level === 'error' ? 'danger' : ev.level === 'warn' ? 'warning' : 'neutral'}>

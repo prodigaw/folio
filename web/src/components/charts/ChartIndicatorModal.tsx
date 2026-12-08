@@ -353,7 +353,7 @@ export const ChartIndicatorModal: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <div
-              className="inline-flex items-center gap-1.5 rounded-full px-2.5 h-7 text-[11.5px] font-medium"
+              className="inline-flex items-center gap-2 rounded-full pl-3 pr-1.5 py-1 text-[11.5px] font-medium"
               style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
               <Clock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -362,7 +362,7 @@ export const ChartIndicatorModal: React.FC<{
             </div>
             <span
               data-testid="kline-timezone-label"
-              className="inline-flex items-center gap-1 rounded-full px-2.5 h-7 text-[11px] font-medium"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 h-[34px] text-[11.5px] font-medium"
               style={{
                 backgroundColor: 'var(--surface-subtle)',
                 color: 'var(--text-muted)',
@@ -543,7 +543,7 @@ export const ChartIndicatorModal: React.FC<{
                         type="button"
                         onClick={() => setSubInd2(opt.value)}
                         style={pillBtnStyle(subInd2 === opt.value)}
-                        className="press h-6 rounded-full px-2.5 text-[11px] font-semibold cursor-pointer"
+                        className="press h-7 rounded-full px-2.5 text-[11.5px] font-semibold cursor-pointer"
                       >
                         {opt.shortLabel}
                       </button>

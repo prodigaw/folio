@@ -153,7 +153,7 @@ export const WorkspaceGrid: React.FC<{
           data-testid="layout-studio-toolbar"
           className="anim-pop sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top)+8px)] z-[25] rounded-2xl px-3.5 py-2.5 glass-dock"
           style={{
-            boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--border-strong)), var(--shadow-popover)',
+            borderColor: 'color-mix(in srgb, var(--accent) 45%, var(--border-strong))',
           }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -566,7 +566,7 @@ const WidgetFrame: React.FC<{
                     className="num rounded-full px-1.5 h-5 text-[10.5px] font-semibold cursor-pointer transition-colors"
                     style={
                       activeSpan === sp
-                        ? { backgroundColor: 'var(--accent)', color: '#fff' }
+                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
                         : { color: 'var(--text-muted)' }
                     }
                   >
@@ -656,9 +656,6 @@ const WidgetFrame: React.FC<{
         </div>
       )}
 
-      {activeSpan >= 1 && (
-        <span className="hidden" aria-hidden="true" />
-      )}
       {widget.collapsed ? (
         <div
           className="card-surface relative overflow-hidden px-4 py-3 flex items-center justify-between gap-3 text-[13px]"

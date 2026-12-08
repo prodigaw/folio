@@ -8,8 +8,10 @@ import {
   KeyRound,
   Layers,
   Lock,
+  Moon,
   ShieldCheck,
   Sparkles,
+  Sun,
   User,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -17,13 +19,13 @@ import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { clearOwnerWorkspaceCache } from '../context/WorkspaceLayoutContext';
 import { clearCachedState } from '../hooks/useAppQueries';
-import { AlertBanner, Badge, Button } from '../components/ui/Primitives';
+import { AlertBanner, Badge, Button, IconButton } from '../components/ui/Primitives';
 import { BrandMark } from '../components/ui/BrandMark';
 
 export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = true }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { toast } = usePreferences();
+  const { toast, resolvedTheme, setTheme } = usePreferences();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -99,6 +101,22 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
         }}
       />
 
+      {/* Corner Theme Switcher */}
+      <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-20 safe-top">
+        <IconButton
+          size="md"
+          label={resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'}
+          onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          className="rounded-full"
+          style={{
+            backgroundColor: 'var(--surface)',
+            boxShadow: 'inset 0 0 0 1px var(--border), var(--shadow-control)',
+          }}
+        >
+          {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </IconButton>
+      </div>
+
       <div className="anim-page relative z-10 w-full max-w-[960px] grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-stretch">
         {/* ==================== Left Brand & Architecture Showcase ==================== */}
         <section className="hero-surface lg:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-between gap-6">
@@ -158,10 +176,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
           </div>
 
           {/* Security & Sandbox Highlights (hairline ledger rows) */}
-          <div
-            className="hidden sm:block divide-y pt-2"
-            style={{ borderTop: '1px solid var(--border)', borderColor: 'var(--border)' }}
-          >
+          <div className="hidden sm:block divide-y border-t pt-2">
             {[
               {
                 icon: <Lock className="h-3.5 w-3.5" />,

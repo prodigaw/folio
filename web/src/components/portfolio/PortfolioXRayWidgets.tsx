@@ -215,28 +215,25 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
       ) : (
         <div className="space-y-4">
           {xrayData && (
-            <div
-              className="grid grid-cols-2 sm:grid-cols-4 pb-3.5"
-              style={{ borderBottom: '1px solid var(--border)' }}
-            >
-              <div className="pr-3 py-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 border-b pb-3">
+              <div className="pr-3 py-1.5">
                 <StatTile
                   label="穿透总市值"
                   value={fmtMoney(xrayData.total_value, privacy)}
                   hint={residualHint}
                 />
               </div>
-              <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
+              <div className="px-3 py-1.5 border-l">
                 <StatTile label="直接持仓暴露" value={fmtMoney(xrayData.direct_value, privacy)} />
               </div>
-              <div className="pr-3 sm:px-3 py-1 sm:border-l" style={{ borderColor: 'var(--border)' }}>
+              <div className="pr-3 sm:px-3 py-1.5 border-t sm:border-t-0 sm:border-l">
                 <StatTile
                   label="ETF 底层穿透"
                   value={fmtMoney(xrayData.indirect_value, privacy)}
                   valueColor="var(--accent)"
                 />
               </div>
-              <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
+              <div className="px-3 py-1.5 border-t sm:border-t-0 border-l">
                 <StatTile
                   label="直持/ETF 重叠"
                   value={`${xrayData.overlap_count} 只`}
@@ -251,10 +248,7 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
           )}
 
           {funds.length > 0 && (
-            <div
-              className="rounded-2xl p-4 space-y-3"
-              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
+            <div className="border-b pb-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-[13px] font-semibold">ETF / 基金穿透覆盖与数据源明细</div>
@@ -273,8 +267,8 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                     key={f.symbol}
                     type="button"
                     onClick={() => navigate(`/research/${encodeURIComponent(f.symbol)}`)}
-                    className="press rounded-xl p-3 text-left space-y-2 transition-colors cursor-pointer"
-                    style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    className="press rounded-[var(--radius-control)] p-3 text-left space-y-2 transition-colors cursor-pointer hover:bg-[var(--surface-hover)]"
+                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -318,7 +312,11 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
               {unpenetrated.length > 0 && (
                 <div
                   className="rounded-xl px-3 py-2 flex items-start gap-2 text-[11.5px]"
-                  style={{ backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }}
+                  style={{
+                    backgroundColor: 'var(--status-warning-soft)',
+                    color: 'var(--status-warning)',
+                    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-warning) 24%, transparent)',
+                  }}
                 >
                   <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                   <div>
@@ -334,90 +332,109 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
           )}
 
           {xrayData && (xrayData.health_check || xrayData.fee_summary) && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-              {xrayData.health_check && (
-                <div
-                  className="lg:col-span-7 rounded-2xl p-4 space-y-3"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[13px] font-semibold">组合健康度体检评分</div>
-                      <p className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                        {xrayData.health_check.summary}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className="num text-[22px] font-bold tracking-tight"
-                        style={{
-                          color:
-                            xrayData.health_check.score >= 80
-                              ? 'var(--status-success)'
-                              : xrayData.health_check.score >= 65
-                                ? 'var(--status-warning)'
-                                : 'var(--status-danger)',
-                        }}
-                      >
-                        {xrayData.health_check.score}
-                      </span>
-                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        / 100
-                      </span>
-                      <Badge
-                        tone={
-                          xrayData.health_check.score >= 80
-                            ? 'success'
-                            : xrayData.health_check.score >= 65
-                              ? 'warning'
-                              : 'danger'
-                        }
-                      >
-                        {xrayData.health_check.grade}
-                      </Badge>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    {xrayData.health_check.checks.map((ck) => {
-                      const tone =
-                        ck.status === 'good' ? 'success' : ck.status === 'warn' ? 'warning' : 'danger';
-                      return (
-                        <div
-                          key={ck.key}
-                          className="rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
-                          style={{ backgroundColor: 'var(--surface)' }}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <Badge tone={tone} dot>
-                                {ck.title}
-                              </Badge>
-                              <span className="num font-semibold" style={{ color: 'var(--text)' }}>
-                                {ck.value_text}
-                              </span>
-                            </div>
-                            <div className="text-[11.5px] mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                              {ck.advice}
-                            </div>
-                          </div>
-                          <span
-                            className="num text-[11.5px] font-semibold shrink-0 self-end sm:self-center"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            {ck.score}/{ck.max_score}
+            <div className="grid grid-cols-1 lg:grid-cols-12 border-b pb-4 gap-5 lg:gap-0">
+              {xrayData.health_check && (() => {
+                const hc = xrayData.health_check;
+                const scoreColor =
+                  hc.score >= 80
+                    ? 'var(--status-success)'
+                    : hc.score >= 65
+                      ? 'var(--status-warning)'
+                      : 'var(--status-danger)';
+                const scoreTone = hc.score >= 80 ? 'success' : hc.score >= 65 ? 'warning' : 'danger';
+                const radius = 17;
+                const circ = 2 * Math.PI * radius;
+                const pct = Math.max(0, Math.min(100, hc.score)) / 100;
+                return (
+                  <div
+                    className={`${
+                      xrayData.fee_summary ? 'lg:col-span-7 lg:pr-5' : 'lg:col-span-12'
+                    } space-y-2.5`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">组合健康度体检评分</div>
+                        <p className="text-[11.5px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {hc.summary}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true" className="-rotate-90 shrink-0">
+                          <circle
+                            cx="21"
+                            cy="21"
+                            r={radius}
+                            fill="none"
+                            stroke="var(--surface-inset)"
+                            strokeWidth="3.5"
+                          />
+                          <circle
+                            cx="21"
+                            cy="21"
+                            r={radius}
+                            fill="none"
+                            stroke={scoreColor}
+                            strokeWidth="3.5"
+                            strokeLinecap="round"
+                            strokeDasharray={circ}
+                            strokeDashoffset={circ * (1 - pct)}
+                          />
+                        </svg>
+                        <div className="flex items-baseline gap-1">
+                          <span className="num text-[22px] font-bold tracking-tight" style={{ color: scoreColor }}>
+                            {hc.score}
+                          </span>
+                          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                            / 100
                           </span>
                         </div>
-                      );
-                    })}
+                        <Badge tone={scoreTone}>{hc.grade}</Badge>
+                      </div>
+                    </div>
+
+                    <div className="divide-y border-t">
+                      {hc.checks.map((ck) => {
+                        const tone =
+                          ck.status === 'good' ? 'success' : ck.status === 'warn' ? 'warning' : 'danger';
+                        return (
+                          <div
+                            key={ck.key}
+                            className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <Badge tone={tone} dot>
+                                  {ck.title}
+                                </Badge>
+                                <span className="num font-semibold" style={{ color: 'var(--text)' }}>
+                                  {ck.value_text}
+                                </span>
+                              </div>
+                              <div className="text-[11.5px] mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                {ck.advice}
+                              </div>
+                            </div>
+                            <span
+                              className="num text-[11.5px] font-semibold shrink-0 self-end sm:self-center"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              {ck.score}/{ck.max_score}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {xrayData.fee_summary && (
                 <div
-                  className="lg:col-span-5 rounded-2xl p-4 space-y-3 flex flex-col justify-between"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  className={`${
+                    xrayData.health_check
+                      ? 'lg:col-span-5 border-t pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5'
+                      : 'lg:col-span-12'
+                  } space-y-3 flex flex-col justify-between`}
                 >
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -440,8 +457,11 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                       </Badge>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--surface)' }}>
+                    <div
+                      className="grid grid-cols-2 divide-x rounded-[var(--radius-control)]"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <div className="p-3">
                         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           预估年管理费
                         </div>
@@ -449,7 +469,7 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                           {fmtMoney(xrayData.fee_summary.est_annual_fee_usd, privacy)}
                         </div>
                       </div>
-                      <div className="rounded-xl p-3" style={{ backgroundColor: 'var(--surface)' }}>
+                      <div className="p-3">
                         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           组合综合费率
                         </div>
@@ -460,25 +480,26 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                     </div>
 
                     {funds.filter((f) => f.expense_ratio_pct != null).length > 0 && (
-                      <div className="space-y-1.5">
+                      <div className="space-y-1">
                         <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                           单只 ETF 费率明细
                         </div>
-                        {funds
-                          .filter((f) => f.expense_ratio_pct != null)
-                          .slice(0, 6)
-                          .map((f) => (
-                            <div
-                              key={f.symbol}
-                              className="flex items-center justify-between gap-2 text-xs rounded-lg px-2.5 py-1.5"
-                              style={{ backgroundColor: 'var(--surface)' }}
-                            >
-                              <span className="num font-semibold">{f.symbol}</span>
-                              <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                                {f.expense_ratio_pct!.toFixed(2)}% · 约 {fmtMoney(f.annual_fee_usd ?? 0, privacy)}/年
-                              </span>
-                            </div>
-                          ))}
+                        <div className="divide-y border-t">
+                          {funds
+                            .filter((f) => f.expense_ratio_pct != null)
+                            .slice(0, 6)
+                            .map((f) => (
+                              <div
+                                key={f.symbol}
+                                className="flex items-center justify-between gap-2 text-xs py-1.5"
+                              >
+                                <span className="num font-semibold">{f.symbol}</span>
+                                <span className="num text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                                  {f.expense_ratio_pct!.toFixed(2)}% · 约 {fmtMoney(f.annual_fee_usd ?? 0, privacy)}/年
+                                </span>
+                              </div>
+                            ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -486,7 +507,11 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                   {(xrayData.fee_summary.optimization_tips ?? []).length > 0 && (
                     <div
                       className="rounded-xl p-3 space-y-1 text-[11.5px]"
-                      style={{ backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }}
+                      style={{
+                        backgroundColor: 'var(--status-warning-soft)',
+                        color: 'var(--status-warning)',
+                        boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-warning) 24%, transparent)',
+                      }}
                     >
                       <div className="font-semibold">低费率替代建议</div>
                       {xrayData.fee_summary.optimization_tips!.map((tip, i) => (
@@ -514,18 +539,28 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                       <button
                         key={chip.key}
                         type="button"
+                        aria-pressed={active}
+                        data-active={active ? 'true' : undefined}
                         onClick={() => {
                           setKindFilter(chip.key);
                           setShowAll(false);
                         }}
-                        className="press rounded-full px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer"
-                        style={{
-                          backgroundColor: active ? 'var(--accent)' : 'var(--surface-subtle)',
-                          color: active ? '#ffffff' : 'var(--text-secondary)',
-                          boxShadow: active ? 'none' : 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="filter-chip"
                       >
-                        {chip.label} <span className="num opacity-80">{chip.count}</span>
+                        {chip.label}{' '}
+                        <span
+                          className="num text-[10px] rounded-full px-1.5 leading-[15px]"
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: 'color-mix(in srgb, var(--cta-text) 18%, transparent)',
+                                  color: 'var(--cta-text)',
+                                }
+                              : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }
+                          }
+                        >
+                          {chip.count}
+                        </span>
                       </button>
                     );
                   })}
@@ -574,7 +609,18 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                       return (
                         <tr
                           key={`${s.kind}:${s.symbol}`}
+                          tabIndex={clickable ? 0 : undefined}
                           onClick={() => clickable && navigate(`/research/${encodeURIComponent(s.symbol)}`)}
+                          onKeyDown={
+                            clickable
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    navigate(`/research/${encodeURIComponent(s.symbol)}`);
+                                  }
+                                }
+                              : undefined
+                          }
                           className={clickable ? 'cursor-pointer' : ''}
                         >
                           <td>
@@ -627,8 +673,8 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                 </table>
               </div>
 
-              {/* Mobile X-Ray Stacked Cards */}
-              <div className="md:hidden space-y-2.5">
+              {/* Mobile X-Ray Editorial Hairline Rows */}
+              <div className="md:hidden divide-y border-t -mx-2">
                 {visibleStocks.map((s) => {
                   const km = getKindMeta(s.kind);
                   const dispCode = formatStockCodeDisplay(s.symbol, s.kind);
@@ -636,12 +682,20 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                   return (
                     <div
                       key={`${s.kind}:${s.symbol}`}
+                      role={clickable ? 'button' : undefined}
+                      tabIndex={clickable ? 0 : undefined}
                       onClick={() => clickable && navigate(`/research/${encodeURIComponent(s.symbol)}`)}
-                      className={`rounded-2xl p-3.5 space-y-2.5 ${clickable ? 'cursor-pointer' : ''}`}
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
+                      onKeyDown={
+                        clickable
+                          ? (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                navigate(`/research/${encodeURIComponent(s.symbol)}`);
+                              }
+                            }
+                          : undefined
+                      }
+                      className={`px-2.5 py-3 space-y-2 ${clickable ? 'row-hover cursor-pointer' : ''}`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -657,21 +711,18 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="num text-[16px] font-bold">{s.weight_pct.toFixed(2)}%</div>
+                          <div className="num text-[15px] font-bold">{s.weight_pct.toFixed(2)}%</div>
                           <WeightBar pct={s.weight_pct} className="w-14" />
                         </div>
                       </div>
 
-                      <div
-                        className="grid grid-cols-2 gap-2 pt-2 text-xs"
-                        style={{ borderTop: '1px solid var(--border)' }}
-                      >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div>
-                          <span style={{ color: 'var(--text-muted)' }}>直持：</span>
+                          <span style={{ color: 'var(--text-muted)' }}>直持 </span>
                           <span className="num font-semibold">{fmtMoney(s.direct, privacy)}</span>
                         </div>
-                        <div className="text-right">
-                          <span style={{ color: 'var(--text-muted)' }}>ETF穿透：</span>
+                        <div>
+                          <span style={{ color: 'var(--text-muted)' }}>ETF穿透 </span>
                           <span className="num font-semibold">{fmtMoney(s.indirect, privacy)}</span>
                         </div>
                       </div>
@@ -682,7 +733,7 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                             <span
                               key={v.fund}
                               className="num rounded-full px-2 py-0.5 text-[11px] font-medium"
-                              style={{ backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }}
+                              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
                             >
                               来自 {v.fund}
                             </span>

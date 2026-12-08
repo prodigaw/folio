@@ -406,13 +406,18 @@ export const PortfolioPage: React.FC<{
         type="button"
         onClick={() => toggleSort(key)}
         aria-label={`按${label}排序`}
-        className={`inline-flex items-center gap-0.5 cursor-pointer select-none transition-colors hover:opacity-90 ${
+        className={`group inline-flex items-center gap-0.5 cursor-pointer select-none transition-colors hover:text-[var(--text)] ${
           align === 'right' ? 'justify-end w-full' : 'justify-start'
         }`}
         style={{ color: active ? 'var(--accent)' : 'inherit' }}
       >
         <span>{label}</span>
-        <span aria-hidden="true" className="text-[9.5px] leading-none opacity-80">
+        <span
+          aria-hidden="true"
+          className={`text-[9.5px] leading-none transition-opacity ${
+            active ? 'opacity-100' : 'opacity-35 group-hover:opacity-75'
+          }`}
+        >
           {active ? (sortDir === 'desc' ? '↓' : '↑') : '⇅'}
         </span>
       </button>

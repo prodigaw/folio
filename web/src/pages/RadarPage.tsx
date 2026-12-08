@@ -295,17 +295,14 @@ export const RadarPage: React.FC<{
                     <div className="eyebrow flex items-center gap-1.5" style={{ color: 'var(--status-warning)' }}>
                       <Flame className="h-3.5 w-3.5" /> Form 4 高管内幕交易提醒
                     </div>
-                    <div className="grid grid-cols-1 @[640px]:grid-cols-2 divide-y @[640px]:divide-y-0 gap-x-4" style={{ borderColor: 'var(--border)' }}>
+                    <div className="grid grid-cols-1 @[640px]:grid-cols-2 gap-x-4 border-t">
                       {radar!.smart_money.slice(0, 4).map((s, i) => (
                         <button
                           key={i}
                           type="button"
                           {...getPrefetchHandlers(s.symbol)}
                           onClick={() => onQuickPeek(s.symbol)}
-                          className="press row-hover text-left rounded-[10px] px-2.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer min-h-[50px]"
-                          style={{
-                            borderBottom: '1px solid var(--border)',
-                          }}
+                          className="press row-hover text-left px-2.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer min-h-[50px] border-b"
                         >
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             <TickerBadge symbol={s.symbol} size="sm" />
@@ -451,10 +448,7 @@ export const RadarPage: React.FC<{
                       type="button"
                       {...getPrefetchHandlers(item.symbol)}
                       onClick={() => onQuickPeek(item.symbol)}
-                      className="press row-hover relative flex items-center justify-between gap-3 rounded-[8px] px-2.5 py-2.5 cursor-pointer min-h-[54px] overflow-hidden"
-                      style={{
-                        borderBottom: '1px solid var(--border)',
-                      }}
+                      className="press row-hover relative flex items-center justify-between gap-3 px-2.5 py-2.5 cursor-pointer min-h-[54px] overflow-hidden border-b"
                     >
                       <span
                         aria-hidden="true"
@@ -533,7 +527,7 @@ export const RadarPage: React.FC<{
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                  <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                  <div className="divide-y">
                     {gainers.length === 0 ? (
                       <div
                         className="py-6 text-center text-xs"
@@ -548,8 +542,7 @@ export const RadarPage: React.FC<{
                           type="button"
                           {...getPrefetchHandlers(g.symbol)}
                           onClick={() => navigate(`/research/${encodeURIComponent(g.symbol)}`)}
-                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-[8px] px-2 py-2.5 cursor-pointer min-h-[44px]"
-                          style={{ borderColor: 'var(--border)' }}
+                          className="press row-hover w-full flex items-center justify-between gap-2 px-2 py-2.5 cursor-pointer min-h-[44px]"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
@@ -578,7 +571,7 @@ export const RadarPage: React.FC<{
                     )}
                   </div>
 
-                  <div className="divide-y sm:pl-5 sm:border-l" style={{ borderColor: 'var(--border)' }}>
+                  <div className="divide-y sm:pl-5 sm:border-l">
                     {losers.length === 0 ? (
                       <div
                         className="py-6 text-center text-xs"
@@ -593,8 +586,7 @@ export const RadarPage: React.FC<{
                           type="button"
                           {...getPrefetchHandlers(l.symbol)}
                           onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
-                          className="press row-hover w-full flex items-center justify-between gap-2 rounded-[8px] px-2 py-2.5 cursor-pointer min-h-[44px]"
-                          style={{ borderColor: 'var(--border)' }}
+                          className="press row-hover w-full flex items-center justify-between gap-2 px-2 py-2.5 cursor-pointer min-h-[44px]"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="num text-[11px] font-semibold w-4 text-left" style={{ color: 'var(--text-muted)' }}>
@@ -793,7 +785,10 @@ export const RadarPage: React.FC<{
                           onDoubleClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              navigate(`/research/${encodeURIComponent(it.symbol)}`);
+                            } else if (e.key === ' ') {
                               e.preventDefault();
                               onQuickPeek(it.symbol);
                             }
@@ -1033,15 +1028,14 @@ export const RadarPage: React.FC<{
                   {gainers.length === 0 ? (
                     <EmptyState compact title="今日暂无上涨持仓" />
                   ) : (
-                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                    <div className="divide-y">
                       {gainers.map((p) => (
                         <button
                           key={p.symbol}
                           type="button"
                           {...getPrefetchHandlers(p.symbol)}
                           onClick={() => onQuickPeek(p.symbol)}
-                          className="press row-hover w-full flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 cursor-pointer"
-                          style={{ borderColor: 'var(--border)' }}
+                          className="press row-hover w-full flex items-center justify-between gap-3 px-2 py-2.5 cursor-pointer"
                         >
                           <div className="text-left min-w-0">
                             <span className="num text-[13.5px] font-bold tracking-tight">{p.symbol}</span>
@@ -1070,15 +1064,14 @@ export const RadarPage: React.FC<{
                   {losers.length === 0 ? (
                     <EmptyState compact title="今日暂无下跌持仓" />
                   ) : (
-                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                    <div className="divide-y">
                       {losers.map((p) => (
                         <button
                           key={p.symbol}
                           type="button"
                           {...getPrefetchHandlers(p.symbol)}
                           onClick={() => onQuickPeek(p.symbol)}
-                          className="press row-hover w-full flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 cursor-pointer"
-                          style={{ borderColor: 'var(--border)' }}
+                          className="press row-hover w-full flex items-center justify-between gap-3 px-2 py-2.5 cursor-pointer"
                         >
                           <div className="text-left min-w-0">
                             <span className="num text-[13.5px] font-bold tracking-tight">{p.symbol}</span>

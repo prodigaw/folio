@@ -13,6 +13,7 @@ import {
   FlaskConical,
   LayoutGrid,
   Loader2,
+  Palette,
   PlusCircle,
   Radar,
   RefreshCw,
@@ -21,6 +22,8 @@ import {
   SlidersHorizontal,
   SunMoon,
   Terminal,
+  TrendingUp,
+  Type,
   Upload,
   X,
 } from 'lucide-react';
@@ -77,7 +80,18 @@ export const CommandPalette: React.FC<{
   onOpenTrade,
 }) => {
   const navigate = useNavigate();
-  const { togglePrivacy, cycleTheme } = usePreferences();
+  const {
+    privacy,
+    togglePrivacy,
+    cycleTheme,
+    updown,
+    setUpdown,
+    activeSkin,
+    setSurfaceSkin,
+    editorialSerif,
+    setEditorialSerif,
+    toast,
+  } = usePreferences();
   const { editMode, toggleEditMode, openFeatureManager } = useWorkspaceLayout();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -283,8 +297,53 @@ export const CommandPalette: React.FC<{
     const actAll: PaletteItem[] = [
       { id: 'act:layout', group: '快捷操作', label: editMode ? '退出工作台布局编辑模式' : '开启工作台布局与组件编辑模式', icon: <LayoutGrid className="h-4 w-4" />, run: () => { toggleEditMode(); onClose(); } },
       { id: 'act:features', group: '快捷操作', label: '打开全局尺寸、导航与功能管理', icon: <SlidersHorizontal className="h-4 w-4" />, run: () => { onClose(); openFeatureManager(); } },
-      { id: 'act:privacy', group: '快捷操作', label: '切换隐私金额遮罩', icon: <EyeOff className="h-4 w-4" />, run: () => { togglePrivacy(); onClose(); } },
-      { id: 'act:theme', group: '快捷操作', label: '切换浅色 / 深色主题', icon: <SunMoon className="h-4 w-4" />, run: () => { cycleTheme(); onClose(); } },
+      { id: 'act:privacy', group: '快捷操作', label: '切换隐私金额遮罩', sub: privacy ? '当前：已隐藏金额' : '当前：正常显示', icon: <EyeOff className="h-4 w-4" />, run: () => { togglePrivacy(); onClose(); } },
+      { id: 'act:theme', group: '快捷操作', label: '切换浅色 / 深色主题', sub: `当前皮肤：${activeSkin}`, icon: <SunMoon className="h-4 w-4" />, run: () => { cycleTheme(); onClose(); } },
+      {
+        id: 'act:updown',
+        group: '快捷操作',
+        label: updown === 'us' ? '切换行情配色：A 股 (红涨绿跌)' : '切换行情配色：美股 (绿涨红跌)',
+        sub: '与系统告警/撤单红严格解耦',
+        icon: <TrendingUp className="h-4 w-4" />,
+        run: () => {
+          const next = updown === 'us' ? 'cn' : 'us';
+          setUpdown(next);
+          toast(next === 'cn' ? '已切换为红涨绿跌（系统状态色不变）' : '已切换为绿涨红跌（系统状态色不变）', 'info');
+          onClose();
+        },
+      },
+      {
+        id: 'act:serif',
+        group: '快捷操作',
+        label: editorialSerif ? '关闭私人银行衬线标题' : '开启私人银行衬线标题',
+        sub: 'Instrument Serif 展示字体',
+        icon: <Type className="h-4 w-4" />,
+        run: () => {
+          setEditorialSerif(!editorialSerif);
+          onClose();
+        },
+      },
+      ...(
+        [
+          { id: 'paper', name: '暖纸 Paper（浅）' },
+          { id: 'porcelain', name: '瓷白 Porcelain（浅）' },
+          { id: 'graphite', name: '深石墨 Graphite（深）' },
+          { id: 'midnight', name: '午夜蓝 Midnight（深）' },
+        ] as const
+      )
+        .filter((sk) => sk.id !== activeSkin)
+        .map((sk) => ({
+          id: `act:skin:${sk.id}`,
+          group: '快捷操作' as PaletteGroup,
+          label: `切换皮肤：${sk.name}`,
+          sub: 'Meridian 材质底色',
+          icon: <Palette className="h-4 w-4" />,
+          run: () => {
+            setSurfaceSkin(sk.id);
+            toast(`已切换至「${sk.name}」皮肤`, 'info');
+            onClose();
+          },
+        })),
       { id: 'act:export', group: '快捷操作', label: '导出持仓明细 CSV', icon: <Download className="h-4 w-4" />, run: () => { onExportCsv(); onClose(); } },
     ];
 
@@ -313,8 +372,16 @@ export const CommandPalette: React.FC<{
     remoteHits,
     navigate,
     onClose,
+    privacy,
     togglePrivacy,
     cycleTheme,
+    updown,
+    setUpdown,
+    activeSkin,
+    setSurfaceSkin,
+    editorialSerif,
+    setEditorialSerif,
+    toast,
     editMode,
     toggleEditMode,
     openFeatureManager,
@@ -414,14 +481,7 @@ export const CommandPalette: React.FC<{
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          <kbd
-            className="hidden sm:inline-flex items-center rounded-lg px-2 py-1 text-[11px] num font-semibold"
-            style={{
-              backgroundColor: 'var(--surface-subtle)',
-              color: 'var(--text-muted)',
-              boxShadow: 'inset 0 0 0 1px var(--border)',
-            }}
-          >
+          <kbd className="hidden sm:inline-flex kbd px-2 h-6 text-[10.5px]">
             ESC
           </kbd>
           <button
@@ -433,6 +493,49 @@ export const CommandPalette: React.FC<{
             取消
           </button>
         </div>
+
+        {/* Quick Terminal Command Discovery Strip (shown when query is empty) */}
+        {!query.trim() && (
+          <div
+            className="shrink-0 flex items-center gap-1.5 px-4 sm:px-5 py-2 overflow-x-auto no-scrollbar"
+            style={{
+              borderBottom: '1px solid var(--border)',
+              backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 62%, transparent)',
+            }}
+          >
+            <span className="eyebrow shrink-0 pr-1 flex items-center gap-1">
+              <Terminal className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+              指令
+            </span>
+            {[
+              { cmd: `GP ${positions[0]?.symbol || 'NVDA'}`, hint: 'K线' },
+              { cmd: 'XRAY', hint: 'ETF穿透' },
+              { cmd: 'TAX', hint: 'HIFO税批' },
+              { cmd: 'LAB', hint: '实验室' },
+              { cmd: 'AI', hint: 'MCP中心' },
+            ].map((chip) => (
+              <button
+                key={chip.cmd}
+                type="button"
+                onClick={() => {
+                  setQuery(chip.cmd);
+                  inputRef.current?.focus();
+                }}
+                className="press shrink-0 inline-flex items-center gap-1.5 h-6 rounded-full px-2.5 text-[11px] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  color: 'var(--text-secondary)',
+                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                }}
+              >
+                <span className="mono font-semibold" style={{ color: 'var(--accent)' }}>
+                  {chip.cmd}
+                </span>
+                <span style={{ color: 'var(--text-muted)' }}>{chip.hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Results List */}
         <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto p-2 sm:p-2.5 space-y-3">
@@ -521,15 +624,7 @@ export const CommandPalette: React.FC<{
                             {it.shortcut && (
                               <span className="hidden sm:inline-flex items-center gap-1">
                                 {it.shortcut.split(' ').map((k) => (
-                                  <kbd
-                                    key={k}
-                                    className="mono rounded-md px-1.5 py-0.5 text-[11px] uppercase"
-                                    style={{
-                                      backgroundColor: 'var(--surface-subtle)',
-                                      color: 'var(--text-muted)',
-                                      boxShadow: 'inset 0 0 0 1px var(--border)',
-                                    }}
-                                  >
+                                  <kbd key={k} className="kbd uppercase">
                                     {k}
                                   </kbd>
                                 ))}
@@ -569,13 +664,11 @@ export const CommandPalette: React.FC<{
           <span>支持美股检索、拼音容错与终端指令（GP/DES/BUY/SELL/XRAY/LAB）</span>
           <div className="flex items-center gap-3 num">
             <span className="inline-flex items-center gap-1">
-              <kbd className="rounded px-1.5 py-0.5 text-[10.5px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
-                ↑↓
-              </kbd>
+              <kbd className="kbd">↑↓</kbd>
               切换
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="rounded px-1.5 py-0.5 text-[10.5px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
+              <kbd className="kbd">
                 <CornerDownLeft className="h-3 w-3 inline" />
               </kbd>
               执行

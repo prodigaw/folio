@@ -145,9 +145,23 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
     }
   };
 
+  const REBAL_BAR_COLORS = [
+    'var(--chart-1)',
+    'var(--chart-2)',
+    'var(--chart-3)',
+    'var(--chart-4)',
+    'var(--chart-5)',
+    'var(--chart-6)',
+    'var(--chart-7)',
+  ];
+  const symbolColorMap = new Map<string, string>();
+  positions.forEach((pos, i) => {
+    symbolColorMap.set(pos.symbol, REBAL_BAR_COLORS[i % REBAL_BAR_COLORS.length]);
+  });
+
   return (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-5 lg:sticky lg:top-[calc(var(--topbar-h)+52px)]">
+          <div className="lg:col-span-5 lg:sticky lg:top-[calc(var(--topbar-h)+16px)]">
             <Card
               icon={<Scale className="h-4 w-4" />}
               title="目标权重与新入金设定（占总资产口径）"
@@ -162,20 +176,11 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
                 {/* Multi-color stacked live target allocation bar */}
                 <div className="space-y-2">
                   {(() => {
-                    const barColors = [
-                      'var(--chart-1)',
-                      'var(--chart-2)',
-                      'var(--chart-3)',
-                      'var(--chart-4)',
-                      'var(--chart-5)',
-                      'var(--chart-6)',
-                      'var(--chart-7)',
-                    ];
                     const weightedSlices = positions
                       .map((p, idx) => ({
                         symbol: p.symbol,
                         w: Math.max(0, parseStrictNumber(targetWeightTexts[p.symbol] ?? '') ?? 0),
-                        color: barColors[idx % barColors.length],
+                        color: symbolColorMap.get(p.symbol) ?? REBAL_BAR_COLORS[idx % REBAL_BAR_COLORS.length],
                       }))
                       .filter((s) => s.w > 0);
                     const cashSlice = Math.max(0, 100 - targetSum);
@@ -269,10 +274,7 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
                   </label>
                 </div>
 
-                <div
-                  className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                >
+                <div className="flex items-center justify-between gap-3 py-2.5 border-y">
                   <span className="text-[12.5px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
                     优先将买入路由至 IBKR 账户（启用按金额/碎股精准对齐）
                   </span>
@@ -325,30 +327,17 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
                   />
                 )}
 
-                <div className="max-h-[380px] overflow-y-auto divide-y pr-1" style={{ borderColor: 'var(--border)' }}>
+                <div className="max-h-[380px] overflow-y-auto divide-y pr-1">
                   {filteredRebalPositions.map((p, idx) => {
                     const curAssetW = assetWeightPct(p, totalAssets);
                     const rawTgt = targetWeightTexts[p.symbol] ?? '';
                     const parsedTgt = parseStrictNumber(rawTgt) ?? 0;
                     const deltaW = parsedTgt - curAssetW;
                     const isBad = weightValidation.badSymbols.includes(p.symbol);
-                    const barColors = [
-                      'var(--chart-1)',
-                      'var(--chart-2)',
-                      'var(--chart-3)',
-                      'var(--chart-4)',
-                      'var(--chart-5)',
-                      'var(--chart-6)',
-                      'var(--chart-7)',
-                    ];
-                    const dotColor = barColors[idx % barColors.length];
+                    const dotColor = symbolColorMap.get(p.symbol) ?? REBAL_BAR_COLORS[idx % REBAL_BAR_COLORS.length];
                     const sliderMax = Math.max(50, Math.min(100, Math.ceil(Math.max(curAssetW, parsedTgt) / 10) * 10 + 10));
                     return (
-                      <div
-                        key={p.symbol}
-                        className="py-3 first:pt-1 space-y-2"
-                        style={{ borderColor: 'var(--border)' }}
-                      >
+                      <div key={p.symbol} className="py-3 first:pt-1 space-y-2">
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             <span
@@ -399,13 +388,8 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
                                   [p.symbol]: e.target.value,
                                 }))
                               }
-                              className="num h-8.5 w-19 rounded-[8px] px-2 text-right text-[13px] font-semibold outline-none"
-                              style={{
-                                backgroundColor: 'var(--surface-inset)',
-                                boxShadow: isBad
-                                  ? 'inset 0 0 0 1px var(--status-danger)'
-                                  : 'inset 0 0 0 1px var(--border)',
-                              }}
+                              className="field num h-8.5 w-19 px-2 text-right text-[13px] font-semibold"
+                              style={isBad ? { borderColor: 'var(--status-danger)' } : undefined}
                             />
                             <span className="text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               %
@@ -460,65 +444,53 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
                 />
               ) : (
                 <div className="space-y-4">
-                  <div
-                    className="grid grid-cols-1 sm:grid-cols-3 pb-4"
-                    style={{ borderBottom: '1px solid var(--border)' }}
-                  >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 border-b pb-4">
                     <div className="sm:pr-4 py-1">
                       <StatTile
                         label={rebalPlan.extra_cash > 0 ? '调仓后总资产（含新入金）' : '调仓基准总资产'}
                         value={fmtMoney(rebalPlan.projected_total, privacy)}
-                        size="lg"
+                        size="md"
                       />
                     </div>
-                    <div
-                      className="sm:px-4 py-1 border-t sm:border-t-0 sm:border-l mt-2 sm:mt-0 pt-2 sm:pt-1"
-                      style={{ borderColor: 'var(--border)' }}
-                    >
+                    <div className="sm:px-4 py-1 border-t sm:border-t-0 sm:border-l mt-2 sm:mt-0 pt-2 sm:pt-1">
                       <StatTile
                         label="拟买入 / 拟卖出"
                         value={`${fmtMoney(rebalPlan.total_buy_value, privacy)} / ${fmtMoney(rebalPlan.total_sell_value, privacy)}`}
                         size="md"
                       />
                     </div>
-                    <div
-                      className="sm:pl-4 py-1 border-t sm:border-t-0 sm:border-l mt-2 sm:mt-0 pt-2 sm:pt-1"
-                      style={{ borderColor: 'var(--border)' }}
-                    >
+                    <div className="sm:pl-4 py-1 border-t sm:border-t-0 sm:border-l mt-2 sm:mt-0 pt-2 sm:pt-1">
                       <StatTile
                         label="预计剩余现金"
                         value={fmtMoney(rebalPlan.est_residual_cash, privacy)}
-                        size="lg"
+                        size="md"
                       />
                     </div>
                   </div>
 
-                  {/* Mobile rebalance action cards */}
-                  <div className="md:hidden space-y-2.5">
+                  {/* Mobile rebalance action editorial hairline list */}
+                  <div className="md:hidden divide-y -mx-2">
                     {rebalPlan.actions.map((a, idx) => (
                       <div
                         key={`${a.symbol}-${a.account_id}-${a.action}-${idx}`}
-                        className="rounded-2xl p-3.5 space-y-2.5"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
+                        className="px-2.5 py-3 space-y-2"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <TickerBadge symbol={a.symbol} size="sm" />
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <Link
                                   to={`/research/${encodeURIComponent(a.symbol)}`}
                                   {...getPrefetchHandlers(a.symbol)}
-                                  className="num text-[15px] font-bold tracking-tight hover:underline"
+                                  className="num text-[14.5px] font-bold tracking-tight hover:underline"
                                 >
                                   {a.symbol}
                                 </Link>
                                 <Badge tone={a.action === 'BUY' ? 'up' : a.action === 'SELL' ? 'down' : 'neutral'}>
                                   {a.action}
                                 </Badge>
+                                <Badge tone="neutral">{a.whole_share_only ? '整股' : '碎股'}</Badge>
                               </div>
                               <div className="text-[12px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                                 {a.account_label}

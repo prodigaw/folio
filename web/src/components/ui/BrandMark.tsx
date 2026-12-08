@@ -16,7 +16,7 @@ export const BrandMark: React.FC<{ size?: number; className?: string }> = ({ siz
       style={{
         width: size,
         height: size,
-        filter: 'drop-shadow(0 4px 10px rgba(4, 5, 7, 0.35))',
+        filter: 'drop-shadow(0 2px 6px rgba(4, 5, 7, 0.22))',
       }}
       aria-hidden="true"
     >

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Calendar, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import type { ResearchFinancialsResponse, SymbolDetailResponse } from '../../../types/api';
 import { fmtCompactMoney, fmtPct, fmtPrice } from '../../../utils/format';
-import { Badge, Card, DeltaPill, Skeleton } from '../../ui/Primitives';
+import { Badge, Card, DeltaPill, EmptyState, Skeleton } from '../../ui/Primitives';
 import { fmtShareCount } from '../ResearchHeroHeader';
 
 /* -------------------------------------------------------------------------- */
@@ -83,14 +83,9 @@ export const FundamentalsPanel: React.FC<{
           }
         >
           {allHoldings.length === 0 ? (
-            <div
-              className="rounded-2xl py-10 px-4 text-center text-[13px]"
-              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-            >
-              暂无 ETF 成分股穿透明细
-            </div>
+            <EmptyState compact title="暂无 ETF 成分股穿透明细" />
           ) : (
-            <div className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
+            <div className="divide-y text-xs -mx-2">
               {visibleHoldings.map((h, idx) => {
                 const cleanCode = h.code.replace(/^US\./i, '');
                 const isBucket = cleanCode.includes(':') || (h.asset_class != null && h.asset_class !== '' && h.asset_class !== 'equity');
@@ -101,8 +96,7 @@ export const FundamentalsPanel: React.FC<{
                   return (
                     <div
                       key={h.code}
-                      className="w-full min-h-[42px] flex items-center justify-between gap-3 rounded-[8px] px-2 py-2 text-left"
-                      style={{ borderColor: 'var(--border)' }}
+                      className="w-full min-h-[42px] flex items-center justify-between gap-3 px-2.5 py-2 text-left"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
@@ -137,8 +131,7 @@ export const FundamentalsPanel: React.FC<{
                     key={h.code}
                     type="button"
                     onClick={() => onSelectSymbol(cleanCode)}
-                    className="press row-hover w-full min-h-[42px] flex items-center justify-between gap-3 rounded-[8px] px-2 py-2 cursor-pointer text-left"
-                    style={{ borderColor: 'var(--border)' }}
+                    className="press row-hover w-full min-h-[42px] flex items-center justify-between gap-3 px-2.5 py-2 cursor-pointer text-left"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
@@ -175,11 +168,8 @@ export const FundamentalsPanel: React.FC<{
 
         <Card title="晨星风格箱 (Style Box) & GICS 行业分布">
           <div className="space-y-4 text-xs">
-            <div
-              className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x pb-3.5"
-              style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
-            >
-              <div className="py-2 sm:py-0 sm:pr-3" style={{ borderColor: 'var(--border)' }}>
+            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x border-b pb-3.5">
+              <div className="py-2 sm:py-0 sm:pr-3">
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   投资风格
                 </div>
@@ -251,12 +241,7 @@ export const FundamentalsPanel: React.FC<{
           {ovLoading ? (
             <Skeleton className="h-44" />
           ) : !overview?.analyst ? (
-            <div
-              className="rounded-2xl py-10 px-4 text-center text-[13px]"
-              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-            >
-              当前标的暂无一致目标价
-            </div>
+            <EmptyState compact title="当前标的暂无一致目标价" />
           ) : (
             <div className="space-y-4 text-xs">
               <div className="flex flex-wrap items-end justify-between gap-3">
@@ -306,7 +291,7 @@ export const FundamentalsPanel: React.FC<{
                   {analystMetrics && (
                     <div
                       className="absolute top-0 bottom-0 w-1.5 rounded-full"
-                      style={{ left: `${analystMetrics.avgPosPct}%`, backgroundColor: 'var(--accent)' }}
+                      style={{ left: `calc(${analystMetrics.avgPosPct}% - 3px)`, backgroundColor: 'var(--accent)' }}
                       title={`目标均价 ${fmtPrice(overview.analyst.avg)}`}
                     />
                   )}
@@ -362,11 +347,8 @@ export const FundamentalsPanel: React.FC<{
                         )}
                       </div>
                     )}
-                    <div
-                      className="grid grid-cols-4 divide-x text-center num text-xs pt-2"
-                      style={{ borderTop: '1px solid var(--border)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="px-2 py-1" style={{ borderColor: 'var(--border)' }}>
+                    <div className="grid grid-cols-4 divide-x text-center num text-xs border-t pt-2">
+                      <div className="px-2 py-1">
                         <div className="font-medium" style={{ color: 'var(--market-up)' }}>
                           强买
                         </div>
@@ -445,10 +427,7 @@ export const FundamentalsPanel: React.FC<{
                 )}
               </div>
 
-              <div
-                className="py-3.5 sm:pt-0 sm:pl-4 space-y-1 sm:border-l"
-                style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
-              >
+              <div className="py-3.5 sm:pt-0 sm:pl-4 space-y-1 border-b sm:border-l">
                 <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   {overview?.valuation?.plate_name ? `${overview.valuation.plate_name}对标` : 'PB / EPS (TTM)'}
                 </div>
@@ -498,20 +477,18 @@ export const FundamentalsPanel: React.FC<{
         {finLoading ? (
           <Skeleton className="h-48" />
         ) : !finData || (finData.statements ?? []).length === 0 ? (
-          <div
-            className="rounded-2xl py-10 px-4 text-center text-[13px]"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-          >
-            暂无季度财务报表数据
-          </div>
+          <EmptyState compact title="暂无季度财务报表数据" />
         ) : (
           <div className="space-y-4 text-xs">
             {(() => {
               const stmts = finData.statements.slice(0, 6);
               const maxRev = Math.max(1, ...stmts.map((s) => Math.abs(s.revenue || 0)));
               return (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {stmts.slice(0, 4).map((st) => {
+                <div
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 rounded-[var(--radius-card)] overflow-hidden"
+                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  {stmts.slice(0, 4).map((st, idx) => {
                     const opVal = st.operating_profit ?? st.fcf ?? 0;
                     const revW = Math.min(100, (Math.abs(st.revenue) / maxRev) * 100);
                     const opW = Math.min(100, (Math.abs(opVal) / maxRev) * 100);
@@ -519,8 +496,13 @@ export const FundamentalsPanel: React.FC<{
                     return (
                       <div
                         key={st.period}
-                        className="rounded-2xl p-3.5 space-y-2.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                        className={`p-3.5 space-y-2.5 ${
+                          idx >= 2
+                            ? 'border-t lg:border-t-0'
+                            : idx === 1
+                            ? 'border-t sm:border-t-0'
+                            : ''
+                        } ${idx % 2 === 1 ? 'sm:border-l' : idx > 0 ? 'lg:border-l' : ''}`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[13px] font-bold">{st.period}</span>
@@ -569,9 +551,7 @@ export const FundamentalsPanel: React.FC<{
               <table className="w-full dense-table text-left">
                 <thead>
                   <tr>
-                    <th className="sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
-                      报告期
-                    </th>
+                    <th className="sticky-col-first">报告期</th>
                     <th className="text-right">营业总收入</th>
                     <th className="text-right">营收同比</th>
                     <th className="text-right">毛利率</th>
@@ -586,7 +566,7 @@ export const FundamentalsPanel: React.FC<{
                     const opVal = st.operating_profit ?? st.fcf ?? 0;
                     return (
                       <tr key={i}>
-                        <td className="font-semibold whitespace-nowrap sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
+                        <td className="font-semibold whitespace-nowrap sticky-col-first">
                           {st.period}
                         </td>
                         <td className="num text-right whitespace-nowrap">{fmtCompactMoney(st.revenue, false)}</td>
@@ -616,12 +596,7 @@ export const FundamentalsPanel: React.FC<{
         {finLoading ? (
           <Skeleton className="h-48" />
         ) : !finData ? (
-          <div
-            className="rounded-2xl py-10 px-4 text-center text-[13px]"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-          >
-            暂无财报预期数据
-          </div>
+          <EmptyState compact title="暂无财报预期数据" />
         ) : (
           <div className="space-y-5 text-xs">
             {(finData.estimates?.future ?? []).length > 0 && (
@@ -629,17 +604,17 @@ export const FundamentalsPanel: React.FC<{
                 <div className="font-semibold text-[13px] flex items-center gap-1.5">
                   <Calendar className="h-4 w-4" style={{ color: 'var(--accent)' }} /> 华尔街未来季度一致预期 (Forward Estimates)
                 </div>
-                <div
-                  className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x pb-4"
-                  style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
-                >
+                <div className="grid grid-cols-2 lg:grid-cols-4 border-b pb-4">
                   {finData.estimates.future.slice(0, 4).map((fe, idx) => {
                     const impliedFwdPe = lastPx && fe.eps_est > 0 ? lastPx / (fe.eps_est * 4) : null;
                     return (
                       <div
                         key={idx}
-                        className="py-2 lg:py-0 lg:px-4 first:lg:pl-0 last:lg:pr-0 space-y-1"
-                        style={{ borderColor: 'var(--border)' }}
+                        className={`py-2.5 lg:py-0 space-y-1 ${
+                          idx >= 2 ? 'border-t lg:border-t-0' : ''
+                        } ${
+                          idx % 2 === 1 ? 'border-l pl-3.5 lg:px-4' : idx > 0 ? 'pr-3.5 lg:border-l lg:px-4' : 'pr-3.5 lg:pr-4'
+                        } last:lg:pr-0`}
                       >
                         <div className="flex items-center justify-between gap-1 text-xs">
                           <span className="font-bold">{fe.period}</span>
@@ -710,9 +685,7 @@ export const FundamentalsPanel: React.FC<{
                 <table className="w-full dense-table text-left">
                   <thead>
                     <tr>
-                      <th className="sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
-                        历史季度
-                      </th>
+                      <th className="sticky-col-first">历史季度</th>
                       <th>覆盖规模 / 日期</th>
                       <th className="text-right">一致预期 EPS</th>
                       <th className="text-right">实际公布 EPS</th>
@@ -722,7 +695,7 @@ export const FundamentalsPanel: React.FC<{
                   <tbody>
                     {finData.estimates.historical.map((e, i) => (
                       <tr key={i}>
-                        <td className="font-semibold whitespace-nowrap sticky left-0 z-[1]" style={{ backgroundColor: 'var(--surface)' }}>
+                        <td className="font-semibold whitespace-nowrap sticky-col-first">
                           {e.period}
                         </td>
                         <td className="num whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
@@ -746,7 +719,10 @@ export const FundamentalsPanel: React.FC<{
       {/* Row 4: Deep Financial Health Ratios */}
       {finData?.ratios && Object.keys(finData.ratios).length > 0 && (
         <Card title="深度财务健康度与增长指标 (Schwab / 财报比率)">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+          <div
+            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 rounded-[var(--radius-card)] overflow-hidden text-xs"
+            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+          >
             {[
               { label: '毛利率 (TTM)', val: finData.ratios.gross_margin ?? fund?.gross_margin, suffix: '%' },
               { label: '营业利润率', val: finData.ratios.operating_margin, suffix: '%' },
@@ -760,12 +736,25 @@ export const FundamentalsPanel: React.FC<{
               { label: '股息率 (TTM)', val: finData.ratios.divy ?? fund?.divy, suffix: '%' },
             ]
               .filter((item) => item.val !== undefined && item.val !== null && Number(item.val) !== 0)
-              .map((item) => (
-                <div key={item.label} className="rounded-2xl p-3.5" style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                  <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+              .map((item, idx) => (
+                <div
+                  key={item.label}
+                  className={`p-3.5 ${
+                    idx >= 5
+                      ? 'border-t'
+                      : idx >= 3
+                      ? 'border-t lg:border-t-0'
+                      : idx === 2
+                      ? 'border-t sm:border-t-0'
+                      : ''
+                  } ${idx % 2 === 1 ? 'border-l' : ''} ${
+                    idx % 3 === 0 ? 'sm:border-l-0' : 'sm:border-l'
+                  } ${idx % 5 === 0 ? 'lg:border-l-0' : 'lg:border-l'}`}
+                >
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
                     {item.label}
                   </div>
-                  <div className="num font-semibold tracking-tight text-[18px] mt-1">
+                  <div className="num font-semibold tracking-tight text-[17px] mt-1">
                     {`${Number(item.val).toFixed(2)}${item.suffix}`}
                   </div>
                 </div>

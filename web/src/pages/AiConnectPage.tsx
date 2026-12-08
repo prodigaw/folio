@@ -487,10 +487,7 @@ export const AiConnectPage: React.FC<{
                 </div>
               </div>
 
-              <div
-                className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x pt-3.5 text-xs"
-                style={{ borderTop: '1px solid var(--border)', borderColor: 'var(--border)' }}
-              >
+              <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x border-t pt-3.5 text-xs">
                 {[
                   {
                     icon: <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--status-success)' }} />,
@@ -1295,7 +1292,7 @@ const CodeBlock: React.FC<{
   onCopy: () => void;
 }> = ({ title, code, copied, onCopy }) => (
   <div
-    className="rounded-2xl overflow-hidden"
+    className="rounded-[var(--radius-card)] overflow-hidden"
     style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
   >
     <div
@@ -1322,7 +1319,7 @@ const UrlCopyRow: React.FC<{
   openable?: boolean;
 }> = ({ label, url, copied, onCopy, openable = false }) => (
   <div
-    className="rounded-2xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+    className="rounded-[var(--radius-control)] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
     style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
   >
     <div className="min-w-0 space-y-0.5">

@@ -518,7 +518,7 @@ export const OrderTicketDrawer: React.FC<{
               {orderMode === 'SHARES' ? (
                 <div className="space-y-3">
                   <div
-                    className="flex items-center justify-between gap-3 rounded-2xl px-4 h-14"
+                    className="field-group flex items-center justify-between gap-3 rounded-2xl px-4 h-14"
                     style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                   >
                     <input
@@ -545,6 +545,61 @@ export const OrderTicketDrawer: React.FC<{
                       )}
                     </div>
                   </div>
+
+                  {side === 'BUY' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs mr-0.5" style={{ color: 'var(--text-muted)' }}>
+                        快捷股数：
+                      </span>
+                      {[1, 5, 10, 25].map((qPreset) => (
+                        <button
+                          key={qPreset}
+                          type="button"
+                          onClick={() => {
+                            setQuantity(String(qPreset));
+                            invalidatePrev();
+                          }}
+                          className="press num rounded-full h-7 px-2.5 text-[11.5px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                          style={{
+                            backgroundColor: Number(quantity) === qPreset ? 'var(--accent-soft)' : 'var(--surface)',
+                            color: Number(quantity) === qPreset ? 'var(--accent)' : 'var(--text-secondary)',
+                            boxShadow:
+                              Number(quantity) === qPreset
+                                ? 'inset 0 0 0 1px var(--accent-border)'
+                                : 'inset 0 0 0 1px var(--border)',
+                          }}
+                        >
+                          {qPreset} 股
+                        </button>
+                      ))}
+                      {selectedAcct && refEstPrice > 0 && selectedAcct.buying_power >= refEstPrice && (
+                        (() => {
+                          const maxShares = allowFractional
+                            ? Math.floor((selectedAcct.buying_power / refEstPrice) * 100) / 100
+                            : Math.floor(selectedAcct.buying_power / refEstPrice);
+                          if (maxShares <= 0) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuantity(String(maxShares));
+                                invalidatePrev();
+                              }}
+                              title="按当前账户购买力测算最大可买股数"
+                              className="press num rounded-full h-7 px-2.5 text-[11.5px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                              style={{
+                                backgroundColor: 'var(--surface-subtle)',
+                                color: 'var(--text-secondary)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }}
+                            >
+                              最大 {privacy ? '••' : maxShares}
+                            </button>
+                          );
+                        })()
+                      )}
+                    </div>
+                  )}
 
                   {side === 'SELL' && heldInAcct > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -618,7 +673,7 @@ export const OrderTicketDrawer: React.FC<{
               ) : (
                 <div className="space-y-3">
                   <div
-                    className="flex items-center justify-between gap-2 rounded-2xl px-4 h-14"
+                    className="field-group flex items-center justify-between gap-2 rounded-2xl px-4 h-14"
                     style={{ backgroundColor: 'var(--surface-inset)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                   >
                     <span className="num text-[22px] font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -835,9 +890,26 @@ export const OrderTicketDrawer: React.FC<{
             {/* Step 2 Preview Card (Buying Power + HIFO Sell Impact) */}
             {preview && (
               <div
-                className="hero-surface rounded-2xl p-4 space-y-3.5"
-                style={{ boxShadow: 'inset 0 0 0 1px var(--accent), var(--shadow-card)' }}
+                className="hero-surface rounded-2xl overflow-hidden"
+                style={{ boxShadow: 'inset 0 0 0 1px var(--accent-border), var(--shadow-card)' }}
               >
+                {/* Live token TTL progress hairline */}
+                <div className="h-[2.5px] w-full" style={{ backgroundColor: 'var(--surface-inset)' }}>
+                  <div
+                    className="h-full transition-[width] duration-1000 ease-linear"
+                    style={{
+                      width: `${Math.max(
+                        0,
+                        Math.min(100, (previewSecsLeft / Math.max(1, preview.expires_in_seconds || 180)) * 100)
+                      )}%`,
+                      backgroundColor:
+                        (preview.rejects?.length ?? 0) > 0 || previewSecsLeft <= 15
+                          ? 'var(--status-danger)'
+                          : 'var(--accent)',
+                    }}
+                  />
+                </div>
+                <div className="p-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span
                     className="text-[13.5px] font-bold flex items-center gap-1.5"
@@ -854,29 +926,23 @@ export const OrderTicketDrawer: React.FC<{
                   <Badge tone="accent">{preview.broker_label}</Badge>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div
-                    className="rounded-xl p-2.5"
-                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                  >
+                <div
+                  className="grid grid-cols-2 rounded-xl overflow-hidden"
+                  style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                >
+                  <div className="p-2.5">
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       预估成交股数
                     </div>
                     <div className="num text-[15px] font-semibold mt-0.5">{fmtQty(preview.estimated_shares, privacy)} 股</div>
                   </div>
-                  <div
-                    className="rounded-xl p-2.5"
-                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                  >
+                  <div className="p-2.5 border-l">
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       预估委托金额
                     </div>
                     <div className="num text-[15px] font-semibold mt-0.5">{fmtMoney(preview.estimated_notional, privacy)}</div>
                   </div>
-                  <div
-                    className="rounded-xl p-2.5"
-                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                  >
+                  <div className="p-2.5 border-t">
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       购买力变化
                     </div>
@@ -884,10 +950,7 @@ export const OrderTicketDrawer: React.FC<{
                       {fmtMoney(preview.buying_power_before, privacy)} → {fmtMoney(preview.buying_power_after, privacy)}
                     </div>
                   </div>
-                  <div
-                    className="rounded-xl p-2.5"
-                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                  >
+                  <div className="p-2.5 border-t border-l">
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       预估佣金/费率
                     </div>
@@ -913,16 +976,15 @@ export const OrderTicketDrawer: React.FC<{
                         {fmtPct(preview.hifo_preview.est_realized_pct)})
                       </span>
                     </div>
-                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    <div className="divide-y max-h-36 overflow-y-auto rounded-xl border" style={{ backgroundColor: 'var(--surface)' }}>
                       {preview.hifo_preview.lots.map((l) => (
                         <div
                           key={l.lot_id}
-                          className="flex items-center justify-between gap-2 text-xs num px-3 py-2 rounded-xl"
-                          style={{ backgroundColor: 'var(--surface-subtle)' }}
+                          className="flex items-center justify-between gap-2 text-xs num px-3 py-2"
                         >
                           <span className="flex items-center gap-1.5">
                             <span>{l.open_date}</span>
-                            <Badge tone={l.term === 'LONG' ? 'info' : 'neutral'}>
+                            <Badge tone={l.term === 'LONG' ? 'success' : 'neutral'}>
                               {l.term === 'LONG' ? '长期' : '短期'}
                             </Badge>
                           </span>
@@ -958,6 +1020,7 @@ export const OrderTicketDrawer: React.FC<{
                     <span>{preview.warnings.join('；')}</span>
                   </div>
                 )}
+                </div>
               </div>
             )}
           </div>

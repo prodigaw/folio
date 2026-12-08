@@ -144,10 +144,10 @@ export const TaxHarvestPanel: React.FC<{
           <div className="flex flex-col items-end gap-1">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <label
-                className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
+                className="field-group inline-flex items-center gap-2 rounded-[var(--radius-control)] px-3 h-9"
                 style={{
                   backgroundColor: 'var(--surface-inset)',
-                  boxShadow: stRateErr ? 'inset 0 0 0 1px var(--status-danger)' : 'inset 0 0 0 1px var(--border)',
+                  border: `1px solid ${stRateErr ? 'var(--status-danger)' : 'var(--border)'}`,
                 }}
               >
                 <span style={{ color: 'var(--text-muted)' }}>短期税率%</span>
@@ -164,10 +164,10 @@ export const TaxHarvestPanel: React.FC<{
                 />
               </label>
               <label
-                className="inline-flex items-center gap-2 rounded-xl px-3 h-9"
+                className="field-group inline-flex items-center gap-2 rounded-[var(--radius-control)] px-3 h-9"
                 style={{
                   backgroundColor: 'var(--surface-inset)',
-                  boxShadow: ltRateErr ? 'inset 0 0 0 1px var(--status-danger)' : 'inset 0 0 0 1px var(--border)',
+                  border: `1px solid ${ltRateErr ? 'var(--status-danger)' : 'var(--border)'}`,
                 }}
               >
                 <span style={{ color: 'var(--text-muted)' }}>长期税率%</span>
@@ -286,7 +286,11 @@ export const TaxHarvestPanel: React.FC<{
                               key={rt}
                               to={`/research/${encodeURIComponent(rt)}`}
                               className="rounded-full px-2.5 py-0.5 text-[11px] mono hover:underline"
-                              style={{ backgroundColor: 'var(--surface-inset)', color: 'var(--accent)' }}
+                              style={{
+                                backgroundColor: 'var(--surface-subtle)',
+                                color: 'var(--accent)',
+                                boxShadow: 'inset 0 0 0 1px var(--border)',
+                              }}
                             >
                               替代: {rt}
                             </Link>

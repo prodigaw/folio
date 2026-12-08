@@ -96,21 +96,22 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
               </div>
 
               {subMode === 'monthly' && monthlyList.length > 0 ? (
-                <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2 pt-0.5">
+                <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-1.5 pt-0.5">
                   {monthlyList.slice(-12).map((m) => (
                     <div
                       key={m.month}
-                      className="rounded-xl px-2.5 py-2 text-center num"
+                      title={`${m.month}: ${fmtPct(m.pct)}`}
+                      className="min-w-0 rounded-lg px-1.5 py-2 text-center num overflow-hidden"
                       style={{
                         backgroundColor: directionBg(m.pct),
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
+                        boxShadow: 'inset 0 0 0 1px color-mix(in srgb, currentColor 10%, var(--border))',
                       }}
                     >
-                      <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        {m.month}
+                      <div className="text-[10.5px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {m.month.length >= 7 ? m.month.slice(2) : m.month}
                       </div>
                       <div
-                        className="text-xs sm:text-sm font-bold mt-0.5"
+                        className="text-[11.5px] font-bold mt-0.5 truncate"
                         style={{ color: directionColor(m.pct) }}
                       >
                         {fmtPct(m.pct)}
@@ -137,9 +138,10 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                   {subMode === 'underwater' &&
                     (() => {
                       const subPlotH = subHeight - 10;
+                      const safeMinDD = computed.minDD < -1e-6 ? computed.minDD : -1;
                       const coords = computed.pts.map((p) => {
-                        const y = 3 + (p.drawdownPct / computed.minDD) * (subPlotH - 4);
-                        return { x: p.x, y: Math.max(3, Math.min(subPlotH, y)) };
+                        const y = 3 + (p.drawdownPct / safeMinDD) * (subPlotH - 4);
+                        return { x: p.x, y: Math.max(3, Math.min(subPlotH, Number.isFinite(y) ? y : 3)) };
                       });
                       const lineD = buildSmoothPath(coords);
                       const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},3 L${coords[0].x.toFixed(1)},3 Z`;
@@ -256,16 +258,16 @@ export const EquityCurveAttributionCards: React.FC<EquityCurveAttributionCardsPr
   isSubAccountScoped,
   privacy,
 }) => (
-        <div className={`grid ${attrColsClass} gap-2.5 sm:gap-3`}>
+        <div
+          className={`grid ${attrColsClass} rounded-[var(--radius-control)] overflow-hidden`}
+          style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+        >
           {/* 1. TWR & Benchmark Alpha */}
-          <div
-            className="min-w-0 rounded-2xl p-3.5 space-y-1"
-            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-          >
+          <div className="min-w-0 p-3 sm:p-3.5 space-y-1">
             <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               {activeRangeMeta.label} TWR / 超额 α
             </div>
-            <div className="num text-[17px] sm:text-[18px] font-semibold tracking-tight flex items-baseline gap-1.5 truncate">
+            <div className="num text-[16.5px] sm:text-[17.5px] font-semibold tracking-tight flex items-baseline gap-1.5 truncate">
               <span style={{ color: directionColor(twrPct) }}>{fmtPct(twrPct)}</span>
               {alphaPct !== null && (
                 <span className="text-xs font-semibold" style={{ color: directionColor(alphaPct) }}>
@@ -283,14 +285,11 @@ export const EquityCurveAttributionCards: React.FC<EquityCurveAttributionCardsPr
           </div>
 
           {/* 2. Period High / Low Corridor */}
-          <div
-            className="min-w-0 rounded-2xl p-3.5 space-y-1"
-            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-          >
+          <div className="min-w-0 p-3 sm:p-3.5 space-y-1 border-l">
             <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               区间高 / 低净值
             </div>
-            <div className="num text-[17px] sm:text-[18px] font-semibold tracking-tight truncate">
+            <div className="num text-[16.5px] sm:text-[17.5px] font-semibold tracking-tight truncate">
               <span style={{ color: 'var(--market-up)' }}>{fmtCompactMoney(computed.peakPt.total, privacy)}</span>
               <span className="mx-1 font-normal" style={{ color: 'var(--text-muted)' }}>
                 /
@@ -308,14 +307,15 @@ export const EquityCurveAttributionCards: React.FC<EquityCurveAttributionCardsPr
 
           {/* 3. Max Drawdown & Recovery */}
           <div
-            className="min-w-0 rounded-2xl p-3.5 space-y-1"
-            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            className={`min-w-0 p-3 sm:p-3.5 space-y-1 ${
+              attrColsClass === 'grid-cols-4' ? 'border-l' : 'border-t'
+            }`}
           >
             <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               最大回撤
             </div>
             <div
-              className="num text-[17px] sm:text-[18px] font-semibold tracking-tight truncate"
+              className="num text-[16.5px] sm:text-[17.5px] font-semibold tracking-tight truncate"
               style={{ color: 'var(--market-down)' }}
             >
               {fmtPct(isSubAccountScoped ? computed.minDD : (metrics?.max_drawdown_pct ?? computed.minDD))}
@@ -328,13 +328,14 @@ export const EquityCurveAttributionCards: React.FC<EquityCurveAttributionCardsPr
 
           {/* 4. Annualized Volatility / Win Rate */}
           <div
-            className="min-w-0 rounded-2xl p-3.5 space-y-1"
-            style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            className={`min-w-0 p-3 sm:p-3.5 space-y-1 border-l ${
+              attrColsClass === 'grid-cols-4' ? '' : 'border-t'
+            }`}
           >
             <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
               年化波动 / 胜率
             </div>
-            <div className="num text-[17px] sm:text-[18px] font-semibold tracking-tight truncate">
+            <div className="num text-[16.5px] sm:text-[17.5px] font-semibold tracking-tight truncate">
               {metrics?.annualized_volatility !== null && metrics?.annualized_volatility !== undefined
                 ? `${metrics.annualized_volatility.toFixed(1)}%`
                 : '—'}

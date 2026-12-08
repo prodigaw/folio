@@ -30,7 +30,17 @@ import {
 import { getCatalogMeta, WIDGET_CATALOG } from '../../context/workspaceLayoutCatalog';
 import { usePreferences } from '../../context/PreferencesContext';
 import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
-import { Badge, Button, EmptyState, IconButton, Modal, SegmentedControl, SelectPopover, Switch } from '../ui/Primitives';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  IconButton,
+  Modal,
+  SearchInput,
+  SegmentedControl,
+  SelectPopover,
+  Switch,
+} from '../ui/Primitives';
 
 const PAGE_LABELS: Record<PageKey, string> = {
   cockpit: '驾驶舱',
@@ -112,19 +122,14 @@ const WidgetCatalogModal: React.FC = () => {
             ]}
           />
 
-          <div className="relative flex-1 sm:max-w-[230px]">
-            <Search
-              className="pointer-events-none h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2"
-              style={{ color: 'var(--text-muted)' }}
-            />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索组件名称或功能…"
-              className="field h-9 pl-9 pr-3 text-xs"
-            />
-          </div>
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="搜索组件名称或功能…"
+            ariaLabel="搜索工作台组件"
+            size="sm"
+            className="flex-1 sm:max-w-[230px]"
+          />
         </div>
 
         {items.length === 0 ? (
@@ -490,7 +495,7 @@ const WidgetEditorModal: React.FC = () => {
               {(
                 [
                   ['none', '无'],
-                  ['blue', '主题紫蓝'],
+                  ['blue', '默认强调色'],
                   ['emerald', '翡翠绿'],
                   ['amber', '琥珀金'],
                   ['rose', '警示红'],
@@ -627,7 +632,7 @@ const WidgetEditorModal: React.FC = () => {
               rows={4}
               value={memoContent}
               onChange={(e) => setMemoContent(e.target.value)}
-              className="field min-h-[112px] py-2.5 resize-y"
+              className="field h-auto min-h-[112px] py-2.5 resize-y"
             />
           </div>
         )}
@@ -893,7 +898,6 @@ const FeatureManagerModal: React.FC = () => {
               style={{
                 backgroundColor: 'var(--surface-subtle)',
                 boxShadow: 'inset 0 0 0 1px var(--border)',
-                borderColor: 'var(--border)',
               }}
             >
               <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -966,9 +970,10 @@ const FeatureManagerModal: React.FC = () => {
                     min={200}
                     max={300}
                     step={4}
+                    aria-label="左侧导航栏宽度"
                     value={layout.appearance.sidebarWidth}
                     onChange={(e) => updateAppearance({ sidebarWidth: Number(e.target.value) })}
-                    className="w-36 accent-[var(--accent)] cursor-pointer"
+                    className="meridian-slider w-36"
                   />
                   <Badge tone="neutral" className="num">
                     {layout.appearance.sidebarWidth}px
@@ -1084,7 +1089,6 @@ const FeatureManagerModal: React.FC = () => {
                 style={{
                   backgroundColor: 'var(--surface-subtle)',
                   boxShadow: 'inset 0 0 0 1px var(--border)',
-                  borderColor: 'var(--border)',
                 }}
               >
                 <div className="px-4 py-3.5 flex items-center justify-between gap-3">

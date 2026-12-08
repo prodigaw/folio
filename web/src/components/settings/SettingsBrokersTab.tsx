@@ -85,20 +85,12 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
   return (
         <div className="space-y-4">
           {isDemo && (
-            <div
-              className="rounded-2xl px-4 py-3 text-[12.5px] flex items-start sm:items-center gap-3"
-              style={{
-                background: 'linear-gradient(90deg, var(--accent-soft), transparent)',
-                boxShadow: 'inset 0 0 0 1px var(--border)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" style={{ color: 'var(--accent)' }} />
-              <span>当前处于访客演示沙盒：仅展示默认配置基线，真实券商凭证、交易通道与写操作均已完全隔离。</span>
-            </div>
+            <AlertBanner tone="accent" icon={<ShieldCheck className="h-4 w-4" />}>
+              当前处于访客演示沙盒：仅展示默认配置基线，真实券商凭证、交易通道与写操作均已完全隔离。
+            </AlertBanner>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <Card
               title="已接入美股券商能力矩阵"
               subtitle="不同券商按官方 API 规范独立约束下单粒度"
@@ -781,20 +773,22 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
                 </div>
 
                 {/* Sub-section C: Dry Run Switch */}
-                <SettingRow
-                  icon={<ShieldCheck className="h-4 w-4" />}
-                  tone="warning"
-                  label="自选股同步演练 (Dry Run)"
-                  desc="开启后仅计算并记录自选股增删差异，不向 moomoo 发送真实改动"
-                  inlineControl
-                >
-                  <Switch
-                    disabled={isDemo}
-                    checked={form.sync_dry_run}
-                    onChange={(v) => setForm({ ...form, sync_dry_run: v })}
+                <div className="border-t">
+                  <SettingRow
+                    icon={<ShieldCheck className="h-4 w-4" />}
+                    tone="warning"
                     label="自选股同步演练 (Dry Run)"
-                  />
-                </SettingRow>
+                    desc="开启后仅计算并记录自选股增删差异，不向 moomoo 发送真实改动"
+                    inlineControl
+                  >
+                    <Switch
+                      disabled={isDemo}
+                      checked={form.sync_dry_run}
+                      onChange={(v) => setForm({ ...form, sync_dry_run: v })}
+                      label="自选股同步演练 (Dry Run)"
+                    />
+                  </SettingRow>
+                </div>
               </div>
             ) : settingsError ? (
               <div className="p-4">

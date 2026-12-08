@@ -34,6 +34,7 @@ import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
 import { directionColor, fmtCompactMoney, fmtPct } from '../../utils/format';
+import { isValidTickerSyntax } from '../../utils/fuzzySearch';
 import {
   cancelHoverPrefetch,
   prefetchRouteWithData,
@@ -63,13 +64,21 @@ const sideItemCls = (active: boolean, collapsed: boolean) =>
     collapsed ? 'justify-center px-0' : 'px-3'
   } ${active ? '' : 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'}`;
 
+const NAV_SHORTCUT_MAP: Record<PageKey, string> = {
+  cockpit: 'G C',
+  portfolio: 'G P',
+  research: 'G R',
+  ledger: 'G L',
+  radar: 'G D',
+};
+
 const sideItemStyle = (active: boolean): React.CSSProperties =>
   active
     ? {
         backgroundColor: 'var(--surface)',
         color: 'var(--text)',
         fontWeight: 600,
-        boxShadow: 'inset 0 0 0 1px var(--border), 0 1px 3px rgba(28, 25, 23, 0.04)',
+        boxShadow: 'inset 0 0 0 1px var(--border), var(--shadow-control)',
       }
     : { color: 'var(--text-secondary)' };
 
@@ -79,26 +88,27 @@ const SideLink: React.FC<{
   collapsed: boolean;
   icon: LucideIcon;
   label: string;
+  shortcut?: string;
   prefetchCtx: RoutePrefetchContext | null;
-}> = React.memo(({ to, active, collapsed, icon: Icon, label, prefetchCtx }) => (
+}> = React.memo(({ to, active, collapsed, icon: Icon, label, shortcut, prefetchCtx }) => (
   <NavLink
     to={to}
-    title={collapsed ? label : undefined}
+    title={collapsed ? (shortcut ? `${label} (${shortcut})` : label) : shortcut ? `${label} · 快捷键 ${shortcut}` : undefined}
     style={sideItemStyle(active)}
     className={sideItemCls(active, collapsed)}
     onMouseEnter={() => scheduleHoverPrefetch(to, prefetchCtx)}
     onMouseLeave={() => cancelHoverPrefetch(to)}
     onFocus={() => prefetchRouteWithData(to, prefetchCtx)}
   >
-    {active && !collapsed && (
+    {active && (
       <span
         aria-hidden="true"
-        className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full"
+        className={`absolute left-0 rounded-r-full ${collapsed ? 'top-2.5 bottom-2.5 w-[2.5px]' : 'top-2 bottom-2 w-[2.5px]'}`}
         style={{ backgroundColor: 'var(--accent)' }}
       />
     )}
-    <Icon className="h-[17px] w-[17px] shrink-0" style={{ color: active ? 'var(--accent)' : undefined }} />
-    {!collapsed && <span className="truncate">{label}</span>}
+    <Icon className="h-[17px] w-[17px] shrink-0 transition-colors" style={{ color: active ? 'var(--accent)' : undefined }} />
+    {!collapsed && <span className="truncate flex-1">{label}</span>}
   </NavLink>
 ));
 SideLink.displayName = 'SideLink';
@@ -415,6 +425,7 @@ export const WorkstationShell: React.FC<{
               collapsed={sidebarCollapsed}
               icon={NAV_ICON_MAP[item.id] ?? Activity}
               label={item.label}
+              shortcut={NAV_SHORTCUT_MAP[item.id]}
               prefetchCtx={prefetchCtx}
             />
           ))}
@@ -428,14 +439,24 @@ export const WorkstationShell: React.FC<{
             collapsed={sidebarCollapsed}
             icon={FlaskConical}
             label="策略实验室"
+            shortcut="G B"
+            prefetchCtx={prefetchCtx}
+          />
+          <SideLink
+            to="/ai"
+            active={location.pathname.startsWith('/ai')}
+            collapsed={sidebarCollapsed}
+            icon={Bot}
+            label="AI 与 MCP"
             prefetchCtx={prefetchCtx}
           />
           <SideLink
             to="/settings"
-            active={location.pathname.startsWith('/settings') || location.pathname.startsWith('/ai')}
+            active={location.pathname.startsWith('/settings')}
             collapsed={sidebarCollapsed}
             icon={Settings}
-            label="系统与集成"
+            label="系统设置"
+            shortcut="G S"
             prefetchCtx={prefetchCtx}
           />
         </nav>
@@ -587,14 +608,10 @@ export const WorkstationShell: React.FC<{
                 <div className="hidden lg:flex items-center min-w-0 overflow-x-auto no-scrollbar">
                   {pulseItems.map((pt, idx) => {
                     const hideOnCompactDesktop = idx >= 3;
-                    return (
-                      <div
-                        key={pt.symbol}
-                        className={`${hideOnCompactDesktop ? 'hidden 2xl:flex' : 'flex'} items-center gap-1.5 px-2.5 h-6 text-[11.5px] shrink-0`}
-                        style={{
-                          borderLeft: idx > 0 ? '1px solid var(--border)' : undefined,
-                        }}
-                      >
+                    const symUpper = (pt.symbol || '').trim().toUpperCase();
+                    const clickable = isValidTickerSyntax(symUpper);
+                    const inner = (
+                      <>
                         <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
                           {pt.label || pt.symbol}
                         </span>
@@ -604,6 +621,24 @@ export const WorkstationShell: React.FC<{
                         <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
                           {fmtPct(pt.change_pct)}
                         </span>
+                      </>
+                    );
+                    const wrapCls = `${hideOnCompactDesktop ? 'hidden 2xl:flex' : 'flex'} items-center gap-1.5 px-2.5 h-6 text-[11.5px] shrink-0`;
+                    const wrapStyle = { borderLeft: idx > 0 ? '1px solid var(--border)' : undefined };
+                    return clickable ? (
+                      <button
+                        key={pt.symbol}
+                        type="button"
+                        onClick={() => navigate(`/research/${encodeURIComponent(symUpper)}`)}
+                        title={`查看 ${pt.label || symUpper} 深度投研`}
+                        className={`${wrapCls} rounded-md cursor-pointer transition-colors hover:bg-[var(--surface-hover)]`}
+                        style={wrapStyle}
+                      >
+                        {inner}
+                      </button>
+                    ) : (
+                      <div key={pt.symbol} className={wrapCls} style={wrapStyle}>
+                        {inner}
                       </div>
                     );
                   })}
@@ -631,10 +666,7 @@ export const WorkstationShell: React.FC<{
                   <span className="hidden 2xl:inline">搜索股票或命令…</span>
                   <span className="2xl:hidden">搜索…</span>
                 </span>
-                <kbd
-                  className="hidden md:inline num text-[10px] rounded-md px-1.5 py-0.5 whitespace-nowrap"
-                  style={{ backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }}
-                >
+                <kbd className="hidden md:inline-flex kbd">
                   {PALETTE_SHORTCUT_LABEL}
                 </kbd>
               </button>
@@ -708,7 +740,7 @@ export const WorkstationShell: React.FC<{
                   style={{
                     backgroundColor: 'var(--cta-bg)',
                     color: 'var(--cta-text)',
-                    boxShadow: '0 2px 8px -4px rgba(20,18,15,0.35)',
+                    boxShadow: 'var(--shadow-cta)',
                   }}
                 >
                   <Plus className="h-4 w-4" />

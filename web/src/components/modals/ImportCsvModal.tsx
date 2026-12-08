@@ -1,10 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, FileText, Sparkles, Upload, X } from 'lucide-react';
+import { CheckCircle2, Download, FileSpreadsheet, FileText, Sparkles, Upload, X } from 'lucide-react';
 import { api, ApiError, downloadEndpointFile } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useInvalidatePortfolio } from '../../hooks/useAppQueries';
 import type { CSVPreviewResponse } from '../../types/api';
-import { Badge, Button, Modal, SelectPopover } from '../ui/Primitives';
+import { AlertBanner, Badge, Button, Modal, SelectPopover } from '../ui/Primitives';
 
 const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> = [
   { key: 'symbol', label: '股票代码 (Symbol)', required: true },
@@ -106,7 +106,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
     <Modal open={open} onClose={onClose} title="导入美股券商持仓 CSV" maxWidth="max-w-2xl">
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* Mode Switcher */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => setImportMode('generic')}
@@ -147,6 +147,15 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
 
         {/* Interactive Dropzone */}
         <div
+          role="button"
+          tabIndex={0}
+          aria-label="选择或拖拽 CSV 持仓文件"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileRef.current?.click();
+            }
+          }}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -202,7 +211,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
                   setPreview(null);
                   setMapping({});
                 }}
-                className="inline-flex h-5 w-5 items-center justify-center rounded-full cursor-pointer hover:bg-black/10"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -342,12 +351,12 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
             </div>
 
             {preview.sample_rows.length > 0 && (
-              <div className="overflow-x-auto rounded-xl" style={{ border: '1px solid var(--border)' }}>
-                <table className="w-full text-[11px] text-left">
-                  <thead style={{ backgroundColor: 'var(--surface)' }}>
+              <div className="overflow-x-auto rounded-xl border">
+                <table className="w-full dense-table text-[11px] text-left [&_th]:!px-2.5 [&_th]:!py-1.5 [&_td]:!px-2.5 [&_td]:!py-1.5">
+                  <thead>
                     <tr>
                       {preview.headers.map((h, i) => (
-                        <th key={i} className="px-2.5 py-1.5 font-semibold whitespace-nowrap">
+                        <th key={i} className="whitespace-nowrap">
                           {h}
                         </th>
                       ))}
@@ -355,9 +364,9 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
                   </thead>
                   <tbody>
                     {preview.sample_rows.slice(0, 4).map((row, rIdx) => (
-                      <tr key={rIdx} style={{ borderTop: '1px solid var(--border)' }}>
+                      <tr key={rIdx}>
                         {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-2.5 py-1.5 whitespace-nowrap num" style={{ color: 'var(--text-secondary)' }}>
+                          <td key={cIdx} className="whitespace-nowrap num" style={{ color: 'var(--text-secondary)' }}>
                             {cell || '—'}
                           </td>
                         ))}
@@ -370,16 +379,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
           </div>
         )}
 
-        {error && (
-          <div
-            role="alert"
-            className="flex items-start gap-2.5 rounded-2xl px-4 py-3 text-[12.5px] font-medium"
-            style={{ backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
+        {error && <AlertBanner tone="danger">{error}</AlertBanner>}
 
         <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-1">
           <Button type="button" variant="secondary" size="md" onClick={onClose}>

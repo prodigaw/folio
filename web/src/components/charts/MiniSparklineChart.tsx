@@ -160,16 +160,13 @@ export const MiniSparklineChart: React.FC<{
             <button
               key={m}
               type="button"
+              aria-pressed={mode === m}
               onClick={() => {
                 setHoverIdx(null);
                 onModeChange(m);
               }}
-              className="press h-6 rounded-full px-2 text-[11px] font-semibold cursor-pointer"
-              style={
-                mode === m
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                  : { color: 'var(--text-muted)' }
-              }
+              data-active={mode === m ? 'true' : undefined}
+              className="kline-period-btn press h-6 rounded-full px-2 text-[11px] font-semibold cursor-pointer"
             >
               {m === '5m' ? '5分' : '日K'}
             </button>
@@ -187,13 +184,19 @@ export const MiniSparklineChart: React.FC<{
         ) : (
           <svg
             viewBox={`0 0 ${geometry.W} ${geometry.H}`}
+            role="img"
+            aria-label={mode === '5m' ? '近期 5 分钟分时走势图' : '近 60 日价格走势图'}
             className="w-full h-[104px] block select-none touch-none cursor-crosshair"
             onMouseMove={(e) => handlePointer(e.clientX, e.currentTarget.getBoundingClientRect())}
             onMouseLeave={() => setHoverIdx(null)}
+            onTouchStart={(e) => {
+              if (e.touches[0]) handlePointer(e.touches[0].clientX, e.currentTarget.getBoundingClientRect());
+            }}
             onTouchMove={(e) => {
               if (e.touches[0]) handlePointer(e.touches[0].clientX, e.currentTarget.getBoundingClientRect());
             }}
             onTouchEnd={() => setHoverIdx(null)}
+            onTouchCancel={() => setHoverIdx(null)}
           >
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -203,18 +206,48 @@ export const MiniSparklineChart: React.FC<{
             </defs>
             <path d={geometry.areaPath} fill={`url(#${gradId})`} />
             {geometry.costY !== null && (
-              <line
-                x1={4}
-                x2={geometry.W - 4}
-                y1={geometry.costY}
-                y2={geometry.costY}
-                stroke="var(--status-info)"
-                strokeWidth={1}
-                strokeDasharray="3 3"
-                opacity={0.75}
-              />
+              <g>
+                <line
+                  x1={4}
+                  x2={geometry.W - 4}
+                  y1={geometry.costY}
+                  y2={geometry.costY}
+                  stroke="var(--status-info)"
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                  opacity={0.78}
+                />
+                <text
+                  x={geometry.W - 6}
+                  y={geometry.costY > 18 ? geometry.costY - 3 : geometry.costY + 10}
+                  textAnchor="end"
+                  fontSize="9.5"
+                  fontWeight="600"
+                  fill="var(--status-info)"
+                  className="num"
+                >
+                  均价 {fmtPrice(avgCost)}
+                </text>
+              </g>
             )}
-            <path d={geometry.linePath} fill="none" stroke={strokeColor} strokeWidth={1.75} strokeLinejoin="round" />
+            <path d={geometry.linePath} fill="none" stroke={strokeColor} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
+            {!activePoint && geometry.pts.length > 0 && (
+              <g>
+                <circle
+                  cx={geometry.pts[geometry.pts.length - 1].x}
+                  cy={geometry.pts[geometry.pts.length - 1].y}
+                  r={5}
+                  fill={strokeColor}
+                  opacity={0.2}
+                />
+                <circle
+                  cx={geometry.pts[geometry.pts.length - 1].x}
+                  cy={geometry.pts[geometry.pts.length - 1].y}
+                  r={2.5}
+                  fill={strokeColor}
+                />
+              </g>
+            )}
             {activePoint && (
               <>
                 <line

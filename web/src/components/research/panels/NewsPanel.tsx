@@ -87,10 +87,7 @@ export const NewsPanel: React.FC<{
                         {f.report_date && f.report_date !== f.filing_date ? ` · 报告期 ${f.report_date}` : ''}
                       </span>
                     </div>
-                    <div
-                      className="text-[12.5px] font-medium truncate group-hover:text-[var(--accent)] transition-colors"
-                      style={{ color: 'var(--text)' }}
-                    >
+                    <div className="text-[12.5px] font-medium truncate text-[var(--text)] group-hover:text-[var(--accent)] transition-colors">
                       {f.description || f.form_label}
                     </div>
                   </div>
@@ -110,16 +107,14 @@ export const NewsPanel: React.FC<{
                   href={safeHref}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="group press row-hover rounded-[10px] px-2.5 py-2.5 flex items-center"
-                  style={{ borderBottom: '1px solid var(--border)' }}
+                  className="group press row-hover px-2.5 py-2.5 flex items-center border-b"
                 >
                   {inner}
                 </a>
               ) : (
                 <div
                   key={f.accession_number || `${f.form}-${f.filing_date}`}
-                  className="rounded-[10px] px-2.5 py-2.5 flex items-center"
-                  style={{ borderBottom: '1px solid var(--border)' }}
+                  className="px-2.5 py-2.5 flex items-center border-b"
                 >
                   {inner}
                 </div>
@@ -178,8 +173,8 @@ export const NewsPanel: React.FC<{
                     )}
                   </div>
                   <div
-                    className="mt-3 pt-2.5 flex items-center justify-between text-xs"
-                    style={{ color: 'var(--text-muted)', borderTop: '1px solid var(--border)' }}
+                    className="mt-2.5 flex items-center justify-between text-[11.5px]"
+                    style={{ color: 'var(--text-muted)' }}
                   >
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       <Newspaper className="h-3.5 w-3.5" /> {n.source || '财经快讯'}
@@ -194,16 +189,14 @@ export const NewsPanel: React.FC<{
                   href={safeHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="press group flex flex-col justify-between rounded-[10px] px-2.5 py-3 transition-colors hover:bg-[var(--surface-hover)]"
-                  style={{ borderBottom: '1px solid var(--border)' }}
+                  className="press group flex flex-col justify-between px-2.5 py-3 border-b transition-colors hover:bg-[var(--surface-hover)]"
                 >
                   {content}
                 </a>
               ) : (
                 <div
                   key={n.id || i}
-                  className="group flex flex-col justify-between rounded-[10px] px-2.5 py-3"
-                  style={{ borderBottom: '1px solid var(--border)' }}
+                  className="group flex flex-col justify-between px-2.5 py-3 border-b"
                 >
                   {content}
                 </div>

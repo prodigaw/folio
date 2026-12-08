@@ -16,7 +16,7 @@ import { api, ApiError } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import type { MFASetupResponse, SessionInfo } from '../../types/api';
 import { fmtRelativeTime } from '../../utils/format';
-import { Badge, Button, Card } from '../ui/Primitives';
+import { Badge, Button, Card, IconButton, Skeleton } from '../ui/Primitives';
 
 export const MfaSecurityCard: React.FC<{
   session?: SessionInfo;
@@ -203,8 +203,8 @@ export const MfaSecurityCard: React.FC<{
             : '当前运行在本地免密模式，未启用 Web 登录认证；在 config.yaml 开启账号密码认证后即可启用 TOTP MFA。'}
         </div>
       ) : isLoading ? (
-        <div className="text-xs py-2" style={{ color: 'var(--text-muted)' }}>
-          正在读取双因素认证状态…
+        <div className="space-y-2 py-1" aria-busy="true" aria-label="正在读取双因素认证状态">
+          <Skeleton className="h-14" />
         </div>
       ) : (
         <div className="space-y-4">
@@ -290,7 +290,13 @@ export const MfaSecurityCard: React.FC<{
             >
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
                 <div className="md:col-span-4 flex flex-col items-center gap-2.5">
-                  <div className="rounded-2xl p-3 bg-white shadow-sm">
+                  <div
+                    className="rounded-2xl p-3"
+                    style={{
+                      backgroundColor: 'var(--logo-plate)',
+                      boxShadow: 'inset 0 0 0 1px var(--border), var(--shadow-control)',
+                    }}
+                  >
                     {qrDataUrl ? (
                       <img src={qrDataUrl} alt="TOTP 绑定二维码" width={184} height={184} className="block" />
                     ) : (
@@ -430,9 +436,9 @@ export const MfaSecurityCard: React.FC<{
                   >
                     <ShieldAlert className="h-3.5 w-3.5" /> 关闭 MFA
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => void refetch()}>
+                  <IconButton size="sm" label="刷新 MFA 状态" onClick={() => void refetch()}>
                     <RefreshCw className="h-3.5 w-3.5" />
-                  </Button>
+                  </IconButton>
                 </div>
               </div>
 

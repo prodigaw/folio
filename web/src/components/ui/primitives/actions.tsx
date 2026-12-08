@@ -35,18 +35,18 @@ export const Button: React.FC<ButtonProps> = ({
       backgroundColor: 'var(--cta-bg)',
       color: 'var(--cta-text)',
       border: '1px solid transparent',
-      boxShadow: '0 2px 8px -4px rgba(20, 18, 15, 0.35), inset 0 1px 0 rgba(255,255,255,0.12)',
+      boxShadow: 'var(--shadow-cta)',
     },
     secondary: {
       backgroundColor: 'var(--surface)',
       color: 'var(--text)',
       border: '1px solid var(--border)',
-      boxShadow: '0 1px 2px rgba(28, 25, 23, 0.03)',
+      boxShadow: 'var(--shadow-control)',
     },
     soft: {
       backgroundColor: 'var(--accent-soft)',
       color: 'var(--accent)',
-      border: '1px solid color-mix(in srgb, var(--accent) 18%, transparent)',
+      border: '1px solid color-mix(in srgb, var(--accent) 22%, transparent)',
     },
     ghost: { backgroundColor: 'transparent', color: 'var(--text-secondary)', border: '1px solid transparent' },
     // System danger ALWAYS crimson — completely decoupled from US/CN updown scheme!
@@ -54,22 +54,27 @@ export const Button: React.FC<ButtonProps> = ({
       backgroundColor: 'var(--status-danger)',
       color: 'var(--status-danger-contrast, #ffffff)',
       border: '1px solid transparent',
+      boxShadow: 'var(--shadow-control)',
     },
     'market-buy': {
       backgroundColor: 'var(--market-up)',
       color: 'var(--market-up-contrast, #ffffff)',
       border: '1px solid transparent',
+      boxShadow: 'var(--shadow-control)',
     },
     'market-sell': {
       backgroundColor: 'var(--market-down)',
       color: 'var(--market-down-contrast, #ffffff)',
       border: '1px solid transparent',
+      boxShadow: 'var(--shadow-control)',
     },
   };
 
   const hoverCls =
     variant === 'secondary' || variant === 'ghost'
       ? 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
+      : variant === 'soft'
+      ? 'hover:border-[var(--accent-border)] hover:brightness-105'
       : 'hover:opacity-92';
 
   return (
@@ -77,7 +82,7 @@ export const Button: React.FC<ButtonProps> = ({
       {...rest}
       disabled={disabled || loading}
       style={{ ...variantStyle[variant], ...rest.style }}
-      className={`press inline-flex items-center justify-center font-semibold tracking-tight select-none cursor-pointer whitespace-nowrap transition-[filter,background-color,color] disabled:opacity-40 disabled:saturate-50 disabled:cursor-not-allowed disabled:active:scale-100 ${hoverCls} ${sizeCls} ${
+      className={`press inline-flex items-center justify-center font-semibold tracking-tight select-none cursor-pointer whitespace-nowrap transition-[transform,opacity,filter,background-color,color,border-color,box-shadow] disabled:opacity-40 disabled:saturate-50 disabled:cursor-not-allowed disabled:active:scale-100 ${hoverCls} ${sizeCls} ${
         block ? 'w-full' : ''
       } ${className}`}
     >
@@ -125,13 +130,41 @@ export const Badge: React.FC<{
       color: 'var(--text-secondary)',
       boxShadow: 'inset 0 0 0 1px var(--border)',
     },
-    accent: { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' },
-    info: { backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' },
-    success: { backgroundColor: 'var(--status-success-soft)', color: 'var(--status-success)' },
-    warning: { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' },
-    danger: { backgroundColor: 'var(--status-danger-soft)', color: 'var(--status-danger)' },
-    up: { backgroundColor: 'var(--market-up-soft)', color: 'var(--market-up)' },
-    down: { backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' },
+    accent: {
+      backgroundColor: 'var(--accent-soft)',
+      color: 'var(--accent)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent)',
+    },
+    info: {
+      backgroundColor: 'var(--status-info-soft)',
+      color: 'var(--status-info)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-info) 18%, transparent)',
+    },
+    success: {
+      backgroundColor: 'var(--status-success-soft)',
+      color: 'var(--status-success)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-success) 20%, transparent)',
+    },
+    warning: {
+      backgroundColor: 'var(--status-warning-soft)',
+      color: 'var(--status-warning)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-warning) 20%, transparent)',
+    },
+    danger: {
+      backgroundColor: 'var(--status-danger-soft)',
+      color: 'var(--status-danger)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-danger) 20%, transparent)',
+    },
+    up: {
+      backgroundColor: 'var(--market-up-soft)',
+      color: 'var(--market-up)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--market-up) 18%, transparent)',
+    },
+    down: {
+      backgroundColor: 'var(--market-down-soft)',
+      color: 'var(--market-down)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--market-down) 18%, transparent)',
+    },
   };
   return (
     <span
@@ -161,7 +194,11 @@ export const DeltaPill: React.FC<{
   return (
     <span
       className={`num inline-flex items-center rounded-[6px] px-1.5 py-[3px] text-[11.5px] font-semibold leading-none ${className}`}
-      style={{ color: directionColor(value), backgroundColor: directionBg(value) }}
+      style={{
+        color: directionColor(value),
+        backgroundColor: directionBg(value),
+        boxShadow: 'inset 0 0 0 1px color-mix(in srgb, currentColor 13%, transparent)',
+      }}
     >
       {text}
     </span>

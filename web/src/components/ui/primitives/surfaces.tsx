@@ -420,22 +420,34 @@ export function PageHeaderCard<T extends string = string>({
               compactMobile ? 'hidden md:flex' : 'grid sm:flex'
             } metric-ribbon grid-cols-2 sm:items-stretch overflow-x-auto no-scrollbar`}
           >
-            {metrics.map((m, idx) => (
-              <div
-                key={m.label}
-                className="min-w-0 sm:flex-1 px-3.5 py-2.5 flex flex-col justify-center"
-                style={{
-                  borderLeft: idx > 0 ? '1px solid var(--border)' : undefined,
-                }}
-              >
-                <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
-                  {m.label}
+            {metrics.map((m, idx) => {
+              const isOddMobileLast = metrics.length % 2 === 1 && idx === metrics.length - 1;
+              const borderCls = [
+                idx >= 2 ? 'border-t sm:border-t-0' : '',
+                isOddMobileLast
+                  ? 'col-span-2 sm:col-span-1 sm:border-l'
+                  : idx % 2 === 1
+                  ? 'border-l'
+                  : idx > 0
+                  ? 'sm:border-l'
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              return (
+                <div
+                  key={m.label}
+                  className={`min-w-0 sm:flex-1 px-3.5 py-2.5 flex flex-col justify-center ${borderCls}`}
+                >
+                  <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
+                    {m.label}
+                  </div>
+                  <div className="num text-[14px] md:text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
+                    {m.value}
+                  </div>
                 </div>
-                <div className="num text-[14px] md:text-[15px] font-semibold mt-0.5 truncate" style={{ color: metricColor(m.tone) }}>
-                  {m.value}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -475,7 +487,9 @@ export function PageHeaderCard<T extends string = string>({
                 aria-selected={active}
                 data-page-tab={t.value}
                 onClick={() => onTabChange(t.value)}
-                className={`press relative inline-flex items-center font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`press relative inline-flex items-center font-semibold whitespace-nowrap cursor-pointer transition-colors rounded-t-[8px] ${
+                  active ? '' : 'hover:text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-subtle)_55%,transparent)]'
+                } ${
                   tabSize === 'lg'
                     ? 'gap-2 md:gap-1.5 h-[42px] md:h-10 px-3.5 md:px-3 text-[14px] md:text-[13px]'
                     : 'gap-1.5 h-8 md:h-9 px-3 text-[12px] md:text-[13px]'

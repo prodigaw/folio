@@ -392,43 +392,37 @@ export const LabCopilotPanel: React.FC<{
                   </Button>
 
                   {optResult && (
-                    <div className="grid grid-cols-2 gap-2.5 pt-1">
-                      <div
-                        className="rounded-2xl p-3.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                      >
+                    <div
+                      className="grid grid-cols-2 rounded-[var(--radius-card)] overflow-hidden mt-1"
+                      style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    >
+                      <div className="p-3.5">
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           总权利金 ({optResult.contracts} 张) / 年化
                         </div>
-                        <div className="num text-[16px] font-bold mt-1" style={{ color: 'var(--accent)' }}>
+                        <div className="num text-[15.5px] font-bold mt-1" style={{ color: 'var(--accent)' }}>
                           {fmtMoney(optResult.total_premium, privacy)} · {optResult.annualized_yield_pct.toFixed(1)}%
                         </div>
                         <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                           每股 {fmtPrice(optResult.option_price)} · 周期 {optResult.period_return_pct.toFixed(2)}%
                         </div>
                       </div>
-                      <div
-                        className="rounded-2xl p-3.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                      >
+                      <div className="p-3.5 border-l">
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           Delta (每股) / 指派概率
                         </div>
-                        <div className="num text-[16px] font-bold mt-1">
+                        <div className="num text-[15.5px] font-bold mt-1">
                           Δ {optResult.delta.toFixed(2)} · {optResult.assignment_prob_pct.toFixed(1)}%
                         </div>
                         <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                           Gamma {optResult.gamma.toFixed(4)} /股
                         </div>
                       </div>
-                      <div
-                        className="rounded-2xl p-3.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                      >
+                      <div className="p-3.5 border-t">
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           {optResult.strategy === 'COVERED_CALL' ? '按现价下行保护位' : '行权净持仓成本'}
                         </div>
-                        <div className="num text-[16px] font-bold mt-1">{fmtPrice(optResult.breakeven_price)}</div>
+                        <div className="num text-[15.5px] font-bold mt-1">{fmtPrice(optResult.breakeven_price)}</div>
                         <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                           {optResult.strategy === 'COVERED_CALL'
                             ? optResult.cost_basis_breakeven != null
@@ -437,15 +431,12 @@ export const LabCopilotPanel: React.FC<{
                             : '行权价 − 每股权利金'}
                         </div>
                       </div>
-                      <div
-                        className="rounded-2xl p-3.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                      >
+                      <div className="p-3.5 border-t border-l">
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           卖方时间收益 Theta (日)
                         </div>
                         <div
-                          className="num text-[16px] font-bold mt-1"
+                          className="num text-[15.5px] font-bold mt-1"
                           style={{ color: directionColor(optResult.theta_per_day) }}
                         >
                           {fmtSignedDollar(optResult.theta_per_day, 3)}/股
@@ -460,14 +451,11 @@ export const LabCopilotPanel: React.FC<{
                           /日
                         </div>
                       </div>
-                      <div
-                        className="rounded-2xl p-3.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                      >
+                      <div className="p-3.5 border-t">
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           期权增量最大收益 ({optResult.contracts} 张)
                         </div>
-                        <div className="num text-[15px] font-bold mt-1">
+                        <div className="num text-[15.5px] font-bold mt-1">
                           {fmtMoney(
                             optResult.incremental_max_profit ?? optResult.max_profit ?? optResult.total_premium,
                             privacy
@@ -489,14 +477,11 @@ export const LabCopilotPanel: React.FC<{
                           )}
                         </div>
                       </div>
-                      <div
-                        className="rounded-2xl p-3.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-                      >
+                      <div className="p-3.5 border-t border-l">
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           {optResult.strategy === 'COVERED_CALL' ? '对应现货名义市值' : '所需担保现金占用'}
                         </div>
-                        <div className="num text-[15px] font-bold mt-1">
+                        <div className="num text-[15.5px] font-bold mt-1">
                           {fmtMoney(optResult.collateral_required, privacy)}
                         </div>
                         <div className="num text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
@@ -515,36 +500,52 @@ export const LabCopilotPanel: React.FC<{
             title="跨境多币种净值折算与 ±5% 汇率冲击"
             subtitle="面向跨境美元资产投资者的多币种购买力对照（按参考静态汇率折算）"
           >
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              {(briefing?.fx_exposure ?? []).map((fx) => (
-                <div
-                  key={fx.code}
-                  className="rounded-2xl p-3.5 space-y-1.5 min-w-0"
-                  style={{
-                    backgroundColor: 'var(--surface-subtle)',
-                    boxShadow: 'inset 0 0 0 1px var(--border)',
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[13px] font-bold tracking-tight">{fx.code}</span>
-                    <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      ×{fx.rate_per_usd}
-                    </span>
-                  </div>
-                  <div className="num text-[16px] xl:text-[17px] font-semibold tracking-tight whitespace-nowrap">
-                    {privacy ? '••••' : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
-                  </div>
-                  {fx.code !== 'USD' ? (
-                    <div className="text-[11.5px] num whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
-                      ±5%汇兑: {privacy ? '••••' : `${fx.symbol}${fmtInt(fx.fx_shock_5pct_impact)}`}
+            <div
+              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 rounded-[var(--radius-card)] overflow-hidden"
+              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+            >
+              {(briefing?.fx_exposure ?? []).map((fx, idx, arr) => {
+                const isLastOdd2 = arr.length % 2 === 1 && idx === arr.length - 1;
+                const isLastRem3 = arr.length === 5 && idx === 4;
+                return (
+                  <div
+                    key={fx.code}
+                    className={`p-3.5 space-y-1.5 min-w-0 ${
+                      idx >= 3
+                        ? 'border-t lg:border-t-0'
+                        : idx === 2
+                        ? 'border-t sm:border-t-0'
+                        : ''
+                    } ${idx % 2 === 1 ? 'border-l' : ''} ${
+                      idx % 3 === 0 ? 'sm:border-l-0' : 'sm:border-l'
+                    } ${idx > 0 ? 'lg:border-l' : ''} ${
+                      isLastOdd2 ? 'col-span-2' : ''
+                    } ${isLastRem3 ? 'sm:col-span-2 lg:col-span-1' : 'sm:col-span-1'}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[13px] font-bold tracking-tight">{fx.code}</span>
+                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        ×{fx.rate_per_usd}
+                      </span>
                     </div>
-                  ) : (
-                    <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                      基准记账本位币
+                    <div
+                      className="num text-[15.5px] xl:text-[16.5px] font-semibold tracking-tight truncate"
+                      title={privacy ? undefined : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
+                    >
+                      {privacy ? '••••' : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
                     </div>
-                  )}
-                </div>
-              ))}
+                    {fx.code !== 'USD' ? (
+                      <div className="text-[11px] num truncate" style={{ color: 'var(--text-muted)' }}>
+                        ±5%汇兑: {privacy ? '••••' : `${fx.symbol}${fmtInt(fx.fx_shock_5pct_impact)}`}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        基准记账本位币
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </Card>
         </div>

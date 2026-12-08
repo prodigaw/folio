@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Briefcase,
@@ -122,6 +122,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
   renderShortBadge,
 }) => {
   const navigate = useNavigate();
+  const [hoveredBarSym, setHoveredBarSym] = useState<string | null>(null);
 
   return (
             <div className="hidden md:block h-full">
@@ -206,10 +207,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                     </div>
                   </div>
 
-                  <div
-                    className="grid grid-cols-3 gap-4 sm:gap-6 pt-3 lg:pt-0 lg:pl-6"
-                    style={{ borderLeft: '1px solid var(--border)' }}
-                  >
+                  <div className="grid grid-cols-3 gap-4 sm:gap-6 pt-3 lg:pt-0 lg:pl-6 border-t lg:border-t-0 lg:border-l">
                     <StatTile
                       label="累计浮盈"
                       value={fmtMoney(filteredStats.unrealizedPl, privacy, true)}
@@ -244,40 +242,64 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                   return (
                     <div className="space-y-1.5">
                       <div
-                        className="flex h-[7px] w-full overflow-hidden rounded-full gap-[2px]"
+                        className="flex h-[8px] w-full overflow-hidden rounded-full gap-[2px]"
                         style={{ backgroundColor: 'var(--surface-inset)' }}
+                        onMouseLeave={() => setHoveredBarSym(null)}
                       >
                         {byMV.slice(0, 8).map((p, i) => {
                           const w =
                             filteredStats.mv > 0
                               ? Math.max(2, ((p.market_value ?? 0) / filteredStats.mv) * 100)
                               : 0;
+                          const dimmed = hoveredBarSym !== null && hoveredBarSym !== p.symbol;
                           return (
-                            <div
+                            <button
                               key={p.symbol}
-                              title={`${p.symbol}: ${p.weight?.toFixed(1) ?? w.toFixed(1)}%`}
-                              className="h-full first:rounded-l-full last:rounded-r-full transition-all"
+                              type="button"
+                              title={`${p.symbol}: ${p.weight?.toFixed(1) ?? w.toFixed(1)}%（点击速览）`}
+                              aria-label={`速览 ${p.symbol}，权重 ${p.weight?.toFixed(1) ?? w.toFixed(1)}%`}
+                              onMouseEnter={() => setHoveredBarSym(p.symbol)}
+                              onFocus={() => setHoveredBarSym(p.symbol)}
+                              onBlur={() => setHoveredBarSym(null)}
+                              onClick={() => onQuickPeek(p.symbol)}
+                              className="h-full first:rounded-l-full last:rounded-r-full transition-all cursor-pointer"
                               style={{
                                 width: `${w}%`,
                                 backgroundColor: barColors[i % barColors.length],
+                                opacity: dimmed ? 0.3 : 1,
                               }}
                             />
                           );
                         })}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {byMV.slice(0, 5).map((p, i) => (
-                          <span key={p.symbol} className="inline-flex items-center gap-1.5 num">
-                            <span
-                              className="h-2 w-2 rounded-full shrink-0"
-                              style={{ backgroundColor: barColors[i % barColors.length] }}
-                            />
-                            <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                              {p.symbol}
-                            </span>
-                            <span>{p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}</span>
-                          </span>
-                        ))}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        {byMV.slice(0, 5).map((p, i) => {
+                          const highlighted = hoveredBarSym === p.symbol;
+                          const dimmed = hoveredBarSym !== null && !highlighted;
+                          return (
+                            <button
+                              key={p.symbol}
+                              type="button"
+                              onMouseEnter={() => setHoveredBarSym(p.symbol)}
+                              onMouseLeave={() => setHoveredBarSym(null)}
+                              onClick={() => onQuickPeek(p.symbol)}
+                              className="inline-flex items-center gap-1.5 num rounded-md px-1 py-0.5 -mx-1 cursor-pointer transition-opacity hover:bg-[var(--surface-hover)]"
+                              style={{ opacity: dimmed ? 0.45 : 1 }}
+                            >
+                              <span
+                                className="h-2 w-2 rounded-full shrink-0"
+                                style={{ backgroundColor: barColors[i % barColors.length] }}
+                              />
+                              <span
+                                className="font-semibold"
+                                style={{ color: highlighted ? 'var(--accent)' : 'var(--text-secondary)' }}
+                              >
+                                {p.symbol}
+                              </span>
+                              <span>{p.weight !== null ? `${p.weight.toFixed(1)}%` : '—'}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -309,24 +331,20 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                       key={chip.key}
                       type="button"
                       disabled={disabled}
+                      aria-pressed={active}
+                      data-active={active ? 'true' : undefined}
                       onClick={() => setQuickFilter(active && chip.key !== 'ALL' ? 'ALL' : chip.key)}
-                      className="press inline-flex items-center gap-1.5 h-7 rounded-full px-2.5 text-[11.5px] font-semibold cursor-pointer transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
-                      style={
-                        active
-                          ? { backgroundColor: 'var(--text)', color: 'var(--bg)' }
-                          : {
-                              backgroundColor: 'var(--surface-subtle)',
-                              color: 'var(--text-secondary)',
-                              boxShadow: 'inset 0 0 0 1px var(--border)',
-                            }
-                      }
+                      className="filter-chip"
                     >
                       <span>{chip.label}</span>
                       <span
                         className="num text-[10px] rounded-full px-1.5 leading-[15px]"
                         style={
                           active
-                            ? { backgroundColor: 'color-mix(in srgb, var(--bg) 18%, transparent)', color: 'var(--bg)' }
+                            ? {
+                                backgroundColor: 'color-mix(in srgb, var(--cta-text) 18%, transparent)',
+                                color: 'var(--cta-text)',
+                              }
                             : { backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }
                         }
                       >
@@ -444,7 +462,10 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                               tabIndex={0}
                               onFocus={() => kbNav.setActiveIndex(rowIdx)}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  navigate(`/research/${encodeURIComponent(p.symbol)}`);
+                                } else if (e.key === ' ') {
                                   e.preventDefault();
                                   onQuickPeek(p.symbol);
                                 }

@@ -727,8 +727,9 @@ export const ResearchHeroHeader: React.FC<{
                   style={
                     active
                       ? {
-                          backgroundColor: 'var(--text)',
-                          color: 'var(--bg)',
+                          backgroundColor: 'var(--cta-bg)',
+                          color: 'var(--cta-text)',
+                          boxShadow: 'var(--shadow-control)',
                         }
                       : {
                           backgroundColor: 'var(--surface)',
@@ -736,9 +737,9 @@ export const ResearchHeroHeader: React.FC<{
                           boxShadow: 'inset 0 0 0 1px var(--border)',
                         }
                   }
-                  className={`press num inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-[12.5px] font-semibold shrink-0 transition-colors hover:text-[var(--text)] ${
-                    isDraggingStrip ? 'cursor-grabbing' : 'cursor-pointer'
-                  }`}
+                  className={`press num inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-[12.5px] font-semibold shrink-0 transition-all ${
+                    active ? 'hover:opacity-90' : 'hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                  } ${isDraggingStrip ? 'cursor-grabbing' : 'cursor-pointer'}`}
                 >
                   {isHeld && (
                     <span

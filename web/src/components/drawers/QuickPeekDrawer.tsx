@@ -52,6 +52,10 @@ export const QuickPeekDrawer: React.FC<{
   const bids = book?.bids?.slice(0, 6) ?? [];
   const asks = book?.asks?.slice(0, 6) ?? [];
   const maxBookVol = Math.max(1, ...bids.map((b) => b.volume), ...asks.map((a) => a.volume));
+  const totalBidVol = bids.reduce((acc, b) => acc + (b.volume || 0), 0);
+  const totalAskVol = asks.reduce((acc, a) => acc + (a.volume || 0), 0);
+  const totalBookVol = totalBidVol + totalAskVol;
+  const bidRatioPct = totalBookVol > 0 ? (totalBidVol / totalBookVol) * 100 : 50;
   const spread =
     bids.length > 0 && asks.length > 0 && asks[0].price >= bids[0].price
       ? asks[0].price - bids[0].price
@@ -337,7 +341,33 @@ export const QuickPeekDrawer: React.FC<{
                   <EmptyState compact title="暂无实时盘口数据" />
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-2.5">
+                  {totalBookVol > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between num text-[11px] font-semibold">
+                        <span style={{ color: 'var(--market-up)' }}>
+                          买 {bidRatioPct.toFixed(0)}% ({fmtInt(totalBidVol)})
+                        </span>
+                        <span style={{ color: 'var(--market-down)' }}>
+                          卖 {(100 - bidRatioPct).toFixed(0)}% ({fmtInt(totalAskVol)})
+                        </span>
+                      </div>
+                      <div
+                        className="h-1.5 rounded-full overflow-hidden flex gap-0.5"
+                        style={{ backgroundColor: 'var(--surface-inset)' }}
+                      >
+                        <div
+                          className="h-full rounded-l-full transition-all duration-200"
+                          style={{ width: `${bidRatioPct}%`, backgroundColor: 'var(--market-up)' }}
+                        />
+                        <div
+                          className="h-full flex-1 rounded-r-full transition-all duration-200"
+                          style={{ backgroundColor: 'var(--market-down)' }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between px-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                       <span>买盘 BID</span>
@@ -411,6 +441,7 @@ export const QuickPeekDrawer: React.FC<{
                       );
                     })}
                   </div>
+                </div>
                 </div>
               )}
             </div>
@@ -491,7 +522,7 @@ export const QuickPeekDrawer: React.FC<{
                   <EmptyState compact title="暂无最新舆情快讯" />
                 </div>
               ) : (
-                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                <div className="divide-y -mx-2">
                   {news.items.slice(0, 6).map((it, idx) => {
                     const safeHref = safeExternalUrl(it.url);
                     return (
@@ -500,11 +531,12 @@ export const QuickPeekDrawer: React.FC<{
                         href={safeHref || undefined}
                         target={safeHref ? '_blank' : undefined}
                         rel={safeHref ? 'noopener noreferrer' : undefined}
-                        className="row-hover block rounded-xl px-1.5 py-3 transition-colors"
-                        style={{ borderColor: 'var(--border)' }}
+                        className="row-hover group block px-2 py-3 transition-colors"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="text-[13px] font-medium leading-snug line-clamp-2">{it.title}</div>
+                          <div className="text-[13px] font-medium leading-snug line-clamp-2 group-hover:text-[var(--accent)] transition-colors">
+                            {it.title}
+                          </div>
                           {safeHref && (
                             <ExternalLink
                               className="h-3.5 w-3.5 shrink-0 mt-0.5"

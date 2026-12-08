@@ -523,11 +523,9 @@ export const ResearchPage: React.FC<{
                     {coreQuoteStats.map((st, idx) => (
                       <div
                         key={st.label}
-                        className="px-3 py-2"
-                        style={{
-                          borderLeft: idx > 0 ? '1px solid var(--border)' : undefined,
-                          borderTop: idx >= 3 ? '1px solid var(--border)' : undefined,
-                        }}
+                        className={`px-3 py-2 ${idx >= 3 ? 'border-t lg:border-t-0' : ''} ${
+                          idx % 3 !== 0 ? 'border-l' : idx > 0 ? 'lg:border-l' : ''
+                        }`}
                       >
                         <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                           {st.label}
@@ -564,17 +562,32 @@ export const ResearchPage: React.FC<{
                     {quoteDetailsOpen && (
                       <div className="space-y-2.5 anim-fade">
                         {extraQuoteStats.length > 0 && (
-                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 num">
-                            {extraQuoteStats.map((st) => (
+                          <div
+                            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 rounded-xl overflow-hidden num"
+                            style={{
+                              backgroundColor: 'var(--surface-subtle)',
+                              boxShadow: 'inset 0 0 0 1px var(--border)',
+                            }}
+                          >
+                            {extraQuoteStats.map((st, idx) => (
                               <div
                                 key={st.label}
-                                className="rounded-2xl px-3.5 py-2.5"
-                                style={{ backgroundColor: 'var(--surface-subtle)' }}
+                                className={`px-3 py-2 ${
+                                  idx >= 3
+                                    ? 'border-t lg:border-t-0'
+                                    : idx === 2
+                                    ? 'border-t sm:border-t-0'
+                                    : ''
+                                } ${
+                                  idx % 2 === 1 ? 'border-l' : ''
+                                } ${idx % 3 === 0 ? 'sm:border-l-0' : 'sm:border-l'} ${
+                                  idx > 0 ? 'lg:border-l' : ''
+                                }`}
                               >
-                                <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                                <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                                   {st.label}
                                 </div>
-                                <div className="text-[15px] font-semibold tracking-tight mt-0.5 truncate">
+                                <div className="text-[13.5px] md:text-[14px] font-semibold tracking-tight mt-0.5 truncate">
                                   {st.value}
                                 </div>
                               </div>
@@ -1001,10 +1014,7 @@ export const ResearchPage: React.FC<{
                   }
 
                   return (
-                    <div
-                      className="max-h-[420px] overflow-y-auto divide-y -mx-1 px-1"
-                      style={{ borderColor: 'var(--border)' }}
-                    >
+                    <div className="max-h-[420px] overflow-y-auto divide-y -mx-2">
                       {railItems.map((it) => {
                         const isCur = it.symbol.toUpperCase() === symbol;
                         return (
@@ -1013,9 +1023,8 @@ export const ResearchPage: React.FC<{
                             type="button"
                             onMouseEnter={() => !isCur && prefetchNow(it.symbol)}
                             onClick={() => handleSelectSymbol(it.symbol)}
-                            className="press row-hover w-full flex items-center justify-between gap-2.5 pl-3.5 pr-2.5 py-2 text-left rounded-[8px] cursor-pointer transition-colors"
+                            className="press row-hover w-full flex items-center justify-between gap-2.5 pl-3.5 pr-2.5 py-2 text-left cursor-pointer transition-colors"
                             style={{
-                              borderColor: 'var(--border)',
                               backgroundColor: isCur ? 'var(--accent-soft)' : undefined,
                               boxShadow: isCur ? 'inset 3px 0 0 var(--accent)' : undefined,
                             }}

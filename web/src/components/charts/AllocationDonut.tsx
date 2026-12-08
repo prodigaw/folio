@@ -162,11 +162,11 @@ export const AllocationDonut: React.FC<{
             </div>
           </div>
 
-          <ul className="w-full min-w-0 divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
+          <ul className="w-full min-w-0 divide-y text-xs">
             {slices.map((s) => {
               const isHovered = hovered === s.key;
               return (
-                <li key={s.key} style={{ borderColor: 'var(--border)' }}>
+                <li key={s.key}>
                   <button
                     type="button"
                     onMouseEnter={() => setHovered(s.key)}
@@ -175,7 +175,7 @@ export const AllocationDonut: React.FC<{
                     style={{
                       backgroundColor: isHovered ? 'var(--surface-hover)' : 'transparent',
                     }}
-                    className={`press flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2 min-h-[33px] py-1.5 transition-colors ${
+                    className={`press flex w-full items-center justify-between gap-2.5 px-2 min-h-[34px] py-1.5 transition-colors ${
                       s.link ? 'cursor-pointer' : 'cursor-default'
                     }`}
                   >

@@ -86,7 +86,7 @@ export function SegmentedControl<T extends string>({
             width: `${thumb.width}px`,
             transform: `translateX(${thumb.left}px)`,
             backgroundColor: 'var(--surface-raised)',
-            boxShadow: '0 1px 3px rgba(20,18,15,0.12), inset 0 0 0 1px var(--border-strong)',
+            boxShadow: 'var(--shadow-thumb)',
           }}
         />
       )}
@@ -112,7 +112,7 @@ export function SegmentedControl<T extends string>({
                       ? {}
                       : {
                           backgroundColor: 'var(--surface-raised)',
-                          boxShadow: '0 1px 3px rgba(20,18,15,0.12), inset 0 0 0 1px var(--border-strong)',
+                          boxShadow: 'var(--shadow-thumb)',
                         }),
                   }
                 : { color: 'var(--text-muted)' }
@@ -260,6 +260,12 @@ export function SelectPopover<T extends string = string>({
     };
   }, [open, options, focusIdx, onChange, updatePosition]);
 
+  useEffect(() => {
+    if (!open || !menuRef.current) return;
+    const focusedEl = menuRef.current.querySelector<HTMLElement>(`[data-opt-idx="${focusIdx}"]`);
+    focusedEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, focusIdx]);
+
   const heightCls = size === 'xs' ? 'h-8 px-2.5 text-[12px]' : size === 'md' ? 'h-10 px-3 text-[13.5px]' : 'h-9 px-3 text-[12.5px]';
 
   return (
@@ -282,7 +288,7 @@ export function SelectPopover<T extends string = string>({
           backgroundColor: 'var(--surface)',
           border: `1px solid ${open ? 'var(--accent)' : 'var(--border)'}`,
           color: 'var(--text)',
-          boxShadow: open ? '0 0 0 3px var(--accent-soft)' : undefined,
+          boxShadow: open ? '0 0 0 3px var(--accent-soft)' : 'var(--shadow-control)',
         }}
       >
         <span className="flex items-center gap-1.5 min-w-0 truncate">
@@ -323,6 +329,7 @@ export function SelectPopover<T extends string = string>({
                   key={opt.value}
                   type="button"
                   role="option"
+                  data-opt-idx={idx}
                   aria-selected={isSelected}
                   disabled={opt.disabled}
                   onMouseEnter={() => setFocusIdx(idx)}
@@ -393,7 +400,7 @@ export const Switch: React.FC<{
       className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform duration-200 ${
         checked ? 'translate-x-[21px]' : 'translate-x-[3px]'
       }`}
-      style={{ boxShadow: '0 2px 6px rgba(0,0,0,0.25)' }}
+      style={{ boxShadow: '0 1px 4px rgba(0,0,0,0.28), inset 0 0 0 1px rgba(0,0,0,0.08)' }}
     />
   </button>
 );

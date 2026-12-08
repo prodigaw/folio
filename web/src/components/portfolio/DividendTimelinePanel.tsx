@@ -94,8 +94,9 @@ export const DividendTimelinePanel: React.FC<{
     return { year: curY, month0: curM };
   }, [events]);
 
-  const [cursor, setCursor] = useState<{ year: number; month0: number }>(initialCursor);
+  const [manualCursor, setManualCursor] = useState<{ year: number; month0: number } | null>(null);
   const [selectedDay, setSelectedDay] = useState<string>('');
+  const cursor = manualCursor ?? initialCursor;
 
   const curMonthPrefix = monthKeyOf(cursor.year, cursor.month0);
 
@@ -136,8 +137,9 @@ export const DividendTimelinePanel: React.FC<{
   }, [events]);
 
   const shiftMonth = (delta: number) => {
-    setCursor((prev) => {
-      const d = new Date(Date.UTC(prev.year, prev.month0 + delta, 1));
+    setManualCursor((prev) => {
+      const base = prev ?? initialCursor;
+      const d = new Date(Date.UTC(base.year, base.month0 + delta, 1));
       return { year: d.getUTCFullYear(), month0: d.getUTCMonth() };
     });
     setSelectedDay('');
@@ -208,7 +210,7 @@ export const DividendTimelinePanel: React.FC<{
                 type="button"
                 aria-label="上个月"
                 onClick={() => shiftMonth(-1)}
-                className="press inline-flex h-7 w-7 items-center justify-center rounded-[8px] cursor-pointer hover:bg-[var(--surface-hover)]"
+                className="press inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] cursor-pointer hover:bg-[var(--surface-hover)]"
                 style={{ border: '1px solid var(--border)', color: 'var(--text-secondary)' }}
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -220,7 +222,7 @@ export const DividendTimelinePanel: React.FC<{
                 type="button"
                 aria-label="下个月"
                 onClick={() => shiftMonth(1)}
-                className="press inline-flex h-7 w-7 items-center justify-center rounded-[8px] cursor-pointer hover:bg-[var(--surface-hover)]"
+                className="press inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] cursor-pointer hover:bg-[var(--surface-hover)]"
                 style={{ border: '1px solid var(--border)', color: 'var(--text-secondary)' }}
               >
                 <ChevronRight className="h-4 w-4" />
@@ -228,10 +230,10 @@ export const DividendTimelinePanel: React.FC<{
               <button
                 type="button"
                 onClick={() => {
-                  setCursor(initialCursor);
+                  setManualCursor(null);
                   setSelectedDay('');
                 }}
-                className="press ml-1 h-7 rounded-[8px] px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                className="press ml-1 h-7 rounded-[var(--radius-control)] px-2 text-[11px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
                 style={{ color: 'var(--text-muted)', border: '1px solid var(--border)' }}
               >
                 回到近期
@@ -257,7 +259,7 @@ export const DividendTimelinePanel: React.FC<{
 
           {/* 7-Column Calendar Grid */}
           <div
-            className="rounded-[12px] overflow-hidden"
+            className="rounded-[var(--radius-card)] overflow-hidden"
             style={{ border: '1px solid var(--border)', backgroundColor: 'var(--surface)' }}
           >
             <div
@@ -370,7 +372,7 @@ export const DividendTimelinePanel: React.FC<{
           {/* Focused Day Detail Strip */}
           {selectedDay && focusedDayEvents.length > 0 && (
             <div
-              className="anim-fade rounded-[12px] p-3 space-y-2"
+              className="anim-fade rounded-[var(--radius-card)] p-3 space-y-2"
               style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
             >
               <div className="flex items-center justify-between text-xs">
@@ -449,20 +451,20 @@ export const DividendTimelinePanel: React.FC<{
                     小计 {fmtMoney(sum, privacy, true)} · {list.length} 笔
                   </span>
                 </div>
-                <div className="relative pl-4 space-y-2">
+                <div className="relative pl-5 space-y-1.5">
                   <span
                     aria-hidden="true"
-                    className="absolute left-[5px] top-2 bottom-2 w-[1px]"
+                    className="absolute left-[6px] top-2 bottom-2 w-px"
                     style={{ backgroundColor: 'var(--border-strong)' }}
                   />
                   {list.map((ev) => (
                     <div
                       key={ev.id}
-                      className="relative flex items-center justify-between gap-3 py-1.5 px-2.5 rounded-[10px] hover:bg-[var(--surface-hover)] transition-colors"
+                      className="relative flex items-center justify-between gap-3 py-1.5 px-2.5 rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] transition-colors"
                     >
                       <span
                         aria-hidden="true"
-                        className="absolute -left-[14px] top-1/2 -translate-y-1/2 h-2 w-2 rounded-full"
+                        className="absolute -left-[17.5px] top-1/2 -translate-y-1/2 h-2 w-2 rounded-full"
                         style={{
                           backgroundColor: ev.kind === 'received' ? 'var(--status-success)' : 'var(--accent)',
                           boxShadow: '0 0 0 3px var(--surface)',

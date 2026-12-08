@@ -368,8 +368,18 @@ export const LedgerPage: React.FC<{
                             </tr>
                             {isExp &&
                               tr.matched_lots.map((ml) => (
-                                <tr key={`${tr.tx_id}-${ml.lot_id}`} style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                                  <td colSpan={2} className="pl-11 num text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                <tr
+                                  key={`${tr.tx_id}-${ml.lot_id}`}
+                                  style={{ backgroundColor: 'var(--surface-subtle)' }}
+                                >
+                                  <td
+                                    colSpan={2}
+                                    className="pl-11 num text-xs"
+                                    style={{
+                                      color: 'var(--text-secondary)',
+                                      boxShadow: 'inset 2.5px 0 0 var(--accent)',
+                                    }}
+                                  >
                                     <span className="inline-flex items-center gap-2">
                                       <span
                                         className="h-1.5 w-1.5 rounded-full shrink-0"
@@ -400,19 +410,12 @@ export const LedgerPage: React.FC<{
                   </table>
                 </div>
 
-                {/* Mobile Stacked Cards */}
-                <div className="md:hidden space-y-3">
+                {/* Mobile Editorial Hairline List */}
+                <div className="md:hidden divide-y border-t -mx-2">
                   {realizedTrades.map((tr) => {
                     const isExp = Boolean(expandedTrade[tr.tx_id]);
                     return (
-                      <div
-                        key={tr.tx_id}
-                        className="rounded-2xl p-4 space-y-3"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }}
-                      >
+                      <div key={tr.tx_id} className="px-2.5 py-3.5 space-y-2.5">
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <TickerBadge symbol={tr.symbol} size="sm" />
@@ -447,10 +450,7 @@ export const LedgerPage: React.FC<{
                           </div>
                         </div>
 
-                        <div
-                          className="grid grid-cols-3 gap-2 pt-2.5 text-xs"
-                          style={{ borderTop: '1px solid var(--border)' }}
-                        >
+                        <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
                           <div>
                             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                               卖出股数
@@ -476,9 +476,9 @@ export const LedgerPage: React.FC<{
                             <button
                               type="button"
                               onClick={() => setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }))}
-                              className="press w-full flex items-center justify-between h-9 px-3 rounded-xl text-xs font-semibold cursor-pointer"
+                              className="press w-full flex items-center justify-between h-8 px-3 rounded-[var(--radius-control)] text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
                               style={{
-                                backgroundColor: 'var(--surface)',
+                                backgroundColor: 'var(--surface-subtle)',
                                 color: 'var(--text-secondary)',
                                 boxShadow: 'inset 0 0 0 1px var(--border)',
                               }}
@@ -488,15 +488,17 @@ export const LedgerPage: React.FC<{
                             </button>
 
                             {isExp && (
-                              <div className="mt-2 space-y-2">
+                              <div
+                                className="mt-2 rounded-[var(--radius-control)] divide-y overflow-hidden"
+                                style={{
+                                  backgroundColor: 'var(--surface-subtle)',
+                                  boxShadow: 'inset 2.5px 0 0 var(--accent), inset 0 0 0 1px var(--border)',
+                                }}
+                              >
                                 {tr.matched_lots.map((ml) => (
                                   <div
                                     key={`${tr.tx_id}-${ml.lot_id}`}
-                                    className="rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
-                                    style={{
-                                      backgroundColor: 'var(--surface)',
-                                      boxShadow: 'inset 0 0 0 1px var(--border)',
-                                    }}
+                                    className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
                                   >
                                     <div className="space-y-0.5">
                                       <div className="num font-medium">
@@ -601,8 +603,8 @@ export const LedgerPage: React.FC<{
                   </table>
                 </div>
 
-                {/* Mobile Stacked Cards */}
-                <div className="md:hidden space-y-2.5">
+                {/* Mobile Editorial Hairline List */}
+                <div className="md:hidden divide-y border-t -mx-2">
                   {openLots.map((l) => (
                     <div
                       key={l.lot_id}
@@ -616,11 +618,7 @@ export const LedgerPage: React.FC<{
                           navigate(`/research/${encodeURIComponent(l.symbol)}`);
                         }
                       }}
-                      className="rounded-2xl p-3.5 space-y-2.5 cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
+                      className="row-hover px-2.5 py-3 space-y-1.5 cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -645,8 +643,8 @@ export const LedgerPage: React.FC<{
                       </div>
 
                       <div
-                        className="flex items-center justify-between pt-2 text-xs num"
-                        style={{ borderTop: '1px solid var(--border)', color: 'var(--text-secondary)' }}
+                        className="flex items-center justify-between text-xs num"
+                        style={{ color: 'var(--text-secondary)' }}
                       >
                         <span>
                           开仓 {l.open_date} · 持有 {l.holding_days} 天
@@ -760,17 +758,10 @@ export const LedgerPage: React.FC<{
                   </table>
                 </div>
 
-                {/* Mobile Transactions Stacked Cards */}
-                <div className="md:hidden space-y-2.5">
+                {/* Mobile Transactions Editorial Hairline List */}
+                <div className="md:hidden divide-y border-t -mx-2">
                   {items.map((t) => (
-                    <div
-                      key={t.tx_id}
-                      className="rounded-2xl p-3.5 space-y-2.5"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
-                    >
+                    <div key={t.tx_id} className="px-2.5 py-3 space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           {t.symbol && <TickerBadge symbol={t.symbol} size="sm" />}
@@ -814,10 +805,7 @@ export const LedgerPage: React.FC<{
                       </div>
 
                       {t.description && (
-                        <div
-                          className="pt-2 text-xs leading-snug"
-                          style={{ borderTop: '1px solid var(--border)', color: 'var(--text-muted)' }}
-                        >
+                        <div className="text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
                           {maskMoneyInText(t.description, privacy)}
                         </div>
                       )}
@@ -841,11 +829,8 @@ export const LedgerPage: React.FC<{
           >
             <div className="space-y-5">
               {/* De-cardified 4-Column Hairline Dividend KPI Strip */}
-              <div
-                className="grid grid-cols-2 lg:grid-cols-4 pb-4"
-                style={{ borderBottom: '1px solid var(--border)' }}
-              >
-                <div className="pr-3 py-1">
+              <div className="grid grid-cols-2 lg:grid-cols-4 border-b pb-4">
+                <div className="pr-3 py-1.5">
                   <StatTile
                     size="lg"
                     label="已真实入账股息"
@@ -854,7 +839,7 @@ export const LedgerPage: React.FC<{
                     hint={`共 ${received.length} 笔入账记录`}
                   />
                 </div>
-                <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
+                <div className="px-3 py-1.5 border-l">
                   <StatTile
                     size="lg"
                     label="未来 45 天预计派息"
@@ -863,7 +848,7 @@ export const LedgerPage: React.FC<{
                     hint={`${upcoming.length} 笔除息预告`}
                   />
                 </div>
-                <div className="pr-3 lg:px-3 py-1 lg:border-l" style={{ borderColor: 'var(--border)' }}>
+                <div className="pr-3 lg:px-3 py-1.5 border-t lg:border-t-0 lg:border-l">
                   <StatTile
                     size="lg"
                     label="预估年化现金股息"
@@ -871,7 +856,7 @@ export const LedgerPage: React.FC<{
                     hint="按当前持股推算"
                   />
                 </div>
-                <div className="px-3 py-1" style={{ borderLeft: '1px solid var(--border)' }}>
+                <div className="px-3 py-1.5 border-t lg:border-t-0 border-l">
                   <StatTile
                     size="lg"
                     label="组合综合股息率"

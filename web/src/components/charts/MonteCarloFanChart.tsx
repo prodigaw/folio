@@ -69,6 +69,35 @@ export const MonteCarloFanChart: React.FC<{
     const baseY = yAt(first.p50);
     const plotW = W - padLeft - padRight;
 
+    const coords = points.map((pt) => ({
+      month: pt.month,
+      x: xAt(pt.month),
+      y90: yAt(pt.p90),
+      y50: yAt(pt.p50),
+      y10: yAt(pt.p10),
+    }));
+    const endCoord = coords[coords.length - 1];
+    const endLabels = [
+      { key: 'P90', color: 'var(--market-up)', y: endCoord.y90 },
+      { key: 'P50', color: 'var(--accent)', y: endCoord.y50 },
+      { key: 'P10', color: 'var(--market-down)', y: endCoord.y10 },
+    ].sort((a, b) => a.y - b.y);
+    const minGap = 13;
+    for (let i = 1; i < endLabels.length; i++) {
+      if (endLabels[i].y - endLabels[i - 1].y < minGap) {
+        endLabels[i].y = endLabels[i - 1].y + minGap;
+      }
+    }
+    const maxY = H - padBot;
+    if (endLabels[endLabels.length - 1].y > maxY) {
+      endLabels[endLabels.length - 1].y = maxY;
+      for (let i = endLabels.length - 2; i >= 0; i--) {
+        if (endLabels[i + 1].y - endLabels[i].y < minGap) {
+          endLabels[i].y = Math.max(padTop, endLabels[i + 1].y - minGap);
+        }
+      }
+    }
+
     return {
       W,
       H,
@@ -88,13 +117,8 @@ export const MonteCarloFanChart: React.FC<{
       last,
       lastX,
       baseY,
-      coords: points.map((pt) => ({
-        month: pt.month,
-        x: xAt(pt.month),
-        y90: yAt(pt.p90),
-        y50: yAt(pt.p50),
-        y10: yAt(pt.p10),
-      })),
+      coords,
+      endLabels,
       midX: xAt(maxMonth * 0.5),
       tickLines: yTicks.map((val) => ({ val, y: yAt(val) })),
     };
@@ -105,12 +129,19 @@ export const MonteCarloFanChart: React.FC<{
   const activePt = hoverIdx != null && points[hoverIdx] ? points[hoverIdx] : null;
   const activeCoord = hoverIdx != null && chart.coords[hoverIdx] ? chart.coords[hoverIdx] : null;
 
+  const handleTouch = (clientX: number, rect: DOMRect) => {
+    if (rect.width <= 0 || chart.coords.length === 0) return;
+    const svgX = ((clientX - rect.left) / rect.width) * chart.W;
+    const norm = Math.max(0, Math.min(1, (svgX - chart.padLeft) / Math.max(1, chart.plotW)));
+    setHoverIdx(Math.round(norm * (chart.coords.length - 1)));
+  };
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--market-up)' }} />
+            <span className="inline-block w-3 border-t-2 border-dashed" style={{ borderColor: 'var(--market-up)' }} />
             乐观 P90
           </span>
           <span className="inline-flex items-center gap-1.5">
@@ -118,7 +149,7 @@ export const MonteCarloFanChart: React.FC<{
             中位 P50
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: 'var(--market-down)' }} />
+            <span className="inline-block w-3 border-t-2 border-dashed" style={{ borderColor: 'var(--market-down)' }} />
             悲观 P10
           </span>
         </div>
@@ -134,10 +165,18 @@ export const MonteCarloFanChart: React.FC<{
       </div>
       <svg
         viewBox={`0 0 ${chart.W} ${chart.H}`}
-        className="w-full h-52 select-none"
+        className="w-full h-52 select-none touch-pan-y"
         role="img"
         aria-label="12个月蒙特卡洛分位预测图"
         onMouseLeave={() => setHoverIdx(null)}
+        onTouchStart={(e) => {
+          if (e.touches[0]) handleTouch(e.touches[0].clientX, e.currentTarget.getBoundingClientRect());
+        }}
+        onTouchMove={(e) => {
+          if (e.touches[0]) handleTouch(e.touches[0].clientX, e.currentTarget.getBoundingClientRect());
+        }}
+        onTouchEnd={() => setHoverIdx(null)}
+        onTouchCancel={() => setHoverIdx(null)}
       >
         {chart.tickLines.map((tk, idx) => (
           <g key={idx}>
@@ -197,15 +236,19 @@ export const MonteCarloFanChart: React.FC<{
         <circle cx={chart.lastX} cy={chart.coords[chart.coords.length - 1].y90} r="3.2" fill="var(--market-up)" />
         <circle cx={chart.lastX} cy={chart.coords[chart.coords.length - 1].y50} r="3.6" fill="var(--accent)" />
         <circle cx={chart.lastX} cy={chart.coords[chart.coords.length - 1].y10} r="3.2" fill="var(--market-down)" />
-        <text x={chart.lastX + 6} y={chart.coords[chart.coords.length - 1].y90 + 3.5} fontSize="10" fontWeight="600" fill="var(--market-up)" className="num">
-          P90
-        </text>
-        <text x={chart.lastX + 6} y={chart.coords[chart.coords.length - 1].y50 + 3.5} fontSize="10" fontWeight="600" fill="var(--accent)" className="num">
-          P50
-        </text>
-        <text x={chart.lastX + 6} y={chart.coords[chart.coords.length - 1].y10 + 3.5} fontSize="10" fontWeight="600" fill="var(--market-down)" className="num">
-          P10
-        </text>
+        {chart.endLabels.map((lbl) => (
+          <text
+            key={lbl.key}
+            x={chart.lastX + 6}
+            y={lbl.y + 3.5}
+            fontSize="10"
+            fontWeight="600"
+            fill={lbl.color}
+            className="num"
+          >
+            {lbl.key}
+          </text>
+        ))}
         <text x={chart.padLeft} y={chart.H - 6} fontSize="11" fill="var(--text-muted)">
           现在
         </text>

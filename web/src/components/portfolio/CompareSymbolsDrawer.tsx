@@ -177,7 +177,7 @@ export const CompareTrayBar: React.FC<{
   );
 };
 
-type CompareWindow = '30' | '90' | '180';
+type CompareWindow = '30' | '90' | '180' | '250';
 
 interface AlignedSeries {
   dates: string[];
@@ -329,6 +329,25 @@ export const CompareSymbolsDrawer: React.FC<{
 
   const hasHeldPosition = items.some((it) => it.quantity !== undefined && it.quantity !== null && it.quantity > 0);
 
+  const leaders = useMemo(() => {
+    const pickBest = (vals: Array<{ sym: string; v: number | null | undefined }>, mode: 'max' | 'minPositive') => {
+      const valid = vals.filter(
+        (x): x is { sym: string; v: number } =>
+          x.v !== null && x.v !== undefined && Number.isFinite(x.v) && (mode === 'max' || x.v > 0)
+      );
+      if (valid.length < 2) return null;
+      valid.sort((a, b) => (mode === 'max' ? b.v - a.v : a.v - b.v));
+      if (Math.abs(valid[0].v - valid[1].v) < 1e-6) return null;
+      return valid[0].sym;
+    };
+    return {
+      dayPct: pickBest(items.map((it) => ({ sym: it.symbol, v: it.dayPct })), 'max'),
+      chgYtd: pickBest(items.map((it) => ({ sym: it.symbol, v: it.chgYtd })), 'max'),
+      pe: pickBest(items.map((it) => ({ sym: it.symbol, v: it.pe })), 'minPositive'),
+      divYield: pickBest(items.map((it) => ({ sym: it.symbol, v: it.divYield })), 'max'),
+    };
+  }, [items]);
+
   const chartW = 640;
   const chartH = 232;
   const padL = 52;
@@ -355,7 +374,8 @@ export const CompareSymbolsDrawer: React.FC<{
       open={open}
       onClose={onClose}
       title={`多标的横向 PK 对比 (${symbols.length}/${MAX_COMPARE_SYMBOLS})`}
-      maxWidth="max-w-3xl"
+      maxWidth="sm:max-w-3xl"
+      bodyClassName="px-4 sm:px-6 py-4 sm:py-5"
     >
       <div className="space-y-5" data-testid="compare-symbols-drawer">
         {/* Selected symbol chips */}
@@ -413,16 +433,17 @@ export const CompareSymbolsDrawer: React.FC<{
             value={windowDays}
             onChange={setWindowDays}
             options={[
-              { value: '30', label: '近 30 日' },
-              { value: '90', label: '近 90 日' },
-              { value: '180', label: '近 180 日' },
+              { value: '30', label: '30D' },
+              { value: '90', label: '90D' },
+              { value: '180', label: '180D' },
+              { value: '250', label: '1Y' },
             ]}
           />
         </div>
 
         {/* 1. Normalized Return Overlay Chart */}
         <div
-          className="rounded-[12px] p-3.5 space-y-3"
+          className="rounded-[var(--radius-card)] p-3.5 sm:p-4 space-y-3"
           style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -727,7 +748,15 @@ export const CompareSymbolsDrawer: React.FC<{
               <tr>
                 <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>今日涨跌</td>
                 {items.map((it) => (
-                  <td key={it.symbol} className="num text-right">
+                  <td
+                    key={it.symbol}
+                    className="num text-right"
+                    style={
+                      leaders.dayPct === it.symbol
+                        ? { backgroundColor: 'color-mix(in srgb, var(--accent-soft) 42%, transparent)' }
+                        : undefined
+                    }
+                  >
                     <DeltaPill value={it.dayPct} text={fmtPct(it.dayPct)} />
                   </td>
                 ))}
@@ -747,7 +776,17 @@ export const CompareSymbolsDrawer: React.FC<{
               <tr>
                 <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>今年以来 (YTD)</td>
                 {items.map((it) => (
-                  <td key={it.symbol} className="num text-right font-semibold" style={{ color: directionColor(it.chgYtd) }}>
+                  <td
+                    key={it.symbol}
+                    className="num text-right font-semibold"
+                    style={{
+                      color: directionColor(it.chgYtd),
+                      backgroundColor:
+                        leaders.chgYtd === it.symbol
+                          ? 'color-mix(in srgb, var(--accent-soft) 42%, transparent)'
+                          : undefined,
+                    }}
+                  >
                     {fmtPct(it.chgYtd)}
                   </td>
                 ))}
@@ -755,7 +794,19 @@ export const CompareSymbolsDrawer: React.FC<{
               <tr>
                 <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>PE (TTM)</td>
                 {items.map((it) => (
-                  <td key={it.symbol} className="num text-right font-medium">
+                  <td
+                    key={it.symbol}
+                    className={`num text-right ${leaders.pe === it.symbol ? 'font-bold' : 'font-medium'}`}
+                    style={
+                      leaders.pe === it.symbol
+                        ? {
+                            color: 'var(--accent)',
+                            backgroundColor: 'color-mix(in srgb, var(--accent-soft) 42%, transparent)',
+                          }
+                        : undefined
+                    }
+                    title={leaders.pe === it.symbol ? '对比组最低正 PE' : undefined}
+                  >
                     {it.pe !== null && it.pe !== undefined && Number.isFinite(it.pe) && it.pe > 0 ? `${it.pe.toFixed(1)}x` : '—'}
                   </td>
                 ))}
@@ -773,8 +824,19 @@ export const CompareSymbolsDrawer: React.FC<{
               <tr>
                 <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>股息率 / Beta</td>
                 {items.map((it) => (
-                  <td key={it.symbol} className="num text-right text-xs">
-                    <span style={{ color: it.divYield && Number.isFinite(it.divYield) ? 'var(--accent)' : 'var(--text-muted)' }}>
+                  <td
+                    key={it.symbol}
+                    className="num text-right text-xs"
+                    style={
+                      leaders.divYield === it.symbol
+                        ? { backgroundColor: 'color-mix(in srgb, var(--accent-soft) 42%, transparent)' }
+                        : undefined
+                    }
+                  >
+                    <span
+                      className={leaders.divYield === it.symbol ? 'font-bold' : undefined}
+                      style={{ color: it.divYield && Number.isFinite(it.divYield) ? 'var(--accent)' : 'var(--text-muted)' }}
+                    >
                       {it.divYield !== null && it.divYield !== undefined && Number.isFinite(it.divYield)
                         ? `${it.divYield.toFixed(2)}%`
                         : '—'}

@@ -1,8 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { useOptionalToast } from '../../context/PreferencesContext';
 import { Button } from './Primitives';
+
+function legacyExecCopy(text: string): boolean {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(ta);
+  return ok;
+}
 
 /**
  * Lightweight 1-click "Export Markdown to AI" button (Meridian + Atelier synergy).
@@ -18,6 +30,13 @@ export const CopyAiMarkdownButton: React.FC<{
   const toast = useOptionalToast();
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleCopy = async () => {
     if (busy) return;
@@ -28,21 +47,28 @@ export const CopyAiMarkdownButton: React.FC<{
         toast?.('暂无可导出的 Markdown 快照', 'warning');
         return;
       }
+      let wrote = false;
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(md);
+        try {
+          await navigator.clipboard.writeText(md);
+          wrote = true;
+        } catch {
+          wrote = legacyExecCopy(md);
+        }
       } else {
-        const ta = document.createElement('textarea');
-        ta.value = md;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
+        wrote = legacyExecCopy(md);
+      }
+      if (!wrote) {
+        toast?.('剪贴板写入受限，请检查浏览器权限', 'warning');
+        return;
       }
       setCopied(true);
       toast?.('已复制 Markdown 简报，可直接粘贴给 Claude / ChatGPT / DeepSeek', 'success');
-      window.setTimeout(() => setCopied(false), 2200);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 2200);
     } catch (err) {
       toast?.(err instanceof ApiError ? err.message : '复制 AI 简报失败', 'danger');
     } finally {

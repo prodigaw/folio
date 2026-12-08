@@ -302,7 +302,7 @@ export function syncKlineChartOverlays({
             badge,
             label: ev.label,
             color,
-            textColor: '#ffffff',
+            textColor: p.isDark ? '#0e0e0d' : '#ffffff',
           },
         });
       }

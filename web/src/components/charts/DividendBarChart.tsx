@@ -118,7 +118,18 @@ export const DividendBarChart: React.FC<{
                     bottom: `${avgPct}%`,
                     borderColor: 'color-mix(in srgb, var(--accent) 68%, transparent)',
                   }}
-                />
+                >
+                  <span
+                    className="hidden sm:inline-block absolute right-0 -top-4 rounded px-1 py-0.5 text-[9.5px] font-semibold num leading-none"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      color: 'var(--accent)',
+                      boxShadow: 'inset 0 0 0 1px var(--accent-border)',
+                    }}
+                  >
+                    均线
+                  </span>
+                </div>
               </div>
             )}
 
@@ -134,8 +145,8 @@ export const DividendBarChart: React.FC<{
                   onMouseLeave={() => setActiveKey(null)}
                   onClick={() => setActiveKey((prev) => (prev === m.key ? null : m.key))}
                   title={`${m.key}: ${fmtMoney(m.total, privacy)}`}
-                  className="group flex-1 flex flex-col items-center gap-1.5 h-full justify-end cursor-pointer focus:outline-none min-w-0"
-                  style={{ opacity: isDimmed ? 0.45 : 1 }}
+                  className="group flex-1 flex flex-col items-center gap-1.5 h-full justify-end cursor-pointer rounded-md min-w-0"
+                  style={{ opacity: isDimmed ? 0.42 : 1, transition: 'opacity 140ms ease' }}
                 >
                   <span
                     className="hidden sm:block h-[16px] leading-[16px] num text-[11px] font-medium truncate max-w-full"

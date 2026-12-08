@@ -428,7 +428,7 @@ export const EquityCurveChart: React.FC<{
                       ? {
                           backgroundColor: 'var(--surface-raised)',
                           color: 'var(--text)',
-                          boxShadow: '0 1px 3px rgba(20,18,15,0.12), inset 0 0 0 1px var(--border-strong)',
+                          boxShadow: 'var(--shadow-thumb)',
                         }
                       : { color: 'var(--text-muted)' }
                   }

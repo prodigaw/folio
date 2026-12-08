@@ -24,6 +24,7 @@ import {
   fmtAlertThreshold,
   parseStrictNumber,
 } from './labUtils';
+import { TickerBadge } from '../ui/TickerBadge';
 import type { AlertsResponse } from '../../types/api';
 
 export interface LabAlertsPanelProps {
@@ -58,6 +59,7 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
   const [newWebhook, setNewWebhook] = useState('');
   const [newNote, setNewNote] = useState('');
   const [alertBusy, setAlertBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleAddAlert = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,12 +103,15 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
       danger: true,
     });
     if (!ok) return;
+    setDeletingId(id);
     try {
       await api.alertDelete(id);
       await qc.invalidateQueries({ queryKey: ['alerts'] });
       toast('已删除告警规则', 'info');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : '删除失败', 'danger');
+    } finally {
+      setDeletingId((cur) => (cur === id ? null : cur));
     }
   };
 
@@ -317,9 +322,10 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
                           {r.symbol ? (
                             <Link
                               to={`/research/${encodeURIComponent(r.symbol)}`}
-                              className="num text-[14px] font-bold tracking-tight hover:underline"
+                              className="inline-flex items-center gap-1.5 num text-[14px] font-bold tracking-tight hover:underline"
                             >
-                              {r.symbol}
+                              <TickerBadge symbol={r.symbol} size="xs" />
+                              <span>{r.symbol}</span>
                             </Link>
                           ) : (
                             <span className="num text-[14px] font-bold tracking-tight">PORTFOLIO</span>
@@ -338,7 +344,9 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
                         <IconButton
                           size="sm"
                           label="删除告警规则"
+                          disabled={deletingId === r.id}
                           onClick={() => void handleDeleteAlert(r.id)}
+                          className="disabled:opacity-40"
                           style={{ color: 'var(--status-danger)' }}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -352,9 +360,7 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
 
             <Card title="最近告警触发记录">
               {!alertsData?.events?.length ? (
-                <div className="py-6 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                  暂无历史触发记录
-                </div>
+                <EmptyState compact title="暂无历史触发记录" />
               ) : (
                 <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {alertsData.events.slice(0, 12).map((ev) => (

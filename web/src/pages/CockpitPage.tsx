@@ -267,10 +267,36 @@ export const CockpitPage: React.FC<{
             ? 'grid-cols-2 @[720px]:grid-cols-4'
             : 'grid-cols-2 @[560px]:grid-cols-3 @[980px]:grid-cols-5';
 
+        const getTileBorderCls = (idx: number, count: number): string => {
+          if (count <= 2) return idx > 0 ? 'border-l' : '';
+          if (count === 3) return idx > 0 ? 'border-t @[480px]:border-t-0 @[480px]:border-l' : '';
+          if (count === 4) {
+            return `${idx >= 2 ? 'border-t @[720px]:border-t-0' : ''} ${
+              idx % 2 === 1 ? 'border-l' : idx > 0 ? '@[720px]:border-l' : ''
+            }`;
+          }
+          // 5+ items: grid-cols-2 @[560px]:grid-cols-3 @[980px]:grid-cols-5
+          const topCls =
+            idx >= 3
+              ? 'border-t @[980px]:border-t-0'
+              : idx === 2
+              ? 'border-t @[560px]:border-t-0'
+              : '';
+          const leftCls = [
+            idx % 2 === 1 ? 'border-l' : '',
+            idx % 3 === 0 ? '@[560px]:border-l-0' : '@[560px]:border-l',
+            idx > 0 ? '@[980px]:border-l' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          return `${topCls} ${leftCls}`.trim();
+        };
+
         const renderKpiCard = (kpi: (typeof activeKpis)[number], idx: number) => {
-          const tileCls = `px-4 sm:px-5 py-3 flex flex-col justify-between min-w-0 ${
-            idx > 0 ? 'border-t @[720px]:border-t-0 @[720px]:border-l' : ''
-          }`;
+          const tileCls = `px-4 sm:px-5 py-3 flex flex-col justify-between min-w-0 ${getTileBorderCls(
+            idx,
+            secondaryKpis.length
+          )}`;
 
           if (kpi.key === 'day_pl') {
             return (
@@ -307,7 +333,7 @@ export const CockpitPage: React.FC<{
                 key={kpi.key}
                 type="button"
                 onClick={() => navigate('/ledger')}
-                className={`${tileCls} press text-left cursor-pointer hover:border-[var(--border-strong)]`}
+                className={`${tileCls} press text-left cursor-pointer transition-colors hover:bg-[var(--surface-hover)]`}
               >
                 <StatTile
                   size="lg"
@@ -372,7 +398,7 @@ export const CockpitPage: React.FC<{
                 key={kpi.key}
                 type="button"
                 onClick={() => navigate('/portfolio')}
-                className={`${tileCls} press text-left cursor-pointer hover:border-[var(--border-strong)]`}
+                className={`${tileCls} press text-left cursor-pointer transition-colors hover:bg-[var(--surface-hover)]`}
               >
                 <StatTile
                   size="lg"
@@ -457,8 +483,8 @@ export const CockpitPage: React.FC<{
                       <div
                         className="rounded-xl px-3.5 py-2 min-w-[126px]"
                         style={{
-                          backgroundColor: 'color-mix(in srgb, var(--surface) 76%, transparent)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                          backgroundColor: 'color-mix(in srgb, var(--surface) 82%, transparent)',
+                          boxShadow: 'inset 0 0 0 1px var(--border), var(--shadow-control)',
                         }}
                       >
                         <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -470,8 +496,8 @@ export const CockpitPage: React.FC<{
                       <div
                         className="rounded-xl px-3.5 py-2 min-w-[126px]"
                         style={{
-                          backgroundColor: 'color-mix(in srgb, var(--surface) 76%, transparent)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
+                          backgroundColor: 'color-mix(in srgb, var(--surface) 82%, transparent)',
+                          boxShadow: 'inset 0 0 0 1px var(--border), var(--shadow-control)',
                         }}
                       >
                         <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -488,10 +514,8 @@ export const CockpitPage: React.FC<{
 
               {secondaryKpis.length > 0 && (
                 <div
-                  className={`grid ${secondaryColsClass}`}
+                  className={`grid ${secondaryColsClass} ${heroKpi ? 'border-t' : ''}`}
                   style={{
-                    borderTop: heroKpi ? '1px solid var(--border)' : undefined,
-                    borderColor: 'var(--border)',
                     backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 45%, transparent)',
                   }}
                 >
@@ -642,14 +666,14 @@ export const CockpitPage: React.FC<{
             {list.length === 0 ? (
               <EmptyState compact title="未来 14 天暂无持仓财报/除息事件" />
             ) : (
-              <ul className="divide-y text-xs -mx-1" style={{ borderColor: 'var(--border)' }}>
+              <ul className="divide-y text-xs -mx-2">
                 {list.map((c, idx) => (
-                  <li key={`${c.symbol}-${c.date}-${idx}`} style={{ borderColor: 'var(--border)' }}>
+                  <li key={`${c.symbol}-${c.date}-${idx}`}>
                     <button
                       type="button"
                       {...getPrefetchHandlers(c.symbol)}
                       onClick={() => onQuickPeek(c.symbol)}
-                      className="press row-hover w-full flex items-center justify-between gap-2.5 rounded-xl px-2 py-2.5 cursor-pointer text-left"
+                      className="press row-hover w-full flex items-center justify-between gap-2.5 px-2.5 py-2.5 cursor-pointer text-left"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <TickerBadge symbol={c.symbol} size="xs" />
@@ -716,7 +740,7 @@ export const CockpitPage: React.FC<{
                     {topGainers.length} 只
                   </span>
                 </div>
-                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                <div className="divide-y">
                   {topGainers.length === 0 ? (
                     <EmptyState compact title="暂无上涨标的" />
                   ) : (
@@ -726,8 +750,7 @@ export const CockpitPage: React.FC<{
                         type="button"
                         {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
-                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-lg px-1.5 py-2 cursor-pointer"
-                        style={{ borderColor: 'var(--border)' }}
+                        className="press row-hover w-full flex items-center justify-between gap-2 px-1.5 py-2 cursor-pointer"
                       >
                         <div className="min-w-0 text-left flex items-center gap-2">
                           <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="xs" />
@@ -756,7 +779,7 @@ export const CockpitPage: React.FC<{
                     {topLosers.length} 只
                   </span>
                 </div>
-                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                <div className="divide-y">
                   {topLosers.length === 0 ? (
                     <EmptyState compact title="暂无回调标的" />
                   ) : (
@@ -766,8 +789,7 @@ export const CockpitPage: React.FC<{
                         type="button"
                         {...getPrefetchHandlers(p.symbol)}
                         onClick={() => onQuickPeek(p.symbol)}
-                        className="press row-hover w-full flex items-center justify-between gap-2 rounded-lg px-1.5 py-2 cursor-pointer"
-                        style={{ borderColor: 'var(--border)' }}
+                        className="press row-hover w-full flex items-center justify-between gap-2 px-1.5 py-2 cursor-pointer"
                       >
                         <div className="min-w-0 text-left flex items-center gap-2">
                           <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="xs" />
@@ -835,7 +857,17 @@ export const CockpitPage: React.FC<{
                         {fmtQty(o.quantity, privacy)}股 · {o.price ? fmtPrice(o.price) : '市价'}
                       </span>
                     </div>
-                    <Badge tone={o.status === 'FILLED' ? 'success' : o.status === 'CANCELED' ? 'neutral' : 'info'}>
+                    <Badge
+                      tone={
+                        o.status === 'FILLED'
+                          ? 'success'
+                          : o.status === 'REJECTED'
+                          ? 'danger'
+                          : ['CANCELED', 'REPLACED', 'EXPIRED'].includes(o.status)
+                          ? 'neutral'
+                          : 'info'
+                      }
+                    >
                       {o.status_label}
                     </Badge>
                   </li>
@@ -895,15 +927,14 @@ export const CockpitPage: React.FC<{
             ) : (
               <>
                 {/* Mobile-first editorial hairline holding list */}
-                <div className="md:hidden divide-y -mx-1" style={{ borderColor: 'var(--border)' }}>
+                <div className="md:hidden divide-y -mx-2">
                   {topList.map((p) => (
                     <button
                       key={p.symbol}
                       type="button"
                       {...getPrefetchHandlers(p.symbol)}
                       onClick={() => onQuickPeek(p.symbol)}
-                      className="press row-hover w-full flex items-center justify-between gap-3 rounded-[10px] px-2 py-2.5 text-left cursor-pointer"
-                      style={{ borderColor: 'var(--border)' }}
+                      className="press row-hover w-full flex items-center justify-between gap-3 px-2.5 py-2.5 text-left cursor-pointer"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="md" />
@@ -913,7 +944,11 @@ export const CockpitPage: React.FC<{
                             {p.weight !== null && (
                               <span
                                 className="num rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                                style={{ backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }}
+                                style={{
+                                  backgroundColor: 'var(--surface-subtle)',
+                                  color: 'var(--text-secondary)',
+                                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                                }}
                               >
                                 {p.weight.toFixed(1)}%
                               </span>
@@ -978,7 +1013,10 @@ export const CockpitPage: React.FC<{
                           onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              navigate(`/research/${encodeURIComponent(p.symbol)}`);
+                            } else if (e.key === ' ') {
                               e.preventDefault();
                               onQuickPeek(p.symbol);
                             }
@@ -1309,13 +1347,7 @@ export const CockpitPage: React.FC<{
               </div>
 
               {/* 3. 3-Column Compact KPI Strip */}
-              <div
-                className="grid grid-cols-3 divide-x"
-                style={{
-                  borderBottom: '1px solid var(--border)',
-                  borderColor: 'var(--border)',
-                }}
-              >
+              <div className="grid grid-cols-3 divide-x border-b">
                 <div className="px-3 py-2.5 min-w-0">
                   <div className="text-[11px] font-medium truncate" style={{ color: 'var(--text-muted)' }}>
                     累计浮盈
@@ -1443,17 +1475,33 @@ export const CockpitPage: React.FC<{
                                   ) : null}
                                 </div>
                                 <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                  {p.cn_name || p.description || `${fmtQty(p.quantity, privacy)} 股`}
-                                  {' · '}
-                                  <span className="num">{fmtQty(p.quantity, privacy)}股</span>
+                                  {p.cn_name || p.description ? (
+                                    <>
+                                      {p.cn_name || p.description}
+                                      {' · '}
+                                      <span className="num">{fmtQty(p.quantity, privacy)}股</span>
+                                    </>
+                                  ) : (
+                                    <span className="num">{fmtQty(p.quantity, privacy)} 股</span>
+                                  )}
                                 </div>
                               </div>
                             </div>
 
                             <div className="text-right shrink-0">
                               <div className="num text-[13.5px] font-semibold">{fmtPrice(p.last_price)}</div>
-                              <div className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                {fmtCompactMoney(p.market_value, privacy)}
+                              <div
+                                className="num text-[11px]"
+                                style={{
+                                  color:
+                                    mobileMetric === 'mv'
+                                      ? directionColor(p.day_change_pct)
+                                      : 'var(--text-muted)',
+                                }}
+                              >
+                                {mobileMetric === 'mv'
+                                  ? fmtPct(p.day_change_pct)
+                                  : fmtCompactMoney(p.market_value, privacy)}
                               </div>
                             </div>
                           </button>

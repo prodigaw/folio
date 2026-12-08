@@ -153,7 +153,7 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
     }
   };
 
-  const sizeCls = size === 'md' ? 'h-10 rounded-xl text-[13.5px]' : 'h-9 rounded-xl text-[13px]';
+  const sizeCls = size === 'md' ? 'h-10 text-[13.5px]' : 'h-9 text-[13px]';
 
   return (
     <div ref={wrapRef} className={`relative ${className}`}>
@@ -186,13 +186,7 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           autoComplete="off"
-          className={`w-full ${sizeCls} ${showSearchIcon ? 'pl-9' : 'px-3.5'} pr-8 outline-none transition-[border-color,box-shadow,background-color] disabled:opacity-50 disabled:cursor-not-allowed ${inputClassName}`}
-          style={{
-            backgroundColor: 'var(--surface-inset)',
-            border: `1px solid ${focused ? 'var(--accent)' : 'var(--border)'}`,
-            boxShadow: focused ? '0 0 0 3px var(--accent-soft)' : 'none',
-            color: 'var(--text)',
-          }}
+          className={`field ${sizeCls} ${showSearchIcon ? 'pl-9' : 'px-3.5'} pr-8 disabled:opacity-50 disabled:cursor-not-allowed ${inputClassName}`}
         />
         {loading && open ? (
           <Loader2
@@ -265,7 +259,7 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
                               {it.cn_name}
                             </span>
                           )}
-                          {it.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
+                          {it.asset_type === 'ETF' && <Badge tone="info">ETF</Badge>}
                           {it.in_portfolio && <Badge tone="accent">持仓</Badge>}
                         </div>
                         {it.name && it.name !== it.cn_name && (
@@ -300,12 +294,8 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
           >
             <span>支持中文 / 拼音 / 容错模糊匹配</span>
             <span className="num inline-flex items-center gap-1">
-              <kbd className="rounded px-1 py-0.5 text-[10px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
-                ↑↓
-              </kbd>
-              <kbd className="rounded px-1 py-0.5 text-[10px]" style={{ backgroundColor: 'var(--surface-hover)' }}>
-                ↵
-              </kbd>
+              <kbd className="kbd">↑↓</kbd>
+              <kbd className="kbd">↵</kbd>
             </span>
           </div>
         </div>

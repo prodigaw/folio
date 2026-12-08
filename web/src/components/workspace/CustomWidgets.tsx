@@ -135,6 +135,7 @@ const CustomWatchlistWidget: React.FC<{
           <input
             type="text"
             value={input}
+            aria-label="输入要添加的美股代码"
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') addSymbol();
@@ -351,6 +352,8 @@ const CustomChecklistWidget: React.FC<{
             >
               <button
                 type="button"
+                role="checkbox"
+                aria-checked={it.done}
                 onClick={() => toggleItem(it.id)}
                 className="flex items-center gap-3 text-left flex-1 min-w-0 min-h-[28px] cursor-pointer"
               >
@@ -358,7 +361,7 @@ const CustomChecklistWidget: React.FC<{
                   className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors"
                   style={
                     it.done
-                      ? { backgroundColor: 'var(--status-success)', color: 'var(--accent-contrast)' }
+                      ? { backgroundColor: 'var(--status-success)', color: 'var(--cta-text)' }
                       : {
                           backgroundColor: 'var(--surface-inset)',
                           boxShadow: 'inset 0 0 0 1.5px var(--border-strong)',
@@ -392,6 +395,7 @@ const CustomChecklistWidget: React.FC<{
           <input
             type="text"
             value={newText}
+            aria-label="新增交易纪律或每日检查项"
             onChange={(e) => setNewText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') addItem();
@@ -456,10 +460,11 @@ const CustomMemoWidget: React.FC<{
         <div className="space-y-2">
           <textarea
             value={draft}
+            aria-label="投研备忘录正文"
             onChange={(e) => setDraft(e.target.value)}
             rows={5}
             placeholder="写下你的策略规划、加减仓条件或复盘笔记…"
-            className="field min-h-[132px] py-3 text-[13px] leading-relaxed resize-y"
+            className="field h-auto min-h-[132px] py-3 text-[13px] leading-relaxed resize-y"
           />
           <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
             <span>自动持久化至当前工作台布局配置</span>
@@ -609,7 +614,10 @@ const CustomShortcutsWidget: React.FC<{
     }
     if (link.kind === 'action') {
       if (link.target === 'action:sync') onSync?.();
-      else if (link.target === 'action:trade' && canTrade) onOpenTrade?.();
+      else if (link.target === 'action:trade') {
+        if (canTrade) onOpenTrade?.();
+        else toast('当前为只读模式，暂不可打开委托抽屉', 'info');
+      }
       else if (link.target === 'action:privacy') togglePrivacy();
       else if (link.target === 'action:theme') cycleTheme();
       return;
@@ -629,12 +637,16 @@ const CustomShortcutsWidget: React.FC<{
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {links.map((lnk) => (
+          {links.map((lnk) => {
+            const tradeLocked = lnk.kind === 'action' && lnk.target === 'action:trade' && !canTrade;
+            return (
             <button
               key={lnk.id}
               type="button"
+              disabled={tradeLocked}
+              title={tradeLocked ? '当前为只读模式，登录后可下单' : undefined}
               onClick={() => handleClick(lnk)}
-              className="press row-hover flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-3 text-left cursor-pointer"
+              className="press row-hover flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-3 text-left cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               style={{
                 backgroundColor: 'var(--surface-subtle)',
                 boxShadow: 'inset 0 0 0 1px var(--border)',
@@ -664,7 +676,8 @@ const CustomShortcutsWidget: React.FC<{
                 <ArrowUpRight className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
               )}
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
     </Card>

@@ -39,15 +39,14 @@ export const PositionExtrasPanel: React.FC<{
         {openLots.length === 0 ? (
           <EmptyState compact title="当前无未平仓税务批次" />
         ) : (
-          <div className="space-y-2 text-xs">
+          <div className="divide-y border-t text-xs">
             {openLots.map((l) => {
               const lotPl = lastPx !== null ? (lastPx - l.unit_cost) * l.quantity : null;
               const lotPlPct = lastPx !== null && l.unit_cost > 0 ? ((lastPx / l.unit_cost) - 1) * 100 : null;
               return (
                 <div
                   key={l.lot_id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 num"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3 num"
                 >
                   <div className="min-w-0">
                     <div className="font-semibold text-[13px] truncate">
@@ -89,15 +88,14 @@ export const PositionExtrasPanel: React.FC<{
         {markers.length === 0 ? (
           <EmptyState compact title="暂无该标的的历史买卖成交记录" />
         ) : (
-          <div className="space-y-2 text-xs">
+          <div className="divide-y border-t text-xs">
             {markers.slice(0, 15).map((m) => {
               const isBuy = m.side === 'BUY';
               const notional = m.quantity * m.price;
               return (
                 <div
                   key={m.tx_id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 num"
-                  style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3 num"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <Badge tone={isBuy ? 'up' : 'down'}>{isBuy ? '买入' : '卖出'}</Badge>

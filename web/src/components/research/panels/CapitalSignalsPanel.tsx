@@ -100,24 +100,21 @@ export const CapitalSignalsPanel: React.FC<{
           )}
         </Card>
 
-        <Card title="K 线形态识别与历史指标回测">
+        <Card
+          title="K 线形态识别与历史指标回测"
+          icon={<TrendingUp className="h-4 w-4" />}
+          action={
+            sigData?.shape?.direction ? (
+              <Badge tone={sigData.shape.direction === 'BULLISH' ? 'up' : 'down'} dot>
+                {sigData.shape.direction === 'BULLISH' ? '看涨形态' : '看跌形态'}
+              </Badge>
+            ) : undefined
+          }
+        >
           {sigLoading ? (
             <Skeleton className="h-36" />
           ) : (
-            <div
-              className="rounded-2xl p-4 space-y-3 text-xs"
-              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-semibold text-[13px] flex items-center gap-1.5">
-                  <TrendingUp className="h-4 w-4" style={{ color: 'var(--accent)' }} /> 技术形态与信号回测
-                </div>
-                {sigData?.shape?.direction && (
-                  <Badge tone={sigData.shape.direction === 'BULLISH' ? 'up' : 'down'} dot>
-                    {sigData.shape.direction === 'BULLISH' ? '看涨形态' : '看跌形态'}
-                  </Badge>
-                )}
-              </div>
+            <div className="space-y-3.5 text-xs">
               <div className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 形态识别：
                 <strong style={{ color: 'var(--text)' }}>
@@ -131,7 +128,7 @@ export const CapitalSignalsPanel: React.FC<{
                 ) : null}
               </div>
               {sigData?.backtest ? (
-                <div className="space-y-2 pt-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+                <div className="space-y-2.5 pt-3 border-t">
                   <div className="num text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     <strong style={{ color: 'var(--text)' }}>{sigData.backtest.indicator || 'MACD 趋势信号'}</strong>
                     ：历史触发 <strong>{sigData.backtest.occurs_total}</strong> 次 · 上涨胜率{' '}
@@ -145,26 +142,20 @@ export const CapitalSignalsPanel: React.FC<{
                   {(sigData.backtest.max_up_pct !== undefined || sigData.backtest.max_down_pct !== undefined) && (
                     <div className="flex flex-wrap items-center gap-2 num text-xs">
                       {sigData.backtest.max_up_pct !== undefined && (
-                        <span
-                          className="rounded-full px-2.5 py-0.5 font-semibold"
-                          style={{ backgroundColor: 'var(--market-up-soft)', color: 'var(--market-up)' }}
-                        >
+                        <Badge tone="up">
                           历史最大涨幅 {fmtPct(sigData.backtest.max_up_pct)}
-                        </span>
+                        </Badge>
                       )}
                       {sigData.backtest.max_down_pct !== undefined && (
-                        <span
-                          className="rounded-full px-2.5 py-0.5 font-semibold"
-                          style={{ backgroundColor: 'var(--market-down-soft)', color: 'var(--market-down)' }}
-                        >
+                        <Badge tone="down">
                           历史最大回撤 {fmtPct(sigData.backtest.max_down_pct)}
-                        </span>
+                        </Badge>
                       )}
                     </div>
                   )}
                 </div>
               ) : (
-                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                <div className="text-xs pt-2 border-t" style={{ color: 'var(--text-muted)' }}>
                   暂无近期历史指标回测统计
                 </div>
               )}
@@ -272,13 +263,12 @@ export const CapitalSignalsPanel: React.FC<{
               >
                 <span>{flowStats.rows[0]?.date}</span>
                 <span>
-                  最新 ({flowStats.rows[flowStats.rows.length - 1]?.date})：
+                  最新净流：
                   <strong
                     style={{
                       color: directionColor(flowStats.vals[flowStats.vals.length - 1]),
                     }}
                   >
-                    {' '}
                     {flowStats.vals[flowStats.vals.length - 1] > 0 ? '+' : ''}
                     {fmtCompactMoney(flowStats.vals[flowStats.vals.length - 1], false)}
                   </strong>
@@ -351,12 +341,11 @@ export const CapitalSignalsPanel: React.FC<{
                 {(smartData?.institutions ?? []).length === 0 ? (
                   <EmptyState compact title="暂无机构持仓记录" />
                 ) : (
-                  <div className="space-y-2">
+                  <div className="divide-y border-t">
                     {smartData!.institutions.slice(0, 8).map((inst) => (
                       <div
                         key={inst.name}
-                        className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)' }}
+                        className="flex items-center justify-between gap-3 py-2.5"
                       >
                         <div className="min-w-0">
                           <div className="truncate font-semibold text-[13px]">{inst.name}</div>
@@ -412,12 +401,11 @@ export const CapitalSignalsPanel: React.FC<{
                 {(smartData?.insiders ?? []).length === 0 ? (
                   <EmptyState compact title="近期暂无高管内幕交易申报" />
                 ) : (
-                  <div className="space-y-2">
+                  <div className="divide-y border-t">
                     {(smartData?.insiders ?? []).slice(0, 6).map((ins, i) => (
                       <div
                         key={i}
-                        className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
-                        style={{ backgroundColor: 'var(--surface-subtle)' }}
+                        className="flex items-center justify-between gap-3 py-2.5"
                       >
                         <div className="min-w-0">
                           <div className="font-semibold text-[13px] truncate">{ins.name}</div>

@@ -23,11 +23,8 @@ export const CompanyExtrasPanel: React.FC<{
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
       <Card title="分红派息与拆股记录 (公司行动)">
         <div className="space-y-3.5 text-xs">
-          <div
-            className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x pb-3.5"
-            style={{ borderBottom: '1px solid var(--border)', borderColor: 'var(--border)' }}
-          >
-            <div className="py-2 sm:py-0 sm:pr-3" style={{ borderColor: 'var(--border)' }}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x border-b pb-3.5">
+            <div className="py-2 sm:py-0 sm:pr-3">
               <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                 TTM 股息 / 股息率
               </div>
@@ -90,8 +87,7 @@ export const CompanyExtrasPanel: React.FC<{
             {(fund?.splits ?? []).slice(0, 3).map((sp, i) => (
               <div
                 key={`sp-${i}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 num text-xs"
-                style={{ backgroundColor: 'var(--surface-subtle)' }}
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 num text-xs"
               >
                 <span className="flex items-center gap-2">
                   <Badge tone="info">拆股</Badge>
@@ -103,8 +99,7 @@ export const CompanyExtrasPanel: React.FC<{
             {(fund?.buybacks ?? []).slice(0, 2).map((bb, i) => (
               <div
                 key={`bb-${i}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 num text-xs"
-                style={{ backgroundColor: 'var(--surface-subtle)' }}
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 num text-xs"
               >
                 <span className="flex items-center gap-2">
                   <Badge tone="neutral">回购</Badge>
@@ -159,12 +154,11 @@ export const CompanyExtrasPanel: React.FC<{
               ) : chains.length === 0 ? (
                 <EmptyState compact title="暂无关联产业链数据" />
               ) : (
-                <div className="space-y-2">
+                <div className="divide-y border-t">
                   {chains.slice(0, 6).map((ch, i) => (
                     <div
                       key={i}
-                      className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
-                      style={{ backgroundColor: 'var(--surface-subtle)' }}
+                      className="flex items-center justify-between gap-3 py-2.5"
                     >
                       <div className="min-w-0">
                         <div className="font-semibold text-[13px] truncate">{ch.name}</div>

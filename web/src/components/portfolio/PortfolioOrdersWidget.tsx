@@ -229,34 +229,27 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                   </table>
                 </div>
 
-                {/* Mobile Orders Stacked Cards */}
-                <div className="md:hidden space-y-3">
+                {/* Mobile Orders Editorial Hairline List */}
+                <div className="md:hidden divide-y border-t -mx-2">
                   {filteredOrders.map((o) => (
-                    <div
-                      key={o.order_id}
-                      className="rounded-2xl p-4 space-y-3"
-                      style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }}
-                    >
+                    <div key={o.order_id} className="px-2.5 py-3.5 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <TickerBadge symbol={o.symbol} size="sm" />
-                          <div className="space-y-1 min-w-0">
+                          <div className="space-y-0.5 min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
                               <button
                                 type="button"
                                 {...getPrefetchHandlers(o.symbol)}
                                 onClick={() => navigate(`/research/${encodeURIComponent(o.symbol)}`)}
-                                className="num text-[15px] font-bold cursor-pointer hover:underline"
+                                className="num text-[14.5px] font-bold cursor-pointer hover:underline"
                               >
                                 {o.symbol}
                               </button>
                               <Badge tone="neutral">{o.order_mode === 'DOLLARS' ? '按金额' : '按股数'}</Badge>
                             </div>
-                            <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                            <div className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                               #{o.order_id} · {o.account} ({o.broker?.toUpperCase() || 'SCHWAB'})
                             </div>
                           </div>
@@ -264,10 +257,7 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                         {renderOrderStatusBadge(o)}
                       </div>
 
-                      <div
-                        className="grid grid-cols-3 gap-2 pt-2.5 text-xs"
-                        style={{ borderTop: '1px solid var(--border)' }}
-                      >
+                      <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
                         <div>
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             委托类型
@@ -295,12 +285,12 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                       </div>
 
                       {(o.editable || o.cancelable) && (
-                        <div className="flex items-center justify-end gap-2 pt-1">
+                        <div className="flex items-center justify-end gap-2 pt-0.5">
                           {o.editable && (
                             <Button
                               variant="secondary"
                               size="sm"
-                              className="h-9 px-4 rounded-full"
+                              className="h-8 px-3.5 rounded-full"
                               onClick={() =>
                                 onOpenTrade({
                                   symbol: o.symbol,
@@ -325,7 +315,7 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                             <Button
                               variant="danger"
                               size="sm"
-                              className="h-9 px-4 rounded-full"
+                              className="h-8 px-3.5 rounded-full"
                               loading={cancelingId === o.order_id}
                               onClick={() => void handleCancelOrder(o)}
                             >
