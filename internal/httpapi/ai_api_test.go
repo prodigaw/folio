@@ -249,3 +249,54 @@ func TestAITokenLifecycleRESTAndMCPIsolation(t *testing.T) {
 		t.Fatalf("revoked token must be rejected (404/401), got %d", recAfter.Code)
 	}
 }
+
+func TestAIMarkdownRendersPointerFloatMetrics(t *testing.T) {
+	h := buildMCPTestServer(t, false, "")
+
+	// Demo visitor hits /api/v1/ai/markdown-snapshot (demo portfolio has non-zero unrealized P&L & day change %)
+	recSnap := httptest.NewRecorder()
+	h.ServeHTTP(recSnap, httptest.NewRequest(http.MethodGet, "/api/v1/ai/markdown-snapshot", nil))
+	if recSnap.Code != http.StatusOK {
+		t.Fatalf("demo markdown-snapshot expected 200, got %d: %s", recSnap.Code, recSnap.Body.String())
+	}
+	var snapResp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Markdown string `json:"markdown"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recSnap.Body.Bytes(), &snapResp); err != nil || !snapResp.OK {
+		t.Fatalf("invalid markdown-snapshot response: %s", recSnap.Body.String())
+	}
+	if strings.Contains(snapResp.Data.Markdown, "**累计浮盈亏**: $0.00 (0.00%)") {
+		t.Fatalf("snapshot markdown failed to dereference *float64 unrealized_pl/pct:\n%s", snapResp.Data.Markdown)
+	}
+	if !strings.Contains(snapResp.Data.Markdown, "**累计浮盈亏**: +$") && !strings.Contains(snapResp.Data.Markdown, "**累计浮盈亏**: -$") {
+		t.Fatalf("snapshot markdown missing signed unrealized_pl:\n%s", snapResp.Data.Markdown)
+	}
+
+	// Demo visitor hits /api/v1/ai/playground with get_today_asset_summary
+	recPlay := httptest.NewRecorder()
+	reqPlay := httptest.NewRequest(http.MethodPost, "/api/v1/ai/playground", bytes.NewBufferString(`{"tool":"get_today_asset_summary","args":{}}`))
+	reqPlay.Header.Set("Content-Type", "application/json")
+	reqPlay.Header.Set("X-Requested-With", "Folio")
+	h.ServeHTTP(recPlay, reqPlay)
+	if recPlay.Code != http.StatusOK {
+		t.Fatalf("demo playground expected 200, got %d: %s", recPlay.Code, recPlay.Body.String())
+	}
+	var playResp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Markdown string `json:"markdown"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recPlay.Body.Bytes(), &playResp); err != nil || !playResp.OK {
+		t.Fatalf("invalid playground response: %s", recPlay.Body.String())
+	}
+	if strings.Contains(playResp.Data.Markdown, "**累计浮盈亏**: $0.00 (0.00%)") {
+		t.Fatalf("summary markdown failed to dereference *float64 unrealized_pl/pct:\n%s", playResp.Data.Markdown)
+	}
+	if !strings.Contains(playResp.Data.Markdown, "**累计浮盈亏**: +$") && !strings.Contains(playResp.Data.Markdown, "**累计浮盈亏**: -$") {
+		t.Fatalf("summary markdown missing signed unrealized_pl:\n%s", playResp.Data.Markdown)
+	}
+}

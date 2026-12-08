@@ -1042,6 +1042,18 @@ func fmtOptPct(v *float64) string {
 	return fmt.Sprintf("%.2f%%", *v)
 }
 
+func asOptFloat(v any) *float64 {
+	switch x := v.(type) {
+	case *float64:
+		return x
+	case float64:
+		val := x
+		return &val
+	default:
+		return nil
+	}
+}
+
 func fmtOptSignedPct(v *float64) string {
 	if v == nil {
 		return "-"
@@ -1105,15 +1117,15 @@ func renderSnapshotMarkdown(data map[string]any, isDemo bool) string {
 		mv, _ := sum["market_value"].(float64)
 		cash, _ := sum["cash"].(float64)
 		day, _ := sum["day_change"].(float64)
-		dayPct, _ := sum["day_change_pct"].(float64)
-		upl, _ := sum["unrealized_pl"].(float64)
-		upct, _ := sum["unrealized_pct"].(float64)
+		dayPct := asOptFloat(sum["day_change_pct"])
+		upl := asOptFloat(sum["unrealized_pl"])
+		upct := asOptFloat(sum["unrealized_pct"])
 		cnt, _ := sum["positions_count"].(int)
 		divEst, _ := sum["annual_dividend_est"].(float64)
 		yld, _ := sum["portfolio_yield_pct"].(float64)
 		top5, _ := sum["top5_concentration"].(float64)
 		b.WriteString(fmt.Sprintf("- **总资产**: $%.2f（证券市值 $%.2f + 现金 $%.2f）\n", tot, mv, cash))
-		b.WriteString(fmt.Sprintf("- **今日盈亏**: %s (%s) · **累计浮盈亏**: %s (%s)\n", fmtSignedUSD(day), fmtSignedPct(dayPct), fmtSignedUSD(upl), fmtSignedPct(upct)))
+		b.WriteString(fmt.Sprintf("- **今日盈亏**: %s (%s) · **累计浮盈亏**: %s (%s)\n", fmtSignedUSD(day), fmtOptSignedPct(dayPct), fmtOptSignedUSD(upl), fmtOptSignedPct(upct)))
 		b.WriteString(fmt.Sprintf("- **持仓数量**: %d 只 · **前 5 集中度**: %.1f%% · **预估年股息**: $%.2f (%.2f%%)\n", cnt, top5, divEst, yld))
 	}
 	if hc, ok := data["health_check"].(*domain.PortfolioHealthCheck); ok && hc != nil {
@@ -1149,11 +1161,11 @@ func renderSummaryMarkdown(data map[string]any) string {
 	mv, _ := data["market_value"].(float64)
 	cash, _ := data["cash"].(float64)
 	day, _ := data["day_change"].(float64)
-	dayPct, _ := data["day_change_pct"].(float64)
-	upl, _ := data["unrealized_pl"].(float64)
-	upct, _ := data["unrealized_pct"].(float64)
+	dayPct := asOptFloat(data["day_change_pct"])
+	upl := asOptFloat(data["unrealized_pl"])
+	upct := asOptFloat(data["unrealized_pct"])
 	b.WriteString(fmt.Sprintf("- **总资产**: $%.2f · **证券市值**: $%.2f · **现金**: $%.2f\n", tot, mv, cash))
-	b.WriteString(fmt.Sprintf("- **今日盈亏**: %s (%s) · **累计浮盈亏**: %s (%s)\n", fmtSignedUSD(day), fmtSignedPct(dayPct), fmtSignedUSD(upl), fmtSignedPct(upct)))
+	b.WriteString(fmt.Sprintf("- **今日盈亏**: %s (%s) · **累计浮盈亏**: %s (%s)\n", fmtSignedUSD(day), fmtOptSignedPct(dayPct), fmtOptSignedUSD(upl), fmtOptSignedPct(upct)))
 	if rows, ok := data["holdings"].([]mcpHoldingRow); ok && len(rows) > 0 {
 		b.WriteString(fmt.Sprintf("\n## 当前持仓（%d 只）\n\n", len(rows)))
 		renderHoldingsTable(&b, rows)
