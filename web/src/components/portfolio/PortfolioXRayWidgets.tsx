@@ -20,12 +20,12 @@ export interface PortfolioXRayWidgetProps {
 
 type XRayFilterKind = 'all' | 'mixed' | 'direct' | 'via' | 'asset' | 'residual';
 
-function formatSourceLabel(source?: string, asOf?: string): string {
+function formatSourceLabel(source?: string, asOf?: string, holdingsCount?: number): string {
   if (source === 'sec_nport') {
     return asOf ? `SEC N-PORT · ${asOf}` : 'SEC N-PORT 全量';
   }
-  if (source === 'moomoo') {
-    return 'Moomoo Top 重仓';
+  if (source === 'moomoo' || (!source && (holdingsCount ?? 0) > 0)) {
+    return 'Moomoo 重仓';
   }
   return '基础披露';
 }
@@ -60,6 +60,8 @@ function formatStockCodeDisplay(symbol: string, kind: XRayReport['stocks'][numbe
       return 'CASH';
     case 'INTL:EQ':
       return 'INTL';
+    case 'DERIV:STRAT':
+      return 'STRAT';
     default:
       return symbol.replace(/^[A-Z]+:/, '') || symbol;
   }
@@ -282,7 +284,7 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                             {f.penetrated ? '已穿透' : '未穿透'}
                           </Badge>
                           <Badge tone={f.holdings_source === 'sec_nport' ? 'info' : 'neutral'}>
-                            {formatSourceLabel(f.holdings_source, f.holdings_as_of)}
+                            {formatSourceLabel(f.holdings_source, f.holdings_as_of, f.holdings_count)}
                           </Badge>
                         </div>
                         <div className="text-[11.5px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>

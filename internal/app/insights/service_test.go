@@ -397,4 +397,15 @@ func TestMergeETFHoldingsPrefersDeeperSECNPort(t *testing.T) {
 	if keptSrc != "sec_nport" || keptAsOf != "2026-09-30" || len(kept) != 4 {
 		t.Fatalf("expected existing sec_nport dataset preserved, got src=%s len=%d", keptSrc, len(kept))
 	}
+
+	// Sparse N-PORT snapshot (0.1%) must NOT overwrite higher-coverage existing holdings
+	sparse := &sec.NPortReport{
+		Symbol:     "CAOS",
+		ReportDate: "2026-09-30",
+		Holdings:   []sec.NPortHolding{{Code: sec.BucketCashMMF, Name: "MMF", Pct: 0.1, AssetClass: "cash"}},
+	}
+	preserved, pSrc, _ := mergeETFHoldings(moomooTop, "", "", nil, sparse)
+	if pSrc != "moomoo" || len(preserved) != 2 {
+		t.Fatalf("expected existing higher-coverage holdings preserved as moomoo, got src=%s len=%d", pSrc, len(preserved))
+	}
 }

@@ -28,6 +28,7 @@ const (
 	BucketCorpBond    = "BOND:CORP"
 	BucketCashMMF     = "CASH:MMF"
 	BucketIntlEquity  = "INTL:EQ"
+	BucketDerivative  = "DERIV:STRAT"
 	BucketOtherAssets = "ASSET:OTHER"
 )
 
@@ -60,6 +61,16 @@ type NPortReport struct {
 	MatchedEquityPct float64        `json:"matched_equity_pct"`
 	TotalCoveragePct float64        `json:"total_coverage_pct"`
 	Holdings         []NPortHolding `json:"holdings"`
+}
+
+// IsRegisteredFund reports whether symbol is listed in SEC's official registered ETF/mutual fund directory.
+func (c *Client) IsRegisteredFund(ctx context.Context, symbol string) bool {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" {
+		return false
+	}
+	fi, err := c.resolveFundIdentity(ctx, sym)
+	return err == nil && fi.SeriesID != "" && fi.CIK != ""
 }
 
 // FetchETFHoldings fetches and parses the latest SEC Form NPORT-P filing for a US-registered ETF/mutual fund.
@@ -355,11 +366,12 @@ func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, repor
 	}
 
 	var (
-		seriesName string
-		netAssets  float64
-		rawCount   int
-		matchedEq  float64
-		totalCov   float64
+		seriesName    string
+		netAssets     float64
+		rawCount      int
+		matchedEq     float64
+		totalCov      float64
+		derivativePct float64
 	)
 
 	// Snapshot title index once under lock so decoding stays lock-free.
@@ -427,8 +439,10 @@ func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, repor
 				name = title
 			}
 
-			// Skip pure derivative contracts (options/futures/swaps) from stock look-through.
+			// Track positive-weight derivatives separately; equity/bond ETFs skip small hedging futures,
+			// while derivative-centric strategy ETFs (e.g. CAOS box-spread/tail-risk) surface them as a strategy bucket.
 			if assetCat == "DE" || strings.HasPrefix(assetCat, "DER") {
+				derivativePct += pct
 				continue
 			}
 
@@ -474,6 +488,14 @@ func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, repor
 				totalCov += pct
 				continue
 			}
+		}
+	}
+
+	if totalCov < 30.0 && derivativePct >= 30.0 {
+		capped := math.Min(derivativePct, 100.0-totalCov)
+		if capped > nportMinWeightPct {
+			addAgg(BucketDerivative, "衍生品与策略合约（期权/期货）", "derivative", "US", capped)
+			totalCov += capped
 		}
 	}
 

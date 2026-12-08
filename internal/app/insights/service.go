@@ -214,8 +214,14 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 	for _, p := range positions {
 		symSet[p.Symbol] = struct{}{}
 		at := strings.ToUpper(p.AssetType)
-		// Fixed: fetch ETF/fund composition for BOTH ETF and MUTUAL_FUND/COLLECTIVE_INVESTMENT!
-		if at == "ETF" || at == "MUTUAL_FUND" || at == "COLLECTIVE_INVESTMENT" || strings.Contains(strings.ToUpper(p.Description), "ETF") {
+		prev := existing[p.Symbol]
+		cat, hasCat := domain.LookupCatalogEntry(p.Symbol)
+		// Recognize ETFs/funds even when a broker reports asset_type="EQUITY" (e.g. QQQ, SPCX)
+		if at == "ETF" || at == "MUTUAL_FUND" || at == "COLLECTIVE_INVESTMENT" ||
+			strings.Contains(strings.ToUpper(p.Description), "ETF") ||
+			len(prev.Holdings) > 0 || prev.Style != "" ||
+			(hasCat && cat.AssetType == "ETF") ||
+			(secCli != nil && secCli.IsRegisteredFund(ctx, p.Symbol)) {
 			isFundMap[p.Symbol] = true
 		}
 	}
@@ -434,6 +440,13 @@ func needsNPortRefresh(prev domain.FundamentalData, force bool) bool {
 	if prev.HoldingsUpdatedAt == "" {
 		return true
 	}
+	// Retry once if a legacy record has holdings without source attribution or an incomplete <30% SEC N-PORT snapshot.
+	if len(prev.Holdings) > 0 && prev.HoldingsSource == "" {
+		return true
+	}
+	if prev.HoldingsSource == "sec_nport" && holdingsCoveragePct(prev.Holdings) < domain.XRayMinPenetrationPct {
+		return true
+	}
 	t, err := time.Parse(time.RFC3339, prev.HoldingsUpdatedAt)
 	if err != nil {
 		return true
@@ -457,6 +470,13 @@ func mergeETFHoldings(
 		}
 	}
 
+	prevCov := holdingsCoveragePct(prev)
+	moomooCov := holdingsCoveragePct(moomooH)
+	baselineCov := moomooCov
+	if prevCov > baselineCov {
+		baselineCov = prevCov
+	}
+
 	if nport != nil && len(nport.Holdings) > 0 {
 		nportList := make([]domain.ETFHolding, 0, len(nport.Holdings))
 		for _, h := range nport.Holdings {
@@ -475,19 +495,22 @@ func mergeETFHoldings(
 			})
 		}
 		nportCov := holdingsCoveragePct(nportList)
-		moomooCov := holdingsCoveragePct(moomooH)
-		if len(nportList) > 0 && (nportCov >= moomooCov || len(nportList) > len(moomooH)) {
+		// Never downgrade a higher-coverage existing/Moomoo dataset to a sparse N-PORT snapshot.
+		if len(nportList) > 0 && (nportCov >= baselineCov || (nportCov >= domain.XRayMinPenetrationPct && len(nportList) > len(moomooH) && nportCov >= moomooCov)) {
 			return nportList, "sec_nport", nport.ReportDate
 		}
 	}
 
 	// Preserve existing SEC N-PORT full dataset when only Moomoo Top-10 was refreshed on a 12h cycle.
-	if prevSrc == "sec_nport" && len(prev) > 0 && holdingsCoveragePct(prev) > holdingsCoveragePct(moomooH)+5.0 {
+	if prevSrc == "sec_nport" && len(prev) > 0 && prevCov > moomooCov+5.0 {
 		return prev, prevSrc, prevAsOf
 	}
 
 	if len(moomooH) > 0 {
 		return moomooH, "moomoo", ""
+	}
+	if len(prev) > 0 && prevSrc == "" {
+		return prev, "moomoo", prevAsOf
 	}
 	return prev, prevSrc, prevAsOf
 }

@@ -240,4 +240,29 @@ func TestFetchETFHoldings_EquityAndDualClassAndTreasury(t *testing.T) {
 	if err != nil || spy != nil {
 		t.Fatalf("expected (nil, nil) for non-NPORT ticker SPY, got %+v err=%v", spy, err)
 	}
+
+	// 4. IsRegisteredFund identifies funds listed in company_tickers_mf.json
+	if !cli.IsRegisteredFund(context.Background(), "VOO") || cli.IsRegisteredFund(context.Background(), "AAPL") {
+		t.Fatalf("unexpected IsRegisteredFund results for VOO / AAPL")
+	}
+
+	// 5. Derivative-centric ETF (e.g. CAOS box-spread / tail-risk) surfaces strategy bucket instead of 0.1%
+	caosXML := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/nport">
+  <formData>
+    <genInfo><seriesId>S000077908</seriesId><repPdDate>2026-09-30</repPdDate></genInfo>
+    <invstOrSecs>
+      <invstOrSec><name>SPY 12/18/2026 P</name><pctVal>89.5</pctVal><assetCat>DE</assetCat><payoffProfile>N/A</payoffProfile></invstOrSec>
+      <invstOrSec><name>SPX 12/18/2026 P</name><pctVal>10.3</pctVal><assetCat>DE</assetCat><payoffProfile>N/A</payoffProfile></invstOrSec>
+      <invstOrSec><name>Gov MMF</name><pctVal>0.2</pctVal><assetCat>STIV</assetCat><issuerCat>RF</issuerCat><invCountry>US</invCountry></invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>`)
+	caosRep, err := cli.parseNPortXML(caosXML, fundIdentity{Symbol: "CAOS", CIK: "0001592900", SeriesID: "S000077908"}, "2026-11-24", "")
+	if err != nil || caosRep == nil || caosRep.TotalCoveragePct < 99.0 {
+		t.Fatalf("expected CAOS derivative strategy coverage ~100%%, got %+v err=%v", caosRep, err)
+	}
+	if caosRep.Holdings[0].Code != BucketDerivative || caosRep.Holdings[0].AssetClass != "derivative" {
+		t.Fatalf("expected DERIV:STRAT bucket first, got %+v", caosRep.Holdings)
+	}
 }

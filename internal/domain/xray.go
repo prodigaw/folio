@@ -191,7 +191,8 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 		f := fundamentals[pos.Symbol]
 		at := strings.ToUpper(pos.AssetType)
 		isFund := at == "ETF" || at == "MUTUAL_FUND" || at == "COLLECTIVE_INVESTMENT" ||
-			strings.Contains(strings.ToUpper(pos.Description), "ETF") || len(f.Holdings) > 0
+			strings.Contains(strings.ToUpper(pos.Description), "ETF") ||
+			len(f.Holdings) > 0 || f.Style != "" || f.HoldingsSource != ""
 
 		// Sector contribution for this position
 		if isFund {
@@ -775,6 +776,8 @@ func bucketSectorLabel(h ETFHolding) string {
 		return "Cash & Equivalents"
 	case "intl_equity":
 		return "International Equity"
+	case "derivative":
+		return "Derivatives & Strategy"
 	}
 	switch strings.ToUpper(h.Code) {
 	case "BOND:UST":
@@ -785,6 +788,8 @@ func bucketSectorLabel(h ETFHolding) string {
 		return "Cash & Equivalents"
 	case "INTL:EQ":
 		return "International Equity"
+	case "DERIV:STRAT":
+		return "Derivatives & Strategy"
 	default:
 		return "Other"
 	}
