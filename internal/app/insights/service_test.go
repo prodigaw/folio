@@ -17,6 +17,7 @@ import (
 
 	"folio/internal/adapters/moomoo"
 	"folio/internal/adapters/schwab"
+	"folio/internal/adapters/sec"
 	"folio/internal/config"
 	"folio/internal/domain"
 	"folio/internal/security"
@@ -250,6 +251,7 @@ func TestNonHeldSymbolDetailFetchesFreshQuoteReplacesStaleAndLoadsOnDemandFundam
 	mm := moomoo.NewRestClient(cfgMgr)
 	mm.SetTimings(time.Millisecond, 0)
 	svc := NewService(cfgMgr, store, domain.NewMarketClock(), mm, sc)
+	svc.SetSECClient(nil) // keep offline unit test deterministic without hitting sec.gov
 
 	// 1. Non-held MU (absent from SQLite): fetches live price, metrics, dividends, splits, profile fallback
 	muDetail, err := svc.SymbolDetail(context.Background(), "MU", false, false, nil)
@@ -363,5 +365,36 @@ func TestNonHeldSymbolDetailFetchesFreshQuoteReplacesStaleAndLoadsOnDemandFundam
 	}
 	if snapshotCalls < 2 {
 		t.Fatalf("expected live snapshot calls to be made, got %d", snapshotCalls)
+	}
+}
+
+func TestMergeETFHoldingsPrefersDeeperSECNPort(t *testing.T) {
+	moomooTop := []domain.ETFHolding{
+		{Code: "US.NVDA", Name: "英伟达", Pct: 8.4},
+		{Code: "US.AAPL", Name: "苹果", Pct: 7.3},
+	}
+	nport := &sec.NPortReport{
+		Symbol:     "VOO",
+		ReportDate: "2026-09-30",
+		Holdings: []sec.NPortHolding{
+			{Code: "NVDA", Name: "NVIDIA Corp", Pct: 8.38, AssetClass: "equity"},
+			{Code: "AAPL", Name: "Apple Inc", Pct: 7.37, AssetClass: "equity"},
+			{Code: "MSFT", Name: "Microsoft Corp", Pct: 5.77, AssetClass: "equity"},
+			{Code: "AMZN", Name: "Amazon.com Inc", Pct: 3.71, AssetClass: "equity"},
+		},
+	}
+
+	merged, src, asOf := mergeETFHoldings(nil, "", "", moomooTop, nport)
+	if src != "sec_nport" || asOf != "2026-09-30" {
+		t.Fatalf("expected sec_nport/2026-09-30, got %s/%s", src, asOf)
+	}
+	if len(merged) != 4 || merged[0].Name != "英伟达" {
+		t.Fatalf("expected Moomoo display name enriched onto SEC N-PORT holding, got %+v", merged)
+	}
+
+	// Subsequent 12h Moomoo-only refresh must NOT downgrade existing SEC N-PORT full dataset
+	kept, keptSrc, keptAsOf := mergeETFHoldings(merged, src, asOf, moomooTop, nil)
+	if keptSrc != "sec_nport" || keptAsOf != "2026-09-30" || len(kept) != 4 {
+		t.Fatalf("expected existing sec_nport dataset preserved, got src=%s len=%d", keptSrc, len(kept))
 	}
 }

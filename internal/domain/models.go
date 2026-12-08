@@ -137,9 +137,10 @@ type DividendRecord struct {
 
 // ETFHolding represents one underlying holding of an ETF/fund.
 type ETFHolding struct {
-	Code string  `json:"code"`
-	Name string  `json:"name"`
-	Pct  float64 `json:"pct"`
+	Code       string  `json:"code"`
+	Name       string  `json:"name"`
+	Pct        float64 `json:"pct"`
+	AssetClass string  `json:"asset_class,omitempty"` // equity | treasury | bond | cash | intl_equity
 }
 
 // SplitRecord represents a stock split corporate action.
@@ -159,27 +160,30 @@ type BuybackRecord struct {
 
 // FundamentalData stores static/low-frequency enrichment for a symbol.
 type FundamentalData struct {
-	Symbol           string                      `json:"symbol"`
-	Sector           string                      `json:"sector,omitempty"`
-	Industry         string                      `json:"industry,omitempty"`
-	Plates           []string                    `json:"plates,omitempty"`
-	DivPsTTM         float64                     `json:"div_ps_ttm"`
-	DivCount         int                         `json:"div_count"`
-	DivHistory       []DividendRecord            `json:"div_history,omitempty"`
-	LastEx           string                      `json:"last_ex,omitempty"`
-	NextEx           string                      `json:"next_ex,omitempty"`
-	NextPs           float64                     `json:"next_ps"`
-	EstimatedNextPs  float64                     `json:"estimated_next_ps"`
-	Holdings         []ETFHolding                `json:"holdings,omitempty"`
-	ETFDist          map[string][]SectorDistItem `json:"etf_dist,omitempty"`
-	Splits           []SplitRecord               `json:"splits,omitempty"`
-	Buybacks         []BuybackRecord             `json:"buybacks,omitempty"`
-	Style            string                      `json:"style,omitempty"`
-	StyleCode        int                         `json:"style_code,omitempty"`
-	StyleSize        string                      `json:"style_size,omitempty"`
-	StyleTone        string                      `json:"style_tone,omitempty"`
-	UpdatedAt        string                      `json:"updated_at,omitempty"`
-	ActionsUpdatedAt string                      `json:"actions_updated_at,omitempty"`
+	Symbol            string                      `json:"symbol"`
+	Sector            string                      `json:"sector,omitempty"`
+	Industry          string                      `json:"industry,omitempty"`
+	Plates            []string                    `json:"plates,omitempty"`
+	DivPsTTM          float64                     `json:"div_ps_ttm"`
+	DivCount          int                         `json:"div_count"`
+	DivHistory        []DividendRecord            `json:"div_history,omitempty"`
+	LastEx            string                      `json:"last_ex,omitempty"`
+	NextEx            string                      `json:"next_ex,omitempty"`
+	NextPs            float64                     `json:"next_ps"`
+	EstimatedNextPs   float64                     `json:"estimated_next_ps"`
+	Holdings          []ETFHolding                `json:"holdings,omitempty"`
+	HoldingsSource    string                      `json:"holdings_source,omitempty"`
+	HoldingsAsOf      string                      `json:"holdings_as_of,omitempty"`
+	HoldingsUpdatedAt string                      `json:"holdings_updated_at,omitempty"`
+	ETFDist           map[string][]SectorDistItem `json:"etf_dist,omitempty"`
+	Splits            []SplitRecord               `json:"splits,omitempty"`
+	Buybacks          []BuybackRecord             `json:"buybacks,omitempty"`
+	Style             string                      `json:"style,omitempty"`
+	StyleCode         int                         `json:"style_code,omitempty"`
+	StyleSize         string                      `json:"style_size,omitempty"`
+	StyleTone         string                      `json:"style_tone,omitempty"`
+	UpdatedAt         string                      `json:"updated_at,omitempty"`
+	ActionsUpdatedAt  string                      `json:"actions_updated_at,omitempty"`
 }
 
 type SectorDistItem struct {

@@ -184,10 +184,13 @@ func (s *Store) UpsertFundamentals(ctx context.Context, items []domain.Fundament
 			holdB, _ := json.Marshal(f.Holdings)
 			distB, _ := json.Marshal(f.ETFDist)
 			styleB, _ := json.Marshal(map[string]any{
-				"style":      f.Style,
-				"style_code": f.StyleCode,
-				"style_size": f.StyleSize,
-				"style_tone": f.StyleTone,
+				"style":               f.Style,
+				"style_code":          f.StyleCode,
+				"style_size":          f.StyleSize,
+				"style_tone":          f.StyleTone,
+				"holdings_source":     f.HoldingsSource,
+				"holdings_as_of":      f.HoldingsAsOf,
+				"holdings_updated_at": f.HoldingsUpdatedAt,
 			})
 			splitsB, _ := json.Marshal(f.Splits)
 			buybacksB, _ := json.Marshal(f.Buybacks)
@@ -236,16 +239,22 @@ func scanFundamentalRow(sc rowScanner) (domain.FundamentalData, error) {
 	_ = json.Unmarshal([]byte(holdS), &f.Holdings)
 	_ = json.Unmarshal([]byte(distS), &f.ETFDist)
 	var styleObj struct {
-		Style     string `json:"style"`
-		StyleCode int    `json:"style_code"`
-		StyleSize string `json:"style_size"`
-		StyleTone string `json:"style_tone"`
+		Style             string `json:"style"`
+		StyleCode         int    `json:"style_code"`
+		StyleSize         string `json:"style_size"`
+		StyleTone         string `json:"style_tone"`
+		HoldingsSource    string `json:"holdings_source"`
+		HoldingsAsOf      string `json:"holdings_as_of"`
+		HoldingsUpdatedAt string `json:"holdings_updated_at"`
 	}
 	if json.Unmarshal([]byte(styleS), &styleObj) == nil {
 		f.Style = styleObj.Style
 		f.StyleCode = styleObj.StyleCode
 		f.StyleSize = styleObj.StyleSize
 		f.StyleTone = styleObj.StyleTone
+		f.HoldingsSource = styleObj.HoldingsSource
+		f.HoldingsAsOf = styleObj.HoldingsAsOf
+		f.HoldingsUpdatedAt = styleObj.HoldingsUpdatedAt
 	}
 	_ = json.Unmarshal([]byte(splitsS), &f.Splits)
 	_ = json.Unmarshal([]byte(buybacksS), &f.Buybacks)

@@ -213,6 +213,8 @@ func BaseFundamentals(nowET time.Time) map[string]domain.FundamentalData {
 	voo.StyleCode = 11
 	voo.StyleSize = "大盘"
 	voo.StyleTone = "均衡"
+	voo.HoldingsSource = "sec_nport"
+	voo.HoldingsAsOf = "2026-09-30"
 	voo.Holdings = []domain.ETFHolding{
 		{Code: "AAPL", Name: "Apple Inc", Pct: 7.12},
 		{Code: "NVDA", Name: "NVIDIA Corp", Pct: 6.84},
@@ -248,6 +250,8 @@ func BaseFundamentals(nowET time.Time) map[string]domain.FundamentalData {
 	schd.StyleCode = 10
 	schd.StyleSize = "大盘"
 	schd.StyleTone = "价值"
+	schd.HoldingsSource = "sec_nport"
+	schd.HoldingsAsOf = "2026-09-30"
 	schd.Holdings = []domain.ETFHolding{
 		{Code: "HD", Name: "Home Depot Inc", Pct: 4.52},
 		{Code: "ABBV", Name: "AbbVie Inc", Pct: 4.38},

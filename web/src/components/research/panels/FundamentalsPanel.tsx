@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { ArrowUpRight, Calendar, Layers } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowUpRight, Calendar, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import type { ResearchFinancialsResponse, SymbolDetailResponse } from '../../../types/api';
 import { fmtCompactMoney, fmtPct, fmtPrice } from '../../../utils/format';
 import { Badge, Card, DeltaPill, Skeleton } from '../../ui/Primitives';
@@ -20,6 +20,7 @@ export const FundamentalsPanel: React.FC<{
   onSelectSymbol: (sym: string) => void;
 }> = ({ symbol, isETF, overview, ovLoading, finData, finLoading, lastPx, heldSymSet, onSelectSymbol }) => {
   const fund = overview?.fund;
+  const [expandHoldings, setExpandHoldings] = useState(false);
 
   const analystMetrics = useMemo(() => {
     const a = overview?.analyst;
@@ -34,13 +35,54 @@ export const FundamentalsPanel: React.FC<{
   }, [overview?.analyst, lastPx]);
 
   if (isETF) {
+    const allHoldings = fund?.holdings ?? [];
+    const visibleHoldings = expandHoldings ? allHoldings.slice(0, 30) : allHoldings.slice(0, 10);
+    const covPct =
+      fund?.holdings_coverage_pct ??
+      Math.min(100, allHoldings.reduce((acc, h) => acc + (h.pct > 0 ? h.pct : 0), 0));
+    const sourceText =
+      fund?.holdings_source === 'sec_nport'
+        ? `SEC N-PORT${fund.holdings_as_of ? ` · 截至 ${fund.holdings_as_of}` : ''}`
+        : fund?.holdings_source === 'moomoo'
+          ? 'Moomoo 头部重仓'
+          : '';
+    const subtitleParts = [
+      sourceText,
+      allHoldings.length > 0 ? `覆盖 ${covPct.toFixed(1)}%（共 ${fund?.holdings_count ?? allHoldings.length} 项）` : '',
+      '点击个股直达深度投研',
+    ].filter(Boolean);
+
     return (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card
-          title="ETF 十大重仓股穿透 & 组合交叉持仓"
-          subtitle="点击任意成分股直达个股深度投研"
+          title="ETF 底层重仓穿透 & 组合交叉持仓"
+          subtitle={subtitleParts.join(' · ')}
+          action={
+            allHoldings.length > 10 ? (
+              <button
+                type="button"
+                onClick={() => setExpandHoldings((v) => !v)}
+                className="press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--surface-subtle)',
+                  color: 'var(--accent)',
+                  boxShadow: 'inset 0 0 0 1px var(--border)',
+                }}
+              >
+                {expandHoldings ? (
+                  <>
+                    收起 <ChevronUp className="h-3.5 w-3.5" />
+                  </>
+                ) : (
+                  <>
+                    展开前 {Math.min(30, allHoldings.length)} 项 <ChevronDown className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </button>
+            ) : undefined
+          }
         >
-          {(fund?.holdings ?? []).length === 0 ? (
+          {allHoldings.length === 0 ? (
             <div
               className="rounded-2xl py-10 px-4 text-center text-[13px]"
               style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
@@ -49,9 +91,47 @@ export const FundamentalsPanel: React.FC<{
             </div>
           ) : (
             <div className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
-              {fund!.holdings!.slice(0, 10).map((h, idx) => {
+              {visibleHoldings.map((h, idx) => {
                 const cleanCode = h.code.replace(/^US\./i, '');
-                const isDirectHeld = heldSymSet.has(cleanCode.toUpperCase());
+                const isBucket = cleanCode.includes(':') || (h.asset_class != null && h.asset_class !== '' && h.asset_class !== 'equity');
+                const dispCode = isBucket ? cleanCode.replace(/^[A-Z]+:/, '') : cleanCode;
+                const isDirectHeld = !isBucket && heldSymSet.has(cleanCode.toUpperCase());
+                const barWidth = Math.min(100, isBucket ? h.pct : h.pct * 10);
+                if (isBucket) {
+                  return (
+                    <div
+                      key={h.code}
+                      className="w-full min-h-[42px] flex items-center justify-between gap-3 rounded-[8px] px-2 py-2 text-left"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="num inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold"
+                          style={{ backgroundColor: 'var(--surface-hover)', color: 'var(--text-muted)' }}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span className="num font-bold text-[13px] shrink-0">{dispCode}</span>
+                        <span className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          {h.name}
+                        </span>
+                        <Badge tone="success">固收/非股</Badge>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <div
+                          className="hidden sm:block w-20 h-1.5 rounded-full overflow-hidden"
+                          style={{ backgroundColor: 'var(--surface-inset)' }}
+                        >
+                          <div
+                            className="h-full rounded-full"
+                            style={{ width: `${barWidth}%`, backgroundColor: 'var(--status-success)' }}
+                          />
+                        </div>
+                        <span className="num font-semibold text-[13px] w-14 text-right">{h.pct.toFixed(2)}%</span>
+                      </div>
+                    </div>
+                  );
+                }
                 return (
                   <button
                     key={h.code}
@@ -80,7 +160,7 @@ export const FundamentalsPanel: React.FC<{
                       >
                         <div
                           className="h-full rounded-full"
-                          style={{ width: `${Math.min(100, h.pct * 10)}%`, backgroundColor: 'var(--accent)' }}
+                          style={{ width: `${barWidth}%`, backgroundColor: 'var(--accent)' }}
                         />
                       </div>
                       <span className="num font-semibold text-[13px] w-14 text-right">{h.pct.toFixed(2)}%</span>

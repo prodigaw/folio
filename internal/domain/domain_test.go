@@ -321,6 +321,72 @@ func TestXRayFeeSummaryAndHealthCheck(t *testing.T) {
 	}
 }
 
+func TestComputeXRay_TreasuryAndAggregateBuckets(t *testing.T) {
+	mvSgov := 50000.0
+	mvAapl := 10000.0
+	pf := domain.PortfolioSummary{
+		TotalAssets:   60000,
+		MarketValue:   60000,
+		Cash:          0,
+		CoverageRatio: 1.0,
+		Positions: []domain.AggregatedPosition{
+			{Symbol: "SGOV", AssetType: "ETF", Description: "iShares 0-3 Month Treasury Bond ETF", Quantity: 500, MarketValue: &mvSgov, Account: "IBKR"},
+			{Symbol: "AAPL", AssetType: "EQUITY", Description: "Apple Inc", Quantity: 50, MarketValue: &mvAapl, Account: "Schwab"},
+		},
+	}
+	funds := map[string]domain.FundamentalData{
+		"SGOV": {
+			Symbol:         "SGOV",
+			HoldingsSource: "sec_nport",
+			HoldingsAsOf:   "2026-08-31",
+			Holdings: []domain.ETFHolding{
+				{Code: "BOND:UST", Name: "美国国债与政府短债", Pct: 99.2, AssetClass: "treasury"},
+				{Code: "CASH:MMF", Name: "现金与货币市场基金", Pct: 0.8, AssetClass: "cash"},
+			},
+		},
+		"AAPL": {Symbol: "AAPL", Sector: "Technology"},
+	}
+
+	rep := domain.ComputeXRay(pf, funds, "")
+	if rep.PenetratedCount != 1 || len(rep.Unpenetrated) != 0 {
+		t.Fatalf("expected SGOV penetrated via SEC N-PORT treasury buckets, got penetrated=%d unpenetrated=%v", rep.PenetratedCount, rep.Unpenetrated)
+	}
+	if len(rep.Funds) != 1 || rep.Funds[0].HoldingsSource != "sec_nport" || rep.Funds[0].HoldingsAsOf != "2026-08-31" {
+		t.Fatalf("expected fund metadata populated, got %+v", rep.Funds)
+	}
+	// BOND:UST must be tagged kind="asset" and excluded from single-stock concentration alert!
+	foundUST := false
+	for _, st := range rep.Stocks {
+		if st.Symbol == "BOND:UST" {
+			foundUST = true
+			if st.Kind != "asset" {
+				t.Fatalf("expected BOND:UST kind=asset, got %q", st.Kind)
+			}
+		}
+	}
+	if !foundUST {
+		t.Fatalf("expected BOND:UST bucket in stocks, got %+v", rep.Stocks)
+	}
+	if rep.HealthCheck == nil || len(rep.HealthCheck.Checks) == 0 {
+		t.Fatalf("expected health check")
+	}
+	// Single-stock check should see AAPL (~16.7%, warn), NOT BOND:UST (~82.7%, alert)
+	c1 := rep.HealthCheck.Checks[0]
+	if c1.Status == "alert" || c1.ValueText[:4] != "AAPL" {
+		t.Fatalf("expected single_stock check to measure AAPL rather than BOND:UST, got %+v", c1)
+	}
+	// Sector breakdown should infer Fixed Income · Treasury rather than 未披露部分
+	hasTreasurySector := false
+	for _, s := range rep.Sectors {
+		if s.Sector == "Fixed Income · Treasury" && s.Amount > 49000 {
+			hasTreasurySector = true
+		}
+	}
+	if !hasTreasurySector {
+		t.Fatalf("expected inferred Fixed Income · Treasury sector, got %+v", rep.Sectors)
+	}
+}
+
 func TestComputeTaxHarvest_HonorsPerAccountCapabilities(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	p80 := 80.0

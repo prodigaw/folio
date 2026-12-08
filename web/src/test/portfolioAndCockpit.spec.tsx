@@ -8,10 +8,11 @@ import { ResearchPage } from '../pages/ResearchPage';
 import { CockpitPage } from '../pages/CockpitPage';
 import { WorkstationShell } from '../components/layout/WorkstationShell';
 import { PortfolioPage } from '../pages/PortfolioPage';
+import { PortfolioSectorsWidget, PortfolioXRayStocksWidget } from '../components/portfolio/PortfolioXRayWidgets';
 import { RadarPage } from '../pages/RadarPage';
 import { applyLiveQuotesToState } from '../hooks/useLiveStream';
 import { api } from '../api/client';
-import type { StateResponse } from '../types/api';
+import type { StateResponse, XRayReport } from '../types/api';
 
 describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
   it('renders Nova Bento panoramic Cockpit on desktop with mobile tab switching and focused RadarPage tabs', () => {
@@ -684,5 +685,145 @@ describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
       expect(mainEl?.className).toContain('md:pt-5');
       view.unmount();
     }
+  });
+
+  it('renders ETF penetration coverage, SEC N-PORT metadata, asset/residual badges, and filter chips accurately', () => {
+    const mockXRay: XRayReport = {
+      account_filter: '',
+      accounts: ['IBKR · U***8801'],
+      total_value: 100000,
+      direct_value: 20000,
+      indirect_value: 75000,
+      residual_value: 5000,
+      penetrated_count: 2,
+      unpenetrated: ['GLD'],
+      overlap_count: 1,
+      stocks: [
+        {
+          symbol: 'NVDA',
+          name: 'NVIDIA Corp',
+          kind: 'mixed',
+          sector: 'Technology',
+          direct: 20000,
+          indirect: 5000,
+          total: 25000,
+          weight_pct: 25,
+          via: [{ fund: 'VOO', amount: 5000, pct: 5 }],
+          by_account: { 'IBKR · U***8801': 25000 },
+        },
+        {
+          symbol: 'BOND:UST',
+          name: '美国国债与政府短债',
+          kind: 'asset',
+          sector: 'Fixed Income · Treasury',
+          direct: 0,
+          indirect: 40000,
+          total: 40000,
+          weight_pct: 40,
+          via: [{ fund: 'SGOV', amount: 40000, pct: 40 }],
+          by_account: { 'IBKR · U***8801': 40000 },
+        },
+        {
+          symbol: 'GLD',
+          name: 'SPDR Gold Shares（未穿透）',
+          kind: 'residual',
+          sector: '未披露部分',
+          direct: 0,
+          indirect: 5000,
+          total: 5000,
+          weight_pct: 5,
+          via: [],
+          by_account: { 'IBKR · U***8801': 5000 },
+        },
+      ],
+      sectors: [
+        { sector: 'Fixed Income · Treasury', amount: 40000, weight_pct: 40 },
+        { sector: 'Technology', amount: 25000, weight_pct: 25 },
+      ],
+      funds: [
+        {
+          symbol: 'VOO',
+          description: 'Vanguard S&P 500 ETF',
+          market_value: 35000,
+          weight_pct: 35,
+          penetrated: true,
+          coverage_pct: 98.4,
+          holdings_count: 482,
+          holdings_source: 'sec_nport',
+          holdings_as_of: '2026-09-30',
+          top_holdings: [],
+          expense_ratio_pct: 0.03,
+          annual_fee_usd: 10.5,
+        },
+        {
+          symbol: 'SGOV',
+          description: 'iShares 0-3 Month Treasury Bond ETF',
+          market_value: 40000,
+          weight_pct: 40,
+          penetrated: true,
+          coverage_pct: 100,
+          holdings_count: 2,
+          holdings_source: 'sec_nport',
+          holdings_as_of: '2026-08-31',
+          top_holdings: [],
+          expense_ratio_pct: 0.09,
+          annual_fee_usd: 36,
+        },
+        {
+          symbol: 'GLD',
+          description: 'SPDR Gold Shares',
+          market_value: 5000,
+          weight_pct: 5,
+          penetrated: false,
+          coverage_pct: 0,
+          holdings_count: 0,
+          top_holdings: [],
+          expense_ratio_pct: 0.4,
+          annual_fee_usd: 20,
+        },
+      ],
+    };
+
+    const view = render(
+      <MemoryRouter>
+        <PortfolioSectorsWidget
+          widget={{ id: 'sec', type: 'portfolio_sectors', span: 6, size: 'auto' }}
+          xrayData={mockXRay}
+          xrayLoading={false}
+          xrayError={false}
+          xrayErrObj={null}
+          refetchXRay={() => {}}
+          privacy={false}
+        />
+        <PortfolioXRayStocksWidget
+          widget={{ id: 'xray', type: 'portfolio_xray_stocks', span: 12, size: 'auto', config: { itemLimit: 20 } }}
+          xrayData={mockXRay}
+          xrayLoading={false}
+          xrayError={false}
+          xrayErrObj={null}
+          refetchXRay={() => {}}
+          privacy={false}
+        />
+      </MemoryRouter>
+    );
+
+    // Dynamic sector subtitle uses actual portfolio funds rather than hardcoded VOO / SCHD
+    expect(screen.getByText('含直接持仓 + VOO / SGOV / GLD 底层穿透汇总')).toBeInTheDocument();
+    // Fund penetration breakdown & SEC N-PORT badges
+    expect(screen.getByText('ETF / 基金穿透覆盖与数据源明细')).toBeInTheDocument();
+    expect(screen.getByText('SEC N-PORT · 2026-09-30')).toBeInTheDocument();
+    expect(screen.getByText('98.4%')).toBeInTheDocument();
+    expect(screen.getByText(/未达 30% 穿透门槛/)).toBeInTheDocument();
+    // Accurate badges for asset and residual rows (residual must NOT be mislabeled as "ETF 持有")
+    expect(screen.getAllByText('固收/非股').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('未披露残余').length).toBeGreaterThan(0);
+    expect(screen.queryByText('ETF 持有')).not.toBeInTheDocument();
+
+    // Filtering by 双重重叠 isolates NVDA only
+    fireEvent.click(screen.getByRole('button', { name: /双重重叠 1/ }));
+    expect(screen.getAllByText('NVDA').length).toBeGreaterThan(0);
+    expect(screen.queryByText('美国国债与政府短债')).not.toBeInTheDocument();
+
+    view.unmount();
   });
 });

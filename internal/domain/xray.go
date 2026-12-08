@@ -20,7 +20,7 @@ type XRayViaSource struct {
 type XRayStock struct {
 	Symbol    string             `json:"symbol"`
 	Name      string             `json:"name"`
-	Kind      string             `json:"kind"` // direct | via | mixed | residual
+	Kind      string             `json:"kind"` // direct | via | mixed | asset | residual
 	Sector    string             `json:"sector"`
 	Direct    float64            `json:"direct"`
 	Indirect  float64            `json:"indirect"`
@@ -44,6 +44,8 @@ type XRayFundSummary struct {
 	Penetrated      bool         `json:"penetrated"`
 	CoveragePct     float64      `json:"coverage_pct"`
 	HoldingsCount   int          `json:"holdings_count"`
+	HoldingsSource  string       `json:"holdings_source,omitempty"`
+	HoldingsAsOf    string       `json:"holdings_as_of,omitempty"`
 	TopHoldings     []ETFHolding `json:"top_holdings"`
 	Style           string       `json:"style,omitempty"`
 	ExpenseRatioPct *float64     `json:"expense_ratio_pct,omitempty"`
@@ -113,19 +115,21 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 		sector    string
 		direct    float64
 		indirect  float64
+		asset     bool
 		residual  bool
 		via       map[string]float64
 		byAccount map[string]float64
 	}
 
 	nodes := map[string]*node{}
-	getNode := func(key, sym, name, sector string, residual bool) *node {
+	getNode := func(key, sym, name, sector string, asset, residual bool) *node {
 		n, ok := nodes[key]
 		if !ok {
 			n = &node{
 				symbol:    sym,
 				name:      name,
 				sector:    sector,
+				asset:     asset,
 				residual:  residual,
 				via:       map[string]float64{},
 				byAccount: map[string]float64{},
@@ -218,6 +222,10 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 				if posMV-allocated > XRayResidualThreshold {
 					sectorTotals["未披露部分"] += (posMV - allocated)
 				}
+			} else if inferred := inferSectorsFromHoldings(f.Holdings, posMV); len(inferred) > 0 {
+				for sec, amt := range inferred {
+					sectorTotals[sec] += amt
+				}
 			} else {
 				sec := f.Sector
 				if sec == "" {
@@ -244,7 +252,7 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 			if sec == "" {
 				sec = "Other"
 			}
-			n := getNode("stock:"+pos.Symbol, pos.Symbol, pos.Description, sec, false)
+			n := getNode("stock:"+pos.Symbol, pos.Symbol, pos.Description, sec, false, false)
 			n.direct += posMV
 			for acct, mv := range acctSlices {
 				n.byAccount[acct] += mv
@@ -261,7 +269,12 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 			if pc == "" || h.Pct <= 0 {
 				continue
 			}
-			validHoldings = append(validHoldings, ETFHolding{Code: pc, Name: h.Name, Pct: h.Pct})
+			validHoldings = append(validHoldings, ETFHolding{
+				Code:       pc,
+				Name:       h.Name,
+				Pct:        h.Pct,
+				AssetClass: h.AssetClass,
+			})
 			sumPct += h.Pct
 		}
 
@@ -285,6 +298,8 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 			Penetrated:      penetrated,
 			CoveragePct:     round2(math.Min(sumPct, 100.0)),
 			HoldingsCount:   len(validHoldings),
+			HoldingsSource:  f.HoldingsSource,
+			HoldingsAsOf:    f.HoldingsAsOf,
 			TopHoldings:     topH,
 			Style:           f.Style,
 			ExpenseRatioPct: erPtr,
@@ -294,7 +309,7 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 
 		if !penetrated {
 			unpenetrated = append(unpenetrated, pos.Symbol)
-			n := getNode("fund:"+pos.Symbol, pos.Symbol, pos.Description+"（未穿透）", "未披露部分", true)
+			n := getNode("fund:"+pos.Symbol, pos.Symbol, pos.Description+"（未穿透）", "未披露部分", false, true)
 			n.indirect += posMV
 			for acct, mv := range acctSlices {
 				n.byAccount[acct] += mv
@@ -313,12 +328,19 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 			effPct := h.Pct * scale
 			amt := posMV * (effPct / 100.0)
 			allocated += amt
-			hf := fundamentals[h.Code]
-			sec := hf.Sector
-			if sec == "" {
-				sec = ToGICS(hf.Industry)
+			isBucket := isAggregateAssetBucket(h)
+			var n *node
+			if isBucket {
+				sec := bucketSectorLabel(h)
+				n = getNode("asset:"+h.Code, h.Code, defaultStr(h.Name, sec), sec, true, false)
+			} else {
+				hf := fundamentals[h.Code]
+				sec := hf.Sector
+				if sec == "" {
+					sec = ToGICS(hf.Industry)
+				}
+				n = getNode("stock:"+h.Code, h.Code, h.Name, sec, false, false)
 			}
-			n := getNode("stock:"+h.Code, h.Code, h.Name, sec, false)
 			n.indirect += amt
 			n.via[pos.Symbol] += amt
 			for acct, amv := range acctSlices {
@@ -328,7 +350,7 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 		}
 		rem := posMV - allocated
 		if rem > XRayResidualThreshold {
-			n := getNode("fund:"+pos.Symbol, pos.Symbol, pos.Description+"（未披露成分）", "未披露部分", true)
+			n := getNode("fund:"+pos.Symbol, pos.Symbol, pos.Description+"（未披露成分）", "未披露部分", false, true)
 			n.indirect += rem
 			n.via[pos.Symbol] += rem
 			for acct, amv := range acctSlices {
@@ -350,6 +372,8 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 		switch {
 		case n.residual:
 			kind = "residual"
+		case n.asset:
+			kind = "asset"
 		case n.direct > 0 && n.indirect > 0:
 			kind = "mixed"
 			overlapCount++
@@ -548,7 +572,7 @@ func buildPortfolioHealthCheck(
 	maxStockPct := 0.0
 	maxStockSym := ""
 	for _, st := range stocks {
-		if st.Kind == "residual" {
+		if st.Kind == "residual" || st.Kind == "asset" {
 			continue
 		}
 		if st.WeightPct > maxStockPct {
@@ -732,4 +756,80 @@ func formatCountText(n int) string {
 
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+func isAggregateAssetBucket(h ETFHolding) bool {
+	if h.AssetClass != "" && h.AssetClass != "equity" {
+		return true
+	}
+	return strings.Contains(h.Code, ":")
+}
+
+func bucketSectorLabel(h ETFHolding) string {
+	switch h.AssetClass {
+	case "treasury":
+		return "Fixed Income · Treasury"
+	case "bond":
+		return "Fixed Income"
+	case "cash":
+		return "Cash & Equivalents"
+	case "intl_equity":
+		return "International Equity"
+	}
+	switch strings.ToUpper(h.Code) {
+	case "BOND:UST":
+		return "Fixed Income · Treasury"
+	case "BOND:CORP":
+		return "Fixed Income"
+	case "CASH:MMF":
+		return "Cash & Equivalents"
+	case "INTL:EQ":
+		return "International Equity"
+	default:
+		return "Other"
+	}
+}
+
+// inferSectorsFromHoldings derives asset-class/sector exposure for ETFs lacking ETFDist["SECTORS"]
+// (e.g., Treasury/bond ETFs like SGOV/TLT whose SEC N-PORT holdings are non-equity buckets).
+func inferSectorsFromHoldings(holdings []ETFHolding, posMV float64) map[string]float64 {
+	if len(holdings) == 0 || posMV <= 0 {
+		return nil
+	}
+	sumPct := 0.0
+	hasBucket := false
+	for _, h := range holdings {
+		if h.Pct <= 0 {
+			continue
+		}
+		sumPct += h.Pct
+		if isAggregateAssetBucket(h) {
+			hasBucket = true
+		}
+	}
+	if !hasBucket || sumPct < XRayMinPenetrationPct {
+		return nil
+	}
+	scale := 1.0
+	if sumPct > 100.0 {
+		scale = 100.0 / sumPct
+	}
+	out := map[string]float64{}
+	allocated := 0.0
+	for _, h := range holdings {
+		if h.Pct <= 0 {
+			continue
+		}
+		amt := posMV * ((h.Pct * scale) / 100.0)
+		allocated += amt
+		if isAggregateAssetBucket(h) {
+			out[bucketSectorLabel(h)] += amt
+		} else {
+			out["US Equity"] += amt
+		}
+	}
+	if posMV-allocated > XRayResidualThreshold {
+		out["未披露部分"] += posMV - allocated
+	}
+	return out
 }

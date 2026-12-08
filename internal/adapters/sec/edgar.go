@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +19,9 @@ import (
 
 const (
 	defaultTickersURL     = "https://www.sec.gov/files/company_tickers.json"
+	defaultMFTickersURL   = "https://www.sec.gov/files/company_tickers_mf.json"
 	defaultSubmissionsFmt = "https://data.sec.gov/submissions/CIK%s.json"
+	defaultEFTSSearchURL  = "https://efts.sec.gov/LATEST/search-index"
 	defaultArchivesBase   = "https://www.sec.gov/Archives/edgar/data"
 	defaultUserAgent      = "FolioWorkstation/4.0 (self-hosted personal research; contact@example.com)"
 	tickerMapTTL          = 24 * time.Hour
@@ -39,20 +42,28 @@ type Filing struct {
 type Client struct {
 	httpCli        *http.Client
 	tickersURL     string
+	mfTickersURL   string
 	submissionsFmt string
+	eftsSearchURL  string
 	archivesBase   string
 	userAgent      string
 
-	mu            sync.Mutex
-	cikBySymbol   map[string]string
-	cikLoadedAt   time.Time
-	lastRequestAt time.Time
+	mu               sync.Mutex
+	cikBySymbol      map[string]string
+	titleExactIndex  map[string]string
+	titleNormIndex   map[string]string
+	titleSortedIndex map[string]string
+	cikLoadedAt      time.Time
+
+	mfBySymbol  map[string]fundIdentity
+	mfLoadedAt  time.Time
+	lastRequest time.Time
 }
 
 func NewClient() *Client {
 	return &Client{
 		httpCli: &http.Client{
-			Timeout: 8 * time.Second,
+			Timeout: 20 * time.Second,
 			Transport: &http.Transport{
 				Proxy: http.ProxyFromEnvironment,
 				TLSClientConfig: &tls.Config{
@@ -70,11 +81,17 @@ func NewClient() *Client {
 				return err
 			},
 		},
-		tickersURL:     defaultTickersURL,
-		submissionsFmt: defaultSubmissionsFmt,
-		archivesBase:   defaultArchivesBase,
-		userAgent:      defaultUserAgent,
-		cikBySymbol:    map[string]string{},
+		tickersURL:       defaultTickersURL,
+		mfTickersURL:     defaultMFTickersURL,
+		submissionsFmt:   defaultSubmissionsFmt,
+		eftsSearchURL:    defaultEFTSSearchURL,
+		archivesBase:     defaultArchivesBase,
+		userAgent:        defaultUserAgent,
+		cikBySymbol:      map[string]string{},
+		titleExactIndex:  map[string]string{},
+		titleNormIndex:   map[string]string{},
+		titleSortedIndex: map[string]string{},
+		mfBySymbol:       map[string]fundIdentity{},
 	}
 }
 
@@ -193,51 +210,111 @@ func (c *Client) RecentFilings(ctx context.Context, symbol string, limit int) ([
 	return out, nil
 }
 
-func (c *Client) resolveCIK(ctx context.Context, sym string) (string, error) {
+func (c *Client) ensureTickerIndex(ctx context.Context) error {
 	c.mu.Lock()
 	fresh := len(c.cikBySymbol) > 0 && time.Since(c.cikLoadedAt) < tickerMapTTL
-	if fresh {
-		cik := c.lookupSymbolLocked(sym)
-		c.mu.Unlock()
-		return cik, nil
-	}
 	c.mu.Unlock()
+	if fresh {
+		return nil
+	}
 
 	body, err := c.getJSON(ctx, c.tickersURL)
 	if err != nil {
-		// Fall back to stale cache if available
 		c.mu.Lock()
-		cik := c.lookupSymbolLocked(sym)
+		hasStale := len(c.cikBySymbol) > 0
 		c.mu.Unlock()
-		if cik != "" {
-			return cik, nil
+		if hasStale {
+			return nil
 		}
-		return "", err
+		return err
 	}
 
 	var raw map[string]struct {
 		CIK    any    `json:"cik_str"`
 		Ticker string `json:"ticker"`
+		Title  string `json:"title"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return "", fmt.Errorf("decode SEC company_tickers.json: %w", err)
+		return fmt.Errorf("decode SEC company_tickers.json: %w", err)
 	}
 
-	next := make(map[string]string, len(raw))
-	for _, entry := range raw {
+	// Preserve numeric key order (SEC ranks primary/large-cap listings first, e.g. 0=NVDA/AAPL).
+	type indexedEntry struct {
+		ord    int
+		cik    string
+		ticker string
+		title  string
+	}
+	entries := make([]indexedEntry, 0, len(raw))
+	for k, entry := range raw {
 		t := strings.ToUpper(strings.TrimSpace(entry.Ticker))
 		if t == "" {
 			continue
 		}
 		cikStr := normalizeCIK(entry.CIK)
-		if cikStr != "" {
-			next[t] = cikStr
+		if cikStr == "" {
+			continue
+		}
+		ord, err := strconv.Atoi(k)
+		if err != nil {
+			ord = 1 << 30
+		}
+		entries = append(entries, indexedEntry{
+			ord:    ord,
+			cik:    cikStr,
+			ticker: t,
+			title:  strings.TrimSpace(entry.Title),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].ord != entries[j].ord {
+			return entries[i].ord < entries[j].ord
+		}
+		return entries[i].ticker < entries[j].ticker
+	})
+
+	nextCIK := make(map[string]string, len(entries))
+	nextExact := make(map[string]string, len(entries))
+	nextNorm := make(map[string]string, len(entries))
+	nextSorted := make(map[string]string, len(entries))
+	for _, e := range entries {
+		nextCIK[e.ticker] = e.cik
+		canon := canonicalUSStockTicker(e.ticker)
+		if canon == "" || e.title == "" {
+			continue
+		}
+		if ex := normalizeCompactName(e.title); ex != "" {
+			if _, exists := nextExact[ex]; !exists {
+				nextExact[ex] = canon
+			}
+		}
+		if nk, sk := normalizeCompanyNameKeys(e.title); nk != "" {
+			if _, exists := nextNorm[nk]; !exists {
+				nextNorm[nk] = canon
+			}
+			if sk != "" && len(strings.Fields(sk)) >= 2 {
+				if _, exists := nextSorted[sk]; !exists {
+					nextSorted[sk] = canon
+				}
+			}
 		}
 	}
 
 	c.mu.Lock()
-	c.cikBySymbol = next
+	c.cikBySymbol = nextCIK
+	c.titleExactIndex = nextExact
+	c.titleNormIndex = nextNorm
+	c.titleSortedIndex = nextSorted
 	c.cikLoadedAt = time.Now()
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) resolveCIK(ctx context.Context, sym string) (string, error) {
+	if err := c.ensureTickerIndex(ctx); err != nil {
+		return "", err
+	}
+	c.mu.Lock()
 	cik := c.lookupSymbolLocked(sym)
 	c.mu.Unlock()
 	return cik, nil
@@ -283,9 +360,13 @@ func normalizeCIK(v any) string {
 }
 
 func (c *Client) getJSON(ctx context.Context, targetURL string) ([]byte, error) {
+	return c.getBytes(ctx, targetURL, "application/json", 8<<20)
+}
+
+func (c *Client) getBytes(ctx context.Context, targetURL, accept string, maxBytes int64) ([]byte, error) {
 	// Polite SEC rate limit guard (>= 120ms spacing, well below 10 req/sec limit).
 	c.mu.Lock()
-	if since := time.Since(c.lastRequestAt); since < 120*time.Millisecond {
+	if since := time.Since(c.lastRequest); since < 120*time.Millisecond {
 		wait := 120*time.Millisecond - since
 		c.mu.Unlock()
 		select {
@@ -295,7 +376,7 @@ func (c *Client) getJSON(ctx context.Context, targetURL string) ([]byte, error) 
 		}
 		c.mu.Lock()
 	}
-	c.lastRequestAt = time.Now()
+	c.lastRequest = time.Now()
 	c.mu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
@@ -303,13 +384,18 @@ func (c *Client) getJSON(ctx context.Context, targetURL string) ([]byte, error) 
 		return nil, err
 	}
 	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("Accept", "application/json")
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 	resp, err := c.httpCli.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if maxBytes <= 0 {
+		maxBytes = 8 << 20
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
 		return nil, err
 	}

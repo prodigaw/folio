@@ -25,6 +25,7 @@ const (
 	detailCacheMax      = 256
 	liveQuoteCacheMax   = 512
 	fundRefreshGap      = 12 * time.Hour
+	nportRefreshGap     = 7 * 24 * time.Hour
 	actionRefreshGap    = 7 * 24 * time.Hour
 	calTTL              = 30 * time.Minute
 	moversTTL           = 3 * time.Minute
@@ -84,6 +85,19 @@ func NewService(cfgMgr *config.Manager, store *sqlite.Store, clock *domain.Marke
 		clock.SetDynamicCalendar(days, src, upd)
 	}
 	return svc
+}
+
+func (s *Service) SetSECClient(cli *sec.Client) {
+	s.mu.Lock()
+	s.secCli = cli
+	s.mu.Unlock()
+}
+
+func (s *Service) secClient() *sec.Client {
+	s.mu.RLock()
+	cli := s.secCli
+	s.mu.RUnlock()
+	return cli
 }
 
 func (s *Service) Enabled() bool {
@@ -174,7 +188,9 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 		return map[string]any{"ok": true, "count": len(items), "at": nowISO}
 	}
 
-	if s.moomooCli == nil || !s.moomooCli.Enabled() {
+	moomooOK := s.moomooCli != nil && s.moomooCli.Enabled()
+	secCli := s.secClient()
+	if !moomooOK && secCli == nil {
 		return map[string]any{"ok": false, "reason": "moomoo_unavailable"}
 	}
 
@@ -219,12 +235,22 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 			break
 		}
 		prev := existing[sym]
-		if !force && prev.UpdatedAt != "" {
-			if t, err := time.Parse(time.RFC3339, prev.UpdatedAt); err == nil && time.Since(t) < fundRefreshGap {
-				if !isFundMap[sym] || len(prev.Holdings) > 0 {
-					continue
-				}
+		isFund := isFundMap[sym]
+		if !moomooOK && !isFund {
+			continue
+		}
+
+		needNPort := isFund && secCli != nil && needsNPortRefresh(prev, force)
+		needMoomoo := moomooOK && (force || prev.UpdatedAt == "")
+		if moomooOK && !needMoomoo && prev.UpdatedAt != "" {
+			if t, err := time.Parse(time.RFC3339, prev.UpdatedAt); err != nil || time.Since(t) >= fundRefreshGap {
+				needMoomoo = true
+			} else if isFund && len(prev.Holdings) == 0 {
+				needMoomoo = true
 			}
+		}
+		if !needMoomoo && !needNPort {
+			continue
 		}
 
 		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
@@ -233,68 +259,93 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 		item.Symbol = sym
 		hadErr := false
 
-		// 1) Dividends
-		if dData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/dividends", nil); err == nil {
-			recs := parseMoomooDividends(dData)
-			item.DivHistory, item.DivPsTTM, item.DivCount, item.LastEx, item.NextEx, item.NextPs, item.EstimatedNextPs =
-				domain.ComputeDividendSummary(recs, nowET)
-		} else {
-			errs = append(errs, sym+" 分红: "+err.Error())
-			hadErr = true
-		}
-
-		// 2) Industry & Concept Plates
-		if pData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/owner-plate", nil); err == nil {
-			ind, sec, plates := parseMoomooPlates(pData)
-			item.Industry = ind
-			item.Sector = sec
-			item.Plates = plates
-		} else {
-			errs = append(errs, sym+" 行业: "+err.Error())
-			hadErr = true
-		}
-
-		// 3) ETF / Fund penetration datasets
-		if isFundMap[sym] {
-			if hData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/top-holdings", nil); err == nil {
-				item.Holdings = parseMoomooETFHoldings(hData)
+		var moomooHoldings []domain.ETFHolding
+		if needMoomoo {
+			// 1) Dividends
+			if dData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/dividends", nil); err == nil {
+				recs := parseMoomooDividends(dData)
+				item.DivHistory, item.DivPsTTM, item.DivCount, item.LastEx, item.NextEx, item.NextPs, item.EstimatedNextPs =
+					domain.ComputeDividendSummary(recs, nowET)
 			} else {
-				errs = append(errs, sym+" 基金成分: "+err.Error())
+				errs = append(errs, sym+" 分红: "+err.Error())
 				hadErr = true
 			}
-			if distData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/investment-distribution", nil); err == nil {
-				item.ETFDist = parseMoomooETFDist(distData)
+
+			// 2) Industry & Concept Plates
+			if pData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/owner-plate", nil); err == nil {
+				ind, secName, plates := parseMoomooPlates(pData)
+				item.Industry = ind
+				item.Sector = secName
+				item.Plates = plates
 			} else {
-				errs = append(errs, sym+" 基金行业: "+err.Error())
+				errs = append(errs, sym+" 行业: "+err.Error())
 				hadErr = true
 			}
-			if sbData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/style-box", nil); err == nil {
-				item.Style, item.StyleCode, item.StyleSize, item.StyleTone = parseMoomooStyleBox(sbData)
+
+			// 3) ETF / Fund penetration datasets (Moomoo top holdings + sector dist + style box)
+			if isFund {
+				if hData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/top-holdings", nil); err == nil {
+					moomooHoldings = parseMoomooETFHoldings(hData)
+				} else {
+					errs = append(errs, sym+" 基金成分: "+err.Error())
+					hadErr = true
+				}
+				if distData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/investment-distribution", nil); err == nil {
+					item.ETFDist = parseMoomooETFDist(distData)
+				} else {
+					errs = append(errs, sym+" 基金行业: "+err.Error())
+					hadErr = true
+				}
+				if sbData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/etf/style-box", nil); err == nil {
+					item.Style, item.StyleCode, item.StyleSize, item.StyleTone = parseMoomooStyleBox(sbData)
+				}
+			}
+
+			// 4) Splits & Buybacks (7-day cadence for non-funds)
+			needAct := force || item.ActionsUpdatedAt == ""
+			if !needAct {
+				if t, err := time.Parse(time.RFC3339, item.ActionsUpdatedAt); err != nil || time.Since(t) >= actionRefreshGap {
+					needAct = true
+				}
+			}
+			if needAct && !isFund {
+				if spData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/splits", nil); err == nil {
+					item.Splits = parseMoomooSplits(spData)
+				}
+				if bbData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/buybacks", url.Values{"limit": {"20"}}); err == nil {
+					item.Buybacks = parseMoomooBuybacks(bbData)
+				}
+				item.ActionsUpdatedAt = now.Format(time.RFC3339)
 			}
 		}
 
-		// 4) Splits & Buybacks (7-day cadence for non-funds)
-		needAct := force || item.ActionsUpdatedAt == ""
-		if !needAct {
-			if t, err := time.Parse(time.RFC3339, item.ActionsUpdatedAt); err != nil || time.Since(t) >= actionRefreshGap {
-				needAct = true
+		// 5) SEC Form NPORT-P full look-through holdings enrichment (covers ~98-100% of ETF constituents)
+		if isFund {
+			var nportRep *sec.NPortReport
+			if needNPort {
+				nportCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+				rep, err := secCli.FetchETFHoldings(nportCtx, sym)
+				cancel()
+				if err != nil {
+					errs = append(errs, sym+" SEC N-PORT: "+err.Error())
+				} else {
+					nportRep = rep
+					item.HoldingsUpdatedAt = now.Format(time.RFC3339)
+				}
 			}
-		}
-		if needAct && !isFundMap[sym] {
-			if spData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/splits", nil); err == nil {
-				item.Splits = parseMoomooSplits(spData)
+			merged, src, asOf := mergeETFHoldings(item.Holdings, item.HoldingsSource, item.HoldingsAsOf, moomooHoldings, nportRep)
+			if len(merged) > 0 {
+				item.Holdings = merged
+				item.HoldingsSource = src
+				item.HoldingsAsOf = asOf
 			}
-			if bbData, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/"+esc+"/corporate-actions/buybacks", url.Values{"limit": {"20"}}); err == nil {
-				item.Buybacks = parseMoomooBuybacks(bbData)
-			}
-			item.ActionsUpdatedAt = now.Format(time.RFC3339)
 		}
 
-		if !hadErr {
+		if needMoomoo && !hadErr {
 			item.UpdatedAt = now.Format(time.RFC3339)
 		}
 		updated = append(updated, item)
-		if i+1 < len(symbols) {
+		if needMoomoo && i+1 < len(symbols) {
 			select {
 			case <-ctx.Done():
 			case <-time.After(600 * time.Millisecond):
@@ -361,4 +412,82 @@ func safePrefix(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+func holdingsCoveragePct(list []domain.ETFHolding) float64 {
+	sum := 0.0
+	for _, h := range list {
+		if h.Pct > 0 {
+			sum += h.Pct
+		}
+	}
+	if sum > 100.0 {
+		return 100.0
+	}
+	return sum
+}
+
+func needsNPortRefresh(prev domain.FundamentalData, force bool) bool {
+	if force {
+		return true
+	}
+	if prev.HoldingsUpdatedAt == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, prev.HoldingsUpdatedAt)
+	if err != nil {
+		return true
+	}
+	return time.Since(t) >= nportRefreshGap
+}
+
+// mergeETFHoldings chooses the deepest holdings dataset between SEC Form NPORT-P (full look-through)
+// and Moomoo top-holdings (typically Top 10), enriching N-PORT rows with clean display names where available.
+func mergeETFHoldings(
+	prev []domain.ETFHolding,
+	prevSrc, prevAsOf string,
+	moomooH []domain.ETFHolding,
+	nport *sec.NPortReport,
+) ([]domain.ETFHolding, string, string) {
+	moomooNames := map[string]string{}
+	for _, h := range moomooH {
+		pc := domain.PlainCode(h.Code)
+		if pc != "" && h.Name != "" {
+			moomooNames[pc] = h.Name
+		}
+	}
+
+	if nport != nil && len(nport.Holdings) > 0 {
+		nportList := make([]domain.ETFHolding, 0, len(nport.Holdings))
+		for _, h := range nport.Holdings {
+			if h.Pct <= 0 || h.Code == "" {
+				continue
+			}
+			name := h.Name
+			if alt, ok := moomooNames[h.Code]; ok && alt != "" && (h.AssetClass == "" || h.AssetClass == "equity") {
+				name = alt
+			}
+			nportList = append(nportList, domain.ETFHolding{
+				Code:       h.Code,
+				Name:       name,
+				Pct:        h.Pct,
+				AssetClass: h.AssetClass,
+			})
+		}
+		nportCov := holdingsCoveragePct(nportList)
+		moomooCov := holdingsCoveragePct(moomooH)
+		if len(nportList) > 0 && (nportCov >= moomooCov || len(nportList) > len(moomooH)) {
+			return nportList, "sec_nport", nport.ReportDate
+		}
+	}
+
+	// Preserve existing SEC N-PORT full dataset when only Moomoo Top-10 was refreshed on a 12h cycle.
+	if prevSrc == "sec_nport" && len(prev) > 0 && holdingsCoveragePct(prev) > holdingsCoveragePct(moomooH)+5.0 {
+		return prev, prevSrc, prevAsOf
+	}
+
+	if len(moomooH) > 0 {
+		return moomooH, "moomoo", ""
+	}
+	return prev, prevSrc, prevAsOf
 }

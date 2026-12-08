@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"folio/internal/adapters/moomoo"
+	"folio/internal/adapters/sec"
 	"folio/internal/app/demo"
 	"folio/internal/app/quotes"
 	"folio/internal/domain"
@@ -259,6 +260,23 @@ func applyStaticFundToMap(fundMap map[string]any, stat domain.FundamentalData) {
 	}
 	if len(stat.Holdings) > 0 {
 		fundMap["holdings"] = stat.Holdings
+		cov := 0.0
+		for _, h := range stat.Holdings {
+			if h.Pct > 0 {
+				cov += h.Pct
+			}
+		}
+		if cov > 100.0 {
+			cov = 100.0
+		}
+		fundMap["holdings_coverage_pct"] = domain.Float64(domain.D(cov), 2)
+		fundMap["holdings_count"] = len(stat.Holdings)
+	}
+	if stat.HoldingsSource != "" {
+		fundMap["holdings_source"] = stat.HoldingsSource
+	}
+	if stat.HoldingsAsOf != "" {
+		fundMap["holdings_as_of"] = stat.HoldingsAsOf
 	}
 	if len(stat.ETFDist) > 0 {
 		fundMap["etf_dist"] = stat.ETFDist
@@ -411,14 +429,16 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 		isETF := detectIsETF(sym, stat, liveQ)
 
 		var (
-			resMu      sync.Mutex
-			errs       []string
-			schwabFund map[string]any
-			valuation  any
-			analyst    any
-			shortData  any
-			profile    map[string]any
-			flowData   any
+			resMu          sync.Mutex
+			errs           []string
+			schwabFund     map[string]any
+			moomooHoldings []domain.ETFHolding
+			nportRep       *sec.NPortReport
+			valuation      any
+			analyst        any
+			shortData      any
+			profile        map[string]any
+			flowData       any
 		)
 		addErr := func(msg string) {
 			resMu.Lock()
@@ -432,6 +452,20 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				if sf, err := s.schwabCli.GetInstrumentFundamentals(callCtx, sym); err == nil && len(sf) > 0 {
 					resMu.Lock()
 					schwabFund = sf
+					resMu.Unlock()
+				}
+				return nil
+			})
+		}
+
+		if isETF && s.secClient() != nil && (len(stat.Holdings) == 0 || (stat.HoldingsSource != "sec_nport" && holdingsCoveragePct(stat.Holdings) < 55.0)) {
+			cli := s.secClient()
+			g.Go(func() error {
+				nportCtx, cancel := context.WithTimeout(callCtx, 12*time.Second)
+				defer cancel()
+				if rep, err := cli.FetchETFHoldings(nportCtx, sym); err == nil && rep != nil && len(rep.Holdings) > 0 {
+					resMu.Lock()
+					nportRep = rep
 					resMu.Unlock()
 				}
 				return nil
@@ -490,7 +524,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 						if hData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/etf/top-holdings", nil); err == nil {
 							h := parseMoomooETFHoldings(hData)
 							resMu.Lock()
-							stat.Holdings = h
+							moomooHoldings = h
 							resMu.Unlock()
 						}
 						return nil
@@ -599,6 +633,15 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 		}
 
 		_ = g.Wait()
+
+		if isETF && (len(moomooHoldings) > 0 || nportRep != nil) {
+			merged, src, asOf := mergeETFHoldings(stat.Holdings, stat.HoldingsSource, stat.HoldingsAsOf, moomooHoldings, nportRep)
+			if len(merged) > 0 {
+				stat.Holdings = merged
+				stat.HoldingsSource = src
+				stat.HoldingsAsOf = asOf
+			}
+		}
 
 		isETF = isETF || len(stat.Holdings) > 0 || stat.Style != ""
 		if errs == nil {

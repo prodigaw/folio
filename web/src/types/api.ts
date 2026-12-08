@@ -138,6 +138,7 @@ export interface ETFHolding {
   code: string;
   name: string;
   pct: number;
+  asset_class?: 'equity' | 'treasury' | 'bond' | 'cash' | 'intl_equity' | string;
 }
 
 export interface PositionFund {
@@ -152,6 +153,10 @@ export interface PositionFund {
   next_ps?: number;
   estimated_next_ps?: number;
   holdings?: ETFHolding[];
+  holdings_source?: 'sec_nport' | 'moomoo' | string;
+  holdings_as_of?: string;
+  holdings_coverage_pct?: number;
+  holdings_count?: number;
   etf_dist?: Record<string, Array<{ name: string; pct: number }>>;
   splits?: Array<{ ex: string; rate: string; type: string }>;
   buybacks?: Array<{ date: string; amount: number; shares: number; cur: string }>;
@@ -415,7 +420,7 @@ export interface XRayReport {
   stocks: Array<{
     symbol: string;
     name: string;
-    kind: 'direct' | 'via' | 'mixed' | 'residual';
+    kind: 'direct' | 'via' | 'mixed' | 'asset' | 'residual';
     sector: string;
     direct: number;
     indirect: number;
@@ -433,6 +438,8 @@ export interface XRayReport {
     penetrated: boolean;
     coverage_pct: number;
     holdings_count: number;
+    holdings_source?: 'sec_nport' | 'moomoo' | string;
+    holdings_as_of?: string;
     top_holdings: ETFHolding[];
     style?: string;
     expense_ratio_pct?: number | null;
