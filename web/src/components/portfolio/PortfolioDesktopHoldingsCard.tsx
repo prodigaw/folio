@@ -397,7 +397,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                             <th className="text-right">{renderSortBtn('market_value', '市值')}</th>
                             <th className="text-right">{renderSortBtn('day_change_pct', '当日涨跌')}</th>
                             <th className="text-right">{renderSortBtn('unrealized_pl', '总浮盈')}</th>
-                            {desktopCols.w52 && <th className="text-right hidden xl:table-cell">52W 区间</th>}
+                            {desktopCols.w52 && <th className="text-right hidden xl:table-cell">{renderSortBtn('w52', '52W 区间')}</th>}
                             {desktopCols.weight && <th className="text-right">{renderSortBtn('weight', '权重')}</th>}
                           </>
                         )}

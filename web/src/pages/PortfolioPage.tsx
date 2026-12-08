@@ -232,6 +232,27 @@ export const PortfolioPage: React.FC<{
           return p.day_change_pct ?? null;
         case 'unrealized_pl':
           return p.unrealized_pl ?? null;
+        case 'w52': {
+          const price = p.last_price;
+          const low = p.fund?.w52l;
+          const high = p.fund?.w52h;
+          if (
+            price === null ||
+            price === undefined ||
+            low === null ||
+            low === undefined ||
+            high === null ||
+            high === undefined ||
+            !Number.isFinite(price) ||
+            !Number.isFinite(low) ||
+            !Number.isFinite(high) ||
+            high <= low ||
+            low <= 0
+          ) {
+            return null;
+          }
+          return Math.max(0, Math.min(100, ((price - low) / (high - low)) * 100));
+        }
         case 'weight':
           return p.weight ?? null;
         case 'mom_5d':

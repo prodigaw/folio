@@ -29,6 +29,7 @@ export type PositionSortKey =
   | 'market_value'
   | 'day_change_pct'
   | 'unrealized_pl'
+  | 'w52'
   | 'weight'
   | 'mom_5d'
   | 'mom_20d'

@@ -79,6 +79,12 @@
   --chart-6: #4f6d7a;
   --chart-7: #6b5b95;
 
+  /* High-Contrast PK Comparison Series Palette (accent-independent for multi-curve clarity) */
+  --pk-line-1: #2563eb;
+  --pk-line-2: #ea580c;
+  --pk-line-3: #7c3aed;
+  --pk-line-4: #db2777;
+
   /* Architectural Radius tokens */
   --radius-card: 14px;
   --radius-control: 10px;
@@ -154,6 +160,11 @@ html[data-theme="dark"] {
   --chart-5: #e879a9;
   --chart-6: #5eead4;
   --chart-7: #a78bfa;
+
+  --pk-line-1: #38bdf8;
+  --pk-line-2: #fb923c;
+  --pk-line-3: #c084fc;
+  --pk-line-4: #f472b6;
 
   --shadow-card: 0 1px 0 rgba(255, 248, 235, 0.045) inset, 0 10px 28px -16px rgba(0, 0, 0, 0.78);
   --shadow-popover: 0 30px 72px -16px rgba(0, 0, 0, 0.86), 0 0 0 1px rgba(245, 240, 232, 0.1);

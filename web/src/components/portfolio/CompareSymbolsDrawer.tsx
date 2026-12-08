@@ -25,7 +25,8 @@ import {
 } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
 
-const COMPARE_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)'];
+const COMPARE_COLORS = ['var(--pk-line-1)', 'var(--pk-line-2)', 'var(--pk-line-3)', 'var(--pk-line-4)'];
+const COMPARE_DASHES: Array<string | undefined> = [undefined, '7 3.5', '2.5 3', '9 3 2.5 3'];
 
 export const MAX_COMPARE_SYMBOLS = 4;
 
@@ -183,8 +184,10 @@ interface AlignedSeries {
   lines: Array<{
     symbol: string;
     color: string;
+    dash?: string;
     pcts: Array<number | null>;
     finalPct: number | null;
+    finalIdx: number;
   }>;
   minPct: number;
   maxPct: number;
@@ -233,17 +236,21 @@ function buildAlignedSeries(
       return pct;
     });
     let finalPct: number | null = null;
+    let finalIdx = pcts.length - 1;
     for (let i = pcts.length - 1; i >= 0; i--) {
       if (pcts[i] !== null) {
         finalPct = pcts[i];
+        finalIdx = i;
         break;
       }
     }
     return {
       symbol: sym,
       color: COMPARE_COLORS[idx % COMPARE_COLORS.length],
+      dash: COMPARE_DASHES[idx % COMPARE_DASHES.length],
       pcts,
       finalPct,
+      finalIdx,
     };
   });
 
@@ -269,6 +276,7 @@ export const CompareSymbolsDrawer: React.FC<{
   const navigate = useNavigate();
   const [windowDays, setWindowDays] = useState<CompareWindow>('90');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [focusedSym, setFocusedSym] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   const numBars = Number(windowDays);
@@ -322,10 +330,10 @@ export const CompareSymbolsDrawer: React.FC<{
   const hasHeldPosition = items.some((it) => it.quantity !== undefined && it.quantity !== null && it.quantity > 0);
 
   const chartW = 640;
-  const chartH = 220;
-  const padL = 8;
-  const padR = 54;
-  const padT = 14;
+  const chartH = 232;
+  const padL = 52;
+  const padR = 64;
+  const padT = 16;
   const padB = 26;
   const plotW = chartW - padL - padR;
   const plotH = chartH - padT - padB;
@@ -353,33 +361,50 @@ export const CompareSymbolsDrawer: React.FC<{
         {/* Selected symbol chips */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            {items.map((it, idx) => (
-              <span
-                key={it.symbol}
-                className="inline-flex items-center gap-1.5 rounded-full pl-2.5 pr-1.5 py-1 text-xs font-bold"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  boxShadow: 'inset 0 0 0 1px var(--border)',
-                }}
-              >
+            {items.map((it, idx) => {
+              const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+              const dash = COMPARE_DASHES[idx % COMPARE_DASHES.length];
+              const isFocused = focusedSym === it.symbol;
+              const isDimmed = focusedSym !== null && !isFocused;
+              return (
                 <span
-                  className="h-2.5 w-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: COMPARE_COLORS[idx % COMPARE_COLORS.length] }}
-                />
-                <span className="num">{it.symbol}</span>
-                {items.length > 2 && (
-                  <button
-                    type="button"
-                    aria-label={`移除 ${it.symbol}`}
-                    onClick={() => onRemoveSymbol(it.symbol)}
-                    className="inline-flex h-4 w-4 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </span>
-            ))}
+                  key={it.symbol}
+                  onMouseEnter={() => setFocusedSym(it.symbol)}
+                  onMouseLeave={() => setFocusedSym(null)}
+                  className="inline-flex items-center gap-1.5 rounded-full pl-2.5 pr-1.5 py-1 text-xs font-bold transition-opacity cursor-default"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    boxShadow: isFocused ? `inset 0 0 0 1.5px ${color}` : 'inset 0 0 0 1px var(--border)',
+                    opacity: isDimmed ? 0.5 : 1,
+                  }}
+                >
+                  <svg width="16" height="8" viewBox="0 0 16 8" className="shrink-0" aria-hidden="true">
+                    <line
+                      x1="1"
+                      y1="4"
+                      x2="15"
+                      y2="4"
+                      stroke={color}
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeDasharray={dash}
+                    />
+                  </svg>
+                  <span className="num">{it.symbol}</span>
+                  {items.length > 2 && (
+                    <button
+                      type="button"
+                      aria-label={`移除 ${it.symbol}`}
+                      onClick={() => onRemoveSymbol(it.symbol)}
+                      className="inline-flex h-4 w-4 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </span>
+              );
+            })}
           </div>
 
           <SegmentedControl<CompareWindow>
@@ -406,15 +431,41 @@ export const CompareSymbolsDrawer: React.FC<{
               {activeIdx !== null && aligned ? ` · ${aligned.dates[activeIdx]}` : ''}
             </span>
             {aligned && (
-              <div className="flex flex-wrap items-center gap-3 num">
+              <div className="flex flex-wrap items-center gap-2 num">
                 {aligned.lines.map((ln) => {
                   const val = activeIdx !== null ? ln.pcts[activeIdx] : ln.finalPct;
+                  const isFocused = focusedSym === ln.symbol;
+                  const isDimmed = focusedSym !== null && !isFocused;
                   return (
-                    <span key={ln.symbol} className="inline-flex items-center gap-1.5 font-semibold">
-                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: ln.color }} />
-                      <span>{ln.symbol}</span>
+                    <button
+                      key={ln.symbol}
+                      type="button"
+                      onMouseEnter={() => setFocusedSym(ln.symbol)}
+                      onMouseLeave={() => setFocusedSym(null)}
+                      onClick={() => setFocusedSym((prev) => (prev === ln.symbol ? null : ln.symbol))}
+                      className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-semibold transition-opacity cursor-pointer"
+                      style={{
+                        backgroundColor: isFocused ? 'var(--surface)' : 'transparent',
+                        boxShadow: isFocused ? `inset 0 0 0 1px ${ln.color}` : 'none',
+                        opacity: isDimmed ? 0.45 : 1,
+                      }}
+                      title="悬停或点击高亮该曲线"
+                    >
+                      <svg width="18" height="8" viewBox="0 0 18 8" className="shrink-0" aria-hidden="true">
+                        <line
+                          x1="1"
+                          y1="4"
+                          x2="17"
+                          y2="4"
+                          stroke={ln.color}
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                          strokeDasharray={ln.dash}
+                        />
+                      </svg>
+                      <span style={{ color: ln.color }}>{ln.symbol}</span>
                       <span style={{ color: directionColor(val) }}>{fmtPct(val)}</span>
-                    </span>
+                    </button>
                   );
                 })}
               </div>
@@ -432,18 +483,55 @@ export const CompareSymbolsDrawer: React.FC<{
               const toY = (pct: number) => padT + (1 - (pct - aligned.minPct) / span) * plotH;
               const zeroY = toY(0);
 
+              // Compute collision-avoided right-edge end labels for each series
+              const endLabels = aligned.lines
+                .filter((ln) => ln.finalPct !== null)
+                .map((ln) => ({
+                  symbol: ln.symbol,
+                  color: ln.color,
+                  rawY: toY(ln.finalPct as number),
+                  y: toY(ln.finalPct as number),
+                  endX: toX(ln.finalIdx),
+                }))
+                .sort((a, b) => a.rawY - b.rawY);
+              const minGap = 15;
+              for (let i = 1; i < endLabels.length; i++) {
+                if (endLabels[i].y - endLabels[i - 1].y < minGap) {
+                  endLabels[i].y = endLabels[i - 1].y + minGap;
+                }
+              }
+              if (endLabels.length > 0) {
+                const maxLabelY = padT + plotH;
+                const overflow = endLabels[endLabels.length - 1].y - maxLabelY;
+                if (overflow > 0) {
+                  endLabels[endLabels.length - 1].y = maxLabelY;
+                  for (let i = endLabels.length - 2; i >= 0; i--) {
+                    if (endLabels[i + 1].y - endLabels[i].y < minGap) {
+                      endLabels[i].y = Math.max(padT, endLabels[i + 1].y - minGap);
+                    }
+                  }
+                }
+              }
+
+              // Render focused series last so it stays on top
+              const orderedLines = [...aligned.lines].sort((a, b) => {
+                if (a.symbol === focusedSym) return 1;
+                if (b.symbol === focusedSym) return -1;
+                return 0;
+              });
+
               return (
                 <svg
                   ref={svgRef}
                   viewBox={`0 0 ${chartW} ${chartH}`}
-                  className="w-full h-[220px] select-none cursor-crosshair overflow-visible"
+                  className="w-full h-[232px] select-none cursor-crosshair overflow-visible"
                   onMouseMove={(e) => handlePointer(e.clientX)}
                   onMouseLeave={() => setHoverIdx(null)}
                   onTouchStart={(e) => e.touches[0] && handlePointer(e.touches[0].clientX)}
                   onTouchMove={(e) => e.touches[0] && handlePointer(e.touches[0].clientX)}
                   onTouchEnd={() => setHoverIdx(null)}
                 >
-                  {/* Grid lines */}
+                  {/* Grid lines + left Y-axis ticks */}
                   {[0, 0.333, 0.667, 1].map((t, idx) => {
                     const y = padT + t * plotH;
                     const val = aligned.maxPct - t * span;
@@ -459,8 +547,9 @@ export const CompareSymbolsDrawer: React.FC<{
                           strokeDasharray="3 3"
                         />
                         <text
-                          x={padL + plotW + 6}
+                          x={padL - 6}
                           y={y + 3.5}
+                          textAnchor="end"
                           fontSize="10.5"
                           className="num"
                           fill="var(--text-muted)"
@@ -484,8 +573,8 @@ export const CompareSymbolsDrawer: React.FC<{
                     />
                   )}
 
-                  {/* Curves */}
-                  {aligned.lines.map((ln) => {
+                  {/* Curves with subtle surface halo so overlapping lines stay crisply separated */}
+                  {orderedLines.map((ln) => {
                     let d = '';
                     let started = false;
                     ln.pcts.forEach((v, idx) => {
@@ -496,20 +585,63 @@ export const CompareSymbolsDrawer: React.FC<{
                       started = true;
                     });
                     if (!d) return null;
+                    const isFocused = focusedSym === ln.symbol;
+                    const isDimmed = focusedSym !== null && !isFocused;
                     return (
-                      <path
-                        key={ln.symbol}
-                        d={d}
-                        fill="none"
-                        stroke={ln.color}
-                        strokeWidth="2.1"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
+                      <g key={ln.symbol} style={{ opacity: isDimmed ? 0.22 : 1, transition: 'opacity 140ms ease' }}>
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="var(--surface-subtle)"
+                          strokeWidth={isFocused ? '5.4' : '4.4'}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          opacity="0.82"
+                        />
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={ln.color}
+                          strokeWidth={isFocused ? '3.1' : '2.35'}
+                          strokeDasharray={ln.dash}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </g>
                     );
                   })}
 
-                  {/* Hover crosshair & dots */}
+                  {/* End-of-line direct symbol labels on right edge */}
+                  {endLabels.map((lbl) => {
+                    const isDimmed = focusedSym !== null && focusedSym !== lbl.symbol;
+                    return (
+                      <g
+                        key={lbl.symbol}
+                        style={{ opacity: isDimmed ? 0.28 : 1, transition: 'opacity 140ms ease' }}
+                      >
+                        <circle
+                          cx={lbl.endX}
+                          cy={lbl.rawY}
+                          r="3.2"
+                          fill={lbl.color}
+                          stroke="var(--surface-subtle)"
+                          strokeWidth="1.5"
+                        />
+                        <text
+                          x={padL + plotW + 8}
+                          y={lbl.y + 3.5}
+                          fontSize="10.5"
+                          fontWeight="700"
+                          className="num"
+                          fill={lbl.color}
+                        >
+                          {lbl.symbol}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Hover crosshair & ringed dots */}
                   {activeIdx !== null && (
                     <>
                       <line
@@ -521,18 +653,20 @@ export const CompareSymbolsDrawer: React.FC<{
                         strokeWidth="1"
                         strokeDasharray="3 3"
                       />
-                      {aligned.lines.map((ln) => {
+                      {orderedLines.map((ln) => {
                         const v = ln.pcts[activeIdx];
                         if (v === null) return null;
+                        const isDimmed = focusedSym !== null && focusedSym !== ln.symbol;
                         return (
                           <circle
                             key={ln.symbol}
                             cx={toX(activeIdx)}
                             cy={toY(v)}
-                            r="3.8"
+                            r={focusedSym === ln.symbol ? '5' : '4.2'}
                             fill={ln.color}
                             stroke="var(--surface)"
-                            strokeWidth="1.5"
+                            strokeWidth="1.8"
+                            opacity={isDimmed ? 0.3 : 1}
                           />
                         );
                       })}
