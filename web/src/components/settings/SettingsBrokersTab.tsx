@@ -191,10 +191,6 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
                                     toast('Schwab OAuth 授权链接协议无效，已拒绝跳转', 'danger');
                                     return;
                                   }
-                                  if (!res.is_loopback_callback) {
-                                    window.location.href = safeUrl;
-                                    return;
-                                  }
                                   setSchwabOAuth({ ...res, auth_url: safeUrl });
                                   setSchwabCallbackInput('');
                                 })
@@ -273,7 +269,7 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
                                   type="text"
                                   value={schwabCallbackInput}
                                   onChange={(e) => setSchwabCallbackInput(e.target.value)}
-                                  placeholder="粘贴回调链接 https://127.0.0.1:8443/callback?code=..."
+                                  placeholder={`粘贴回调链接 ${schwabOAuth.redirect_uri || 'https://127.0.0.1:8443/callback'}?code=...`}
                                   aria-label="嘉信回调链接或授权码"
                                   className="field text-xs"
                                 />
@@ -281,6 +277,7 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
                                   <Button
                                     variant="primary"
                                     size="sm"
+                                    loading={busyAction === 'schwab-oauth-complete'}
                                     disabled={busyAction !== '' || !schwabCallbackInput.trim()}
                                     onClick={() =>
                                       runDataOp('schwab-oauth-complete', async () => {

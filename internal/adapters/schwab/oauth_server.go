@@ -117,15 +117,31 @@ func RunLocalOAuthCallback(ctx context.Context, redirectURI, expectedState strin
 	}
 }
 
-// ExtractCodeFromManualInput accepts either a full callback URL or a raw code string.
+// ExtractCodeFromManualInput accepts either a full callback URL, a query fragment, or a raw code string.
 func ExtractCodeFromManualInput(raw string) string {
 	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
 	low := strings.ToLower(s)
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
 		if u, err := url.Parse(s); err == nil {
 			return strings.TrimSpace(u.Query().Get("code"))
 		}
 		return ""
+	}
+	if strings.HasPrefix(s, "?") || strings.HasPrefix(low, "code=") {
+		qStr := strings.TrimPrefix(s, "?")
+		if vals, err := url.ParseQuery(qStr); err == nil {
+			if code := strings.TrimSpace(vals.Get("code")); code != "" {
+				return code
+			}
+		}
+	}
+	if strings.Contains(s, "%") {
+		if decoded, err := url.QueryUnescape(s); err == nil {
+			s = strings.TrimSpace(decoded)
+		}
 	}
 	return s
 }

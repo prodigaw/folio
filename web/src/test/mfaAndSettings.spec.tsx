@@ -623,4 +623,105 @@ describe('SettingsPage Schwab OAuth re-authorization', () => {
     unmount();
     vi.restoreAllMocks();
   });
+
+  it('always uses the copy-link callback panel for Schwab OAuth even when is_loopback_callback is false', async () => {
+    vi.spyOn(api, 'settings').mockResolvedValue({
+      readonly: false,
+      values: {
+        group: 'Schwab',
+        quotes_provider: 'auto',
+        display_timezone: 'Asia/Shanghai',
+        cost_basis_method: 'hifo',
+        manage_mode: 'mirror',
+        prune_scope: 'managed_only',
+        poll_seconds_market: 30,
+        poll_seconds_offhours: 300,
+        orders_poll_seconds: 10,
+        quote_seconds: 15,
+        reconcile_seconds: 600,
+        debounce_seconds: 5,
+        sync_dry_run: false,
+      },
+      defaults: {} as never,
+      overrides: {},
+      limits: {} as never,
+      options: {
+        moomoo_groups: ['Schwab'],
+        quotes_provider: ['auto'],
+        display_timezone: ['Asia/Shanghai'],
+        cost_basis_method: ['hifo'],
+        manage_mode: ['mirror', 'additive'],
+        prune_scope: ['managed_only', 'all'],
+      },
+    });
+    const startSpy = vi.spyOn(api, 'schwabOAuthStart').mockResolvedValue({
+      auth_url: 'https://api.schwabapi.com/v1/oauth/authorize?state=st-456',
+      state: 'st-456',
+      redirect_uri: 'https://stock.prodigan.me/api/v1/schwab/oauth/callback',
+      is_loopback_callback: false,
+    });
+
+    const activeState = {
+      is_demo: false,
+      portfolio: { count: 0, positions: [], accounts: [] },
+      status: {
+        mode: 'api',
+        mock: false,
+        health: 'ok',
+        health_reason: '',
+        market_session: 'closed',
+        market_label: '已收盘',
+        display_tz: 'Asia/Shanghai',
+        schwab: {
+          enabled: true,
+          mode: 'api',
+          token: {
+            authorized: true,
+            access_valid: true,
+            refresh_valid: true,
+            needs_reauth: false,
+            expiring_soon: true,
+            refresh_days_left: 1,
+            access_seconds_left: 1200,
+          },
+        },
+        brokers: {},
+        moomoo: { enabled: true, group: 'Schwab', manage_mode: 'mirror', prune_scope: 'managed_only', dry_run: false, present: 0 },
+        quotes: { source: 'moomoo', priced: 0, total: 0 },
+        insights: { provider: 'moomoo' },
+        updated_at: '',
+      },
+      events: [],
+    } as unknown as StateResponse;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider>
+            <MemoryRouter initialEntries={['/settings?tab=brokers']}>
+              <SettingsPage
+                isDemo={false}
+                sseConnected={true}
+                state={activeState}
+                onSync={async () => {}}
+                onExportCsv={() => {}}
+                onOpenImportCsv={() => {}}
+                onLogout={() => {}}
+              />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /更新授权 Schwab/ }));
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    const panel = await screen.findByTestId('schwab-oauth-panel');
+    expect(panel).toHaveTextContent('打开嘉信登录页');
+    expect(panel).toHaveTextContent('复制链接');
+
+    unmount();
+    vi.restoreAllMocks();
+  });
 });
