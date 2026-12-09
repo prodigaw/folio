@@ -125,3 +125,12 @@ func DecodeJSON(r *http.Request, maxBytes int64, dst any) error {
 }
 
 var ErrBodyTooLarge = errors.New("请求体超过大小限制")
+
+// WriteDecodeJSONError maps DecodeJSON failures to 413 Payload Too Large or 400 Bad Request uniformly.
+func WriteDecodeJSONError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrBodyTooLarge) {
+		WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
+		return
+	}
+	WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+}

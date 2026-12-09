@@ -130,7 +130,7 @@ func (c *Client) registerOAuthClient(ctx context.Context, redirectURI, scope str
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.secureHTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("IBKR OAuth 动态客户端注册失败: %w", err)
 	}
@@ -177,7 +177,7 @@ func (c *Client) CompleteMCPOAuthWithSession(ctx context.Context, code, state, s
 		ClientID:    pending.ClientID,
 		RedirectURI: pending.RedirectURI,
 		Scope:       pending.Scope,
-	})
+	}, false)
 	c.tokenMu.Unlock()
 	if err != nil {
 		return MCPTokenSet{}, err
@@ -198,7 +198,9 @@ func (c *Client) CompleteMCPOAuthWithSession(ctx context.Context, code, state, s
 	return ts, nil
 }
 
-// ImportMCPToken encrypts and persists an externally authorized OAuth token set, then immediately refreshes it to verify liveness.
+// ImportMCPToken encrypts and persists an externally authorized OAuth token set.
+// When verifyRefresh is true, the candidate refresh_token is verified and rotated upstream BEFORE
+// overwriting any existing working token in SQLite.
 func (c *Client) ImportMCPToken(ctx context.Context, ts MCPTokenSet, verifyRefresh bool) (MCPTokenSet, error) {
 	if strings.TrimSpace(ts.ClientID) == "" || strings.TrimSpace(ts.RefreshToken) == "" {
 		return MCPTokenSet{}, fmt.Errorf("导入的 IBKR MCP Token 缺少 client_id 或 refresh_token")
@@ -213,17 +215,24 @@ func (c *Client) ImportMCPToken(ctx context.Context, ts MCPTokenSet, verifyRefre
 	ts.NeedsReauth = false
 	ts.LastError = ""
 
-	c.tokenMu.Lock()
-	if err := c.SaveMCPTokens(ctx, ts); err != nil {
-		c.tokenMu.Unlock()
-		return MCPTokenSet{}, err
-	}
-	c.tokenMu.Unlock()
-
 	if !verifyRefresh {
+		c.tokenMu.Lock()
+		err := c.SaveMCPTokens(ctx, ts)
+		c.tokenMu.Unlock()
+		if err != nil {
+			return MCPTokenSet{}, err
+		}
 		return ts, nil
 	}
-	refreshed, err := c.RefreshMCP(ctx, "")
+
+	c.tokenMu.Lock()
+	refreshed, err := c.exchangeTokenLocked(ctx, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {ts.RefreshToken},
+		"client_id":     {ts.ClientID},
+		"resource":      {c.mcpURL()},
+	}, ts, false)
+	c.tokenMu.Unlock()
 	if err != nil {
 		return MCPTokenSet{}, err
 	}
@@ -255,7 +264,7 @@ func (c *Client) DisconnectMCP(ctx context.Context) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.oauthOrigin()+"/oauth2/api/v1/token/revoke", strings.NewReader(form.Encode()))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			if resp, rErr := c.httpClient().Do(req); rErr == nil {
+			if resp, rErr := c.secureHTTPClient().Do(req); rErr == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
 			}
@@ -264,7 +273,7 @@ func (c *Client) DisconnectMCP(ctx context.Context) error {
 	return c.DeleteMCPTokens(ctx)
 }
 
-func (c *Client) exchangeTokenLocked(ctx context.Context, form url.Values, base MCPTokenSet) (MCPTokenSet, error) {
+func (c *Client) exchangeTokenLocked(ctx context.Context, form url.Values, base MCPTokenSet, persistFailure bool) (MCPTokenSet, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.oauthOrigin()+"/oauth2/api/v1/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return MCPTokenSet{}, err
@@ -272,7 +281,7 @@ func (c *Client) exchangeTokenLocked(ctx context.Context, form url.Values, base 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.secureHTTPClient().Do(req)
 	if err != nil {
 		return MCPTokenSet{}, fmt.Errorf("IBKR OAuth Token 请求失败: %w", err)
 	}
@@ -284,7 +293,7 @@ func (c *Client) exchangeTokenLocked(ctx context.Context, form url.Values, base 
 		low := strings.ToLower(msg)
 		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 			if strings.Contains(low, "invalid_grant") || strings.Contains(low, "unauthorized_client") || strings.Contains(low, "invalid_token") {
-				if base.RefreshToken != "" {
+				if persistFailure && base.RefreshToken != "" {
 					base.NeedsReauth = true
 					base.LastError = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)
 					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
@@ -371,7 +380,7 @@ func (c *Client) RefreshMCP(ctx context.Context, expectedOldAccess string) (MCPT
 		"refresh_token": {cur.RefreshToken},
 		"client_id":     {cur.ClientID},
 		"resource":      {c.mcpURL()},
-	}, cur)
+	}, cur, true)
 }
 
 func (c *Client) EnsureMCPAccess(ctx context.Context) (string, error) {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import type { AlertEvent, PulseItem, StateResponse } from '../types/api';
 
@@ -171,6 +172,7 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
     }
 
     const stateKey = ['state', isDemo ? 'demo' : 'live'];
+    const pulseKey = ['pulse', isDemo ? 'demo' : 'live'];
     let es: EventSource | null = null;
     let lastSessionCheckAt = 0;
     const pendingTicks = new Map<string, QuoteUpdate>();
@@ -199,7 +201,7 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
         const parsed = JSON.parse(e.data) as { data?: PulseItem[] };
         if (Array.isArray(parsed.data)) {
           setLivePulse(parsed.data);
-          qc.setQueryData(['pulse'], (prev: { items?: PulseItem[]; is_demo?: boolean } | undefined) => ({
+          qc.setQueryData(pulseKey, (prev: { items?: PulseItem[]; is_demo?: boolean } | undefined) => ({
             items: parsed.data!,
             is_demo: prev?.is_demo ?? isDemo,
           }));
@@ -323,7 +325,18 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
           const now = Date.now();
           if (now - lastSessionCheckAt > 10_000) {
             lastSessionCheckAt = now;
-            void qc.invalidateQueries({ queryKey: ['session'] });
+            void qc
+              .fetchQuery({
+                queryKey: ['session'],
+                queryFn: () => api.session(),
+                staleTime: 0,
+              })
+              .then((sess) => {
+                if (sess && (sess.mode === 'expired' || sess.mode === 'anonymous')) {
+                  void qc.invalidateQueries({ queryKey: ['bootstrap'] });
+                }
+              })
+              .catch(() => {});
           }
           // Close permanent CLOSED handle and schedule exponential backoff reconnect while tab is visible
           closeStream();

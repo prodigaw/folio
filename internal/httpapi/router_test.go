@@ -330,7 +330,8 @@ func TestSchwabOAuthStateSessionBindingAndCachePoisoningGuard(t *testing.T) {
 
 func TestResponseCachePrecompressesGzipAndServes304(t *testing.T) {
 	srv := &Server{
-		respCache: newResponseCache(32),
+		ownerRespCache: newResponseCache(32),
+		demoRespCache:  newResponseCache(32),
 	}
 	payload := map[string]any{
 		"symbol": "NVDA",

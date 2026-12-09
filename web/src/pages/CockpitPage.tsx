@@ -25,7 +25,7 @@ import {
   useTradeOrdersQuery,
 } from '../hooks/useAppQueries';
 import type { StateResponse } from '../types/api';
-import { directionBg, directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
+import { directionBg, directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { scopePortfolio } from '../utils/portfolioScope';
 import { AllocationDonut } from '../components/charts/AllocationDonut';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
@@ -49,6 +49,7 @@ import {
   ProgressBar,
   QueryErrorPanel,
   Range52WBar,
+  Skeleton,
   StatTile,
 } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
@@ -143,7 +144,12 @@ export const CockpitPage: React.FC<{
   const hasWidget = (t: WidgetInstance['type']) => cockpitWidgets.some((w) => w.type === t);
   const hasRealizedKpi = layout.features.cockpitKpis.some((k) => k.key === 'realized_pl' && k.enabled);
   const needLedgerSummary = Boolean(portfolio && (editMode || !isDesktopViewport || hasRealizedKpi));
-  const needCalendar = Boolean(portfolio && (editMode || (hasWidget('catalysts') && (isDesktopViewport || tab === 'activity'))));
+  const needCalendar = Boolean(
+    portfolio &&
+      (editMode ||
+        (hasWidget('catalysts') && (isDesktopViewport || tab === 'activity')) ||
+        (hasWidget('portfolio_pulse') && (isDesktopViewport || tab === 'accounts')))
+  );
   const needMovers = Boolean(portfolio && (editMode || (hasWidget('movers') && (isDesktopViewport || tab === 'holdings'))));
   const needOrders = Boolean(portfolio && canTrade && (editMode || (hasWidget('recent_orders') && (isDesktopViewport || tab === 'activity'))));
 
@@ -164,9 +170,21 @@ export const CockpitPage: React.FC<{
     0,
     needLedgerSummary
   );
-  const { data: calData } = useCalendarQuery(14, needCalendar);
+  const {
+    data: calData,
+    isLoading: calLoading,
+    isError: calError,
+    error: calErrObj,
+    refetch: refetchCal,
+  } = useCalendarQuery(14, needCalendar);
   const { data: moversData } = useMoversQuery(needMovers);
-  const { data: ordersData } = useTradeOrdersQuery(14, needOrders);
+  const {
+    data: ordersData,
+    isLoading: ordersLoading,
+    isError: ordersError,
+    error: ordersErrObj,
+    refetch: refetchOrders,
+  } = useTradeOrdersQuery(14, needOrders);
 
   const margins = useMemo(() => {
     const all = state?.margin_snapshots ?? [];
@@ -663,7 +681,15 @@ export const CockpitPage: React.FC<{
               </Button>
             }
           >
-            {list.length === 0 ? (
+            {calError && !calData ? (
+              <QueryErrorPanel title="财报与除息日历加载失败" error={calErrObj} onRetry={refetchCal} compact />
+            ) : calLoading ? (
+              <div className="space-y-2 py-1" aria-busy="true">
+                <Skeleton className="h-10" />
+                <Skeleton className="h-10" />
+                <Skeleton className="h-10" />
+              </div>
+            ) : list.length === 0 ? (
               <EmptyState compact title="未来 14 天暂无持仓财报/除息事件" />
             ) : (
               <ul className="divide-y text-xs -mx-2">
@@ -835,10 +861,19 @@ export const CockpitPage: React.FC<{
           >
             {!canTrade ? (
               <div className="py-2 text-xs space-y-3" style={{ color: 'var(--text-secondary)' }}>
-                <p className="leading-relaxed">{state?.status?.trading?.reason || '当前模式下暂未开放下单功能'}</p>
+                <p className="leading-relaxed">
+                  {maskMoneyInText(state?.status?.trading?.reason || '当前模式下暂未开放下单功能', privacy)}
+                </p>
                 <Button variant="secondary" size="sm" onClick={() => navigate('/ledger')}>
                   <Layers className="h-3.5 w-3.5" /> 查看 120 天模拟交易与 HIFO 账本
                 </Button>
+              </div>
+            ) : ordersError && !ordersData ? (
+              <QueryErrorPanel title="近期委托加载失败" error={ordersErrObj} onRetry={refetchOrders} compact />
+            ) : ordersLoading ? (
+              <div className="space-y-2 py-1" aria-busy="true">
+                <Skeleton className="h-10" />
+                <Skeleton className="h-10" />
               </div>
             ) : (ordersData?.orders ?? []).length === 0 ? (
               <EmptyState compact title="最近 14 天暂无活动或历史委托" />
@@ -854,7 +889,10 @@ export const CockpitPage: React.FC<{
                       <Badge tone={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</Badge>
                       <span className="num text-[13px] font-bold">{o.symbol}</span>
                       <span className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                        {fmtQty(o.quantity, privacy)}股 · {o.price ? fmtPrice(o.price) : '市价'}
+                        {o.order_mode === 'DOLLARS' && o.cash_amount
+                          ? fmtMoney(o.cash_amount, privacy)
+                          : `${fmtQty(o.quantity, privacy)}股`}{' '}
+                        · {o.price ? fmtPrice(o.price) : o.stop_price ? `触发 ${fmtPrice(o.stop_price)}` : '市价'}
                       </span>
                     </div>
                     <Badge
@@ -1013,6 +1051,7 @@ export const CockpitPage: React.FC<{
                           onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               navigate(`/research/${encodeURIComponent(p.symbol)}`);

@@ -145,7 +145,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				continue
 			}
 			sub := strings.ToUpper(strings.TrimSpace(tx.SubType))
-			if strings.Contains(sub, "SPLIT_DELTA") {
+			if strings.Contains(sub, "SPLIT_DELTA") || sub == "FS" || sub == "RS" {
 				curQty := Zero
 				for _, l := range lots {
 					if l.qty.GreaterThan(Zero) {

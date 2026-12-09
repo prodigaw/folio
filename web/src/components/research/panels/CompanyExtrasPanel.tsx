@@ -2,7 +2,7 @@ import React from 'react';
 import { BarChart3 } from 'lucide-react';
 import type { AggregatedPosition, ResearchSignalsResponse, SymbolDetailResponse } from '../../../types/api';
 import { fmtCompactMoney, fmtMoney, fmtPct, fmtPrice } from '../../../utils/format';
-import { Badge, Card, DeltaPill, EmptyState, Skeleton } from '../../ui/Primitives';
+import { Badge, Card, DeltaPill, EmptyState, QueryErrorPanel, Skeleton } from '../../ui/Primitives';
 import { fmtShareCount } from '../ResearchHeroHeader';
 
 /* -------------------------------------------------------------------------- */
@@ -13,8 +13,11 @@ export const CompanyExtrasPanel: React.FC<{
   heldPos?: AggregatedPosition;
   sigData?: ResearchSignalsResponse;
   sigLoading: boolean;
+  sigError?: boolean;
+  sigErrObj?: unknown;
+  onRetrySig?: () => void;
   privacy: boolean;
-}> = ({ overview, heldPos, sigData, sigLoading, privacy }) => {
+}> = ({ overview, heldPos, sigData, sigLoading, sigError = false, sigErrObj, onRetrySig, privacy }) => {
   const fund = overview?.fund;
   const plates = fund?.plates ?? [];
   const chains = sigData?.chains ?? [];
@@ -48,7 +51,7 @@ export const CompanyExtrasPanel: React.FC<{
             </div>
             <div className="py-2 sm:py-0 sm:pl-3" style={{ borderColor: 'var(--border)' }}>
               <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                {heldPos ? '持仓成本股息率 / 预计到手' : '历史派息次数'}
+                {heldPos ? '持仓成本股息率 / 税前预计' : '历史派息次数'}
               </div>
               <div className="num text-[16px] font-semibold tracking-tight mt-1">
                 {heldPos && heldPos.avg_cost > 0 && fund?.div_ps_ttm
@@ -57,14 +60,20 @@ export const CompanyExtrasPanel: React.FC<{
                   ? `累计 ${fund.div_count} 次`
                   : '—'}
               </div>
-              {heldPos && (fund?.next_ps || fund?.estimated_next_ps) ? (
-                <div className="num text-xs mt-0.5 font-semibold" style={{ color: 'var(--accent)' }}>
-                  单次预计{' '}
-                  {privacy
-                    ? '••••'
-                    : `+${fmtMoney(heldPos.quantity * Number(fund.next_ps || fund.estimated_next_ps || 0), false)}`}
-                </div>
-              ) : null}
+              {heldPos && (fund?.next_ps || fund?.estimated_next_ps) ? (() => {
+                const grossDiv = heldPos.quantity * Number(fund.next_ps || fund.estimated_next_ps || 0);
+                return (
+                  <div className="num mt-0.5 space-y-0.5">
+                    <div className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                      税前预计 {privacy ? '••••' : `+${fmtMoney(grossDiv, false)}`}
+                    </div>
+                    <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      券商实收 ≈ {privacy ? '••••' : fmtMoney(grossDiv * 0.9, false)} · 税后净 ≈{' '}
+                      {privacy ? '••••' : fmtMoney(grossDiv * 0.8, false)}
+                    </div>
+                  </div>
+                );
+              })() : null}
             </div>
           </div>
 
@@ -149,7 +158,9 @@ export const CompanyExtrasPanel: React.FC<{
               <div className="font-semibold text-[13px] flex items-center gap-1.5">
                 <BarChart3 className="h-4 w-4" style={{ color: 'var(--accent)' }} /> 关联美股主题产业链
               </div>
-              {sigLoading ? (
+              {sigError && !sigData ? (
+                <QueryErrorPanel title="关联产业链加载失败" error={sigErrObj} onRetry={onRetrySig} compact />
+              ) : sigLoading ? (
                 <Skeleton className="h-28" />
               ) : chains.length === 0 ? (
                 <EmptyState compact title="暂无关联产业链数据" />

@@ -45,11 +45,13 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if id.IsDemo {
 		// Demo mode strictly uses synthetic pulse and NEVER triggers owner upstream quotes.GetPulse
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: quotes.GenerateMockPulse()})); err != nil {
 			return
 		}
 	} else if s.quoteSvc != nil {
 		pulse := s.quoteSvc.GetPulse(r.Context())
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := w.Write(stream.EncodeSSE(stream.Event{Type: "pulse", TS: time.Now().Unix(), Data: pulse})); err != nil {
 			return
 		}
@@ -244,7 +246,11 @@ func (s *Server) demoQuotesIfDemo(r *http.Request) (bool, map[string]domain.Quot
 
 func (s *Server) handleResearchOverview(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 15 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
@@ -255,13 +261,18 @@ func (s *Server) handleResearchOverview(w http.ResponseWriter, r *http.Request) 
 		isDemo, dq := s.demoQuotesIfDemo(r)
 		return s.insightSv.ResearchOverview(r.Context(), sym, force, isDemo, dq)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("research overview error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "research_error", "加载投研总览失败")
 	})
 }
 
 func (s *Server) handleResearchFinancials(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 3 * time.Minute
 	if id.IsDemo || s.isOffMarketNow() {
@@ -272,13 +283,18 @@ func (s *Server) handleResearchFinancials(w http.ResponseWriter, r *http.Request
 		isDemo, dq := s.demoQuotesIfDemo(r)
 		return s.insightSv.ResearchFinancials(r.Context(), sym, force, isDemo, dq)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("research financials error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "research_error", "加载财务数据失败")
 	})
 }
 
 func (s *Server) handleResearchSmartMoney(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 2 * time.Minute
 	if id.IsDemo || s.isOffMarketNow() {
@@ -288,13 +304,18 @@ func (s *Server) handleResearchSmartMoney(w http.ResponseWriter, r *http.Request
 	s.writeCachedEndpoint(w, r, cacheKey, "res-sm:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
 		return s.insightSv.ResearchSmartMoney(r.Context(), sym, force, id.IsDemo)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("research smart money error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "research_error", "加载聪明钱数据失败")
 	})
 }
 
 func (s *Server) handleResearchSignals(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 2 * time.Minute
 	if id.IsDemo || s.isOffMarketNow() {
@@ -304,13 +325,18 @@ func (s *Server) handleResearchSignals(w http.ResponseWriter, r *http.Request) {
 	s.writeCachedEndpoint(w, r, cacheKey, "res-sig:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
 		return s.insightSv.ResearchSignals(r.Context(), sym, force, id.IsDemo)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("research signals error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "research_error", "加载技术信号失败")
 	})
 }
 
 func (s *Server) handleResearchOrderBook(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	ttl := 4 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 30 * time.Second
@@ -320,13 +346,18 @@ func (s *Server) handleResearchOrderBook(w http.ResponseWriter, r *http.Request)
 		isDemo, dq := s.demoQuotesIfDemo(r)
 		return s.insightSv.ResearchOrderBook(r.Context(), sym, isDemo, dq)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("research order book error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "research_error", "加载盘口深度失败")
 	})
 }
 
 func (s *Server) handleResearchNews(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 90 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
@@ -336,13 +367,18 @@ func (s *Server) handleResearchNews(w http.ResponseWriter, r *http.Request) {
 	s.writeCachedEndpoint(w, r, cacheKey, "res-news:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
 		return s.insightSv.ResearchNews(r.Context(), sym, force, id.IsDemo)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("research news error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "research_error", "加载新闻与公告失败")
 	})
 }
 
 func (s *Server) handleResearchExecutions(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
@@ -351,7 +387,8 @@ func (s *Server) handleResearchExecutions(w http.ResponseWriter, r *http.Request
 	s.writeCachedEndpoint(w, r, cacheKey, "res-exec:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
 		return s.ledgerSvc.SymbolExecutions(r.Context(), sym, id.IsDemo)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("research executions error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "executions_error", "加载成交记录失败")
 	})
 }
 

@@ -58,14 +58,19 @@ export function usePersistedColumns<K extends string>(
 
   const toggle = useCallback(
     (key: K) => {
-      setVisibleMap((prev) => {
-        const next = { ...prev, [key]: !prev[key] };
-        persist(next);
-        return next;
-      });
+      setVisibleMap((prev) => ({ ...prev, [key]: !prev[key] }));
     },
-    [persist]
+    []
   );
+
+  const hydratedRef = useRef(false);
+  useEffect(() => {
+    if (!hydratedRef.current) {
+      hydratedRef.current = true;
+      return;
+    }
+    persist(visibleMap);
+  }, [visibleMap, persist]);
 
   const reset = useCallback(() => {
     const def = buildMap(defaultVisible);
@@ -222,20 +227,11 @@ export function ColumnVisibilityMenu<K extends string>({
         aria-controls={open ? menuId : undefined}
         data-testid="desktop-column-picker-btn"
         onClick={() => setOpen((v) => !v)}
-        className="press inline-flex items-center gap-1.5 h-9 rounded-[var(--radius-control)] px-2.5 text-[12px] font-semibold cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
-        style={
+        className={`press inline-flex items-center gap-1.5 h-9 rounded-[var(--radius-control)] px-2.5 text-[12px] font-semibold cursor-pointer transition-colors border ${
           open || isCustomized
-            ? {
-                backgroundColor: 'var(--accent-soft)',
-                color: 'var(--accent)',
-                border: '1px solid var(--accent-border)',
-              }
-            : {
-                backgroundColor: 'var(--surface)',
-                color: 'var(--text-secondary)',
-                border: '1px solid var(--border)',
-              }
-        }
+            ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)] hover:bg-[var(--surface-hover)]'
+            : 'bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+        }`}
       >
         <Columns3 className="h-3.5 w-3.5 shrink-0" />
         <span>列</span>
@@ -274,7 +270,7 @@ export function ColumnVisibilityMenu<K extends string>({
                 </button>
               )}
             </div>
-            <div className="space-y-0.5 max-h-[260px] overflow-y-auto">
+            <div role="menu" aria-label={ariaLabel} className="space-y-0.5 max-h-[260px] overflow-y-auto">
               {columns.map((col) => {
                 const checked = Boolean(visibleMap[col.key]);
                 return (

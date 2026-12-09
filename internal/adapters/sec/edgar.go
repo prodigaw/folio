@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"folio/internal/security"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -25,6 +27,9 @@ const (
 	defaultArchivesBase   = "https://www.sec.gov/Archives/edgar/data"
 	defaultUserAgent      = "FolioWorkstation/4.0 (self-hosted personal research; contact@example.com)"
 	tickerMapTTL          = 24 * time.Hour
+	mfFailureBackoff      = 2 * time.Minute
+	secRateSpacing        = 120 * time.Millisecond
+	secMaxRetryAfter      = 3 * time.Second
 )
 
 // Filing represents one official SEC EDGAR filing for a US issuer.
@@ -57,30 +62,14 @@ type Client struct {
 
 	mfBySymbol  map[string]fundIdentity
 	mfLoadedAt  time.Time
-	lastRequest time.Time
+	mfFailedAt  time.Time
+	mfLastErr   error
+	nextAllowed time.Time
+	sf          singleflight.Group
 }
 
 func NewClient() *Client {
-	return &Client{
-		httpCli: &http.Client{
-			Timeout: 20 * time.Second,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-				TLSClientConfig: &tls.Config{
-					MinVersion: tls.VersionTLS12,
-				},
-			},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 3 {
-					return errors.New("too many redirects")
-				}
-				if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
-					return errors.New("non-https redirect rejected")
-				}
-				_, err := security.ValidateSafeExternalURL(req.URL.String())
-				return err
-			},
-		},
+	c := &Client{
 		tickersURL:       defaultTickersURL,
 		mfTickersURL:     defaultMFTickersURL,
 		submissionsFmt:   defaultSubmissionsFmt,
@@ -93,6 +82,96 @@ func NewClient() *Client {
 		titleSortedIndex: map[string]string{},
 		mfBySymbol:       map[string]fundIdentity{},
 	}
+	c.httpCli = &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{
+				MinVersion: tls.VersionTLS12,
+			},
+		},
+		CheckRedirect: c.checkRedirect,
+	}
+	return c
+}
+
+// SetUserAgent sets the SEC Fair Access User-Agent header when non-empty.
+func (c *Client) SetUserAgent(ua string) {
+	trimmed := strings.TrimSpace(ua)
+	if trimmed == "" {
+		return
+	}
+	c.mu.Lock()
+	c.userAgent = trimmed
+	c.mu.Unlock()
+}
+
+func (c *Client) currentUserAgent() string {
+	c.mu.Lock()
+	ua := c.userAgent
+	c.mu.Unlock()
+	if ua == "" {
+		return defaultUserAgent
+	}
+	return ua
+}
+
+func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return errors.New("too many redirects")
+	}
+	if req.URL == nil {
+		return errors.New("empty redirect URL")
+	}
+	host := strings.ToLower(req.URL.Hostname())
+	if host == "sec.gov" || strings.HasSuffix(host, ".sec.gov") {
+		if !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("non-https redirect rejected")
+		}
+		_, err := security.ValidateSafeExternalURL(req.URL.String())
+		return err
+	}
+	for _, rawBase := range []string{c.archivesBase, c.eftsSearchURL, c.tickersURL, c.mfTickersURL, c.submissionsFmt} {
+		bu, err := url.Parse(strings.TrimSpace(rawBase))
+		if err != nil || bu.Host == "" {
+			continue
+		}
+		if strings.EqualFold(req.URL.Host, bu.Host) && strings.EqualFold(req.URL.Scheme, bu.Scheme) {
+			return nil
+		}
+	}
+	return fmt.Errorf("redirect to untrusted host %q rejected", req.URL.Hostname())
+}
+
+func isValidAccessionNumber(acc string) bool {
+	if acc == "" || len(acc) > 40 {
+		return false
+	}
+	if acc[0] == '-' || acc[len(acc)-1] == '-' {
+		return false
+	}
+	hasDigit := false
+	for i := 0; i < len(acc); i++ {
+		ch := acc[i]
+		if ch >= '0' && ch <= '9' {
+			hasDigit = true
+			continue
+		}
+		if ch == '-' {
+			continue
+		}
+		return false
+	}
+	return hasDigit
+}
+
+func isValidPrimaryDoc(doc string) bool {
+	if doc == "" {
+		return false
+	}
+	return !strings.Contains(doc, "..") &&
+		!strings.HasPrefix(doc, "/") &&
+		!strings.ContainsAny(doc, "\\?# \t\r\n")
 }
 
 var relevantForms = map[string]string{
@@ -171,7 +250,7 @@ func (c *Client) RecentFilings(ctx context.Context, symbol string, limit int) ([
 			continue
 		}
 		acc := strings.TrimSpace(rec.AccessionNumber[i])
-		if acc == "" {
+		if !isValidAccessionNumber(acc) {
 			continue
 		}
 		accNoDash := strings.ReplaceAll(acc, "-", "")
@@ -191,7 +270,7 @@ func (c *Client) RecentFilings(ctx context.Context, symbol string, limit int) ([
 			repDate = strings.TrimSpace(rec.ReportDate[i])
 		}
 		filingURL := fmt.Sprintf("%s/%s/%s/%s-index.htm", strings.TrimRight(c.archivesBase, "/"), cikTrimmed, accNoDash, acc)
-		if doc != "" && !strings.Contains(doc, "..") && !strings.HasPrefix(doc, "/") && !strings.ContainsAny(doc, "\\ \t\r\n") {
+		if isValidPrimaryDoc(doc) {
 			// Strip optional XSL prefix (e.g. xslF345X05/doc.xml -> raw link works directly on sec.gov)
 			filingURL = fmt.Sprintf("%s/%s/%s/%s", strings.TrimRight(c.archivesBase, "/"), cikTrimmed, accNoDash, doc)
 		}
@@ -218,96 +297,112 @@ func (c *Client) ensureTickerIndex(ctx context.Context) error {
 		return nil
 	}
 
-	body, err := c.getJSON(ctx, c.tickersURL)
-	if err != nil {
+	_, err, _ := c.sf.Do("ticker_index", func() (any, error) {
 		c.mu.Lock()
-		hasStale := len(c.cikBySymbol) > 0
+		if len(c.cikBySymbol) > 0 && time.Since(c.cikLoadedAt) < tickerMapTTL {
+			c.mu.Unlock()
+			return nil, nil
+		}
 		c.mu.Unlock()
-		if hasStale {
-			return nil
-		}
-		return err
-	}
 
-	var raw map[string]struct {
-		CIK    any    `json:"cik_str"`
-		Ticker string `json:"ticker"`
-		Title  string `json:"title"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return fmt.Errorf("decode SEC company_tickers.json: %w", err)
-	}
-
-	// Preserve numeric key order (SEC ranks primary/large-cap listings first, e.g. 0=NVDA/AAPL).
-	type indexedEntry struct {
-		ord    int
-		cik    string
-		ticker string
-		title  string
-	}
-	entries := make([]indexedEntry, 0, len(raw))
-	for k, entry := range raw {
-		t := strings.ToUpper(strings.TrimSpace(entry.Ticker))
-		if t == "" {
-			continue
-		}
-		cikStr := normalizeCIK(entry.CIK)
-		if cikStr == "" {
-			continue
-		}
-		ord, err := strconv.Atoi(k)
+		body, err := c.getJSON(ctx, c.tickersURL)
 		if err != nil {
-			ord = 1 << 30
+			c.mu.Lock()
+			hasStale := len(c.cikBySymbol) > 0
+			c.mu.Unlock()
+			if hasStale {
+				return nil, nil
+			}
+			return nil, err
 		}
-		entries = append(entries, indexedEntry{
-			ord:    ord,
-			cik:    cikStr,
-			ticker: t,
-			title:  strings.TrimSpace(entry.Title),
-		})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].ord != entries[j].ord {
-			return entries[i].ord < entries[j].ord
-		}
-		return entries[i].ticker < entries[j].ticker
-	})
 
-	nextCIK := make(map[string]string, len(entries))
-	nextExact := make(map[string]string, len(entries))
-	nextNorm := make(map[string]string, len(entries))
-	nextSorted := make(map[string]string, len(entries))
-	for _, e := range entries {
-		nextCIK[e.ticker] = e.cik
-		canon := canonicalUSStockTicker(e.ticker)
-		if canon == "" || e.title == "" {
-			continue
+		var raw map[string]struct {
+			CIK    any    `json:"cik_str"`
+			Ticker string `json:"ticker"`
+			Title  string `json:"title"`
 		}
-		if ex := normalizeCompactName(e.title); ex != "" {
-			if _, exists := nextExact[ex]; !exists {
-				nextExact[ex] = canon
+		if err := json.Unmarshal(body, &raw); err != nil {
+			c.mu.Lock()
+			hasStale := len(c.cikBySymbol) > 0
+			c.mu.Unlock()
+			if hasStale {
+				return nil, nil
 			}
+			return nil, fmt.Errorf("decode SEC company_tickers.json: %w", err)
 		}
-		if nk, sk := normalizeCompanyNameKeys(e.title); nk != "" {
-			if _, exists := nextNorm[nk]; !exists {
-				nextNorm[nk] = canon
+
+		// Preserve numeric key order (SEC ranks primary/large-cap listings first, e.g. 0=NVDA/AAPL).
+		type indexedEntry struct {
+			ord    int
+			cik    string
+			ticker string
+			title  string
+		}
+		entries := make([]indexedEntry, 0, len(raw))
+		for k, entry := range raw {
+			t := strings.ToUpper(strings.TrimSpace(entry.Ticker))
+			if t == "" {
+				continue
 			}
-			if sk != "" && len(strings.Fields(sk)) >= 2 {
-				if _, exists := nextSorted[sk]; !exists {
-					nextSorted[sk] = canon
+			cikStr := normalizeCIK(entry.CIK)
+			if cikStr == "" {
+				continue
+			}
+			ord, err := strconv.Atoi(k)
+			if err != nil {
+				ord = 1 << 30
+			}
+			entries = append(entries, indexedEntry{
+				ord:    ord,
+				cik:    cikStr,
+				ticker: t,
+				title:  strings.TrimSpace(entry.Title),
+			})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].ord != entries[j].ord {
+				return entries[i].ord < entries[j].ord
+			}
+			return entries[i].ticker < entries[j].ticker
+		})
+
+		nextCIK := make(map[string]string, len(entries))
+		nextExact := make(map[string]string, len(entries))
+		nextNorm := make(map[string]string, len(entries))
+		nextSorted := make(map[string]string, len(entries))
+		for _, e := range entries {
+			nextCIK[e.ticker] = e.cik
+			canon := canonicalUSStockTicker(e.ticker)
+			if canon == "" || e.title == "" {
+				continue
+			}
+			if ex := normalizeCompactName(e.title); ex != "" {
+				if _, exists := nextExact[ex]; !exists {
+					nextExact[ex] = canon
+				}
+			}
+			if nk, sk := normalizeCompanyNameKeys(e.title); nk != "" {
+				if _, exists := nextNorm[nk]; !exists {
+					nextNorm[nk] = canon
+				}
+				if sk != "" && len(strings.Fields(sk)) >= 2 {
+					if _, exists := nextSorted[sk]; !exists {
+						nextSorted[sk] = canon
+					}
 				}
 			}
 		}
-	}
 
-	c.mu.Lock()
-	c.cikBySymbol = nextCIK
-	c.titleExactIndex = nextExact
-	c.titleNormIndex = nextNorm
-	c.titleSortedIndex = nextSorted
-	c.cikLoadedAt = time.Now()
-	c.mu.Unlock()
-	return nil
+		c.mu.Lock()
+		c.cikBySymbol = nextCIK
+		c.titleExactIndex = nextExact
+		c.titleNormIndex = nextNorm
+		c.titleSortedIndex = nextSorted
+		c.cikLoadedAt = time.Now()
+		c.mu.Unlock()
+		return nil, nil
+	})
+	return err
 }
 
 func (c *Client) resolveCIK(ctx context.Context, sym string) (string, error) {
@@ -363,31 +458,95 @@ func (c *Client) getJSON(ctx context.Context, targetURL string) ([]byte, error) 
 	return c.getBytes(ctx, targetURL, "application/json", 8<<20)
 }
 
-func (c *Client) getBytes(ctx context.Context, targetURL, accept string, maxBytes int64) ([]byte, error) {
-	// Polite SEC rate limit guard (>= 120ms spacing, well below 10 req/sec limit).
+func (c *Client) waitRateSlot(ctx context.Context) error {
+	// Sequential slot reservation prevents concurrent callers from bursting together past 10 req/s.
 	c.mu.Lock()
-	if since := time.Since(c.lastRequest); since < 120*time.Millisecond {
-		wait := 120*time.Millisecond - since
-		c.mu.Unlock()
+	now := time.Now()
+	slot := now
+	if c.nextAllowed.After(now) {
+		slot = c.nextAllowed
+	}
+	c.nextAllowed = slot.Add(secRateSpacing)
+	wait := slot.Sub(now)
+	c.mu.Unlock()
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
+			return ctx.Err()
+		case <-timer.C:
 		}
-		c.mu.Lock()
 	}
-	c.lastRequest = time.Now()
-	c.mu.Unlock()
+	return nil
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return nil, err
+func parseSECRetryAfter(raw string) time.Duration {
+	const defaultDelay = 500 * time.Millisecond
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return defaultDelay
 	}
-	req.Header.Set("User-Agent", c.userAgent)
-	if accept != "" {
-		req.Header.Set("Accept", accept)
+	var d time.Duration
+	if secs, err := strconv.ParseFloat(s, 64); err == nil && secs > 0 {
+		d = time.Duration(secs * float64(time.Second))
+	} else if t, err := http.ParseTime(s); err == nil {
+		d = time.Until(t)
+	} else {
+		return defaultDelay
 	}
-	resp, err := c.httpCli.Do(req)
+	if d < 100*time.Millisecond {
+		d = 100 * time.Millisecond
+	}
+	if d > secMaxRetryAfter {
+		d = secMaxRetryAfter
+	}
+	return d
+}
+
+func (c *Client) doGet(ctx context.Context, targetURL, accept string) (*http.Response, error) {
+	const maxAttempts = 2 // 1 initial attempt + up to 1 bounded retry on 429/503
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := c.waitRateSlot(ctx); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", c.currentUserAgent())
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		resp, err := c.httpCli.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) && attempt == 0 {
+			wait := parseSECRetryAfter(resp.Header.Get("Retry-After"))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+			resp.Body.Close()
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+			resp.Body.Close()
+			return nil, fmt.Errorf("SEC HTTP %d", resp.StatusCode)
+		}
+		return resp, nil
+	}
+	return nil, errors.New("SEC request failed")
+}
+
+func (c *Client) getBytes(ctx context.Context, targetURL, accept string, maxBytes int64) ([]byte, error) {
+	resp, err := c.doGet(ctx, targetURL, accept)
 	if err != nil {
 		return nil, err
 	}
@@ -398,9 +557,6 @@ func (c *Client) getBytes(ctx context.Context, targetURL, accept string, maxByte
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("SEC HTTP %d", resp.StatusCode)
 	}
 	return body, nil
 }

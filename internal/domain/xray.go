@@ -191,7 +191,7 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 		f := fundamentals[pos.Symbol]
 		at := strings.ToUpper(pos.AssetType)
 		isFund := at == "ETF" || at == "MUTUAL_FUND" || at == "COLLECTIVE_INVESTMENT" ||
-			strings.Contains(strings.ToUpper(pos.Description), "ETF") ||
+			IsETFDescription(pos.Description) ||
 			len(f.Holdings) > 0 || f.Style != "" || f.HoldingsSource != ""
 
 		// Sector contribution for this position
@@ -380,6 +380,9 @@ func ComputeXRay(summary PortfolioSummary, fundamentals map[string]FundamentalDa
 			overlapCount++
 		case n.indirect > 0:
 			kind = "via"
+			if len(n.via) >= 2 {
+				overlapCount++
+			}
 		}
 		viaList := make([]XRayViaSource, 0, len(n.via))
 		for fundSym, amt := range n.via {
@@ -637,8 +640,8 @@ func buildPortfolioHealthCheck(
 	cashPct := 0.0
 	totalAssets := summary.TotalAssets
 	cashVal := summary.Cash
-	if accountFilter != "" && summary.CashDetail.ByAccount != nil {
-		if c, ok := summary.CashDetail.ByAccount[accountFilter]; ok {
+	if accountFilter != "" {
+		if c, ok := resolveAccountCash(summary, accountFilter); ok {
 			cashVal = c
 			totalAssets = xrayMV + c
 		}
@@ -672,6 +675,10 @@ func buildPortfolioHealthCheck(
 	c4 := HealthCheckItem{Key: "etf_fee", Title: "ETF 隐性管理费效率", MaxScore: 20}
 	if fees == nil || fees.ETFMarketValue <= 0 {
 		c4.Status, c4.Score, c4.ValueText, c4.Advice = "good", 20, "0.00% (纯正股)", "当前无 ETF 持仓，无基金层管理费损耗。"
+	} else if fees.KnownFeeETFValue <= 0 {
+		c4.Status, c4.Score = "warn", 12
+		c4.ValueText = "费率未知"
+		c4.Advice = "暂无内置费率数据，建议查阅发行商招募说明书确认年度管理费。"
 	} else if fees.WeightedETFExpensePct <= 0.15 {
 		c4.Status, c4.Score = "good", 20
 		c4.ValueText = formatFeePct(fees.WeightedETFExpensePct)
@@ -692,6 +699,48 @@ func buildPortfolioHealthCheck(
 	c5 := HealthCheckItem{Key: "breadth_coverage", Title: "持仓分散与估值覆盖", MaxScore: 15}
 	posCount := len(summary.Positions)
 	cov := summary.CoverageRatio * 100.0
+	if accountFilter != "" {
+		scopedCount := 0
+		scopedPriced := 0
+		scopedCost := 0.0
+		scopedPricedCost := 0.0
+		for _, p := range summary.Positions {
+			matched := false
+			lotCost := 0.0
+			if len(p.Lots) > 0 {
+				for _, l := range p.Lots {
+					if strings.EqualFold(l.Account, accountFilter) || strings.EqualFold(l.AccountID, accountFilter) {
+						matched = true
+						lotCost += l.CostBasis
+					}
+				}
+			} else if strings.EqualFold(p.Account, accountFilter) {
+				matched = true
+				lotCost = p.CostBasis
+			}
+			if !matched {
+				continue
+			}
+			scopedCount++
+			scopedCost += lotCost
+			if p.MarketValue != nil && *p.MarketValue > 0 {
+				scopedPriced++
+				scopedPricedCost += lotCost
+			}
+		}
+		posCount = scopedCount
+		if scopedCount > 0 {
+			ratio := float64(scopedPriced) / float64(scopedCount)
+			if scopedCost > 0 {
+				if costCov := scopedPricedCost / scopedCost; costCov < ratio {
+					ratio = costCov
+				}
+			}
+			cov = ratio * 100.0
+		} else {
+			cov = 100.0
+		}
+	}
 	switch {
 	case posCount == 0:
 		c5.Status, c5.Score, c5.ValueText, c5.Advice = "warn", 8, "0 支标的", "当前暂无持仓记录。"
@@ -795,24 +844,74 @@ func bucketSectorLabel(h ETFHolding) string {
 	}
 }
 
+func resolveAccountCash(summary PortfolioSummary, accountFilter string) (float64, bool) {
+	byAcct := summary.CashDetail.ByAccount
+	lookupByAcct := func(key string) (float64, bool) {
+		if key == "" || len(byAcct) == 0 {
+			return 0, false
+		}
+		if c, ok := byAcct[key]; ok {
+			return c, true
+		}
+		for k, v := range byAcct {
+			if strings.EqualFold(k, key) {
+				return v, true
+			}
+		}
+		return 0, false
+	}
+	if c, ok := lookupByAcct(accountFilter); ok {
+		return c, true
+	}
+	for _, a := range summary.AccountDetails {
+		if strings.EqualFold(a.AccountID, accountFilter) || strings.EqualFold(a.AccountLabel, accountFilter) {
+			if c, ok := lookupByAcct(a.AccountLabel); ok {
+				return c, true
+			}
+			if c, ok := lookupByAcct(a.AccountID); ok {
+				return c, true
+			}
+			return a.Cash, true
+		}
+	}
+	for _, p := range summary.Positions {
+		for _, l := range p.Lots {
+			if strings.EqualFold(l.AccountID, accountFilter) || strings.EqualFold(l.Account, accountFilter) {
+				if c, ok := lookupByAcct(l.Account); ok {
+					return c, true
+				}
+				if c, ok := lookupByAcct(l.AccountID); ok {
+					return c, true
+				}
+				if len(byAcct) > 0 {
+					return 0, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
 // inferSectorsFromHoldings derives asset-class/sector exposure for ETFs lacking ETFDist["SECTORS"]
 // (e.g., Treasury/bond ETFs like SGOV/TLT whose SEC N-PORT holdings are non-equity buckets).
+// Requires non-equity aggregate buckets to represent a material share (>= 20%) so a tiny cash
+// sleeve inside a broad equity ETF does not collapse it into a single "US Equity" alert.
 func inferSectorsFromHoldings(holdings []ETFHolding, posMV float64) map[string]float64 {
 	if len(holdings) == 0 || posMV <= 0 {
 		return nil
 	}
 	sumPct := 0.0
-	hasBucket := false
+	bucketPct := 0.0
 	for _, h := range holdings {
 		if h.Pct <= 0 {
 			continue
 		}
 		sumPct += h.Pct
 		if isAggregateAssetBucket(h) {
-			hasBucket = true
+			bucketPct += h.Pct
 		}
 	}
-	if !hasBucket || sumPct < XRayMinPenetrationPct {
+	if sumPct < XRayMinPenetrationPct || bucketPct < sumPct*0.20 {
 		return nil
 	}
 	scale := 1.0

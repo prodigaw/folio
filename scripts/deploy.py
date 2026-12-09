@@ -246,11 +246,13 @@ def _stream_upload_once(local: Path, remote: str, *, proxy: str, expected_sha256
     Avoids Windows OpenSSH 9.5p2 SFTP/scp hang bugs and detects slow/stalled routes early.
     """
     remote_tmp = f"{remote}.part"
+    q_remote = shlex.quote(remote)
+    q_tmp = shlex.quote(remote_tmp)
     remote_cmd = (
-        f"rm -f {remote_tmp} {remote} && "
-        f"cat > {remote_tmp} && "
-        f"mv -f {remote_tmp} {remote} && "
-        f"sha256sum {remote} | awk '{{print $1}}'"
+        f"rm -f {q_tmp} {q_remote} && "
+        f"cat > {q_tmp} && "
+        f"mv -f {q_tmp} {q_remote} && "
+        f"sha256sum {q_remote} | awk '{{print $1}}'"
     )
     proc = subprocess.Popen(
         _base_ssh(proxy) + [f"{USER}@{HOST}", remote_cmd],
@@ -350,7 +352,7 @@ def scp(local: Path, remote: str, *, proxy: str, allow_fallback: bool = True) ->
             errors.append(f"{cand}: {exc}")
             print(f"[WARN] Upload via {_CHANNEL_LABELS.get(cand, cand)} failed: {exc}", flush=True)
             try:
-                ssh(f"rm -f {remote} {remote}.part", proxy=cand, check=False, timeout=15)
+                ssh(f"rm -f {shlex.quote(remote)} {shlex.quote(remote + '.part')}", proxy=cand, check=False, timeout=15)
             except Exception:
                 pass
     raise RuntimeError("All upload channels failed:\n  " + "\n  ".join(errors))
@@ -435,23 +437,32 @@ def cmd_deploy(args) -> int:
     print(f"[INFO] Remote architecture: {arch}")
 
     # 2. Run local frontend & backend test/build gates
+    npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
     if not args.skip_tests:
-        print("[INFO] Running frontend typecheck, tests, and production build...")
-        npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
-        for script_name in ("typecheck", "test", "build"):
+        print("[INFO] Running frontend lint, CSS check, tests, and production build...")
+        for script_name in ("lint", "check:css", "test", "build"):
             rf = subprocess.run([npm_cmd, "run", script_name], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace")
             if rf.returncode != 0:
                 raise RuntimeError(f"Frontend npm run {script_name} failed:\n{rf.stdout}\n{rf.stderr}")
-        print("[ OK ] Frontend typecheck + tests + build passed")
+        print("[ OK ] Frontend lint + check:css + tests + typecheck/build passed")
 
-        print("[INFO] Running Go vet & backend tests...")
+        print("[INFO] Running gofmt, Go vet & backend tests...")
+        rfmt = subprocess.run(["gofmt", "-l", "cmd", "internal"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if rfmt.returncode != 0 or rfmt.stdout.strip():
+            raise RuntimeError(f"Unformatted Go files:\n{rfmt.stdout}\n{rfmt.stderr}")
         rv = subprocess.run(["go", "vet", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if rv.returncode != 0:
             raise RuntimeError(f"go vet failed:\n{rv.stdout}\n{rv.stderr}")
         r = subprocess.run(["go", "test", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode != 0:
             raise RuntimeError(f"Go tests failed:\n{r.stdout}\n{r.stderr}")
-        print("[ OK ] All Go vet & tests passed")
+        print("[ OK ] All gofmt, Go vet & tests passed")
+    elif not args.skip_build:
+        print("[INFO] --skip-tests set; rebuilding frontend production bundle to prevent stale web/dist...")
+        rf = subprocess.run([npm_cmd, "run", "build"], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if rf.returncode != 0:
+            raise RuntimeError(f"Frontend npm run build failed:\n{rf.stdout}\n{rf.stderr}")
+        print("[ OK ] Frontend build passed")
 
     bundle = build_linux_bundle(arch, tag)
 
@@ -484,7 +495,8 @@ fi
 
 # 2b. Hot-backup legacy SQLite DB if present (read-only, never touches original state.db!)
 if [ -f {LEGACY_DIR}/data/state.db ] && [ ! -f {REMOTE_DIR}/data/folio.db ]; then
-  {LEGACY_DIR}/.venv/bin/python -c "import sqlite3; s=sqlite3.connect('file:{LEGACY_DIR}/data/state.db?mode=ro', uri=True); d=sqlite3.connect('{REMOTE_DIR}/backups/legacy-state-{tag}.db'); s.backup(d); d.close(); s.close()"
+  (umask 077 && {LEGACY_DIR}/.venv/bin/python -c "import sqlite3; s=sqlite3.connect('file:{LEGACY_DIR}/data/state.db?mode=ro', uri=True); d=sqlite3.connect('{REMOTE_DIR}/backups/legacy-state-{tag}.db'); s.backup(d); d.close(); s.close()")
+  chmod 600 {REMOTE_DIR}/backups/legacy-state-{tag}.db
   echo "[ OK ] Hot-backed up legacy state.db"
 fi
 
@@ -720,26 +732,48 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
         print("STDERR:\n", r.stderr)
         return r.returncode
 
+    local_kv = {}
+    for line in r.stdout.splitlines():
+        if "=" in line and line.split("=", 1)[0].strip() in ("SPA_COCKPIT", "UNUSUAL_STATUS", "HEALTH"):
+            k, v = line.split("=", 1)
+            local_kv[k.strip()] = v.strip()
+    local_failures = []
+    if local_kv.get("SPA_COCKPIT") != "200":
+        local_failures.append(f"SPA_COCKPIT={local_kv.get('SPA_COCKPIT')!r}")
+    if local_kv.get("UNUSUAL_STATUS") != "404":
+        local_failures.append(f"UNUSUAL_STATUS={local_kv.get('UNUSUAL_STATUS')!r}")
+    if '"ok":true' not in local_kv.get("HEALTH", ""):
+        local_failures.append(f"HEALTH={local_kv.get('HEALTH')!r}")
+    if local_failures:
+        print("[FAIL] Local endpoint assertions failed: " + "; ".join(local_failures) + " — rolling back...", file=sys.stderr)
+        try:
+            _rollback_with_backup(proxy=proxy, tag=tag)
+        except Exception as rb_exc:
+            print(f"[WARN] Automatic rollback error: {rb_exc}", file=sys.stderr)
+        return 1
+
     # Verify external public HTTPS URL via reverse proxy if configured
     base_url = PUBLIC_URL.rstrip("/")
     if not base_url:
         print("[INFO] DEPLOY_PUBLIC_URL not set; skipping external HTTPS check.", flush=True)
         return 0
     print(f"[INFO] Verifying public HTTPS endpoint {base_url} ...", flush=True)
+    q_pub = shlex.quote(base_url)
     pub_cmd = (
-        "echo PUB_COCKPIT=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/cockpit); "
-        "echo PUB_SEC_TXT=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/.well-known/security.txt); "
-        "echo PUB_HEALTH=$(curl -s --max-time 15 __PUB__/api/v1/health); "
-        "echo PUB_SESSION=$(curl -s --max-time 15 __PUB__/api/v1/auth/session); "
-        "echo PUB_UNUSUAL=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/api/v1/unusual); "
-        "echo PUB_BENCH=$(curl -s --max-time 15 __PUB__/api/v1/benchmarks/pulse | head -c 160); "
-        "echo PUB_TAXLOTS=$(curl -s --max-time 15 '__PUB__/api/v1/ledger/tax-lots?method=hifo' | head -c 160); "
-        "echo PUB_RESEARCH=$(curl -s --max-time 15 __PUB__/api/v1/research/NVDA/overview | head -c 160); "
-        "echo PUB_RADAR=$(curl -s --max-time 15 __PUB__/api/v1/radar/feed | head -c 160); "
-        "echo PUB_DOWNLOAD=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' __PUB__/static/download/latest.json); "
+        f"PUB={q_pub}; "
+        "echo PUB_COCKPIT=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' \"$PUB/cockpit\"); "
+        "echo PUB_SEC_TXT=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' \"$PUB/.well-known/security.txt\"); "
+        "echo PUB_HEALTH=$(curl -s --max-time 15 \"$PUB/api/v1/health\"); "
+        "echo PUB_SESSION=$(curl -s --max-time 15 \"$PUB/api/v1/auth/session\"); "
+        "echo PUB_UNUSUAL=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' \"$PUB/api/v1/unusual\"); "
+        "echo PUB_BENCH=$(curl -s --max-time 15 \"$PUB/api/v1/benchmarks/pulse\" | head -c 160); "
+        "echo PUB_TAXLOTS=$(curl -s --max-time 15 \"$PUB/api/v1/ledger/tax-lots?method=hifo\" | head -c 160); "
+        "echo PUB_RESEARCH=$(curl -s --max-time 15 \"$PUB/api/v1/research/NVDA/overview\" | head -c 160); "
+        "echo PUB_RADAR=$(curl -s --max-time 15 \"$PUB/api/v1/radar/feed\" | head -c 160); "
+        "echo PUB_DOWNLOAD=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' \"$PUB/static/download/latest.json\"); "
         "echo '--- PUB_SSE_RAW ---'; "
-        "curl -sNi --max-time 4 __PUB__/api/v1/stream 2>/dev/null | head -n 25 || true"
-    ).replace("__PUB__", base_url)
+        "curl -sNi --max-time 4 \"$PUB/api/v1/stream\" 2>/dev/null | head -n 25 || true"
+    )
     pub = ssh(
         pub_cmd,
         proxy=proxy,
@@ -766,10 +800,38 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
     if kv.get("PUB_UNUSUAL") != "404":
         pub_failures.append(f"PUB_UNUSUAL={kv.get('PUB_UNUSUAL')!r} (expected '404')")
     if pub_failures:
-        print("[FAIL] Public HTTPS verification failed: " + "; ".join(pub_failures), file=sys.stderr)
+        print("[FAIL] Public HTTPS verification failed: " + "; ".join(pub_failures) + " — rolling back...", file=sys.stderr)
+        try:
+            _rollback_with_backup(proxy=proxy, tag=tag)
+        except Exception as rb_exc:
+            print(f"[WARN] Automatic rollback error: {rb_exc}", file=sys.stderr)
         return 1
     print("[ OK ] Public HTTPS verification passed (cockpit=200, health=ok, unusual=404)", flush=True)
     return 0
+
+
+def _rollback_with_backup(*, proxy: str, tag: str) -> None:
+    q_dir = shlex.quote(REMOTE_DIR)
+    q_tag = shlex.quote(tag)
+    r = ssh(
+        f"DIR={q_dir}; TAG={q_tag}; "
+        "CUR=$(readlink -f \"$DIR/current\" 2>/dev/null || true); "
+        "PREV=$(ls -1dt \"$DIR\"/releases/* | grep -vxF \"$CUR\" | head -n 1 || true); "
+        "if [ -z \"$PREV\" ]; then echo '[FAIL] No previous release found' >&2; exit 1; fi; "
+        "sudo systemctl stop folio-v3 || true; "
+        "ln -sfn \"$PREV\" \"$DIR/current\"; "
+        "basename \"$PREV\" > \"$DIR/VERSION\"; "
+        "if [ -f \"$DIR/backups/folio-db-pre-$TAG.db\" ]; then "
+        "  cp -f \"$DIR/backups/folio-db-pre-$TAG.db\" \"$DIR/data/folio.db\"; "
+        "  rm -f \"$DIR/data/folio.db-wal\" \"$DIR/data/folio.db-shm\"; "
+        "  chmod 600 \"$DIR/data/folio.db\"; "
+        "fi; "
+        "sudo systemctl start folio-v3; sleep 2; "
+        "echo ROLLBACK_ACTIVE=$(systemctl is-active folio-v3); "
+        "echo ROLLBACK_VERSION=$(cat \"$DIR/VERSION\")",
+        proxy=proxy,
+    )
+    print(r.stdout.strip(), flush=True)
 
 
 def cmd_rollback_prev(args) -> int:
@@ -826,6 +888,7 @@ def main() -> int:
     ap.add_argument("command", choices=["inspect", "deploy", "rollback-prev", "rollback-legacy", "status"])
     ap.add_argument("--proxy", choices=["auto", "none", "socks5", "jp"], default="auto")
     ap.add_argument("--skip-tests", action="store_true")
+    ap.add_argument("--skip-build", action="store_true", help="Only effective with --skip-tests; reuse existing web/dist")
     args = ap.parse_args()
     if not HOST:
         raise SystemExit(

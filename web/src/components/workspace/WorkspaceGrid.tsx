@@ -127,19 +127,22 @@ export const WorkspaceGrid: React.FC<{
   const widgets = editMode || !filterWidget ? allWidgets : allWidgets.filter(filterWidget);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
+  const gridDropHandledRef = useRef(false);
   const [catalogNames, setCatalogNames] = useState<Partial<Record<WidgetType, string>> | null>(null);
 
   useEffect(() => {
     if (!editMode || catalogNames) return;
     let active = true;
-    void import('../../context/workspaceLayoutCatalog').then((mod) => {
-      if (!active) return;
-      const map: Partial<Record<WidgetType, string>> = {};
-      for (const item of mod.WIDGET_CATALOG) {
-        map[item.type] = item.name;
-      }
-      setCatalogNames(map);
-    });
+    void import('../../context/workspaceLayoutCatalog')
+      .then((mod) => {
+        if (!active) return;
+        const map: Partial<Record<WidgetType, string>> = {};
+        for (const item of mod.WIDGET_CATALOG) {
+          map[item.type] = item.name;
+        }
+        setCatalogNames(map);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -292,12 +295,27 @@ export const WorkspaceGrid: React.FC<{
                 editMode={editMode}
                 isDragging={dragId === widget.id}
                 isDropTarget={overId === widget.id && dragId !== null && dragId !== widget.id}
-                onDragStart={() => setDragId(widget.id)}
+                onDragStart={() => {
+                  gridDropHandledRef.current = false;
+                  setDragId(widget.id);
+                }}
                 onDragOver={() => {
                   if (dragId && dragId !== widget.id) setOverId(widget.id);
                 }}
-                onDragEnd={() => {
+                onDropCommit={() => {
+                  gridDropHandledRef.current = true;
                   if (dragId && overId && dragId !== overId) {
+                    reorderWidgets(page, dragId, overId);
+                  }
+                  setDragId(null);
+                  setOverId(null);
+                }}
+                onDragEnd={(cancelled) => {
+                  if (gridDropHandledRef.current) {
+                    gridDropHandledRef.current = false;
+                    return;
+                  }
+                  if (!cancelled && dragId && overId && dragId !== overId) {
                     reorderWidgets(page, dragId, overId);
                   }
                   setDragId(null);
@@ -338,7 +356,8 @@ const WidgetFrame: React.FC<{
   isDropTarget: boolean;
   onDragStart: () => void;
   onDragOver: () => void;
-  onDragEnd: () => void;
+  onDropCommit: () => void;
+  onDragEnd: (cancelled: boolean) => void;
   onMove: (dir: -1 | 1) => void;
   onEdit: () => void;
   onDuplicate: () => void;
@@ -357,6 +376,7 @@ const WidgetFrame: React.FC<{
   isDropTarget,
   onDragStart,
   onDragOver,
+  onDropCommit,
   onDragEnd,
   onMove,
   onEdit,
@@ -367,7 +387,6 @@ const WidgetFrame: React.FC<{
 }) => {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const cleanupResizeRef = useRef<(() => void) | null>(null);
-  const dropHandledRef = useRef(false);
   const [liveHeight, setLiveHeight] = useState<number | null>(null);
   const [liveSpan, setLiveSpan] = useState<WidgetSpan | null>(null);
 
@@ -471,7 +490,6 @@ const WidgetFrame: React.FC<{
       draggable={editMode}
       onDragStart={(e) => {
         if (!editMode) return;
-        dropHandledRef.current = false;
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', widget.id);
         onDragStart();
@@ -484,15 +502,10 @@ const WidgetFrame: React.FC<{
       onDrop={(e) => {
         if (!editMode) return;
         e.preventDefault();
-        dropHandledRef.current = true;
-        onDragEnd();
+        onDropCommit();
       }}
-      onDragEnd={() => {
-        if (dropHandledRef.current) {
-          dropHandledRef.current = false;
-          return;
-        }
-        onDragEnd();
+      onDragEnd={(e) => {
+        onDragEnd(e.dataTransfer?.dropEffect === 'none');
       }}
       className={`workspace-widget-container relative min-w-0 flex flex-col transition-all ${getSpanClass(activeSpan)} ${
         editMode ? 'workspace-widget-editing p-1.5' : ''
@@ -624,8 +637,7 @@ const WidgetFrame: React.FC<{
                 onClick={onDuplicate}
                 title="复制组件"
                 aria-label="复制组件"
-                className="press inline-flex h-6 w-6 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer"
-                style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+                className="press inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
               >
                 <Copy className="h-3 w-3" />
               </button>
@@ -636,8 +648,7 @@ const WidgetFrame: React.FC<{
               onClick={() => onUpdate({ collapsed: !widget.collapsed })}
               title={widget.collapsed ? '展开组件' : '折叠组件'}
               aria-label={widget.collapsed ? '展开组件' : '折叠组件'}
-              className="press inline-flex h-6 w-6 items-center justify-center rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer"
-              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)' }}
+              className="press inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
             >
               {widget.collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
             </button>

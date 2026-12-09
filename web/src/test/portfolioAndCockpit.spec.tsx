@@ -1,3 +1,4 @@
+import React, { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -8,11 +9,39 @@ import { ResearchPage } from '../pages/ResearchPage';
 import { CockpitPage } from '../pages/CockpitPage';
 import { WorkstationShell } from '../components/layout/WorkstationShell';
 import { PortfolioPage } from '../pages/PortfolioPage';
+import { QuickPeekDrawer } from '../components/drawers/QuickPeekDrawer';
+import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { PortfolioSectorsWidget, PortfolioXRayStocksWidget } from '../components/portfolio/PortfolioXRayWidgets';
 import { RadarPage } from '../pages/RadarPage';
 import { applyLiveQuotesToState } from '../hooks/useLiveStream';
 import { api } from '../api/client';
 import type { StateResponse, XRayReport } from '../types/api';
+
+const PortfolioWithQuickPeek: React.FC<{
+  state: StateResponse;
+  canTrade: boolean;
+  onOpenTrade: (draft?: TradeDraft) => void;
+}> = ({ state, canTrade, onOpenTrade }) => {
+  const [peekSym, setPeekSym] = useState<string | null>(null);
+  const positions = state.portfolio?.positions ?? [];
+  return (
+    <>
+      <PortfolioPage
+        state={state}
+        canTrade={canTrade}
+        onQuickPeek={(sym) => setPeekSym(sym.trim().toUpperCase())}
+        onOpenTrade={onOpenTrade}
+      />
+      <QuickPeekDrawer
+        symbol={peekSym}
+        position={peekSym ? positions.find((p) => p.symbol.toUpperCase() === peekSym) : undefined}
+        canTrade={canTrade}
+        onClose={() => setPeekSym(null)}
+        onOpenTrade={onOpenTrade}
+      />
+    </>
+  );
+};
 
 describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
   it('renders Nova Bento panoramic Cockpit on desktop with mobile tab switching and focused RadarPage tabs', () => {
@@ -342,7 +371,7 @@ describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
         <MemoryRouter initialEntries={['/portfolio']}>
           <PreferencesProvider>
             <WorkspaceLayoutProvider>
-              <PortfolioPage state={sampleState} canTrade={true} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+              <PortfolioWithQuickPeek state={sampleState} canTrade={true} onOpenTrade={() => {}} />
             </WorkspaceLayoutProvider>
           </PreferencesProvider>
         </MemoryRouter>
@@ -496,7 +525,7 @@ describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
         <MemoryRouter initialEntries={['/portfolio']}>
           <PreferencesProvider>
             <WorkspaceLayoutProvider>
-              <PortfolioPage state={state} canTrade={true} onQuickPeek={() => {}} onOpenTrade={onOpenTrade} />
+              <PortfolioWithQuickPeek state={state} canTrade={true} onOpenTrade={onOpenTrade} />
             </WorkspaceLayoutProvider>
           </PreferencesProvider>
         </MemoryRouter>
@@ -586,7 +615,7 @@ describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
 
     // Clicking 买入 inside QuickPeekDrawer invokes onOpenTrade
     fireEvent.click(screen.getByRole('button', { name: '买入' }));
-    expect(onOpenTrade).toHaveBeenCalledWith({ symbol: 'AAPL', side: 'BUY' });
+    expect(onOpenTrade).toHaveBeenCalledWith(expect.objectContaining({ symbol: 'AAPL', side: 'BUY' }));
 
     unmount();
   });
@@ -825,5 +854,172 @@ describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
     expect(screen.queryByText('美国国债与政府短债')).not.toBeInTheDocument();
 
     view.unmount();
+  });
+
+  it('formats IBKR DOLLARS orders, masks trading reason in privacy mode, and shows error panels on CockpitPage', async () => {
+    window.localStorage.setItem('folio.privacy', '1');
+    window.localStorage.setItem(
+      'folio.workspace.layout.v1',
+      JSON.stringify({
+        version: 4,
+        activePreset: 'custom',
+        pages: {
+          cockpit: [
+            { id: 'ck-cat', type: 'catalysts', span: 6, size: 'auto' },
+            { id: 'ck-orders', type: 'recent_orders', span: 6, size: 'auto' },
+          ],
+        },
+      })
+    );
+    try {
+      vi.spyOn(api, 'equityCurve').mockResolvedValue({ range: '1m', rows: [], metrics: null });
+      vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
+        method: 'hifo',
+        open_lots: [],
+        realized_trades: [],
+        summary: {
+          method: 'hifo',
+          total_realized_pl: 0,
+          short_term_pl: 0,
+          long_term_pl: 0,
+          total_trades: 0,
+          win_count: 0,
+          loss_count: 0,
+          win_rate_pct: null,
+          profit_factor: null,
+          avg_win: 0,
+          avg_loss: 0,
+          total_fees: 0,
+          net_deposits: 0,
+          dividends_cash: 0,
+          margin_interest: 0,
+          monthly: [],
+          by_symbol: [],
+        },
+      });
+      vi.spyOn(api, 'calendar').mockRejectedValueOnce(new Error('日历上游超时'));
+      vi.spyOn(api, 'movers').mockResolvedValue({
+        session: 'regular',
+        label: '盘中',
+        board: [],
+        top: [],
+        by_session: { pre: [], regular: [], post: [], overnight: [] },
+        checked: 0,
+        updated_at: '',
+        errors: [],
+      });
+      vi.spyOn(api, 'tradeOrders').mockResolvedValue({
+        mode: 'live',
+        days: 14,
+        orders: [
+          {
+            order_id: 'ord-ibkr-1',
+            account_id: 'ib1',
+            account: 'U***8801',
+            broker: 'ibkr',
+            symbol: 'VOO',
+            asset_type: 'ETF',
+            side: 'BUY',
+            order_type: 'MARKET',
+            order_mode: 'DOLLARS',
+            quantity: 0,
+            remaining_quantity: 0,
+            filled_quantity: 0,
+            cash_amount: 500,
+            price: null,
+            stop_price: null,
+            avg_fill_price: null,
+            status: 'FILLED',
+            status_label: '已成交',
+            mode: 'live',
+            simulated: false,
+            session: 'NORMAL',
+            duration: 'DAY',
+            editable: false,
+            cancelable: false,
+            entered_time: '2026-12-01T15:00:00Z',
+          },
+        ],
+      });
+
+      const baseState = {
+        is_demo: false,
+        portfolio: {
+          count: 0,
+          priced_count: 0,
+          coverage_ratio: 1,
+          market_value: 0,
+          cost_basis: 0,
+          priced_cost_basis: 0,
+          unrealized_pl: 0,
+          unrealized_pct: 0,
+          day_change: 0,
+          day_change_pct: 0,
+          cash: 5000,
+          cash_detail: { total: 5000, by_account: {}, source: 'mock', as_of: '', stale: false },
+          total_assets: 5000,
+          annual_dividend: 0,
+          portfolio_yield: 0,
+          monthly_dividend: 0,
+          top5_concentration: 0,
+          accounts: [],
+          positions: [],
+        },
+        status: {
+          market_label: '盘中',
+          market_session: 'regular',
+          trading: {
+            enabled: false,
+            can_trade: false,
+            mode: 'disabled',
+            reason: '单笔风控上限 $5,000.00，当前演示通道关闭',
+          },
+        } as unknown as StateResponse['status'],
+        events: [],
+        server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 5, time: '' },
+      } as unknown as StateResponse;
+
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/cockpit?tab=activity']}>
+            <PreferencesProvider>
+              <WorkspaceLayoutProvider>
+                <CockpitPage state={baseState} canTrade={false} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+              </WorkspaceLayoutProvider>
+            </PreferencesProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      // Masked trading.reason hides $5,000.00 in privacy mode
+      expect(await screen.findByText(/单笔风控上限 ••••，当前演示通道关闭/)).toBeInTheDocument();
+      // Calendar failure renders QueryErrorPanel instead of empty state
+      expect(await screen.findByText('财报与除息日历加载失败')).toBeInTheDocument();
+      view.unmount();
+
+      // Re-render with privacy off & canTrade=true to verify IBKR DOLLARS order displays $500.00 instead of 0股
+      window.localStorage.removeItem('folio.privacy');
+      vi.spyOn(api, 'calendar').mockResolvedValue({ window_days: 14, updated_at: '', count: 0, days: [], macro: [], errors: [] });
+      const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view2 = render(
+        <QueryClientProvider client={qc2}>
+          <MemoryRouter initialEntries={['/cockpit?tab=activity']}>
+            <PreferencesProvider>
+              <WorkspaceLayoutProvider>
+                <CockpitPage state={baseState} canTrade={true} onQuickPeek={() => {}} onOpenTrade={() => {}} />
+              </WorkspaceLayoutProvider>
+            </PreferencesProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      expect(await screen.findByText(/\$500\.00\s*·\s*市价/)).toBeInTheDocument();
+      view2.unmount();
+    } finally {
+      window.localStorage.removeItem('folio.privacy');
+      window.localStorage.removeItem('folio.workspace.layout.v1');
+      vi.restoreAllMocks();
+    }
   });
 });

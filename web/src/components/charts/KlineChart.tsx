@@ -118,6 +118,8 @@ export const KlineChart: React.FC<{
 }) => {
   const {
     resolvedTheme,
+    activeSkin,
+    accentPreset,
     updown,
     privacy,
     klineRange,
@@ -173,6 +175,7 @@ export const KlineChart: React.FC<{
   const pendingZoomRef = useRef<number | 'ytd' | 'all' | null>(null);
   const selectedDrawingIdRef = useRef<string | null>(null);
   const pendingDrawIdRef = useRef<string | null>(null);
+  const suppressDrawingPersistRef = useRef<boolean>(false);
   const styleEffectInitializedRef = useRef<boolean>(false);
   const crosshairPctBadgeRef = useRef<CrosshairPctBadgeHandle | null>(null);
   const ohlcStripRef = useRef<HoverOhlcStripHandle | null>(null);
@@ -231,6 +234,18 @@ export const KlineChart: React.FC<{
         setViewportWidth(containerRef.current?.clientWidth || window.innerWidth);
       });
     };
+    const el = containerRef.current;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      if (el.clientWidth > 0) {
+        setViewportWidth(el.clientWidth);
+      }
+      const ro = new ResizeObserver(onResize);
+      ro.observe(el);
+      return () => {
+        ro.disconnect();
+        if (raf !== null) window.cancelAnimationFrame(raf);
+      };
+    }
     window.addEventListener('resize', onResize, { passive: true });
     return () => {
       window.removeEventListener('resize', onResize);
@@ -480,11 +495,12 @@ export const KlineChart: React.FC<{
 
   // Helper: persist all completed user drawings for the active symbol
   const persistCurrentDrawings = useCallback(
-    (chart: Chart | null, sym: string) => {
+    (chart: Chart | null, sym: string, excludeId?: string) => {
       if (!chart || !sym) return;
       const list = chart.getOverlays({ groupId: USER_DRAW_GROUP });
       const serializable: PersistedDrawing[] = [];
       for (const ov of list) {
+        if (excludeId && ov.id === excludeId) continue;
         if (!ov.points || ov.points.length === 0) continue;
         // Skip unfinished drawing in progress
         if (ov.id === pendingDrawIdRef.current) continue;
@@ -988,7 +1004,9 @@ export const KlineChart: React.FC<{
         high: Math.max(last.high, px),
         low: last.low > 0 ? Math.min(last.low, px) : px,
       };
-      list[list.length - 1] = updated;
+      const nextList = list.slice();
+      nextList[nextList.length - 1] = updated;
+      barsRef.current = nextList;
       cb(updated);
       if (activeCrosshairYRef.current !== null) {
         syncCrosshairPctBadge(activeCrosshairYRef.current);
@@ -1002,7 +1020,12 @@ export const KlineChart: React.FC<{
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !hasBars) return;
-    chart.removeOverlay({ groupId: USER_DRAW_GROUP });
+    suppressDrawingPersistRef.current = true;
+    try {
+      chart.removeOverlay({ groupId: USER_DRAW_GROUP });
+    } finally {
+      suppressDrawingPersistRef.current = false;
+    }
     selectedDrawingIdRef.current = null;
     pendingDrawIdRef.current = null;
     setActiveDrawTool(null);
@@ -1040,14 +1063,15 @@ export const KlineChart: React.FC<{
         onPressedMoveEnd: () => {
           persistCurrentDrawings(chart, symbol);
         },
-        onRemoved: () => {
-          persistCurrentDrawings(chart, symbol);
+        onRemoved: ({ overlay }) => {
+          if (suppressDrawingPersistRef.current) return;
+          persistCurrentDrawings(chart, symbol, overlay?.id);
         },
       });
     }
     setDrawingCount(saved.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, bars.length > 0]);
+  }, [symbol, hasBars]);
 
   // 2d. Toggle visibility of user drawings cleanly
   useEffect(() => {
@@ -1066,7 +1090,12 @@ export const KlineChart: React.FC<{
       if (e.key === 'Escape') {
         if (indicatorModalOpen || hasOpenOverlay()) return;
         if (pendingDrawIdRef.current && chartRef.current) {
-          chartRef.current.removeOverlay({ id: pendingDrawIdRef.current });
+          suppressDrawingPersistRef.current = true;
+          try {
+            chartRef.current.removeOverlay({ id: pendingDrawIdRef.current });
+          } finally {
+            suppressDrawingPersistRef.current = false;
+          }
           pendingDrawIdRef.current = null;
           setActiveDrawTool(null);
           return;
@@ -1081,8 +1110,13 @@ export const KlineChart: React.FC<{
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingIdRef.current && chartRef.current) {
         const id = selectedDrawingIdRef.current;
         selectedDrawingIdRef.current = null;
-        chartRef.current.removeOverlay({ id });
-        persistCurrentDrawings(chartRef.current, symbol);
+        suppressDrawingPersistRef.current = true;
+        try {
+          chartRef.current.removeOverlay({ id });
+        } finally {
+          suppressDrawingPersistRef.current = false;
+        }
+        persistCurrentDrawings(chartRef.current, symbol, id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1148,7 +1182,7 @@ export const KlineChart: React.FC<{
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedTheme, updown, fixedYAxisWidth, resolvedTimezone, klineStyle, isTimeShare, effectiveScale, prevClose]);
+  }, [resolvedTheme, activeSkin, accentPreset, updown, fixedYAxisWidth, resolvedTimezone, klineStyle, isTimeShare, effectiveScale, prevClose]);
 
 
   // 4. Sync main-pane indicators (MA/EMA/BOLL/VWAP/COMPARE), Volume pane, Sub-pane 1, and optional Sub-pane 2
@@ -1181,6 +1215,8 @@ export const KlineChart: React.FC<{
     activeCompareSymbol,
     compareBars,
     resolvedTheme,
+    activeSkin,
+    accentPreset,
     updown,
     hasBars,
   ]);
@@ -1237,18 +1273,27 @@ export const KlineChart: React.FC<{
     klineSettings.sessionBands,
     klineSettings.prevCloseLine,
     resolvedTheme,
+    activeSkin,
+    accentPreset,
     updown,
   ]);
 
   const handleStartDrawing = (toolId: string) => {
     const chart = chartRef.current;
     if (!chart) return;
-    // If clicking same active tool again, cancel it
-    if (activeDrawTool === toolId && pendingDrawIdRef.current) {
-      chart.removeOverlay({ id: pendingDrawIdRef.current });
+    // Always clean up any unfinished pending overlay before cancelling or switching directly to another tool
+    if (pendingDrawIdRef.current) {
+      suppressDrawingPersistRef.current = true;
+      try {
+        chart.removeOverlay({ id: pendingDrawIdRef.current });
+      } finally {
+        suppressDrawingPersistRef.current = false;
+      }
       pendingDrawIdRef.current = null;
-      setActiveDrawTool(null);
-      return;
+      if (activeDrawTool === toolId) {
+        setActiveDrawTool(null);
+        return;
+      }
     }
     setDrawingsHidden(false);
     setActiveDrawTool(toolId);
@@ -1283,8 +1328,9 @@ export const KlineChart: React.FC<{
       onPressedMoveEnd: () => {
         persistCurrentDrawings(chart, symbol);
       },
-      onRemoved: () => {
-        persistCurrentDrawings(chart, symbol);
+      onRemoved: ({ overlay }) => {
+        if (suppressDrawingPersistRef.current) return;
+        persistCurrentDrawings(chart, symbol, overlay?.id);
       },
     });
     pendingDrawIdRef.current = typeof createdId === 'string' ? createdId : null;
@@ -1296,18 +1342,28 @@ export const KlineChart: React.FC<{
     const list = chart.getOverlays({ groupId: USER_DRAW_GROUP });
     if (list.length === 0) return;
     const lastOv = list[list.length - 1];
-    chart.removeOverlay({ id: lastOv.id });
+    suppressDrawingPersistRef.current = true;
+    try {
+      chart.removeOverlay({ id: lastOv.id });
+    } finally {
+      suppressDrawingPersistRef.current = false;
+    }
     if (pendingDrawIdRef.current === lastOv.id) {
       pendingDrawIdRef.current = null;
       setActiveDrawTool(null);
     }
-    persistCurrentDrawings(chart, symbol);
+    persistCurrentDrawings(chart, symbol, lastOv.id);
   };
 
   const handleClearDrawings = () => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.removeOverlay({ groupId: USER_DRAW_GROUP });
+    suppressDrawingPersistRef.current = true;
+    try {
+      chart.removeOverlay({ groupId: USER_DRAW_GROUP });
+    } finally {
+      suppressDrawingPersistRef.current = false;
+    }
     pendingDrawIdRef.current = null;
     selectedDrawingIdRef.current = null;
     setDrawingCount(0);
@@ -1469,8 +1525,7 @@ export const KlineChart: React.FC<{
                 key={win.id}
                 type="button"
                 onClick={() => handleQuickZoom(win.days)}
-                className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                style={{ color: 'var(--text-muted)' }}
+                className="press h-6 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap cursor-pointer text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
               >
                 {win.label}
               </button>

@@ -58,7 +58,16 @@ func isCloudflareIP(ipStr string) bool {
 	return false
 }
 
+var trustedProxyCache sync.Map // map[string][]*net.IPNet
+
 func parseTrustedProxies(trustedProxies []string) []*net.IPNet {
+	if len(trustedProxies) == 0 {
+		return nil
+	}
+	cacheKey := strings.Join(trustedProxies, "\x00")
+	if cached, ok := trustedProxyCache.Load(cacheKey); ok {
+		return cached.([]*net.IPNet)
+	}
 	nets := make([]*net.IPNet, 0, len(trustedProxies))
 	for _, raw := range trustedProxies {
 		s := strings.TrimSpace(raw)
@@ -79,6 +88,7 @@ func parseTrustedProxies(trustedProxies []string) []*net.IPNet {
 			nets = append(nets, cidr)
 		}
 	}
+	trustedProxyCache.Store(cacheKey, nets)
 	return nets
 }
 
@@ -175,6 +185,22 @@ func RemotePeerIP(r *http.Request) string {
 	return stripIPPort(r.RemoteAddr)
 }
 
+func rightmostForwardedValue(r *http.Request, header string) string {
+	if r == nil {
+		return ""
+	}
+	vals := r.Header.Values(header)
+	for i := len(vals) - 1; i >= 0; i-- {
+		parts := strings.Split(vals[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			if s := strings.TrimSpace(parts[j]); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
 // IsSecureRequest reports whether the request arrived over HTTPS directly or via a trusted reverse proxy.
 func IsSecureRequest(r *http.Request, trustedProxies []string) bool {
 	if r == nil {
@@ -191,11 +217,8 @@ func IsSecureRequest(r *http.Request, trustedProxies []string) bool {
 	if !ipInNets(peer, trustedNets) {
 		return false
 	}
-	if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
-		first := strings.ToLower(strings.TrimSpace(strings.Split(xfp, ",")[0]))
-		if first == "https" {
-			return true
-		}
+	if xfp := strings.ToLower(rightmostForwardedValue(r, "X-Forwarded-Proto")); xfp == "https" {
+		return true
 	}
 	if cfvRaw := strings.TrimSpace(r.Header.Get("CF-Visitor")); cfvRaw != "" {
 		var cfv struct {
@@ -444,7 +467,11 @@ func (l *RequestRateLimiter) AllowAndRecordN(ip string, cost int) (bool, int) {
 
 	list := pruneTimes(l.hits[key], cutoff)
 	if len(list)+cost > l.maxReqs {
-		l.hits[key] = list
+		if len(list) == 0 {
+			delete(l.hits, key)
+		} else {
+			l.hits[key] = list
+		}
 		retryAfter := 1
 		if len(list) > 0 {
 			retryAfter = int(l.window.Seconds() - now.Sub(list[0]).Seconds())

@@ -153,7 +153,7 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 					kbars, err = s.schwabCli.GetPriceHistory(bgCtx, sym, 2, 260, false)
 				}
 				if (err != nil || len(kbars) == 0) && s.moomooCli != nil && s.moomooCli.Enabled() {
-					kbars, err = s.moomooCli.Klines(bgCtx, "US."+sym, 2, 260, s.clock.NowET().Format("2006-01-02"), false)
+					kbars, err = s.moomooCli.Klines(bgCtx, "US."+sym, 2, 260, s.nowETDate(), false)
 				}
 				if err == nil && len(kbars) > 0 {
 					bBars := make([]domain.BenchmarkBar, 0, len(kbars))
@@ -219,25 +219,42 @@ func (s *Service) GetPulse(ctx context.Context) []PulseItem {
 	}
 	if len(cached) > 0 {
 		// Stale-While-Revalidate: return cached pulse immediately and refresh asynchronously via singleflight.
-		go func() {
+		s.goBackground("pulse-swr", func(parentCtx context.Context) {
 			_, _, _ = s.benchSF.Do("pulse", func() (any, error) {
-				bgCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				bgCtx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
 				defer cancel()
 				return s.RefreshBenchmarks(bgCtx), nil
 			})
-		}()
+		})
 		return cached
 	}
-	// Cold cache: coalesce concurrent callers via singleflight with bounded timeout.
-	v, _, _ := s.benchSF.Do("pulse", func() (any, error) {
-		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		return s.RefreshBenchmarks(fetchCtx), nil
+	// Cold cache: wait via DoChan so RefreshBenchmarks' 30s WithoutCancel cannot defeat the 5s timeout (e.g. SSE handshake).
+	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resCh := s.benchSF.DoChan("pulse", func() (any, error) {
+		parentCtx, done, ok := s.tryAcquireBG()
+		if !ok {
+			return nil, nil
+		}
+		defer done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("pulse refresh panicked", "recover", rec)
+			}
+		}()
+		rCtx, rCancel := context.WithTimeout(parentCtx, 8*time.Second)
+		defer rCancel()
+		return s.RefreshBenchmarks(rCtx), nil
 	})
-	if items, ok := v.([]PulseItem); ok && len(items) > 0 {
-		return items
+	select {
+	case res := <-resCh:
+		if items, ok := res.Val.([]PulseItem); ok && len(items) > 0 {
+			return append([]PulseItem(nil), items...)
+		}
+		return nil
+	case <-fetchCtx.Done():
+		return nil
 	}
-	return nil
 }
 
 // pickStrictSessionPrice selects ONLY a true active-session trade price without falling back

@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -226,7 +227,20 @@ func TestMigrateScientificBrokerIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Re-open triggers migrateScientificBrokerIDs()
+	// Simulate upgrading a pre-v8 database so migrateScientificBrokerIDs() runs once on v8 upgrade.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("PRAGMA user_version = 7"); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open triggers migrateScientificBrokerIDs() on v7 -> v8 upgrade.
 	st2, err := sqlite.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -594,5 +608,73 @@ func TestGetFundamentalsLitePreservesRecentDivHistory(t *testing.T) {
 	}
 	if len(avgo.DivHistory) != 1 || avgo.DivHistory[0].PayDate != recentPay {
 		t.Fatalf("expected only recent 18m div_history preserved in lite mode, got %+v", avgo.DivHistory)
+	}
+}
+
+func TestListAllBrokerTransactionsNoTruncationAndUniqueIdemKey(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Insert 1,050 transactions and confirm ListAllBrokerTransactions returns all 1,050 in ASC order (no 1000-row truncation)
+	const totalTxs = 1050
+	batch := make([]domain.BrokerTransaction, 0, totalTxs)
+	base := time.Date(2025, 1, 1, 14, 30, 0, 0, time.UTC)
+	for i := 0; i < totalTxs; i++ {
+		ts := base.Add(time.Duration(i) * time.Minute)
+		batch = append(batch, domain.BrokerTransaction{
+			TxID:      fmt.Sprintf("schwab:tx-%04d", i),
+			Broker:    "schwab",
+			AccountID: "acct-1",
+			TxType:    "TRADE",
+			Symbol:    "VOO",
+			Side:      "BUY",
+			Quantity:  0.1,
+			Price:     500,
+			NetAmount: -50,
+			TradeDate: ts.Format("2006-01-02"),
+			TxTime:    ts.Format(time.RFC3339),
+		})
+	}
+	if err := st.UpsertBrokerTransactions(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	all, err := st.ListAllBrokerTransactions(ctx, "acct-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != totalTxs {
+		t.Fatalf("ListAllBrokerTransactions truncated: got %d want %d", len(all), totalTxs)
+	}
+	if all[0].TxID != "schwab:tx-0000" || all[totalTxs-1].TxID != fmt.Sprintf("schwab:tx-%04d", totalTxs-1) {
+		t.Fatalf("ListAllBrokerTransactions expected ASC order, got first=%s last=%s", all[0].TxID, all[totalTxs-1].TxID)
+	}
+
+	// 2. Partial UNIQUE index idx_trade_orders_idem enforces uniqueness on non-empty idempotency_key while allowing multiple empty keys
+	if err := st.SaveTradeOrder(ctx, domain.TradeOrder{
+		OrderID: "ord-a", Broker: "schwab", AccountID: "acct-1", Symbol: "AAPL", Side: "BUY",
+		OrderType: "MARKET", Quantity: 1, Status: "PENDING_SUBMIT",
+		EnteredTime: base.Format(time.RFC3339),
+	}, "idem-key-1", "hash-1", "pending", nil); err != nil {
+		t.Fatalf("first SaveTradeOrder failed: %v", err)
+	}
+	if err := st.SaveTradeOrder(ctx, domain.TradeOrder{
+		OrderID: "ord-b", Broker: "schwab", AccountID: "acct-1", Symbol: "AAPL", Side: "BUY",
+		OrderType: "MARKET", Quantity: 1, Status: "PENDING_SUBMIT",
+		EnteredTime: base.Format(time.RFC3339),
+	}, "idem-key-1", "hash-1", "pending", nil); err == nil {
+		t.Fatalf("expected duplicate non-empty idempotency_key to fail unique index constraint")
+	}
+	for _, oid := range []string{"ord-empty-1", "ord-empty-2"} {
+		if err := st.SaveTradeOrder(ctx, domain.TradeOrder{
+			OrderID: oid, Broker: "schwab", AccountID: "acct-1", Symbol: "AAPL", Side: "BUY",
+			OrderType: "MARKET", Quantity: 1, Status: "WORKING",
+			EnteredTime: base.Format(time.RFC3339),
+		}, "", "", "working", nil); err != nil {
+			t.Fatalf("empty idempotency_key %s must be allowed by partial unique index: %v", oid, err)
+		}
 	}
 }

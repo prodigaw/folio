@@ -99,6 +99,26 @@ func positionSector(p AggregatedPosition) string {
 	return ""
 }
 
+func brokerShortLabel(broker string) string {
+	switch strings.ToLower(strings.TrimSpace(broker)) {
+	case "schwab":
+		return "Schwab"
+	case "ibkr":
+		return "IBKR"
+	case "":
+		return "当前账户"
+	default:
+		return strings.TrimSpace(broker)
+	}
+}
+
+func finiteOr(v, fallback float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return fallback
+	}
+	return v
+}
+
 func buildAccountCapsLookup(details []AccountSummary) (map[string]BrokerCapabilities, func(acctID, brokerName string) BrokerCapabilities) {
 	acctCaps := make(map[string]BrokerCapabilities, len(details))
 	for _, a := range details {
@@ -639,10 +659,10 @@ func ComputeRebalanceWithPrices(pf PortfolioSummary, openLots []OpenTaxLot, extr
 		px := 0.0
 		if pos.LastPrice != nil && *pos.LastPrice > 0 {
 			px = *pos.LastPrice
-		} else if pos.AvgCost > 0 {
-			px = pos.AvgCost
 		} else if ep := extraPrices[sym]; ep > 0 {
 			px = ep
+		} else if pos.AvgCost > 0 {
+			px = pos.AvgCost
 		}
 		curMV := 0.0
 		if pos.MarketValue != nil {
@@ -755,25 +775,26 @@ func ComputeRebalanceWithPrices(pf PortfolioSummary, openLots []OpenTaxLot, extr
 				soldTotalCash += cashAmt
 				totalSell += cashAmt
 
+				bLbl := brokerShortLabel(sub.Broker)
 				var note string
 				if len(sellSubs) > 1 {
 					if idx == 0 {
 						if wholeOnly {
-							note = "跨户 HIFO 优先高成本税批（Schwab 整股）"
+							note = "跨户 HIFO 优先高成本税批（" + bLbl + " 整股）"
 						} else {
-							note = "跨户 HIFO 优先高成本税批（IBKR 碎股）"
+							note = "跨户 HIFO 优先高成本税批（" + bLbl + " 碎股）"
 						}
 					} else {
 						if wholeOnly {
-							note = "跨户 HIFO 续减次高成本批（Schwab 整股）"
+							note = "跨户 HIFO 续减次高成本批（" + bLbl + " 整股）"
 						} else {
-							note = "跨户 HIFO 续减次高成本批（IBKR 碎股）"
+							note = "跨户 HIFO 续减次高成本批（" + bLbl + " 碎股）"
 						}
 					}
 				} else if wholeOnly {
-					note = "Schwab 整股减仓（按 HIFO 扣减最高成本税批）"
+					note = bLbl + " 整股减仓（按 HIFO 扣减最高成本税批）"
 				} else {
-					note = "IBKR 碎股精准减仓（按 HIFO 优先高成本税批）"
+					note = bLbl + " 碎股精准减仓（按 HIFO 优先高成本税批）"
 				}
 
 				legActions = append(legActions, RebalanceAction{
@@ -810,7 +831,7 @@ func ComputeRebalanceWithPrices(pf PortfolioSummary, openLots []OpenTaxLot, extr
 
 			// Could not execute whole share in any holding account
 			topSub := sellSubs[0]
-			caps := BrokerCapabilitiesFor(topSub.Broker)
+			caps := capsFor(topSub.AccountID, topSub.Broker)
 			actions = append(actions, RebalanceAction{
 				Symbol:         sym,
 				Action:         "HOLD",
@@ -842,12 +863,14 @@ func ComputeRebalanceWithPrices(pf PortfolioSummary, openLots []OpenTaxLot, extr
 			chosen = fallbackDefaultAcct()
 		}
 
-		wholeOnly := !chosen.Capabilities.FractionalShares
+		wholeOnly := !capsFor(chosen.AccountID, chosen.Broker).FractionalShares
 		action := "HOLD"
 		shares := 0.0
 		cashAmt := 0.0
 		orderMode := "SHARES"
 		note := "偏离度在阈值内，无需调仓"
+		chosenLbl := brokerShortLabel(chosen.Broker)
+		hasFracAlt := ibkrAcct.AccountID != "" && capsFor(ibkrAcct.AccountID, ibkrAcct.Broker).FractionalShares
 
 		if math.Abs(drift) >= driftThr && deltaVal >= 25 && px > 0 {
 			action = "BUY"
@@ -856,15 +879,19 @@ func ComputeRebalanceWithPrices(pf PortfolioSummary, openLots []OpenTaxLot, extr
 				cashAmt = math.Round(shares*px*100) / 100
 				if shares < 1 {
 					action = "HOLD"
-					note = "Schwab 仅支持整股，本次偏离额不足 1 股（可改走 IBKR 碎股）"
+					if hasFracAlt && !strings.EqualFold(chosen.Broker, "ibkr") {
+						note = chosenLbl + " 仅支持整股，本次偏离额不足 1 股（可改走 IBKR 碎股）"
+					} else {
+						note = chosenLbl + " 仅支持整股，本次偏离额不足 1 股"
+					}
 				} else {
-					note = "Schwab 整股买入"
+					note = chosenLbl + " 整股买入"
 				}
 			} else {
 				orderMode = "DOLLARS"
 				cashAmt = math.Round(deltaVal*100) / 100
 				shares = math.Round((cashAmt/px)*10000) / 10000
-				note = "IBKR 按金额/碎股精准对齐"
+				note = chosenLbl + " 按金额/碎股精准对齐"
 			}
 		}
 
@@ -1065,7 +1092,11 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		if nav > 0 {
 			impPct = (totalDollarLoss / nav) * 100.0
 		}
-		marginRisk := totalMaint > 0 && projNAV < totalMaint*1.15
+		mvFactor := 1.0
+		if pf.MarketValue > 0 {
+			mvFactor = math.Max(0, 1.0+(totalDollarLoss/pf.MarketValue))
+		}
+		marginRisk := totalMaint > 0 && projNAV < (totalMaint*mvFactor)*1.15
 		if len(margins) > 0 {
 			marginRisk = false
 			for _, m := range margins {
@@ -1078,11 +1109,15 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 				}
 				acctLoss := 0.0
 				acctNAV := m.Equity
+				acctFactor := mvFactor
 				if acctPf.Count > 0 {
 					for _, ap := range acctPf.Positions {
 						if ap.MarketValue != nil && *ap.MarketValue > 0 {
 							acctLoss += (*ap.MarketValue) * (posShockPct(ap, sc) / 100.0)
 						}
+					}
+					if acctPf.MarketValue > 0 {
+						acctFactor = math.Max(0, 1.0+(acctLoss/acctPf.MarketValue))
 					}
 					if acctNAV <= 0 {
 						acctNAV = acctPf.MarketValue + acctPf.Cash
@@ -1091,7 +1126,8 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 					acctLoss = totalDollarLoss * (acctNAV / nav)
 				}
 				acctProjNAV := math.Max(0, acctNAV+acctLoss)
-				if acctProjNAV < m.MaintenanceReq*1.15 {
+				shockedMaint := m.MaintenanceReq * acctFactor
+				if acctProjNAV < shockedMaint*1.15 {
 					marginRisk = true
 					break
 				}
@@ -1227,11 +1263,11 @@ type OptionOverlayResult struct {
 }
 
 func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
-	s := req.SpotPrice
+	s := finiteOr(req.SpotPrice, 0)
 	if s <= 0 {
 		s = 100
 	}
-	k := req.Strike
+	k := finiteOr(req.Strike, 0)
 	if k <= 0 {
 		k = math.Round(s*1.05*100) / 100
 	}
@@ -1239,14 +1275,15 @@ func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
 	if dte <= 0 {
 		dte = 30
 	}
-	iv := req.IVPct
+	iv := finiteOr(req.IVPct, 0)
 	if iv <= 0 {
 		iv = 35
 	}
-	rf := req.RiskFree
-	if math.IsNaN(rf) || math.IsInf(rf, 0) || rf <= 0 {
-		rf = 4.3
+	rf := finiteOr(req.RiskFree, 0)
+	if rf <= 0 {
+		rf = DefaultRiskFreeRate * 100
 	}
+	costBasisIn := finiteOr(req.CostBasis, 0)
 	contracts := req.Contracts
 	if contracts <= 0 {
 		contracts = 1
@@ -1291,25 +1328,29 @@ func EstimateOptionOverlay(req OptionOverlayRequest) OptionOverlayResult {
 	}
 	// Both Covered Call and Cash-Secured Put are SHORT option strategies:
 	// time decay works IN FAVOR of the seller (positive Theta per day).
-	sellerTheta := -longTheta
-	gamma := pdfD1 / (s * sigma * sqrtT)
-	totalPrem := optPx * 100.0 * float64(contracts)
-	thetaTotal := sellerTheta * 100.0 * float64(contracts)
+	sellerTheta := finiteOr(-longTheta, 0)
+	delta = finiteOr(delta, 0)
+	assignProb = finiteOr(assignProb, 0)
+	gamma := finiteOr(pdfD1/(s*sigma*sqrtT), 0)
+	totalPrem := finiteOr(optPx*100.0*float64(contracts), 0)
+	collateral = finiteOr(collateral, 0)
+	breakeven = finiteOr(breakeven, 0)
+	thetaTotal := finiteOr(sellerTheta*100.0*float64(contracts), 0)
 	periodRet := 0.0
 	if collateral > 0 {
-		periodRet = (totalPrem / collateral) * 100.0
+		periodRet = finiteOr((totalPrem/collateral)*100.0, 0)
 	}
-	annYield := periodRet * (365.0 / float64(dte))
+	annYield := finiteOr(periodRet*(365.0/float64(dte)), 0)
 
 	var incrementalMaxProfit, maxProfit, upsideCap float64
 	var costBE *float64
 	if strat == "COVERED_CALL" {
 		upsideCap = k
-		incrementalMaxProfit = ((k - s) + optPx) * 100.0 * float64(contracts)
-		if req.CostBasis > 0 {
-			v := math.Round(math.Max(0, req.CostBasis-optPx)*100) / 100
+		incrementalMaxProfit = finiteOr(((k-s)+optPx)*100.0*float64(contracts), 0)
+		if costBasisIn > 0 {
+			v := math.Round(math.Max(0, costBasisIn-optPx)*100) / 100
 			costBE = &v
-			maxProfit = ((k - req.CostBasis) + optPx) * 100.0 * float64(contracts)
+			maxProfit = finiteOr(((k-costBasisIn)+optPx)*100.0*float64(contracts), 0)
 		} else {
 			maxProfit = incrementalMaxProfit
 		}

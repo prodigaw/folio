@@ -120,6 +120,16 @@ func (c *responseCache) Set(key string, entry respCacheEntry) {
 	c.mu.Unlock()
 }
 
+// InvalidateAll purges all cached entries in this cache partition.
+func (c *responseCache) InvalidateAll() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	clear(c.entries)
+	c.mu.Unlock()
+}
+
 // InvalidateOwner purges all cached owner/local responses immediately upon state mutation.
 func (c *responseCache) InvalidateOwner() {
 	if c == nil {
@@ -132,6 +142,16 @@ func (c *responseCache) InvalidateOwner() {
 		}
 	}
 	c.mu.Unlock()
+}
+
+func (s *Server) respCacheFor(isOwner bool) *responseCache {
+	if s == nil {
+		return nil
+	}
+	if isOwner {
+		return s.ownerRespCache
+	}
+	return s.demoRespCache
 }
 
 func computeWeakETag(scope string, raw []byte) string {
@@ -188,8 +208,9 @@ func (s *Server) writeCachedEndpoint(
 	if isOwner && s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
-	if !skipCache && ttl > 0 && s.respCache != nil {
-		if hit, ok := s.respCache.Get(cacheKey, ver); ok {
+	cache := s.respCacheFor(isOwner)
+	if !skipCache && ttl > 0 && cache != nil {
+		if hit, ok := cache.Get(cacheKey, ver); ok {
 			writeCachedJSONResponse(w, r, hit.etag, hit.raw, hit.gz)
 			return
 		}
@@ -207,7 +228,7 @@ func (s *Server) writeCachedEndpoint(
 		if err != nil {
 			return computedResp{}, err
 		}
-		cacheable := ttl > 0 && s.respCache != nil
+		cacheable := ttl > 0 && cache != nil
 		if u, ok := data.(uncacheablePayload); ok {
 			data = u.data
 			cacheable = false
@@ -219,11 +240,12 @@ func (s *Server) writeCachedEndpoint(
 		if marshalErr != nil {
 			return computedResp{fallback: data}, nil
 		}
-		etag := computeWeakETag(etagScope, raw)
+		var etag string
 		var gz []byte
 		if cacheable {
+			etag = computeWeakETag(etagScope, raw)
 			gz = precompressGzip(raw)
-			s.respCache.Set(cacheKey, respCacheEntry{
+			cache.Set(cacheKey, respCacheEntry{
 				raw:       raw,
 				gz:        gz,
 				etag:      etag,
@@ -237,10 +259,10 @@ func (s *Server) writeCachedEndpoint(
 
 	var res computedResp
 	var err error
-	if !skipCache && ttl > 0 && s.respCache != nil {
+	if !skipCache && ttl > 0 && cache != nil {
 		sfKey := fmt.Sprintf("c:%d:%s", ver, cacheKey)
-		v, sfErr, shared := s.respCache.sf.Do(sfKey, func() (any, error) {
-			if hit, ok := s.respCache.Get(cacheKey, ver); ok {
+		v, sfErr, shared := cache.sf.Do(sfKey, func() (any, error) {
+			if hit, ok := cache.Get(cacheKey, ver); ok {
 				return computedResp{raw: hit.raw, gz: hit.gz, etag: hit.etag, cacheable: true}, nil
 			}
 			return build()
@@ -265,6 +287,12 @@ func (s *Server) writeCachedEndpoint(
 		WriteOK(w, http.StatusOK, res.fallback)
 		return
 	}
+	if !res.cacheable {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		writePayloadMaybeGzip(w, r, res.raw, res.gz)
+		return
+	}
 	writeCachedJSONResponse(w, r, res.etag, res.raw, res.gz)
 }
 
@@ -285,8 +313,9 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 	if isOwner && s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
-	if ttl > 0 && s.respCache != nil {
-		if hit, ok := s.respCache.Get(cacheKey, ver); ok {
+	cache := s.respCacheFor(isOwner)
+	if ttl > 0 && cache != nil {
+		if hit, ok := cache.Get(cacheKey, ver); ok {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			writePayloadMaybeGzip(w, r, hit.raw, hit.gz)
@@ -304,7 +333,7 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 		if err != nil {
 			return computedNoStore{}, err
 		}
-		cacheable := ttl > 0 && s.respCache != nil
+		cacheable := ttl > 0 && cache != nil
 		if u, ok := data.(uncacheablePayload); ok {
 			data = u.data
 			cacheable = false
@@ -319,7 +348,7 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 		var gz []byte
 		if cacheable {
 			gz = precompressGzip(raw)
-			s.respCache.Set(cacheKey, respCacheEntry{
+			cache.Set(cacheKey, respCacheEntry{
 				raw:       raw,
 				gz:        gz,
 				version:   ver,
@@ -332,10 +361,10 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 
 	var res computedNoStore
 	var err error
-	if ttl > 0 && s.respCache != nil {
+	if ttl > 0 && cache != nil {
 		sfKey := fmt.Sprintf("ns:%d:%s", ver, cacheKey)
-		v, sfErr, shared := s.respCache.sf.Do(sfKey, func() (any, error) {
-			if hit, ok := s.respCache.Get(cacheKey, ver); ok {
+		v, sfErr, shared := cache.sf.Do(sfKey, func() (any, error) {
+			if hit, ok := cache.Get(cacheKey, ver); ok {
 				return computedNoStore{raw: hit.raw, gz: hit.gz}, nil
 			}
 			return build()
@@ -366,8 +395,8 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 }
 
 func (s *Server) invalidateOwnerRespCache() {
-	if s != nil && s.respCache != nil {
-		s.respCache.InvalidateOwner()
+	if s != nil && s.ownerRespCache != nil {
+		s.ownerRespCache.InvalidateAll()
 	}
 }
 

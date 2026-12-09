@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,7 +28,7 @@ type LegacyMigrationReport struct {
 // - Migrates quotes (including extra metrics), fundamentals, daily & intraday snapshots, and cash!
 func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string) (LegacyMigrationReport, error) {
 	var rep LegacyMigrationReport
-	dsn := fmt.Sprintf("file:%s?mode=ro", filepath.ToSlash(legacyDBPath))
+	dsn := fmt.Sprintf("file:%s?mode=ro", escapeSQLiteURIPath(legacyDBPath))
 	oldDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return rep, fmt.Errorf("open legacy db read-only: %w", err)
@@ -149,6 +148,7 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		return rep, fmt.Errorf("query legacy watch_state: %w", err)
 	}
 	if err == nil {
+		defer wRows.Close()
 		for wRows.Next() {
 			var sym, grp, act, actAt, wErr string
 			var added, pres int

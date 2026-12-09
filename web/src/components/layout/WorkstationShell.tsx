@@ -188,6 +188,17 @@ export const WorkstationShell: React.FC<{
   }, [location.pathname]);
 
   useEffect(() => {
+    if (!moreOpen || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onMatch = () => {
+      if (mq.matches) setMoreOpen(false);
+    };
+    onMatch();
+    mq.addEventListener?.('change', onMatch);
+    return () => mq.removeEventListener?.('change', onMatch);
+  }, [moreOpen]);
+
+  useEffect(() => {
     return () => {
       resizeCleanupRef.current?.();
     };
@@ -199,12 +210,13 @@ export const WorkstationShell: React.FC<{
   const canTrade = Boolean(state?.status?.trading?.can_trade);
   const topHoldingSym = state?.portfolio?.positions?.[0]?.symbol || 'NVDA';
 
+  const hasState = Boolean(state);
   const prefetchCtx = useMemo<RoutePrefetchContext | null>(
     () =>
       qc
         ? {
             qc,
-            enabled: Boolean(state),
+            enabled: hasState,
             isDemo,
             accountScope,
             curveRange,
@@ -216,7 +228,7 @@ export const WorkstationShell: React.FC<{
             defaultSymbol: topHoldingSym,
           }
         : null,
-    [qc, state, accountScope, curveRange, benchmark, ledgerMethod, klineRange, klineExtendedHours, isDemo, canTrade, topHoldingSym]
+    [qc, hasState, accountScope, curveRange, benchmark, ledgerMethod, klineRange, klineExtendedHours, isDemo, canTrade, topHoldingSym]
   );
 
   const acctOptions = useMemo(
@@ -544,8 +556,11 @@ export const WorkstationShell: React.FC<{
 
         {!sidebarCollapsed && (
           <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧边栏宽度"
             onPointerDown={startSidebarResize}
-            onDoubleClick={() => updateAppearance({ sidebarWidth: 208 })}
+            onDoubleClick={() => updateAppearance({ sidebarWidth: 216 })}
             title="拖拽调整侧边栏宽度（双击恢复默认）"
             className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize hover:bg-[var(--accent-soft)] transition-colors z-40"
           />
@@ -654,12 +669,7 @@ export const WorkstationShell: React.FC<{
                 onClick={onOpenPalette}
                 title={`命令面板 (${PALETTE_SHORTCUT_LABEL})`}
                 aria-label="搜索与命令面板"
-                className="press inline-flex items-center gap-1.5 rounded-xl h-9 cursor-pointer hover:bg-[var(--surface-hover)] w-9 justify-center md:w-auto md:justify-start md:px-2.5 lg:min-w-[156px] 2xl:min-w-[216px]"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-muted)',
-                }}
+                className="press inline-flex items-center gap-1.5 rounded-xl h-9 cursor-pointer bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] border border-[var(--border)] w-9 justify-center md:w-auto md:justify-start md:px-2.5 lg:min-w-[156px] 2xl:min-w-[216px]"
               >
                 <Search className="h-4 w-4 shrink-0" />
                 <span className="hidden md:inline text-[12px] flex-1 text-left truncate">
@@ -684,17 +694,10 @@ export const WorkstationShell: React.FC<{
                   title={editMode ? '完成工作台布局编辑' : '自定义布局、尺寸与增删组件'}
                   aria-label={editMode ? '完成布局' : '自定义布局'}
                   className={`press items-center justify-center gap-1.5 rounded-[var(--radius-control)] h-9 text-[12.5px] font-semibold cursor-pointer transition-colors ${
-                    editMode ? 'inline-flex px-3' : 'hidden md:inline-flex w-9 hover:bg-[var(--surface-hover)]'
-                  }`}
-                  style={
                     editMode
-                      ? { backgroundColor: 'var(--cta-bg)', color: 'var(--cta-text)' }
-                      : {
-                          backgroundColor: 'var(--surface)',
-                          border: '1px solid var(--border)',
-                          color: 'var(--text-muted)',
-                        }
-                  }
+                      ? 'inline-flex px-3 bg-[var(--cta-bg)] text-[var(--cta-text)]'
+                      : 'hidden md:inline-flex w-9 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                  }`}
                 >
                   {editMode ? <Check className="h-4 w-4" /> : <LayoutGrid className="h-4 w-4" />}
                   {editMode && <span>完成布局</span>}
@@ -707,12 +710,7 @@ export const WorkstationShell: React.FC<{
                 title={resolvedTheme === 'dark' ? '切换到日间模式' : '切换到夜晚模式'}
                 aria-label={resolvedTheme === 'dark' ? '切换到日间模式' : '切换到夜晚模式'}
                 data-testid="topbar-theme-toggle"
-                className="press inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] cursor-pointer hover:bg-[var(--surface-hover)]"
-                style={{
-                  backgroundColor: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
+                className="press inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] cursor-pointer bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
               >
                 {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>

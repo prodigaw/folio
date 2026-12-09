@@ -35,6 +35,9 @@ func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]doma
 	seen := map[string]bool{}
 	out := make([]domain.TradeOrder, 0, len(resp.Orders))
 	for _, r := range resp.Orders {
+		if !isAllowedEquityAssetClass(extractAssetClass(r)) {
+			continue
+		}
 		oid := strOr(r, "order_id")
 		if oid == "" {
 			oid = strOr(r, "orderId")
@@ -145,6 +148,9 @@ func parseOrderInstructionsMCP(raw json.RawMessage) []domain.TradeOrder {
 
 	out := make([]domain.TradeOrder, 0, len(rows))
 	for _, r := range rows {
+		if !isAllowedEquityAssetClass(extractAssetClass(r)) {
+			continue
+		}
 		id := strOr(r, "id")
 		if id == "" {
 			id = strOr(r, "instruction_id")
@@ -255,8 +261,12 @@ func (e mcpContractEntry) numericID() int64 {
 
 func (c *Client) resolveContractIDMCP(ctx context.Context, symbol string) (string, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	normSym := normalizeIBKRSymbol(sym)
+	if normSym == "" {
+		return "", &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("无效的美股标的代码 %q", symbol)}
+	}
 	c.conidMu.RLock()
-	if id, ok := c.conids[sym]; ok && id > 0 {
+	if id, ok := c.conids[normSym]; ok && id > 0 {
 		c.conidMu.RUnlock()
 		return strconv.FormatInt(id, 10), nil
 	}
@@ -284,17 +294,17 @@ func (c *Client) resolveContractIDMCP(ctx context.Context, symbol string) (strin
 	bestScore := -1
 	var bestID int64
 	for _, ct := range entries {
+		if normalizeIBKRSymbol(ct.Symbol) != normSym {
+			continue
+		}
+		if !ct.hasSTK() {
+			continue
+		}
 		id := ct.numericID()
 		if id <= 0 {
 			continue
 		}
-		score := 0
-		if strings.EqualFold(strings.TrimSpace(ct.Symbol), sym) {
-			score += 100
-		}
-		if ct.hasSTK() {
-			score += 50
-		}
+		score := 150
 		if strings.EqualFold(strings.TrimSpace(ct.CountryCode), "US") {
 			score += 30
 		}
@@ -308,18 +318,18 @@ func (c *Client) resolveContractIDMCP(ctx context.Context, symbol string) (strin
 		}
 	}
 	if bestID <= 0 {
-		return "", &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("IBKR MCP 返回无效合约 ID for %s", sym)}
+		return "", &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("IBKR MCP 合约库未找到与 %s 精确匹配的现货美股标的（已拒绝模糊匹配）", sym)}
 	}
 	c.conidMu.Lock()
-	c.conids[sym] = bestID
+	c.conids[normSym] = bestID
 	c.conidMu.Unlock()
 	return strconv.FormatInt(bestID, 10), nil
 }
 
 func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (broker.BrokerPreview, error) {
-	if spec.OrderMode == "DOLLARS" || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
+	if spec.OrderMode == "DOLLARS" || spec.Quantity < 1 || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
 		return broker.BrokerPreview{
-			Rejects: []string{"IBKR 远程 MCP 模式不支持碎股或按金额下单（官方规则仅允许整股）；如需自动碎股下单请切换至本地 Client Portal Gateway"},
+			Rejects: []string{"IBKR 远程 MCP 模式仅支持 >=1 的整股委托，不支持碎股或按金额下单（官方规则仅允许整股）；如需自动碎股下单请切换至本地 Client Portal Gateway"},
 		}, nil
 	}
 	ft, err := c.fetchFlowTypeMCP(ctx)
@@ -339,7 +349,7 @@ func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (br
 			Warnings: []string{"当前 IBKR MCP 处于 REVIEW_AND_APPROVE 审核模式：提交后将在 IBKR 客户端生成 AI Instruction 草稿指令，需手动确认后才会成交"},
 		}, nil
 	}
-	if spec.Duration == "GOOD_TILL_CANCEL" {
+	if spec.Duration == "GOOD_TILL_CANCEL" || spec.Duration == "GTC" {
 		return broker.BrokerPreview{
 			Rejects: []string{"IBKR MCP 自动下单模式仅支持当日有效（DAY），暂不支持撤前有效（GTC）"},
 		}, nil
@@ -349,13 +359,12 @@ func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (br
 		return broker.BrokerPreview{}, err
 	}
 	args := map[string]any{
-		"contract_id_ex":    conID,
-		"side":              strings.ToUpper(spec.Side),
-		"order_type":        strings.ToUpper(spec.OrderType),
-		"tif":               "DAY",
-		"size":              math.Round(spec.Quantity),
-		"outside_rth":       spec.Session != "NORMAL",
-		"is_position_close": spec.Side == "SELL",
+		"contract_id_ex": conID,
+		"side":           strings.ToUpper(spec.Side),
+		"order_type":     strings.ToUpper(spec.OrderType),
+		"tif":            "DAY",
+		"size":           math.Round(spec.Quantity),
+		"outside_rth":    spec.Session != "NORMAL",
 	}
 	if spec.Price != nil && (spec.OrderType == "LIMIT" || spec.OrderType == "STOP_LIMIT") {
 		args["limit_price"] = *spec.Price
@@ -395,8 +404,8 @@ func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (br
 }
 
 func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (string, string, error) {
-	if spec.OrderMode == "DOLLARS" || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
-		return "", "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 模式不支持碎股或按金额下单（官方规则仅允许整股）"}
+	if spec.OrderMode == "DOLLARS" || spec.Quantity < 1 || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
+		return "", "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 模式仅支持 >=1 的整股委托，不支持碎股或按金额下单（官方规则仅允许整股）"}
 	}
 	conID, err := c.resolveContractIDMCP(ctx, spec.Symbol)
 	if err != nil {
@@ -417,7 +426,7 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 			"order_type":     strings.ToUpper(spec.OrderType),
 			"time_in_force":  "DAY",
 		}
-		if spec.Duration == "GOOD_TILL_CANCEL" {
+		if spec.Duration == "GOOD_TILL_CANCEL" || spec.Duration == "GTC" {
 			args["time_in_force"] = "GTC"
 		}
 		if spec.Price != nil && spec.OrderType == "LIMIT" {
@@ -435,23 +444,25 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 				instID = firstNonEmptyStr(strOr(nested, "id"), strOr(nested, "instruction_id"))
 			}
 		}
+		if instID == "" {
+			return "", "", &APIError{Status: http.StatusBadGateway, Message: "IBKR MCP create_order_instruction 未返回有效的委托草稿 ID，请核对 IBKR 客户端状态后重试"}
+		}
 		if deepURL := strOr(out, "url"); deepURL != "" && c.store != nil {
 			c.store.AddSystemEvent(ctx, "info", "trade", fmt.Sprintf("IBKR MCP 已生成待审核委托草稿 (%s %s %.0f 股)，请在 IBKR 确认: %s", spec.Side, spec.Symbol, spec.Quantity, deepURL), out)
 		}
 		return instID, "AWAITING_MANUAL_REVIEW", nil
 	}
 
-	if spec.Duration == "GOOD_TILL_CANCEL" {
+	if spec.Duration == "GOOD_TILL_CANCEL" || spec.Duration == "GTC" {
 		return "", "", &APIError{Status: http.StatusBadRequest, Message: "IBKR MCP 自动下单模式仅支持当日有效（DAY），暂不支持撤前有效（GTC）"}
 	}
 	args := map[string]any{
-		"contract_id_ex":    conID,
-		"side":              strings.ToUpper(spec.Side),
-		"order_type":        strings.ToUpper(spec.OrderType),
-		"tif":               "DAY",
-		"size":              math.Round(spec.Quantity),
-		"outside_rth":       spec.Session != "NORMAL",
-		"is_position_close": spec.Side == "SELL",
+		"contract_id_ex": conID,
+		"side":           strings.ToUpper(spec.Side),
+		"order_type":     strings.ToUpper(spec.OrderType),
+		"tif":            "DAY",
+		"size":           math.Round(spec.Quantity),
+		"outside_rth":    spec.Session != "NORMAL",
 	}
 	if spec.Price != nil && (spec.OrderType == "LIMIT" || spec.OrderType == "STOP_LIMIT") {
 		args["limit_price"] = *spec.Price
@@ -465,8 +476,11 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 	}
 	var out map[string]any
 	_ = decodeJSONUseNumber(raw, &out)
-	oid := strOr(out, "order_id")
-	st := mapIBKRStatus(strOr(out, "order_status"))
+	oid := firstNonEmptyStr(strOr(out, "order_id"), strOr(out, "orderId"))
+	if oid == "" {
+		return "", "", &APIError{Status: http.StatusBadGateway, Message: "IBKR MCP submit_order 未返回有效的 order_id，请核对 IBKR 委托状态后重试"}
+	}
+	st := mapIBKRStatus(firstNonEmptyStr(strOr(out, "order_status"), strOr(out, "status")))
 	if st == "" {
 		st = "ACCEPTED"
 	}
@@ -474,8 +488,8 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 }
 
 func (c *Client) replaceOrderMCP(ctx context.Context, orderID string, spec domain.OrderSpec) (string, error) {
-	if spec.OrderMode == "DOLLARS" || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
-		return "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 模式不支持碎股或按金额改单（仅允许整股）"}
+	if spec.OrderMode == "DOLLARS" || spec.Quantity < 1 || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
+		return "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 模式仅支持 >=1 的整股改单，不支持碎股或按金额改单"}
 	}
 	ft, err := c.fetchFlowTypeMCP(ctx)
 	if err != nil {
@@ -492,14 +506,13 @@ func (c *Client) replaceOrderMCP(ctx context.Context, orderID string, spec domai
 		return "", err
 	}
 	args := map[string]any{
-		"order_id":          orderID,
-		"contract_id_ex":    conID,
-		"side":              strings.ToUpper(spec.Side),
-		"order_type":        strings.ToUpper(spec.OrderType),
-		"tif":               "DAY",
-		"size":              math.Round(spec.Quantity),
-		"outside_rth":       spec.Session != "NORMAL",
-		"is_position_close": spec.Side == "SELL",
+		"order_id":       orderID,
+		"contract_id_ex": conID,
+		"side":           strings.ToUpper(spec.Side),
+		"order_type":     strings.ToUpper(spec.OrderType),
+		"tif":            "DAY",
+		"size":           math.Round(spec.Quantity),
+		"outside_rth":    spec.Session != "NORMAL",
 	}
 	if spec.Price != nil && (spec.OrderType == "LIMIT" || spec.OrderType == "STOP_LIMIT") {
 		args["limit_price"] = *spec.Price

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"folio/internal/domain"
@@ -198,7 +199,8 @@ func validateFlexStatementURL(baseURL, candidate string) (string, error) {
 			return "", fmt.Errorf("flex statement URL host %q rejected", u.Hostname())
 		}
 	}
-	if !strings.HasSuffix(strings.ToLower(u.Path), "/getstatement") {
+	lowPath := strings.ToLower(u.Path)
+	if !strings.HasSuffix(lowPath, "/getstatement") && !strings.HasSuffix(lowPath, ".getstatement") {
 		u.Path = strings.TrimRight(u.Path, "/") + "/GetStatement"
 	}
 	return u.String(), nil
@@ -419,7 +421,7 @@ func (c *Client) doFlexGet(ctx context.Context, targetURL string) ([]byte, error
 	}
 	req.Header.Set("User-Agent", "FolioWorkstation/4.0")
 	req.Header.Set("Accept", "application/xml, text/xml, */*")
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.secureHTTPClient().Do(req)
 	if err != nil {
 		return nil, sanitizeFlexRequestErr(err)
 	}
@@ -482,6 +484,22 @@ func ParseFlexStatementXML(raw []byte, accountFilter string, allowedCurrencies [
 			stmtAcct := strings.TrimSpace(stmt.AccountID)
 
 			// 1. Trades (US equities & ETFs only; skip options/futures/forex)
+			// Pre-scan EXECUTION rows per (account, ibOrderID) so ORDER summary rows are skipped when granular fills exist.
+			execOrders := map[string]bool{}
+			for _, tr := range stmt.Trades {
+				if !strings.EqualFold(strings.TrimSpace(tr.LevelOfDetail), "EXECUTION") {
+					continue
+				}
+				oid := strings.TrimSpace(tr.IBOrderID)
+				if oid == "" || parseFlexFloat(tr.Quantity) == 0 {
+					continue
+				}
+				acct := strings.TrimSpace(tr.AccountID)
+				if acct == "" {
+					acct = stmtAcct
+				}
+				execOrders[strings.ToUpper(acct)+"|"+oid] = true
+			}
 			for _, tr := range stmt.Trades {
 				lvl := strings.ToUpper(strings.TrimSpace(tr.LevelOfDetail))
 				if lvl != "" && lvl != "EXECUTION" && lvl != "ORDER" {
@@ -494,6 +512,11 @@ func ParseFlexStatementXML(raw []byte, accountFilter string, allowedCurrencies [
 				acct := strings.TrimSpace(tr.AccountID)
 				if acct == "" {
 					acct = stmtAcct
+				}
+				if lvl == "ORDER" {
+					if oid := strings.TrimSpace(tr.IBOrderID); oid != "" && execOrders[strings.ToUpper(acct)+"|"+oid] {
+						continue
+					}
 				}
 				if acctFilter != "" && acct != "" && !strings.EqualFold(acct, acctFilter) {
 					continue
@@ -548,7 +571,7 @@ func ParseFlexStatementXML(raw []byte, accountFilter string, allowedCurrencies [
 					idKey = flexDeterministicHash("trade", acct, sym, side, tr.DateTime, tr.Quantity, tr.TradePrice)
 				}
 				assetType := "EQUITY"
-				if cat == "ETF" || strings.Contains(strings.ToUpper(tr.Description), "ETF") {
+				if cat == "ETF" || domain.IsETFDescription(tr.Description) {
 					assetType = "ETF"
 				}
 				push(domain.BrokerTransaction{
@@ -649,13 +672,17 @@ func ParseFlexStatementXML(raw []byte, accountFilter string, allowedCurrencies [
 				if idKey == "" {
 					idKey = flexDeterministicHash("corp", acct, sym, ca.Type, ca.DateTime, ca.ReportDate, ca.Quantity)
 				}
+				splitSubType := tUpper
+				if !strings.Contains(splitSubType, "SPLIT_DELTA") {
+					splitSubType = tUpper + "_SPLIT_DELTA"
+				}
 				push(domain.BrokerTransaction{
 					TxID:         "ibkr-flex:corp:" + idKey,
 					Broker:       "ibkr",
 					AccountID:    acct,
 					AccountLabel: maskIBKR(acct),
 					TxType:       "SPLIT",
-					SubType:      tUpper,
+					SubType:      splitSubType,
 					Symbol:       sym,
 					AssetType:    "EQUITY",
 					Quantity:     round4(qty),
@@ -706,9 +733,29 @@ func parseFlexFloat(raw string) float64 {
 	return v
 }
 
+var (
+	flexETLocOnce sync.Once
+	flexETLoc     *time.Location
+)
+
+func getFlexETLocation() *time.Location {
+	flexETLocOnce.Do(func() {
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			loc = time.FixedZone("America/New_York", -5*3600)
+		}
+		flexETLoc = loc
+	})
+	return flexETLoc
+}
+
 // parseFlexDateTime parses IBKR Flex date/time formats such as:
 // "20260315;143022", "2026-03-15;14:30:22", "20260315", "2026-03-15", or RFC3339.
+// TradeDate is extracted in America/New_York BEFORE converting TxTime to UTC so after-hours
+// ET executions (e.g. 19:30 EST) do not shift to the next calendar day.
+// Returns ("", "") on empty/invalid inputs instead of fabricating time.Now().
 func parseFlexDateTime(dateTimeStr, dateFallback string) (string, string) {
+	etLoc := getFlexETLocation()
 	tryParse := func(raw string) (time.Time, bool) {
 		s := strings.TrimSpace(raw)
 		if s == "" {
@@ -725,32 +772,27 @@ func parseFlexDateTime(dateTimeStr, dateFallback string) (string, string) {
 			"20060102",
 			"2006-01-02",
 		}
-		etLoc, err := time.LoadLocation("America/New_York")
-		if err != nil {
-			etLoc = time.UTC
-		}
 		for _, layout := range layouts {
 			if layout == time.RFC3339 {
 				if t, err := time.Parse(layout, s); err == nil {
-					return t.UTC(), true
+					return t.In(etLoc), true
 				}
 				continue
 			}
 			if t, err := time.ParseInLocation(layout, s, etLoc); err == nil {
-				return t.UTC(), true
+				return t, true
 			}
 		}
 		return time.Time{}, false
 	}
 
 	if t, ok := tryParse(dateTimeStr); ok {
-		return t.Format("2006-01-02"), t.Format(time.RFC3339)
+		return t.In(etLoc).Format("2006-01-02"), t.UTC().Format(time.RFC3339)
 	}
 	if t, ok := tryParse(dateFallback); ok {
-		return t.Format("2006-01-02"), t.Format(time.RFC3339)
+		return t.In(etLoc).Format("2006-01-02"), t.UTC().Format(time.RFC3339)
 	}
-	now := time.Now().UTC()
-	return now.Format("2006-01-02"), now.Format(time.RFC3339)
+	return "", ""
 }
 
 func flexDeterministicHash(parts ...string) string {

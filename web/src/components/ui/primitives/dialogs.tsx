@@ -57,8 +57,7 @@ export const Modal: React.FC<{
               type="button"
               onClick={onClose}
               aria-label="关闭弹窗"
-              className="press inline-flex h-8 w-8 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
-              style={{ color: 'var(--text-muted)', backgroundColor: 'var(--surface-subtle)' }}
+              className="press inline-flex h-8 w-8 items-center justify-center rounded-full cursor-pointer bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
             >
               <X className="h-4 w-4" />
             </button>

@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueries } from '@tanstack/react-query';
-import { CandlestickChart, GitCompareArrows, Plus, X } from 'lucide-react';
+import { CandlestickChart, GitCompareArrows, Plus, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { AggregatedPosition, KlineResponse, USWatchlistResponse } from '../../types/api';
 import {
@@ -114,7 +114,7 @@ export const CompareTrayBar: React.FC<{
   return (
     <div
       data-testid="compare-tray-bar"
-      className="anim-pop fixed bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+14px)] md:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-dock rounded-full pl-3 pr-2 py-1.5 flex items-center gap-2 max-w-[calc(100vw-1.25rem)]"
+      className="anim-pop fixed bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+14px+var(--update-banner-offset))] md:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-dock rounded-full pl-3 pr-2 py-1.5 flex items-center gap-2 max-w-[calc(100vw-1.25rem)]"
     >
       <span
         className="hidden sm:inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
@@ -291,15 +291,19 @@ export const CompareSymbolsDrawer: React.FC<{
   });
 
   const loadingAny = klineQueries.some((q) => q.isLoading);
-  const klineDataKey = klineQueries.map((q) => `${q.dataUpdatedAt}:${q.data?.bars?.length ?? 0}`).join('|');
-  const stableKlinesRef = useRef<{ key: string; list: Array<KlineResponse | undefined> }>({
-    key: '',
-    list: [],
-  });
-  if (stableKlinesRef.current.key !== klineDataKey) {
-    stableKlinesRef.current = { key: klineDataKey, list: klineQueries.map((q) => q.data) };
-  }
-  const klineResponses = stableKlinesRef.current.list;
+  const failedIndices = klineQueries
+    .map((q, idx) => (q.isError ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const failedSymbols = failedIndices.map((idx) => symbols[idx]).filter(Boolean);
+  const d0 = klineQueries[0]?.data;
+  const d1 = klineQueries[1]?.data;
+  const d2 = klineQueries[2]?.data;
+  const d3 = klineQueries[3]?.data;
+  const klineResponses = useMemo<Array<KlineResponse | undefined>>(
+    () => [d0, d1, d2, d3].slice(0, symbols.length),
+    [d0, d1, d2, d3, symbols.length]
+  );
+  const effectiveFocused = focusedSym && symbols.includes(focusedSym) ? focusedSym : null;
 
   const aligned = useMemo(
     () => buildAlignedSeries(symbols, klineResponses, numBars),
@@ -384,8 +388,8 @@ export const CompareSymbolsDrawer: React.FC<{
             {items.map((it, idx) => {
               const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
               const dash = COMPARE_DASHES[idx % COMPARE_DASHES.length];
-              const isFocused = focusedSym === it.symbol;
-              const isDimmed = focusedSym !== null && !isFocused;
+              const isFocused = effectiveFocused === it.symbol;
+              const isDimmed = effectiveFocused !== null && !isFocused;
               return (
                 <span
                   key={it.symbol}
@@ -455,8 +459,8 @@ export const CompareSymbolsDrawer: React.FC<{
               <div className="flex flex-wrap items-center gap-2 num">
                 {aligned.lines.map((ln) => {
                   const val = activeIdx !== null ? ln.pcts[activeIdx] : ln.finalPct;
-                  const isFocused = focusedSym === ln.symbol;
-                  const isDimmed = focusedSym !== null && !isFocused;
+                  const isFocused = effectiveFocused === ln.symbol;
+                  const isDimmed = effectiveFocused !== null && !isFocused;
                   return (
                     <button
                       key={ln.symbol}
@@ -492,6 +496,31 @@ export const CompareSymbolsDrawer: React.FC<{
               </div>
             )}
           </div>
+
+          {failedSymbols.length > 0 && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--status-warning-soft)',
+                color: 'var(--status-warning)',
+                boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--status-warning) 28%, transparent)',
+              }}
+            >
+              <span>部分标的日线拉取失败：{failedSymbols.join('、')}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  for (const idx of failedIndices) {
+                    void klineQueries[idx]?.refetch();
+                  }
+                }}
+                className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" /> 重试
+              </button>
+            </div>
+          )}
 
           {loadingAny && !aligned ? (
             <Skeleton className="h-[220px] w-full" />
@@ -536,16 +565,20 @@ export const CompareSymbolsDrawer: React.FC<{
 
               // Render focused series last so it stays on top
               const orderedLines = [...aligned.lines].sort((a, b) => {
-                if (a.symbol === focusedSym) return 1;
-                if (b.symbol === focusedSym) return -1;
+                if (a.symbol === effectiveFocused) return 1;
+                if (b.symbol === effectiveFocused) return -1;
                 return 0;
               });
+
+              const xTickIndices = Array.from(
+                new Set([0, Math.floor((aligned.dates.length - 1) / 2), aligned.dates.length - 1])
+              );
 
               return (
                 <svg
                   ref={svgRef}
                   viewBox={`0 0 ${chartW} ${chartH}`}
-                  className="w-full h-[232px] select-none cursor-crosshair overflow-visible"
+                  className="w-full aspect-[640/232] h-auto select-none cursor-crosshair overflow-visible"
                   onMouseMove={(e) => handlePointer(e.clientX)}
                   onMouseLeave={() => setHoverIdx(null)}
                   onTouchStart={(e) => e.touches[0] && handlePointer(e.touches[0].clientX)}
@@ -606,8 +639,8 @@ export const CompareSymbolsDrawer: React.FC<{
                       started = true;
                     });
                     if (!d) return null;
-                    const isFocused = focusedSym === ln.symbol;
-                    const isDimmed = focusedSym !== null && !isFocused;
+                    const isFocused = effectiveFocused === ln.symbol;
+                    const isDimmed = effectiveFocused !== null && !isFocused;
                     return (
                       <g key={ln.symbol} style={{ opacity: isDimmed ? 0.22 : 1, transition: 'opacity 140ms ease' }}>
                         <path
@@ -634,7 +667,7 @@ export const CompareSymbolsDrawer: React.FC<{
 
                   {/* End-of-line direct symbol labels on right edge */}
                   {endLabels.map((lbl) => {
-                    const isDimmed = focusedSym !== null && focusedSym !== lbl.symbol;
+                    const isDimmed = effectiveFocused !== null && effectiveFocused !== lbl.symbol;
                     return (
                       <g
                         key={lbl.symbol}
@@ -677,13 +710,13 @@ export const CompareSymbolsDrawer: React.FC<{
                       {orderedLines.map((ln) => {
                         const v = ln.pcts[activeIdx];
                         if (v === null) return null;
-                        const isDimmed = focusedSym !== null && focusedSym !== ln.symbol;
+                        const isDimmed = effectiveFocused !== null && effectiveFocused !== ln.symbol;
                         return (
                           <circle
                             key={ln.symbol}
                             cx={toX(activeIdx)}
                             cy={toY(v)}
-                            r={focusedSym === ln.symbol ? '5' : '4.2'}
+                            r={effectiveFocused === ln.symbol ? '5' : '4.2'}
                             fill={ln.color}
                             stroke="var(--surface)"
                             strokeWidth="1.8"
@@ -694,8 +727,8 @@ export const CompareSymbolsDrawer: React.FC<{
                     </>
                   )}
 
-                  {/* X-axis start / mid / end dates */}
-                  {[0, Math.floor((aligned.dates.length - 1) / 2), aligned.dates.length - 1].map((idx) => (
+                  {/* X-axis start / mid / end dates (deduplicated for short 2-bar series) */}
+                  {xTickIndices.map((idx) => (
                     <text
                       key={idx}
                       x={toX(idx)}
@@ -719,7 +752,7 @@ export const CompareSymbolsDrawer: React.FC<{
           <table className="w-full dense-table text-left">
             <thead>
               <tr>
-                <th className="w-[126px]">对比维度</th>
+                <th className="sticky-col-first w-[126px]">对比维度</th>
                 {items.map((it, idx) => (
                   <th key={it.symbol} className="text-right min-w-[128px]">
                     <div className="inline-flex items-center justify-end gap-1.5">
@@ -738,7 +771,7 @@ export const CompareSymbolsDrawer: React.FC<{
             </thead>
             <tbody>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>最新报价</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>最新报价</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="num text-right font-bold">
                     {fmtPrice(it.lastPrice)}
@@ -746,7 +779,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 ))}
               </tr>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>今日涨跌</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>今日涨跌</td>
                 {items.map((it) => (
                   <td
                     key={it.symbol}
@@ -762,7 +795,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 ))}
               </tr>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>5D / 20D 动量</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>5D / 20D 动量</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="num text-right text-xs">
                     <span style={{ color: directionColor(it.chg5d) }}>{fmtPct(it.chg5d)}</span>
@@ -774,7 +807,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 ))}
               </tr>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>今年以来 (YTD)</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>今年以来 (YTD)</td>
                 {items.map((it) => (
                   <td
                     key={it.symbol}
@@ -792,7 +825,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 ))}
               </tr>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>PE (TTM)</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>PE (TTM)</td>
                 {items.map((it) => (
                   <td
                     key={it.symbol}
@@ -812,7 +845,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 ))}
               </tr>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>总市值 / 规模</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>总市值 / 规模</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="num text-right">
                     {it.marketCap !== null && it.marketCap !== undefined && Number.isFinite(it.marketCap) && it.marketCap > 0
@@ -822,7 +855,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 ))}
               </tr>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>股息率 / Beta</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>股息率 / Beta</td>
                 {items.map((it) => (
                   <td
                     key={it.symbol}
@@ -851,7 +884,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 ))}
               </tr>
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>52W 价格区间</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>52W 价格区间</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="text-right">
                     <div className="inline-flex justify-end">
@@ -863,7 +896,7 @@ export const CompareSymbolsDrawer: React.FC<{
               {hasHeldPosition && (
                 <>
                   <tr>
-                    <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>我的持仓 / 权重</td>
+                    <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>我的持仓 / 权重</td>
                     {items.map((it) => (
                       <td key={it.symbol} className="num text-right text-xs">
                         {it.quantity ? (
@@ -882,7 +915,7 @@ export const CompareSymbolsDrawer: React.FC<{
                     ))}
                   </tr>
                   <tr>
-                    <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>持仓累计浮盈</td>
+                    <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>持仓累计浮盈</td>
                     {items.map((it) => (
                       <td
                         key={it.symbol}
@@ -903,7 +936,7 @@ export const CompareSymbolsDrawer: React.FC<{
                 </>
               )}
               <tr>
-                <td className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>快捷操作</td>
+                <td className="sticky-col-first text-xs font-medium" style={{ color: 'var(--text-muted)' }}>快捷操作</td>
                 {items.map((it) => (
                   <td key={it.symbol} className="text-right">
                     <div className="inline-flex items-center justify-end gap-1.5">

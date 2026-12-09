@@ -157,7 +157,7 @@ func (s *Server) handleIBKRFlexSave(w http.ResponseWriter, r *http.Request) {
 		SyncNow     bool   `json:"sync_now"`
 	}
 	if err := DecodeJSON(r, 8192, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	if err := s.ibkrCli.SaveFlexCredentials(r.Context(), body.FlexToken, body.FlexQueryID); err != nil {
@@ -200,7 +200,7 @@ func (s *Server) handleIBKRFlexTest(w http.ResponseWriter, r *http.Request) {
 		FlexQueryID string `json:"flex_query_id"`
 	}
 	if err := DecodeJSON(r, 8192, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	res, err := s.ibkrCli.TestFlexCredentials(r.Context(), body.FlexToken, body.FlexQueryID)
@@ -245,10 +245,7 @@ func deriveIBKRCallbackURL(r *http.Request, trustedProxies []string) string {
 	trusted := security.IsTrustedProxy(r.RemoteAddr, trustedProxies)
 	host := ""
 	if trusted {
-		cand := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-		if idx := strings.Index(cand, ","); idx >= 0 {
-			cand = strings.TrimSpace(cand[:idx])
-		}
+		cand := rightmostForwardedHeader(r, "X-Forwarded-Host")
 		if isValidCallbackHost(cand) {
 			host = cand
 		}
@@ -264,10 +261,7 @@ func deriveIBKRCallbackURL(r *http.Request, trustedProxies []string) string {
 	}
 	scheme := ""
 	if trusted {
-		cand := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
-		if idx := strings.Index(cand, ","); idx >= 0 {
-			cand = strings.TrimSpace(cand[:idx])
-		}
+		cand := strings.ToLower(rightmostForwardedHeader(r, "X-Forwarded-Proto"))
 		if cand == "http" || cand == "https" {
 			scheme = cand
 		}

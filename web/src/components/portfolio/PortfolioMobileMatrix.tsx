@@ -42,8 +42,7 @@ export interface PortfolioMobileMatrixProps {
   remoteSuggestions: SymbolSearchItem[];
   mobileScrolledX: boolean;
   setMobileScrolledX: (v: boolean) => void;
-  peekSymbol: string | null;
-  setPeekSymbol: (sym: string | null) => void;
+  onQuickPeek: (sym: string) => void;
   privacy: boolean;
   renderSortBtn: (key: PositionSortKey, label: string, align?: 'left' | 'right') => React.ReactNode;
   renderMobileCell: (colId: MobileColId, p: AggregatedPosition) => React.ReactNode;
@@ -68,8 +67,7 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
   remoteSuggestions,
   mobileScrolledX,
   setMobileScrolledX,
-  peekSymbol,
-  setPeekSymbol,
+  onQuickPeek,
   privacy,
   renderSortBtn,
   renderMobileCell,
@@ -339,18 +337,18 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                     {/* Compact Financial Rows — sticky symbol column + horizontally scrollable right metrics */}
                     <div>
                       {sortedPositions.map((p) => {
-                        const activeRow = peekSymbol === p.symbol;
                         const displayName = p.cn_name || p.description || '';
                         return (
                           <div
                             key={p.symbol}
                             role="button"
                             tabIndex={0}
-                            onClick={() => setPeekSymbol(p.symbol)}
+                            onClick={() => onQuickPeek(p.symbol)}
                             onKeyDown={(e) => {
+                              if (e.target !== e.currentTarget) return;
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
-                                setPeekSymbol(p.symbol);
+                                onQuickPeek(p.symbol);
                               }
                             }}
                             className={`row-hover w-full grid ${
@@ -360,15 +358,12 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                             } items-center text-left cursor-pointer num`}
                             style={{
                               borderBottom: '1px solid var(--border)',
-                              backgroundColor: activeRow ? 'var(--accent-soft)' : undefined,
                             }}
                           >
                             <div
                               className="sticky left-0 z-[1] min-w-0 pl-2.5 pr-1.5 py-2.5"
                               style={{
-                                backgroundColor: activeRow
-                                  ? 'color-mix(in srgb, var(--accent) 11%, var(--bg))'
-                                  : 'var(--bg)',
+                                backgroundColor: 'var(--bg)',
                                 boxShadow: mobileScrolledX ? '6px 0 12px -6px var(--sticky-col-shadow)' : undefined,
                                 borderRight: mobileScrolledX ? '1px solid var(--border)' : undefined,
                               }}

@@ -1,7 +1,9 @@
 package schwab
 
 import (
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"strings"
@@ -229,7 +231,7 @@ func ParseMappedPositionsCSV(
 		assetType := "EQUITY"
 		if mapped, ok := assetTypeMap[rawType]; ok {
 			assetType = mapped
-		} else if strings.Contains(strings.ToUpper(desc), "ETF") {
+		} else if domain.IsETFDescription(desc) {
 			assetType = "ETF"
 		}
 		if assetType == "OPTION" {
@@ -343,17 +345,40 @@ func parseCSVDecimal(raw string) decimal.Decimal {
 }
 
 func sanitizeAcctSlug(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return "default"
+	}
+	low := strings.ToLower(trimmed)
 	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+	hasNonASCII := false
+	prevUnderscore := false
+	for _, r := range low {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
-		} else if b.Len() > 0 {
-			b.WriteByte('_')
+			prevUnderscore = false
+		} else {
+			if r > 127 {
+				hasNonASCII = true
+			}
+			if b.Len() > 0 && !prevUnderscore {
+				b.WriteByte('_')
+				prevUnderscore = true
+			}
 		}
 	}
 	out := strings.Trim(b.String(), "_")
 	if out == "" {
-		return "default"
+		sum := sha256.Sum256([]byte(low))
+		return hex.EncodeToString(sum[:4])
+	}
+	if hasNonASCII {
+		sum := sha256.Sum256([]byte(low))
+		suffix := hex.EncodeToString(sum[:4])
+		if len(out) > 23 {
+			out = strings.TrimRight(out[:23], "_")
+		}
+		return out + "_" + suffix
 	}
 	if len(out) > 32 {
 		out = out[:32]

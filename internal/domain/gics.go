@@ -24,6 +24,14 @@ func PlainCode(code string) string {
 	return s
 }
 
+var etfDescRegex = regexp.MustCompile(`(?i)\bETFS?\b`)
+
+// IsETFDescription reports whether an instrument description contains a standalone ETF/ETFs token
+// (avoiding false positives like "NETFLIX INC").
+func IsETFDescription(desc string) bool {
+	return etfDescRegex.MatchString(desc)
+}
+
 type gicsRule struct {
 	Sector   string
 	Patterns []*regexp.Regexp
@@ -36,7 +44,8 @@ var gicsRules = []gicsRule{
 	{
 		Sector: "Consumer Cyclical",
 		Patterns: compilePatterns(
-			`\belectric vehicle`, `\bev\b`, `\bauto`, `\bvehicle`, `\bretail\b`, `\bapparel\b`,
+			`\belectric vehicle`, `\bev\b`, `\bauto\b`, `\bautos\b`, `\bautomobil`, `\bautomotiv`, `\bautomaker`,
+			`\bvehicle`, `\bretail\b`, `\bapparel\b`,
 			`\bhotel`, `\brestaurant`, `\btravel\b`, `\bleisure\b`, `\bfurnishing`, `\bluxury\b`,
 			`\be-?commerce\b`, `\binternet retail`, `\bgambling\b`, `\bresort`, `\bfootwear\b`,
 			`\btextile`, `\bhome improvement`, `\bpower tools\b`, `\bconsumer cyclical`,
@@ -49,6 +58,10 @@ var gicsRules = []gicsRule{
 			`\bbiotech`, `\bmedical\b`, `\bdrug`, `\bpharma`, `\bhealth`, `\bdiagnostic`,
 			`\btherapeutic`, `\bhospital`, `\blife science`,
 		),
+	},
+	{
+		Sector:   "Real Estate",
+		Patterns: compilePatterns(`\breit\b`, `\breal estate`, `\bproperty\b`, `\brealty\b`),
 	},
 	{
 		Sector: "Financial Services",
@@ -72,13 +85,9 @@ var gicsRules = []gicsRule{
 		Patterns: compilePatterns(
 			`\bsemiconductor`, `\bsoftware\b`, `\binformation technology`, `\bcomputer`,
 			`\belectronic`, `\bhardware\b`, `\bcommunication equipment`, `\bscientific`,
-			`\btech`, `\binternet content`, `\bdata storage`, `\bsolar\b`, `\bcloud\b`,
+			`\btech`, `\bdata storage`, `\bsolar\b`, `\bcloud\b`,
 			`\bcybersecurity`, `\bartificial intelligence`,
 		),
-	},
-	{
-		Sector:   "Real Estate",
-		Patterns: compilePatterns(`\breit\b`, `\breal estate`, `\bproperty\b`, `\brealty\b`),
 	},
 	{
 		Sector: "Utilities",
@@ -113,7 +122,7 @@ var gicsRules = []gicsRule{
 		Sector: "Communication Services",
 		Patterns: compilePatterns(
 			`\btelecom`, `\bmedia\b`, `\bentertainment`, `\badvertising`, `\bbroadcast`,
-			`\bpublishing`, `\binteractive media`, `\bgaming\b`, `\bcommunication services`,
+			`\bpublishing`, `\binteractive media`, `\binternet content`, `\bgaming\b`, `\bcommunication services`,
 		),
 	},
 }

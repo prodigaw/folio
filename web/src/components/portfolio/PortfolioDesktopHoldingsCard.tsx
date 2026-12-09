@@ -444,10 +444,8 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                         const isExp = Boolean(expanded[p.symbol]);
                         const multiLots = p.lots.length > 1;
                         const isKbFocused = kbNav.activeKey === p.symbol;
-                        const overviewTailCols =
-                          2 +
-                          (desktopCols.w52 ? 1 : 0) +
-                          (desktopCols.weight ? 1 : 0);
+                        const isCompared = compareSymbols.includes(p.symbol.toUpperCase());
+                        const overviewTailCols = 2 + (desktopCols.weight ? 1 : 0);
                         return (
                           <React.Fragment key={p.symbol}>
                             <tr
@@ -462,6 +460,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                               tabIndex={0}
                               onFocus={() => kbNav.setActiveIndex(rowIdx)}
                               onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   navigate(`/research/${encodeURIComponent(p.symbol)}`);
@@ -627,38 +626,43 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                               )}
 
                               <td className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                                <div className="row-actions inline-flex items-center gap-1">
-                                  <IconButton
-                                    size="sm"
-                                    label={compareSymbols.includes(p.symbol) ? `移出对比 ${p.symbol}` : `加入横向对比 ${p.symbol}`}
-                                    onClick={() => toggleCompareSymbol(p.symbol)}
-                                    style={
-                                      compareSymbols.includes(p.symbol)
-                                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                                        : undefined
-                                    }
-                                  >
-                                    <GitCompareArrows className="h-3.5 w-3.5" />
-                                  </IconButton>
-                                  <IconButton
-                                    size="sm"
-                                    label="深度投研"
-                                    onClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
-                                  >
-                                    <CandlestickChart className="h-3.5 w-3.5" />
-                                  </IconButton>
-                                  {canTrade && (
-                                    <Button
-                                      variant="soft"
-                                      size="xs"
-                                      className="rounded-full px-2.5"
-                                      onClick={() =>
-                                        onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
+                                <div className="inline-flex items-center gap-1">
+                                  <div className={isCompared ? 'inline-flex' : 'row-actions inline-flex'}>
+                                    <IconButton
+                                      size="sm"
+                                      label={isCompared ? `移出对比 ${p.symbol}` : `加入横向对比 ${p.symbol}`}
+                                      aria-pressed={isCompared}
+                                      onClick={() => toggleCompareSymbol(p.symbol)}
+                                      style={
+                                        isCompared
+                                          ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                                          : undefined
                                       }
                                     >
-                                      交易
-                                    </Button>
-                                  )}
+                                      <GitCompareArrows className="h-3.5 w-3.5" />
+                                    </IconButton>
+                                  </div>
+                                  <div className="row-actions inline-flex items-center gap-1">
+                                    <IconButton
+                                      size="sm"
+                                      label="深度投研"
+                                      onClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
+                                    >
+                                      <CandlestickChart className="h-3.5 w-3.5" />
+                                    </IconButton>
+                                    {canTrade && (
+                                      <Button
+                                        variant="soft"
+                                        size="xs"
+                                        className="rounded-full px-2.5"
+                                        onClick={() =>
+                                          onOpenTrade({ symbol: p.symbol, side: 'BUY', account_hash: p.lots[0]?.account_id })
+                                        }
+                                      >
+                                        交易
+                                      </Button>
+                                    )}
+                                  </div>
                                 </div>
                               </td>
                             </tr>
@@ -667,6 +671,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                               p.lots.map((lot) => (
                                 <tr
                                   key={`${p.symbol}-${lot.account_id}`}
+                                  data-expanded-sub="true"
                                   style={{ backgroundColor: 'var(--surface-subtle)' }}
                                 >
                                   <td
@@ -702,6 +707,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                                       >
                                         占该标的比例 {lot.share_pct.toFixed(1)}%
                                       </td>
+                                      {desktopCols.w52 && <td className="hidden xl:table-cell" />}
                                     </>
                                   ) : (
                                     <td

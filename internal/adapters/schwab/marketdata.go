@@ -7,11 +7,72 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"folio/internal/domain"
 	"github.com/shopspring/decimal"
 )
+
+var (
+	schwabClockOnce sync.Once
+	schwabClock     *domain.MarketClock
+)
+
+func getSchwabMarketClock() *domain.MarketClock {
+	schwabClockOnce.Do(func() {
+		schwabClock = domain.NewMarketClock()
+	})
+	return schwabClock
+}
+
+func (c *Client) nowUTC() time.Time {
+	if c != nil && c.nowFunc != nil {
+		return c.nowFunc().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func parseSchwabEpochTime(raw any) (time.Time, bool) {
+	d, ok := domain.ParseDecimal(raw)
+	if !ok || d.LessThanOrEqual(domain.Zero) {
+		return time.Time{}, false
+	}
+	n := d.IntPart()
+	if n <= 0 {
+		return time.Time{}, false
+	}
+	if n > 1e10 {
+		return time.UnixMilli(n).UTC(), true
+	}
+	return time.Unix(n, 0).UTC(), true
+}
+
+// classifyExtendedSession determines whether Schwab's single extended-hours quote belongs
+// to pre-market or post-market using extended.tradeTime/quoteTime first, falling back to
+// the current US market clock session so PrePrice and PostPrice never blindly overwrite each other.
+func classifyExtendedSession(clock *domain.MarketClock, extSec map[string]any, now time.Time) string {
+	if extSec != nil {
+		for _, k := range []string{"tradeTime", "quoteTime"} {
+			if ts, ok := parseSchwabEpochTime(extSec[k]); ok {
+				switch clock.MarketSession(ts) {
+				case "pre":
+					return "pre"
+				case "post":
+					return "post"
+				}
+			}
+		}
+	}
+	switch clock.MarketSession(now) {
+	case "pre":
+		return "pre"
+	case "post":
+		return "post"
+	default:
+		return ""
+	}
+}
 
 // GetMarketQuotes fetches real-time NBBO quotes, extended-hours quotes, 52W ranges,
 // and shortability / HTB rates from Schwab Market Data API v1.
@@ -56,7 +117,9 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 			}
 			continue
 		}
-		nowISO := time.Now().UTC().Format(time.RFC3339)
+		nowTime := c.nowUTC()
+		nowISO := nowTime.Format(time.RFC3339)
+		clock := getSchwabMarketClock()
 		for symKey, item := range raw {
 			sym := strings.ToUpper(symKey)
 			qSec, _ := item["quote"].(map[string]any)
@@ -127,12 +190,22 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 				setOpt("htb_rate", firstPresent(refSec, "htbRate"))
 			}
 
+			var prePtr, postPtr *decimal.Decimal
+			if extPtr != nil {
+				switch classifyExtendedSession(clock, extSec, nowTime) {
+				case "pre":
+					prePtr = extPtr
+				case "post":
+					postPtr = extPtr
+				}
+			}
+
 			out[sym] = domain.Quote{
 				Symbol:    sym,
 				LastPrice: lastPtr,
 				PrevClose: prevPtr,
-				PrePrice:  extPtr,
-				PostPrice: extPtr,
+				PrePrice:  prePtr,
+				PostPrice: postPtr,
 				Source:    "schwab",
 				AsOf:      nowISO,
 				Name:      strField(refSec, "description"),
@@ -345,6 +418,9 @@ func (c *Client) getPriceHistoryRange(ctx context.Context, symbol string, ktype,
 				return nil, err20
 			}
 		}
+		if err != nil {
+			return nil, err
+		}
 
 		if ktype == 11 {
 			bars = aggregateBarsByQuarter(bars)
@@ -532,7 +608,7 @@ func (c *Client) SearchInstrumentsByDesc(ctx context.Context, query string) ([]d
 			continue
 		}
 		normAT := "EQUITY"
-		if at == "ETF" || at == "COLLECTIVE_INVESTMENT" || strings.Contains(strings.ToUpper(inst.Description), "ETF") {
+		if at == "ETF" || at == "COLLECTIVE_INVESTMENT" || domain.IsETFDescription(inst.Description) {
 			normAT = "ETF"
 		}
 		out = append(out, domain.SearchResult{

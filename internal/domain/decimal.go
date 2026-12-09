@@ -75,7 +75,7 @@ func parseDecimalString(s string) (decimal.Decimal, bool) {
 	if err != nil {
 		return Zero, false
 	}
-	if negative {
+	if negative && d.GreaterThan(Zero) {
 		d = d.Neg()
 	}
 	return d, true

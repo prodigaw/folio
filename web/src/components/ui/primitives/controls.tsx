@@ -67,6 +67,9 @@ export function SegmentedControl<T extends string>({
     return () => ro.disconnect();
   }, [measureThumb]);
 
+  const hasMatchingValue = options.some((o) => o.value === value && !o.disabled);
+  const firstEnabledValue = enabledValues[0];
+
   return (
     <div
       ref={groupRef}
@@ -92,6 +95,7 @@ export function SegmentedControl<T extends string>({
       )}
       {options.map((opt) => {
         const active = opt.value === value;
+        const focusable = active || (!hasMatchingValue && opt.value === firstEnabledValue);
         return (
           <button
             key={opt.value}
@@ -99,25 +103,22 @@ export function SegmentedControl<T extends string>({
             role="radio"
             disabled={opt.disabled}
             title={opt.title}
-            tabIndex={active ? 0 : -1}
+            tabIndex={focusable ? 0 : -1}
             aria-checked={active}
             onClick={() => {
               if (!opt.disabled) onChange(opt.value);
             }}
             style={
-              active
+              active && !thumb
                 ? {
-                    color: 'var(--text)',
-                    ...(thumb
-                      ? {}
-                      : {
-                          backgroundColor: 'var(--surface-raised)',
-                          boxShadow: 'var(--shadow-thumb)',
-                        }),
+                    backgroundColor: 'var(--surface-raised)',
+                    boxShadow: 'var(--shadow-thumb)',
                   }
-                : { color: 'var(--text-muted)' }
+                : undefined
             }
-            className={`relative z-[1] ${block ? 'flex-1 justify-center' : ''} inline-flex items-center gap-1.5 rounded-[7.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer hover:text-[var(--text)] disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:text-[var(--text-muted)] ${
+            className={`relative z-[1] ${block ? 'flex-1 justify-center' : ''} inline-flex items-center gap-1.5 rounded-[7.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              active ? 'text-[var(--text)]' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+            } disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:text-[var(--text-muted)] ${
               size === 'xs' ? 'px-2.5 py-1 text-[11.5px]' : 'px-3 py-1.5 text-[12.5px]'
             }`}
           >
@@ -199,11 +200,19 @@ export function SelectPopover<T extends string = string>({
     setCoords({ top, left, width, placeAbove });
   }, [align, options.length, popoverMinWidth]);
 
+  const prevOpenRef = useRef(false);
+
   useLayoutEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
     if (!open) return;
     updatePosition();
-    const selIdx = Math.max(0, options.findIndex((o) => o.value === value && !o.disabled));
-    setFocusIdx(selIdx);
+    if (justOpened) {
+      const selIdx = Math.max(0, options.findIndex((o) => o.value === value && !o.disabled));
+      setFocusIdx(selIdx);
+    } else if (options.length > 0) {
+      setFocusIdx((prev) => (prev >= options.length ? Math.max(0, options.length - 1) : prev));
+    }
   }, [open, updatePosition, options, value]);
 
   useEffect(() => {
@@ -218,6 +227,8 @@ export function SelectPopover<T extends string = string>({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         setOpen(false);
         triggerRef.current?.focus();
       } else if (e.key === 'ArrowDown') {
@@ -251,12 +262,12 @@ export function SelectPopover<T extends string = string>({
     window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('resize', onScrollOrResize);
     window.addEventListener('scroll', onScrollOrResize, true);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('scroll', onScrollOrResize, true);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, options, focusIdx, onChange, updatePosition]);
 
@@ -281,13 +292,12 @@ export function SelectPopover<T extends string = string>({
         aria-controls={open ? listId : undefined}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className={`press ${/\bhidden\b/.test(className) ? '' : 'inline-flex '}items-center justify-between gap-2 rounded-[var(--radius-control)] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)] disabled:opacity-45 disabled:cursor-not-allowed ${heightCls} ${
+        className={`press ${/\bhidden\b/.test(className) ? '' : 'inline-flex '}items-center justify-between gap-2 rounded-[var(--radius-control)] font-medium cursor-pointer transition-colors bg-[var(--surface)] text-[var(--text)] border ${
+          open ? 'border-[var(--accent)]' : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+        } hover:bg-[var(--surface-hover)] disabled:opacity-45 disabled:cursor-not-allowed ${heightCls} ${
           fullWidth ? 'w-full' : 'w-auto'
         } ${className}`}
         style={{
-          backgroundColor: 'var(--surface)',
-          border: `1px solid ${open ? 'var(--accent)' : 'var(--border)'}`,
-          color: 'var(--text)',
           boxShadow: open ? '0 0 0 3px var(--accent-soft)' : 'var(--shadow-control)',
         }}
       >

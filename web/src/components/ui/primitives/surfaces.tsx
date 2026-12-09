@@ -488,7 +488,9 @@ export function PageHeaderCard<T extends string = string>({
                 data-page-tab={t.value}
                 onClick={() => onTabChange(t.value)}
                 className={`press relative inline-flex items-center font-semibold whitespace-nowrap cursor-pointer transition-colors rounded-t-[8px] ${
-                  active ? '' : 'hover:text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-subtle)_55%,transparent)]'
+                  active
+                    ? 'text-[var(--text)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-subtle)_55%,transparent)]'
                 } ${
                   tabSize === 'lg'
                     ? 'gap-2 md:gap-1.5 h-[42px] md:h-10 px-3.5 md:px-3 text-[14px] md:text-[13px]'
@@ -497,12 +499,10 @@ export function PageHeaderCard<T extends string = string>({
                 style={
                   active
                     ? {
-                        color: 'var(--text)',
                         borderBottom: '2px solid var(--accent)',
                         marginBottom: '-1px',
                       }
                     : {
-                        color: 'var(--text-muted)',
                         borderBottom: '2px solid transparent',
                         marginBottom: '-1px',
                       }

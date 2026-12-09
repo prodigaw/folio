@@ -465,9 +465,8 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                   <a
                     href={`/static/download/${apkFileName}`}
                     download={apkFileName}
-                    className="press inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl text-sm font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                    className="press inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl text-sm font-semibold cursor-pointer bg-[var(--surface)] hover:bg-[var(--surface-hover)] transition-colors"
                     style={{
-                      backgroundColor: 'var(--surface)',
                       color: 'var(--text)',
                       boxShadow: 'inset 0 0 0 1px var(--border-strong)',
                     }}

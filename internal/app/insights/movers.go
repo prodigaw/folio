@@ -73,15 +73,20 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 	board := make([]map[string]any, 0)
 	top := make([]map[string]any, 0)
 	scanned := 0
-	var errs []string
+	succeeded := 0
+	errs := []string{}
 
 	for _, pair := range [][2]string{{"gain", "DESCENDING"}, {"loss", "ASCENDING"}} {
+		if ctx.Err() != nil {
+			break
+		}
 		side, dir := pair[0], pair[1]
 		data, err := s.moomooCli.GetData(ctx, ep[0], url.Values{"sort_dir": {dir}, "page_size": {"100"}})
 		if err != nil {
 			errs = append(errs, err.Error())
 			continue
 		}
+		succeeded++
 		rows, _ := data["items"].([]any)
 		for i, r := range rows {
 			m, ok := r.(map[string]any)
@@ -109,6 +114,9 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 		case <-ctx.Done():
 		case <-time.After(550 * time.Millisecond):
 		}
+		if ctx.Err() != nil {
+			break
+		}
 	}
 
 	sort.Slice(board, func(i, j int) bool {
@@ -124,7 +132,9 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 		"errors":     errs,
 	}
-	_ = s.store.SaveInsightCache(ctx, moversCacheKey, payload, moversTTL)
+	if ctx.Err() == nil && succeeded > 0 {
+		_ = s.store.SaveInsightCache(ctx, moversCacheKey, payload, moversTTL)
+	}
 	return payload
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"folio/internal/adapters/ibkr"
@@ -242,5 +243,38 @@ func TestMCPEndpointAuthAndReadOnlyTools(t *testing.T) {
 	hRL.ServeHTTP(rec429, req429)
 	if rec429.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 after 10 invalid MCP attempts, got %d: %s", rec429.Code, rec429.Body.String())
+	}
+
+	// 11. Protocol version negotiation falls back to default for unsupported version; notifications without id return 202.
+	recProto := callMCP(`{"jsonrpc":"2.0","id":21,"method":"initialize","params":{"protocolVersion":"9999-99-99"}}`)
+	if recProto.Code != http.StatusOK || !strings.Contains(recProto.Body.String(), `"protocolVersion":"2025-03-26"`) {
+		t.Fatalf("expected unsupported protocolVersion to negotiate to 2025-03-26, got %d %s", recProto.Code, recProto.Body.String())
+	}
+	recSilent := callMCP(`{"jsonrpc":"2.0","method":"tools/list"}`)
+	if recSilent.Code != http.StatusAccepted || recSilent.Body.Len() != 0 {
+		t.Fatalf("notification without id must return 202 empty body, got %d %q", recSilent.Code, recSilent.Body.String())
+	}
+
+	// 12. Explicit 0% tax rate (e.g. NRA US capital gains) is accepted; out-of-range rate is rejected cleanly.
+	recZeroTax := callMCP(`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"get_tax_lots_and_wash_sale","arguments":{"short_term_rate_pct":0,"long_term_rate_pct":0}}}`)
+	if recZeroTax.Code != http.StatusOK || !strings.Contains(recZeroTax.Body.String(), `"isError":false`) {
+		t.Fatalf("expected 0%% tax rates to succeed, got %d %s", recZeroTax.Code, recZeroTax.Body.String())
+	}
+	recBadTax := callMCP(`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"get_tax_lots_and_wash_sale","arguments":{"short_term_rate_pct":99}}}`)
+	if recBadTax.Code != http.StatusOK || !strings.Contains(recBadTax.Body.String(), `"isError":true`) {
+		t.Fatalf("expected out-of-range short_term_rate_pct=99 to return isError=true, got %d %s", recBadTax.Code, recBadTax.Body.String())
+	}
+
+	// 13. Oversized JSON request body on authenticated endpoints returns 413 Payload Too Large.
+	cookie := loginOwnerCookie(t, h)
+	recBig := httptest.NewRecorder()
+	bigBody := `{"name":"` + strings.Repeat("a", 20*1024) + `"}`
+	reqBig := httptest.NewRequest(http.MethodPost, "/api/v1/ai/tokens", bytes.NewBufferString(bigBody))
+	reqBig.Header.Set("Content-Type", "application/json")
+	reqBig.Header.Set("X-Requested-With", "Folio")
+	reqBig.AddCookie(cookie)
+	h.ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized POST /api/v1/ai/tokens expected 413, got %d: %s", recBig.Code, recBig.Body.String())
 	}
 }

@@ -11,6 +11,7 @@ import {
   useInvalidatePortfolio,
   useSessionQuery,
   useStateQuery,
+  wasSessionHydratedByBootstrap,
 } from './hooks/useAppQueries';
 import { useLiveStream } from './hooks/useLiveStream';
 import { useGlobalHotkeys } from './hooks/useHotkeys';
@@ -19,6 +20,7 @@ import type { TradeDraft } from './components/drawers/OrderTicketDrawer';
 import { BrandMark } from './components/ui/BrandMark';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { clearLogoMemoryCache } from './components/ui/TickerBadge';
 import {
   isConstrainedNetwork,
   loadAiConnectPage,
@@ -85,6 +87,7 @@ export const App: React.FC = () => {
     toast,
     confirm,
     accountScope,
+    setAccountScope,
     curveRange,
     benchmark,
     ledgerMethod,
@@ -104,7 +107,13 @@ export const App: React.FC = () => {
 
   const isLoginRoute = location.pathname === '/login';
   // Single-RTT startup: fetch session + slim state + cloud workspace layout in one coalesced request
-  const { data: bootData, isLoading: bootLoading, isError: bootFailed, refetch: refetchBoot } = useBootstrapQuery(!isLoginRoute);
+  const {
+    data: bootData,
+    isLoading: bootLoading,
+    isError: bootFailed,
+    isPlaceholderData: bootIsPlaceholder,
+    refetch: refetchBoot,
+  } = useBootstrapQuery(!isLoginRoute);
   const { data: fallbackSession, isLoading: fallbackSessionLoading, refetch: refetchSession } = useSessionQuery(isLoginRoute || bootFailed);
   const session = bootData?.session ?? fallbackSession;
   const sessionLoading = (!session && (bootLoading || fallbackSessionLoading));
@@ -190,35 +199,71 @@ export const App: React.FC = () => {
     setGlobalPeekSymbol(null);
   }, [location.pathname]);
 
+  const clearClientSessionArtifacts = useCallback(() => {
+    clearCachedState();
+    clearOwnerWorkspaceCache();
+    clearLogoMemoryCache();
+    setAccountScope('ALL');
+    if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+      void caches.delete('folio-logos-v1').catch(() => {});
+    }
+  }, [setAccountScope]);
+
   useEffect(() => {
     if (!session) return;
     // Isolate Demo vs Owner workspace layouts & wipe cross-mode React Query cache on any identity transition
-    syncSessionMode(session.mode, bootData?.workspace_layout);
+    syncSessionMode(session.mode, bootData?.workspace_layout, { isPlaceholder: bootIsPlaceholder });
     if (prevModeRef.current && prevModeRef.current !== session.mode) {
-      clearCachedState();
-      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== 'bootstrap' });
+      if (wasSessionHydratedByBootstrap(session)) {
+        // useBootstrapQuery.queryFn already cleared stale mode storage/queries before hydrating fresh payloads;
+        // preserve freshly populated state & equity-curve while pruning any lingering opposite-mode queries.
+        const activeStateTag = session.is_demo ? 'demo' : 'live';
+        const activeCurve = bootData?.equity_curve;
+        qc.removeQueries({
+          predicate: (q) => {
+            const root = q.queryKey[0];
+            if (root === 'session' || root === 'bootstrap') return false;
+            if (root === 'state' && q.queryKey[1] === activeStateTag) return false;
+            if (root === 'equity-curve' && activeCurve) return false;
+            return true;
+          },
+        });
+      } else {
+        clearCachedState();
+        qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== 'bootstrap' });
+      }
     }
     prevModeRef.current = session.mode;
 
     if (location.pathname !== '/login' && (session.mode === 'expired' || session.mode === 'anonymous')) {
-      clearCachedState();
       if (session.mode === 'expired') {
-        clearOwnerWorkspaceCache();
+        clearClientSessionArtifacts();
+      } else {
+        clearCachedState();
       }
       navigate('/login', { replace: true });
     }
-  }, [session, bootData?.workspace_layout, location.pathname, navigate, qc, syncSessionMode]);
+  }, [
+    session,
+    bootData?.workspace_layout,
+    bootData?.equity_curve,
+    bootIsPlaceholder,
+    location.pathname,
+    navigate,
+    qc,
+    syncSessionMode,
+    clearClientSessionArtifacts,
+  ]);
 
   useEffect(() => {
     return registerSessionExpiredHandler((_code, msg) => {
-      clearCachedState();
-      clearOwnerWorkspaceCache();
+      clearClientSessionArtifacts();
       qc.clear();
       toast(msg || '登录会话已过期，请重新登录', 'warning');
       void qc.invalidateQueries({ queryKey: ['session'] });
       navigate('/login', { replace: true });
     });
-  }, [navigate, qc, toast]);
+  }, [clearClientSessionArtifacts, navigate, qc, toast]);
 
   useEffect(() => {
     const p = location.pathname;
@@ -293,13 +338,12 @@ export const App: React.FC = () => {
     try {
       await api.logout();
     } finally {
-      clearCachedState();
-      clearOwnerWorkspaceCache();
+      clearClientSessionArtifacts();
       qc.clear();
       toast('已安全退出并吊销本次会话', 'info');
       navigate('/login', { replace: true });
     }
-  }, [confirm, qc, toast, navigate]);
+  }, [clearClientSessionArtifacts, confirm, qc, toast, navigate]);
 
   const handleOpenTrade = useCallback(
     (draft?: TradeDraft) => {

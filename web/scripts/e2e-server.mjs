@@ -49,22 +49,64 @@ const candidateBins = [
   path.join(repoRoot, 'build', binName),
 ].filter(Boolean);
 
-const existingBin = candidateBins.find((p) => fs.existsSync(p));
+function newestGoSourceMtimeMs(dir) {
+  let newest = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      newest = Math.max(newest, newestGoSourceMtimeMs(full));
+    } else if (entry.name.endsWith('.go') || entry.name === 'schema.sql') {
+      newest = Math.max(newest, fs.statSync(full).mtimeMs);
+    }
+  }
+  return newest;
+}
+
+const latestSrcMs = Math.max(
+  newestGoSourceMtimeMs(path.join(repoRoot, 'cmd')),
+  newestGoSourceMtimeMs(path.join(repoRoot, 'internal')),
+  fs.statSync(path.join(repoRoot, 'go.mod')).mtimeMs
+);
+
+const existingBin = candidateBins.find((p) => {
+  if (!fs.existsSync(p)) return false;
+  if (p === process.env.FOLIO_E2E_BIN) return true;
+  return fs.statSync(p).mtimeMs >= latestSrcMs;
+});
 const cmd = existingBin || 'go';
 const args = existingBin
   ? ['serve', '--mock', '--config', cfgPath, '--host', '127.0.0.1', '--port', String(port)]
   : ['run', './cmd/folio', 'serve', '--mock', '--config', cfgPath, '--host', '127.0.0.1', '--port', String(port)];
 
+const childEnv = { ...process.env };
+for (const key of [
+  'WEB_AUTH_USER',
+  'WEB_AUTH_PASSWORD_HASH',
+  'WEB_AUTH_TTL_DAYS',
+  'WEB_STATIC_DIST_DIR',
+  'APP_HOST',
+  'APP_PORT',
+  'APP_DATA_DIR',
+  'APP_PUBLIC_URL',
+  'TRADING_ENABLED',
+  'TRADING_DRY_RUN',
+  'TRADING_MAX_ORDER_NOTIONAL',
+  'MCP_ENABLED',
+  'MCP_READONLY_TOKEN',
+  'SCHWAB_MODE',
+  'IBKR_ENABLED',
+  'MOOMOO_ENABLED',
+  'FOLIO_AUTH_USER',
+  'FOLIO_AUTH_PASSWORD_HASH',
+  'FOLIO_CONFIG',
+]) {
+  delete childEnv[key];
+}
+
 const child = spawn(cmd, args, {
   cwd: repoRoot,
   stdio: 'inherit',
-  env: {
-    ...process.env,
-    // Ensure local config/auth env vars do not bleed into isolated mock E2E server
-    FOLIO_AUTH_USER: '',
-    FOLIO_AUTH_PASSWORD_HASH: '',
-    FOLIO_CONFIG: '',
-  },
+  env: childEnv,
 });
 
 const cleanup = () => {

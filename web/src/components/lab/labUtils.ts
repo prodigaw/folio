@@ -41,7 +41,7 @@ export function defaultAlertThreshold(kind: AlertRuleKind, price?: number | null
 }
 
 export function redactMcpDollarFields(val: unknown): unknown {
-  const secretKeyRe = /(nav|cash|value|cost|loss|gain|pl|buying_power|notional|savings|dollar|amount|dividend|equity|margin|var_|cvar_|quantity|shares|basis|liquidity|interest|debt)/i;
+  const secretKeyRe = /(nav|cash|value|cost|loss|gain|(^|_)pl($|_)|buying_power|notional|savings|dollar|amount|dividend|equity|margin|var_|cvar_|quantity|shares|basis|liquidity|interest|debt)/i;
   if (Array.isArray(val)) return val.map(redactMcpDollarFields);
   if (val && typeof val === 'object') {
     const out: Record<string, unknown> = {};

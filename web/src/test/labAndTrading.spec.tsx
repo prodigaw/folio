@@ -6,6 +6,8 @@ import { escapeXml, safeDecodeURIComponent, safeExternalUrl, safeInternalRoute }
 import { PreferencesProvider } from '../context/PreferencesContext';
 import { useWorkspaceLayout, WorkspaceLayoutProvider } from '../context/WorkspaceLayoutContext';
 import { LabPage } from '../pages/LabPage';
+import { LabStressPanel } from '../components/lab/LabStressPanel';
+import { redactMcpDollarFields } from '../components/lab/labUtils';
 import { OrderTicketDrawer } from '../components/drawers/OrderTicketDrawer';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { api } from '../api/client';
@@ -291,8 +293,11 @@ describe('Strategy Lab, ErrorBoundary & XSS security', () => {
     expect(await screen.findByText('无法加载税损收割扫描结果')).toBeInTheDocument();
     expect(screen.queryByText(/暂无需要收割的浮亏税批/)).not.toBeInTheDocument();
 
-    // 2. Clearing tax rate input allows empty string and displays inline validation error
+    // 2. TaxHarvestPanel defaults to CN 20% / 20% and clearing tax rate input allows empty string with inline validation error
     const stInput = screen.getByLabelText('短期税率') as HTMLInputElement;
+    const ltInput = screen.getByLabelText('长期税率') as HTMLInputElement;
+    expect(stInput.value).toBe('20');
+    expect(ltInput.value).toBe('20');
     fireEvent.change(stInput, { target: { value: '' } });
     expect(stInput.value).toBe('');
     expect(screen.getByText('短期税率须在 0%–55% 之间')).toBeInTheDocument();
@@ -383,6 +388,79 @@ describe('Strategy Lab, ErrorBoundary & XSS security', () => {
       window.localStorage.removeItem('folio.privacy');
       vi.restoreAllMocks();
     }
+  });
+
+  it('redactMcpDollarFields preserves display_name/platform/split while redacting unrealized_pl and currency text', () => {
+    const input = {
+      display_name: 'Schwab Margin',
+      platform: 'ibkr',
+      split: '10:1',
+      unrealized_pl: 12500.5,
+      day_pl: -420.1,
+      pl_pct: 12.3,
+      note: '净值 $120,000.00，Beta 1.1',
+      nested: [{ display_name: 'VOO', market_value: 50000, split_ratio: '2:1' }],
+    };
+    const out = redactMcpDollarFields(input) as Record<string, unknown>;
+    expect(out.display_name).toBe('Schwab Margin');
+    expect(out.platform).toBe('ibkr');
+    expect(out.split).toBe('10:1');
+    expect(out.unrealized_pl).toBe('[REDACTED_PRIVACY_MODE]');
+    expect(out.day_pl).toBe('[REDACTED_PRIVACY_MODE]');
+    expect(out.pl_pct).toBe('[REDACTED_PRIVACY_MODE]');
+    expect(out.note).toBe('净值 ••••，Beta 1.1');
+    const nested = out.nested as Array<Record<string, unknown>>;
+    expect(nested[0].display_name).toBe('VOO');
+    expect(nested[0].split_ratio).toBe('2:1');
+    expect(nested[0].market_value).toBe('[REDACTED_PRIVACY_MODE]');
+  });
+
+  it('formats negative VaR/CVaR with Math.abs and colors positive stress shock with var(--market-up)', async () => {
+    vi.spyOn(api, 'labStressTest').mockResolvedValue({
+      current_nav: 100000,
+      portfolio_beta: 1.05,
+      est_annual_vol_pct: 18.2,
+      daily_var_95: 900,
+      monthly_var_95: -4200,
+      monthly_cvar_95: -6100,
+      top3_weight_pct: 48,
+      concentration_hhi: 1500,
+      scenarios: [
+        {
+          id: 'rate-cut',
+          name: '超预期降息反弹',
+          description: '利率下行利好成长股',
+          market_shock_pct: 12,
+          portfolio_impact_pct: 14.5,
+          impact_dollar: 14500,
+          projected_nav: 114500,
+          margin_call_risk: false,
+          worst_symbol: 'SGOV',
+          worst_symbol_pct: 0.2,
+        },
+      ],
+      monte_carlo: [],
+      monte_carlo_note: 'test',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <LabStressPanel accountScope="ALL" enabled={true} />
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('-$4,200.00')).toBeInTheDocument();
+    expect(screen.getByText('-$6,100.00')).toBeInTheDocument();
+    expect(screen.queryByText('--$4,200.00')).not.toBeInTheDocument();
+
+    const posImpact = screen.getByText('+14.50% (+$14,500.00)');
+    expect(posImpact).toHaveStyle({ color: 'var(--market-up)' });
+
+    unmount();
+    vi.restoreAllMocks();
   });
 });
 

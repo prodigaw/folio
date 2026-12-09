@@ -71,7 +71,7 @@ func TestKlinesUsesSchwabPrimaryAndFallsBackToMoomoo(t *testing.T) {
 		moomooCalls++
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
+			"ret_code": 0,
 			"data": map[string]any{
 				"kline_list": []map[string]any{
 					{"timestamp": int64(1700000000), "open": 100, "high": 102, "low": 99, "close": 101, "volume": 50000},

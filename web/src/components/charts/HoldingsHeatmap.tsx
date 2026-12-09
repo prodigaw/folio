@@ -30,7 +30,7 @@ export const HoldingsHeatmap: React.FC<{
   const { resolvedTheme, privacy } = usePreferences();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 640, h: height ?? 310 });
-  const [hoveredTile, setHoveredTile] = useState<TileData | null>(null);
+  const [hoveredSymbol, setHoveredSymbol] = useState<string | null>(null);
 
   const pricedCount = useMemo(
     () => positions.filter((p) => p.market_value !== null && p.market_value > 0).length,
@@ -84,6 +84,11 @@ export const HoldingsHeatmap: React.FC<{
 
     return layoutTreemap(items, size.w, size.h);
   }, [positions, size]);
+
+  const hoveredTile = useMemo<TileData | null>(
+    () => (hoveredSymbol ? rects.find((r) => r.data.symbol === hoveredSymbol)?.data ?? null : null),
+    [hoveredSymbol, rects]
+  );
 
   // Semantic market-up / market-down color ramp: WCAG-safe contrast across Light/Dark, all 4 skins & US/CN modes
   const tileStyle = (d: TileData): { bg: string; fg: string; shadow: string; textShadow?: string } => {
@@ -206,18 +211,18 @@ export const HoldingsHeatmap: React.FC<{
               key={r.id}
               type="button"
               onMouseEnter={() => {
-                setHoveredTile(r.data);
+                setHoveredSymbol(r.data.symbol);
                 prefetch?.onMouseEnter?.();
               }}
               onMouseLeave={() => {
-                setHoveredTile((cur) => (cur?.symbol === r.data.symbol ? null : cur));
+                setHoveredSymbol((cur) => (cur === r.data.symbol ? null : cur));
                 prefetch?.onMouseLeave?.();
               }}
               onFocus={() => {
-                setHoveredTile(r.data);
+                setHoveredSymbol(r.data.symbol);
                 prefetch?.onFocus?.();
               }}
-              onBlur={() => setHoveredTile((cur) => (cur?.symbol === r.data.symbol ? null : cur))}
+              onBlur={() => setHoveredSymbol((cur) => (cur === r.data.symbol ? null : cur))}
               onClick={() => navigate(`/research/${encodeURIComponent(r.data.symbol)}`)}
               title={`${r.data.symbol} · 权重 ${r.data.weight.toFixed(1)}% · 今日 ${fmtPct(r.data.dayPct)}`}
               aria-label={`${r.data.symbol} ${fmtPct(r.data.dayPct)}`}

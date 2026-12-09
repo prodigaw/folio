@@ -3,6 +3,7 @@ package insights
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"sort"
 	"strings"
@@ -20,16 +21,18 @@ import (
 )
 
 const (
-	detailCacheTTL      = 10 * time.Minute
-	detailCacheStaleTTL = 2 * time.Hour
-	detailCacheMax      = 256
-	liveQuoteCacheMax   = 512
-	fundRefreshGap      = 12 * time.Hour
-	nportRefreshGap     = 7 * 24 * time.Hour
-	actionRefreshGap    = 7 * 24 * time.Hour
-	calTTL              = 30 * time.Minute
-	moversTTL           = 3 * time.Minute
-	tradingDaysTTL      = 12 * time.Hour
+	detailCacheTTL           = 10 * time.Minute
+	detailCacheStaleTTL      = 2 * time.Hour
+	detailCacheMax           = 256
+	liveQuoteCacheMax        = 512
+	fundRefreshGap           = 12 * time.Hour
+	nportRefreshGap          = 7 * 24 * time.Hour
+	actionRefreshGap         = 7 * 24 * time.Hour
+	calTTL                   = 30 * time.Minute
+	moversTTL                = 3 * time.Minute
+	tradingDaysTTL           = 12 * time.Hour
+	holdingsErrCooldown      = 6 * time.Hour
+	holdingsNonFilerCooldown = 24 * time.Hour
 )
 
 type detailCacheEntry struct {
@@ -58,33 +61,164 @@ type Service struct {
 	schwabCli *schwab.Client
 	secCli    *sec.Client
 
-	mu             sync.RWMutex
-	fundRunning    bool
-	lastFundAt     string
-	lastFundErrors []string
-	detailCache    map[string]detailCacheEntry
-	liveQuoteCache map[string]liveQuoteEntry
-	searchCache    map[string]searchCacheEntry
-	researchSF     singleflight.Group
+	mu                 sync.RWMutex
+	fundRunning        bool
+	lastFundAt         string
+	lastFundErrors     []string
+	detailCache        map[string]detailCacheEntry
+	liveQuoteCache     map[string]liveQuoteEntry
+	searchCache        map[string]searchCacheEntry
+	holdingsAttemptAt  map[string]time.Time
+	holdingsAttemptTTL map[string]time.Duration
+	researchSF         singleflight.Group
+
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 func NewService(cfgMgr *config.Manager, store *sqlite.Store, clock *domain.MarketClock, mm *moomoo.RestClient, sc *schwab.Client) *Service {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	svc := &Service{
-		cfgMgr:         cfgMgr,
-		store:          store,
-		clock:          clock,
-		moomooCli:      mm,
-		schwabCli:      sc,
-		secCli:         sec.NewClient(),
-		detailCache:    map[string]detailCacheEntry{},
-		liveQuoteCache: map[string]liveQuoteEntry{},
-		searchCache:    map[string]searchCacheEntry{},
+		cfgMgr:             cfgMgr,
+		store:              store,
+		clock:              clock,
+		moomooCli:          mm,
+		schwabCli:          sc,
+		secCli:             sec.NewClient(),
+		detailCache:        map[string]detailCacheEntry{},
+		liveQuoteCache:     map[string]liveQuoteEntry{},
+		searchCache:        map[string]searchCacheEntry{},
+		holdingsAttemptAt:  map[string]time.Time{},
+		holdingsAttemptTTL: map[string]time.Duration{},
+		bgCtx:              bgCtx,
+		bgCancel:           bgCancel,
+	}
+	// Configure SEC EDGAR Fair-Access User-Agent from app.security_contact when provided.
+	if cfgMgr != nil {
+		if contact := strings.TrimSpace(cfgMgr.Current().App.SecurityContact); contact != "" {
+			contact = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(contact, "mailto:"), "MAILTO:"))
+			if contact != "" && !strings.ContainsAny(contact, "\r\n") {
+				svc.secCli.SetUserAgent(fmt.Sprintf("FolioWorkstation/4.2 (self-hosted personal research; %s)", contact))
+			}
+		}
 	}
 	// Restore persisted dynamic trading calendar on boot
 	if days, src, upd, err := store.LoadTradingCalendar(context.Background(), "US"); err == nil && len(days) > 0 {
 		clock.SetDynamicCalendar(days, src, upd)
 	}
 	return svc
+}
+
+// Close cancels and waits for all detached SWR background refresh goroutines.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.bgMu.Lock()
+	s.bgClosed = true
+	cancel := s.bgCancel
+	s.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.bgWG.Wait()
+}
+
+func (s *Service) tryAcquireBG() (context.Context, func(), bool) {
+	if s == nil {
+		return nil, nil, false
+	}
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		return nil, nil, false
+	}
+	ctx := s.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+	return ctx, s.bgWG.Done, true
+}
+
+func (s *Service) goBackground(name string, fn func(context.Context)) {
+	if s == nil || fn == nil {
+		return
+	}
+	ctx, done, ok := s.tryAcquireBG()
+	if !ok {
+		return
+	}
+	go func() {
+		defer done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("insights background task panicked", "task", name, "panic", rec)
+			}
+		}()
+		fn(ctx)
+	}()
+}
+
+func (s *Service) isHoldingsCooldownActive(sym string, now time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	at, ok := s.holdingsAttemptAt[sym]
+	if !ok {
+		return false
+	}
+	cd := s.holdingsAttemptTTL[sym]
+	if cd <= 0 {
+		cd = holdingsErrCooldown
+	}
+	return now.Sub(at) < cd
+}
+
+func (s *Service) setHoldingsCooldown(sym string, now time.Time, cd time.Duration) {
+	s.mu.Lock()
+	if s.holdingsAttemptAt == nil {
+		s.holdingsAttemptAt = map[string]time.Time{}
+	}
+	if s.holdingsAttemptTTL == nil {
+		s.holdingsAttemptTTL = map[string]time.Duration{}
+	}
+	s.holdingsAttemptAt[sym] = now
+	s.holdingsAttemptTTL[sym] = cd
+	s.mu.Unlock()
+}
+
+func (s *Service) setHoldingsCooldownMin(sym string, now time.Time, cd time.Duration) {
+	s.mu.Lock()
+	if s.holdingsAttemptAt == nil {
+		s.holdingsAttemptAt = map[string]time.Time{}
+	}
+	if s.holdingsAttemptTTL == nil {
+		s.holdingsAttemptTTL = map[string]time.Duration{}
+	}
+	if prevAt, ok := s.holdingsAttemptAt[sym]; ok {
+		prevCD := s.holdingsAttemptTTL[sym]
+		if prevCD <= 0 {
+			prevCD = holdingsErrCooldown
+		}
+		if prevAt.Add(prevCD).After(now.Add(cd)) {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.holdingsAttemptAt[sym] = now
+	s.holdingsAttemptTTL[sym] = cd
+	s.mu.Unlock()
+}
+
+func (s *Service) clearHoldingsCooldown(sym string) {
+	s.mu.Lock()
+	delete(s.holdingsAttemptAt, sym)
+	delete(s.holdingsAttemptTTL, sym)
+	s.mu.Unlock()
 }
 
 func (s *Service) SetSECClient(cli *sec.Client) {
@@ -146,6 +280,11 @@ func (s *Service) RefreshTradingDays(ctx context.Context, force bool) map[string
 			})
 		}
 	} else {
+		if s.moomooCli == nil || !s.moomooCli.Enabled() {
+			meta["ok"] = false
+			meta["reason"] = "moomoo_unavailable"
+			return meta
+		}
 		src = "moomoo"
 		start := today.AddDate(0, 0, -20).Format("2006-01-02")
 		end := today.AddDate(0, 0, 420).Format("2006-01-02")
@@ -212,23 +351,42 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 	symSet := map[string]struct{}{}
 	var symbols []string
 	for _, p := range positions {
-		symSet[p.Symbol] = struct{}{}
+		sym := strings.ToUpper(strings.TrimSpace(p.Symbol))
+		if sym == "" {
+			continue
+		}
+		symSet[sym] = struct{}{}
 		at := strings.ToUpper(p.AssetType)
-		prev := existing[p.Symbol]
-		cat, hasCat := domain.LookupCatalogEntry(p.Symbol)
+		prev := existing[sym]
+		cat, hasCat := domain.LookupCatalogEntry(sym)
 		// Recognize ETFs/funds even when a broker reports asset_type="EQUITY" (e.g. QQQ, SPCX)
 		if at == "ETF" || at == "MUTUAL_FUND" || at == "COLLECTIVE_INVESTMENT" ||
-			strings.Contains(strings.ToUpper(p.Description), "ETF") ||
+			domain.IsETFDescription(p.Description) ||
 			len(prev.Holdings) > 0 || prev.Style != "" ||
-			(hasCat && cat.AssetType == "ETF") ||
-			(secCli != nil && secCli.IsRegisteredFund(ctx, p.Symbol)) {
-			isFundMap[p.Symbol] = true
+			(hasCat && cat.AssetType == "ETF") {
+			isFundMap[sym] = true
 		}
 	}
 	for sym := range symSet {
 		symbols = append(symbols, sym)
 	}
 	sort.Strings(symbols)
+	if secCli != nil {
+		for _, sym := range symbols {
+			if ctx.Err() != nil {
+				break
+			}
+			if isFundMap[sym] {
+				continue
+			}
+			fundCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			isReg := secCli.IsRegisteredFund(fundCtx, sym)
+			cancel()
+			if isReg {
+				isFundMap[sym] = true
+			}
+		}
+	}
 
 	cfg := s.cfgMgr.Current()
 	now := time.Now().UTC()
@@ -246,12 +404,13 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 			continue
 		}
 
-		needNPort := isFund && secCli != nil && needsNPortRefresh(prev, force)
+		onCooldown := !force && s.isHoldingsCooldownActive(sym, now)
+		needNPort := isFund && secCli != nil && needsNPortRefresh(prev, force) && !onCooldown
 		needMoomoo := moomooOK && (force || prev.UpdatedAt == "")
 		if moomooOK && !needMoomoo && prev.UpdatedAt != "" {
 			if t, err := time.Parse(time.RFC3339, prev.UpdatedAt); err != nil || time.Since(t) >= fundRefreshGap {
 				needMoomoo = true
-			} else if isFund && len(prev.Holdings) == 0 {
+			} else if isFund && len(prev.Holdings) == 0 && !onCooldown {
 				needMoomoo = true
 			}
 		}
@@ -328,12 +487,20 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 		// 5) SEC Form NPORT-P full look-through holdings enrichment (covers ~98-100% of ETF constituents)
 		if isFund {
 			var nportRep *sec.NPortReport
+			nportErr := false
+			nportNonFiler := false
 			if needNPort {
 				nportCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 				rep, err := secCli.FetchETFHoldings(nportCtx, sym)
 				cancel()
 				if err != nil {
+					nportErr = true
 					errs = append(errs, sym+" SEC N-PORT: "+err.Error())
+					s.setHoldingsCooldown(sym, now, holdingsErrCooldown)
+				} else if rep == nil || len(rep.Holdings) == 0 {
+					nportNonFiler = true
+					item.HoldingsUpdatedAt = now.Format(time.RFC3339)
+					s.setHoldingsCooldown(sym, now, holdingsNonFilerCooldown)
 				} else {
 					nportRep = rep
 					item.HoldingsUpdatedAt = now.Format(time.RFC3339)
@@ -344,6 +511,16 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 				item.Holdings = merged
 				item.HoldingsSource = src
 				item.HoldingsAsOf = asOf
+			}
+			if needNPort && !nportErr && !nportNonFiler {
+				if holdingsCoveragePct(item.Holdings) < domain.XRayMinPenetrationPct {
+					s.setHoldingsCooldown(sym, now, holdingsErrCooldown)
+				} else {
+					s.clearHoldingsCooldown(sym)
+				}
+			}
+			if needMoomoo && len(moomooHoldings) == 0 && len(item.Holdings) == 0 {
+				s.setHoldingsCooldownMin(sym, now, holdingsErrCooldown)
 			}
 		}
 
@@ -369,6 +546,12 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 		errs = errs[:8]
 	}
 	s.mu.Lock()
+	for sym := range s.holdingsAttemptAt {
+		if _, held := symSet[sym]; !held {
+			delete(s.holdingsAttemptAt, sym)
+			delete(s.holdingsAttemptTTL, sym)
+		}
+	}
 	s.lastFundAt = nowISO
 	s.lastFundErrors = errs
 	s.mu.Unlock()
@@ -496,7 +679,7 @@ func mergeETFHoldings(
 		}
 		nportCov := holdingsCoveragePct(nportList)
 		// Never downgrade a higher-coverage existing/Moomoo dataset to a sparse N-PORT snapshot.
-		if len(nportList) > 0 && (nportCov >= baselineCov || (nportCov >= domain.XRayMinPenetrationPct && len(nportList) > len(moomooH) && nportCov >= moomooCov)) {
+		if len(nportList) > 0 && nportCov >= baselineCov {
 			return nportList, "sec_nport", nport.ReportDate
 		}
 	}

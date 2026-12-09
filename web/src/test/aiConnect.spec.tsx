@@ -51,6 +51,21 @@ function makeOverview(isDemo = false): AIOverviewResponse {
         ],
       },
       {
+        id: 'holdings',
+        tool_name: 'get_holdings',
+        category: '核心持仓',
+        title: '持仓明细查询',
+        summary: '按券商、标的过滤与排序返回持仓列表。',
+        method: 'GET',
+        path: '/api/ai/v1/holdings',
+        example_path: '/api/ai/v1/holdings',
+        supports_markdown: false,
+        use_cases: ['查看全部持仓'],
+        params: [
+          { name: 'symbol', in: 'query', type: 'string', required: false, description: '可选股票代码' },
+        ],
+      },
+      {
         id: 'research',
         tool_name: 'get_symbol_research',
         category: '投研分析',
@@ -179,5 +194,39 @@ describe('AiConnectPage', () => {
       expect(screen.getByTestId('ai-playground-output')).toBeTruthy();
       expect(screen.getByText(/总资产/)).toBeTruthy();
     });
+  });
+
+  it('defaults playground symbol to empty for optional-symbol tools and NVDA only for get_symbol_research', async () => {
+    vi.spyOn(api, 'aiOverview').mockResolvedValue(makeOverview(true));
+    const pgSpy = vi.spyOn(api, 'aiPlayground').mockResolvedValue({
+      tool: 'get_holdings',
+      is_demo: true,
+      duration_ms: 8,
+      result: { holdings: [] },
+    });
+
+    renderAiPage(true, '/ai?tab=playground');
+
+    const toolSelect = await screen.findByTestId('ai-playground-tool-select');
+    // Switch to optional-symbol tool get_holdings -> symbol input stays empty
+    fireEvent.click(toolSelect);
+    fireEvent.click(screen.getByRole('option', { name: /持仓明细查询/ }));
+    const symInput = screen.getByPlaceholderText('NVDA') as HTMLInputElement;
+    expect(symInput.value).toBe('');
+
+    fireEvent.click(screen.getByTestId('ai-playground-run-btn'));
+    await waitFor(() => {
+      expect(pgSpy).toHaveBeenCalledWith('get_holdings', { sort_by: 'weight', include_tax_lots: false });
+    });
+
+    // Switch to required-symbol tool get_symbol_research -> defaults to NVDA
+    fireEvent.click(toolSelect);
+    fireEvent.click(screen.getByRole('option', { name: /个股 \/ ETF 深度投研/ }));
+    expect((screen.getByPlaceholderText('NVDA') as HTMLInputElement).value).toBe('NVDA');
+
+    // Switching back to optional-symbol tool clears the auto-seeded NVDA default
+    fireEvent.click(toolSelect);
+    fireEvent.click(screen.getByRole('option', { name: /持仓明细查询/ }));
+    expect((screen.getByPlaceholderText('NVDA') as HTMLInputElement).value).toBe('');
   });
 });

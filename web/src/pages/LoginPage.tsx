@@ -21,11 +21,12 @@ import { clearOwnerWorkspaceCache } from '../context/WorkspaceLayoutContext';
 import { clearCachedState } from '../hooks/useAppQueries';
 import { AlertBanner, Badge, Button, IconButton } from '../components/ui/Primitives';
 import { BrandMark } from '../components/ui/BrandMark';
+import { clearLogoMemoryCache } from '../components/ui/TickerBadge';
 
 export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = true }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { toast, resolvedTheme, setTheme } = usePreferences();
+  const { toast, resolvedTheme, setTheme, setAccountScope } = usePreferences();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -383,6 +384,16 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
                   await api.logout().catch(() => {});
                   clearCachedState();
                   clearOwnerWorkspaceCache();
+                  clearLogoMemoryCache();
+                  setAccountScope('ALL');
+                  try {
+                    window.localStorage.removeItem('folio.accountScope');
+                  } catch {
+                    // ignore storage errors
+                  }
+                  if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+                    void caches.delete('folio-logos-v1').catch(() => {});
+                  }
                   qc.clear();
                   navigate('/cockpit', { replace: true });
                 }}

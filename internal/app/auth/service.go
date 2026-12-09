@@ -425,7 +425,6 @@ func (s *Service) VerifyMFAChallenge(ctx context.Context, r *http.Request, chall
 			Message: "网络环境发生变化，请重新登录",
 		}
 	}
-	ch.AttemptsLeft--
 	ch.inFlight = true
 	username := ch.Username
 	s.mfaMu.Unlock()
@@ -446,6 +445,12 @@ func (s *Service) VerifyMFAChallenge(ctx context.Context, r *http.Request, chall
 		}
 	}
 	defer finishMFA(false)
+
+	s.mfaMu.Lock()
+	if cur, ok := s.challenges[chHash]; ok {
+		cur.AttemptsLeft--
+	}
+	s.mfaMu.Unlock()
 
 	usedRecovery, remCodes, err := s.verifyUserMFACode(ctx, username, rawCode, true)
 	if err != nil {

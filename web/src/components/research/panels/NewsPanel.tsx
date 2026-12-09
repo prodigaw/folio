@@ -3,7 +3,7 @@ import { Calendar, ExternalLink, FileText, Newspaper } from 'lucide-react';
 import type { ResearchNewsResponse, SymbolDetailResponse } from '../../../types/api';
 import { fmtPrice } from '../../../utils/format';
 import { safeExternalUrl } from '../../../utils/url';
-import { Badge, Card, EmptyState, Skeleton } from '../../ui/Primitives';
+import { Badge, Card, EmptyState, QueryErrorPanel, Skeleton } from '../../ui/Primitives';
 
 /* -------------------------------------------------------------------------- */
 /*  Tab: 资讯 (Dedicated Stock News & Event Catalysts)                         */
@@ -13,7 +13,10 @@ export const NewsPanel: React.FC<{
   overview?: SymbolDetailResponse;
   newsData?: ResearchNewsResponse;
   newsLoading: boolean;
-}> = ({ symbol, overview, newsData, newsLoading }) => {
+  newsError?: boolean;
+  newsErrObj?: unknown;
+  onRetryNews?: () => void;
+}> = ({ symbol, overview, newsData, newsLoading, newsError = false, newsErrObj, onRetryNews }) => {
   const fund = overview?.fund;
   const items = newsData?.items ?? [];
   const filings = newsData?.sec_filings ?? [];
@@ -132,7 +135,9 @@ export const NewsPanel: React.FC<{
             : '聚合个股公告、财经快讯与媒体报道'
         }
       >
-        {newsLoading ? (
+        {newsError && !newsData ? (
+          <QueryErrorPanel title={`${symbol} 舆情资讯加载失败`} error={newsErrObj} onRetry={onRetryNews} compact />
+        ) : newsLoading ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
             <Skeleton className="h-28" />
             <Skeleton className="h-28" />

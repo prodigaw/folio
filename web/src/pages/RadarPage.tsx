@@ -374,9 +374,8 @@ export const RadarPage: React.FC<{
                             href={safeHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="group press row-hover block rounded-2xl p-4"
+                            className="group press block rounded-2xl p-4 bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] transition-colors"
                             style={{
-                              backgroundColor: 'var(--surface-subtle)',
                               boxShadow: 'inset 0 0 0 1px var(--border)',
                             }}
                           >
@@ -493,13 +492,34 @@ export const RadarPage: React.FC<{
             ? Math.min(85, Math.max(15, Math.round((avgGain / (avgGain + avgLoss)) * 100)))
             : 50;
 
+        const spxLoading = !spx && (radarLoading || moversLoading);
+        const spxError = !spx && ((radarError && !radar) || (moversError && !movers));
+
         return (
           <Card
             icon={<Activity className="h-4 w-4" />}
             title={widget.title || 'S&P 500 成分股当日领涨 / 领跌广度'}
             subtitle={widget.subtitle || spx?.note || 'Schwab Market Data API 实时筛选'}
           >
-            {!spx ? (
+            {spxLoading ? (
+              <div className="space-y-3" aria-busy="true">
+                <Skeleton className="h-5" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Skeleton className="h-32" />
+                  <Skeleton className="h-32" />
+                </div>
+              </div>
+            ) : spxError ? (
+              <QueryErrorPanel
+                title="S&P 500 成分股广度加载失败"
+                error={moversErrObj ?? radarErrObj}
+                onRetry={() => {
+                  if (moversError) void refetchMovers();
+                  if (radarError) void refetchRadar();
+                }}
+                compact
+              />
+            ) : !spx ? (
               <EmptyState title="暂无 S&P 500 广度数据" description="开盘或数据同步后自动呈现标普 500 领涨与领跌成分股" />
             ) : (
               <div className="space-y-3.5">
@@ -653,13 +673,14 @@ export const RadarPage: React.FC<{
               <>
                 {/* Mobile stacked cards — zero horizontal page overflow */}
                 <div className="md:hidden space-y-2.5">
-                  {filteredWatch.map((it) => (
+                  {filteredWatch.map((it) => {
+                    const isCompared = compareSymbols.includes(it.symbol.trim().toUpperCase());
+                    return (
                     <div
                       key={it.symbol}
                       {...getPrefetchHandlers(it.symbol)}
-                      className="row-hover rounded-2xl p-3.5 space-y-3"
+                      className="rounded-2xl p-3.5 space-y-3 bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] transition-colors"
                       style={{
-                        backgroundColor: 'var(--surface-subtle)',
                         boxShadow: 'inset 0 0 0 1px var(--border)',
                       }}
                     >
@@ -722,11 +743,11 @@ export const RadarPage: React.FC<{
                       <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
                         <Button
                           size="sm"
-                          variant={compareSymbols.includes(it.symbol) ? 'primary' : 'ghost'}
+                          variant={isCompared ? 'primary' : 'ghost'}
                           onClick={() => toggleCompareSymbol(it.symbol)}
                         >
                           <GitCompareArrows className="h-3.5 w-3.5" />
-                          {compareSymbols.includes(it.symbol) ? '已选 PK' : 'PK'}
+                          {isCompared ? '已选 PK' : 'PK'}
                         </Button>
                         <Button
                           size="sm"
@@ -746,7 +767,8 @@ export const RadarPage: React.FC<{
                         )}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* Desktop dense table */}
@@ -771,7 +793,9 @@ export const RadarPage: React.FC<{
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredWatch.map((it, rowIdx) => (
+                      {filteredWatch.map((it, rowIdx) => {
+                        const isCompared = compareSymbols.includes(it.symbol.trim().toUpperCase());
+                        return (
                         <tr
                           key={it.symbol}
                           ref={(el) => watchKb.registerRowRef(it.symbol, el)}
@@ -785,6 +809,7 @@ export const RadarPage: React.FC<{
                           onDoubleClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               navigate(`/research/${encodeURIComponent(it.symbol)}`);
@@ -843,10 +868,10 @@ export const RadarPage: React.FC<{
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <IconButton
                                 size="sm"
-                                label={compareSymbols.includes(it.symbol) ? `移出对比 ${it.symbol}` : `加入横向对比 ${it.symbol}`}
+                                label={isCompared ? `移出对比 ${it.symbol}` : `加入横向对比 ${it.symbol}`}
                                 onClick={() => toggleCompareSymbol(it.symbol)}
                                 style={
-                                  compareSymbols.includes(it.symbol)
+                                  isCompared
                                     ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
                                     : undefined
                                 }
@@ -875,7 +900,8 @@ export const RadarPage: React.FC<{
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </DataTableContainer>
@@ -973,9 +999,8 @@ export const RadarPage: React.FC<{
                                 type="button"
                                 {...getPrefetchHandlers(it.symbol)}
                                 onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
-                                className="press row-hover w-full text-left flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 cursor-pointer min-h-[52px]"
+                                className="press w-full text-left flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 cursor-pointer min-h-[52px] bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] transition-colors"
                                 style={{
-                                  backgroundColor: 'var(--surface-subtle)',
                                   boxShadow: 'inset 0 0 0 1px var(--border)',
                                 }}
                               >
@@ -1037,10 +1062,10 @@ export const RadarPage: React.FC<{
                           onClick={() => onQuickPeek(p.symbol)}
                           className="press row-hover w-full flex items-center justify-between gap-3 px-2 py-2.5 cursor-pointer"
                         >
-                          <div className="text-left min-w-0">
-                            <span className="num text-[13.5px] font-bold tracking-tight">{p.symbol}</span>
+                          <div className="text-left min-w-0 flex items-baseline">
+                            <span className="num text-[13.5px] font-bold tracking-tight shrink-0">{p.symbol}</span>
                             {p.cn_name || p.description ? (
-                              <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              <span className="ml-2 inline-block max-w-full min-w-0 align-bottom text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
                                 {p.cn_name || p.description}
                               </span>
                             ) : null}
@@ -1073,10 +1098,10 @@ export const RadarPage: React.FC<{
                           onClick={() => onQuickPeek(p.symbol)}
                           className="press row-hover w-full flex items-center justify-between gap-3 px-2 py-2.5 cursor-pointer"
                         >
-                          <div className="text-left min-w-0">
-                            <span className="num text-[13.5px] font-bold tracking-tight">{p.symbol}</span>
+                          <div className="text-left min-w-0 flex items-baseline">
+                            <span className="num text-[13.5px] font-bold tracking-tight shrink-0">{p.symbol}</span>
                             {p.cn_name || p.description ? (
-                              <span className="ml-2 text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              <span className="ml-2 inline-block max-w-full min-w-0 align-bottom text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
                                 {p.cn_name || p.description}
                               </span>
                             ) : null}

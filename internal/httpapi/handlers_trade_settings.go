@@ -56,7 +56,7 @@ func (s *Server) handleTradeOrders(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTradePreview(w http.ResponseWriter, r *http.Request) {
 	var in domain.OrderInput
 	if err := DecodeJSON(r, 32*1024, &in); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	res, err := s.tradeSvc.PreviewOrder(r.Context(), in)
@@ -70,7 +70,7 @@ func (s *Server) handleTradePreview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTradePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	var in trading.SubmitInput
 	if err := DecodeJSON(r, 32*1024, &in); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	res, err := s.tradeSvc.SubmitOrder(r.Context(), in, "")
@@ -86,7 +86,7 @@ func (s *Server) handleTradeReplaceOrder(w http.ResponseWriter, r *http.Request)
 	orderID := strings.TrimSpace(r.PathValue("orderId"))
 	var in trading.SubmitInput
 	if err := DecodeJSON(r, 32*1024, &in); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	res, err := s.tradeSvc.SubmitOrder(r.Context(), in, orderID)
@@ -173,9 +173,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		Values map[string]any `json:"values"`
 	}
 	if err := DecodeJSON(r, 32*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
+
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 
 	base := s.cfgMgr.Baseline()
 	if body.Reset {
@@ -189,7 +192,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			s.engine.InvalidateCache()
 		}
 		s.invalidateOwnerRespCache()
-		s.sched.WakeAll()
+		if s.sched != nil {
+			s.sched.WakeAll()
+		}
 		s.store.AddSystemEvent(r.Context(), "info", "settings", "系统热配置已恢复为默认基线", nil)
 		WriteOK(w, http.StatusOK, map[string]any{
 			"reset":  true,
@@ -215,7 +220,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateOwnerRespCache()
 	// Wake all background workers so updated runtime settings take effect immediately.
-	s.sched.WakeAll()
+	if s.sched != nil {
+		s.sched.WakeAll()
+	}
 	s.store.AddSystemEvent(r.Context(), "info", "settings", "已更新运行时热配置并唤醒调度器", diff)
 
 	WriteOK(w, http.StatusOK, map[string]any{

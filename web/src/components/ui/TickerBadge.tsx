@@ -19,9 +19,13 @@ const IMG_PADDING: Record<TickerBadgeSize, string> = {
   lg: 'p-1',
 };
 
-export function resetTickerLogoCacheForTest(): void {
+export function clearLogoMemoryCache(): void {
   failedLogoCache.clear();
   loadedLogoCache.clear();
+}
+
+export function resetTickerLogoCacheForTest(): void {
+  clearLogoMemoryCache();
 }
 
 export const TickerBadge: React.FC<{

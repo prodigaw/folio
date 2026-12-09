@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -109,7 +109,8 @@ export const AiConnectPage: React.FC<{
 
   // Playground state
   const [selectedTool, setSelectedTool] = useState('get_full_portfolio_snapshot');
-  const [pgSymbol, setPgSymbol] = useState('NVDA');
+  const [pgSymbol, setPgSymbol] = useState('');
+  const autoSeededSymbolRef = useRef(false);
   const [pgBroker, setPgBroker] = useState('');
   const [pgSortBy, setPgSortBy] = useState('weight');
   const [pgMethod, setPgMethod] = useState('hifo');
@@ -202,23 +203,38 @@ export const AiConnectPage: React.FC<{
     }
   };
 
-  const runPlayground = async (toolOverride?: string) => {
+  const handleSelectTool = (nextTool: string) => {
+    setSelectedTool(nextTool);
+    if (nextTool === 'get_symbol_research') {
+      if (!pgSymbol.trim()) {
+        autoSeededSymbolRef.current = true;
+        setPgSymbol('NVDA');
+      }
+    } else if (autoSeededSymbolRef.current) {
+      autoSeededSymbolRef.current = false;
+      setPgSymbol('');
+    }
+  };
+
+  const runPlayground = async (toolOverride?: string, symbolOverride?: string) => {
     const tool = toolOverride || selectedTool;
+    const symRaw = symbolOverride !== undefined ? symbolOverride : pgSymbol;
+    const sym = symRaw.trim().toUpperCase();
     const args: Record<string, unknown> = {};
     if (tool === 'get_full_portfolio_snapshot') {
       args.include_tax_lots = pgIncludeLots;
     } else if (tool === 'get_holdings') {
-      if (pgSymbol.trim()) args.symbol = pgSymbol.trim().toUpperCase();
+      if (sym) args.symbol = sym;
       if (pgBroker.trim()) args.broker = pgBroker.trim();
       if (pgSortBy) args.sort_by = pgSortBy;
       args.include_tax_lots = pgIncludeLots;
     } else if (tool === 'get_symbol_research') {
-      args.symbol = (pgSymbol.trim() || 'NVDA').toUpperCase();
+      args.symbol = sym || 'NVDA';
     } else if (tool === 'get_tax_lots_and_wash_sale') {
       args.method = pgMethod || 'hifo';
-      if (pgSymbol.trim()) args.symbol = pgSymbol.trim().toUpperCase();
+      if (sym) args.symbol = sym;
     } else if (tool === 'get_dividends_and_ledger') {
-      if (pgSymbol.trim()) args.symbol = pgSymbol.trim().toUpperCase();
+      if (sym) args.symbol = sym;
       args.days = Math.max(1, Math.min(730, Number(pgDays) || 90));
       args.limit = 30;
     }
@@ -236,12 +252,22 @@ export const AiConnectPage: React.FC<{
   };
 
   const jumpToPlayground = (ep: AIEndpointSpec) => {
+    const nextSymbol =
+      ep.tool_name === 'get_symbol_research'
+        ? pgSymbol.trim() || 'NVDA'
+        : autoSeededSymbolRef.current
+        ? ''
+        : pgSymbol;
     setSelectedTool(ep.tool_name);
     if (ep.tool_name === 'get_symbol_research' && !pgSymbol.trim()) {
+      autoSeededSymbolRef.current = true;
       setPgSymbol('NVDA');
+    } else if (ep.tool_name !== 'get_symbol_research' && autoSeededSymbolRef.current) {
+      autoSeededSymbolRef.current = false;
+      setPgSymbol('');
     }
     setTab('playground');
-    void runPlayground(ep.tool_name);
+    void runPlayground(ep.tool_name, nextSymbol);
   };
 
   const mcpSnippet = useMemo(
@@ -848,7 +874,11 @@ export const AiConnectPage: React.FC<{
                                 <span className="font-semibold text-[13.5px] truncate">{tok.name}</span>
                                 <code
                                   className="mono text-[11px] rounded-md px-1.5 py-0.5"
-                                  style={{ backgroundColor: 'var(--surface)', color: 'var(--text-secondary)' }}
+                                  style={{
+                                    backgroundColor: 'var(--surface-subtle)',
+                                    color: 'var(--text-secondary)',
+                                    boxShadow: 'inset 0 0 0 1px var(--border)',
+                                  }}
                                 >
                                   {tok.token_prefix}
                                 </code>
@@ -1089,7 +1119,17 @@ export const AiConnectPage: React.FC<{
             >
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                  <div className="md:col-span-5 space-y-1 text-xs">
+                  <div
+                    className={`${
+                      selectedTool === 'get_holdings'
+                        ? 'md:col-span-6'
+                        : selectedTool === 'get_full_portfolio_snapshot' || selectedTool === 'get_symbol_research'
+                        ? 'md:col-span-7'
+                        : selectedTool === 'get_tax_lots_and_wash_sale' || selectedTool === 'get_dividends_and_ledger'
+                        ? 'md:col-span-5'
+                        : 'md:col-span-10'
+                    } space-y-1 text-xs`}
+                  >
                     <span className="block" style={{ color: 'var(--text-muted)' }}>选择要测试的接口 / MCP 工具</span>
                     <SelectPopover
                       fullWidth
@@ -1097,7 +1137,7 @@ export const AiConnectPage: React.FC<{
                       testId="ai-playground-tool-select"
                       ariaLabel="选择要测试的接口或 MCP 工具"
                       value={selectedTool}
-                      onChange={setSelectedTool}
+                      onChange={handleSelectTool}
                       popoverMinWidth={300}
                       options={endpoints.map((ep) => ({
                         value: ep.tool_name,
@@ -1111,14 +1151,21 @@ export const AiConnectPage: React.FC<{
                     selectedTool === 'get_holdings' ||
                     selectedTool === 'get_tax_lots_and_wash_sale' ||
                     selectedTool === 'get_dividends_and_ledger') && (
-                    <label className="md:col-span-2 space-y-1 text-xs">
+                    <label
+                      className={`${
+                        selectedTool === 'get_symbol_research' ? 'md:col-span-3' : 'md:col-span-2'
+                      } space-y-1 text-xs`}
+                    >
                       <span style={{ color: 'var(--text-muted)' }}>
                         股票代码{selectedTool === 'get_symbol_research' ? ' *' : ' (可选)'}
                       </span>
                       <input
                         type="text"
                         value={pgSymbol}
-                        onChange={(e) => setPgSymbol(e.target.value.toUpperCase())}
+                        onChange={(e) => {
+                          autoSeededSymbolRef.current = false;
+                          setPgSymbol(e.target.value.toUpperCase());
+                        }}
                         placeholder="NVDA"
                         className="field mono uppercase"
                       />
@@ -1163,7 +1210,7 @@ export const AiConnectPage: React.FC<{
                   )}
 
                   {selectedTool === 'get_tax_lots_and_wash_sale' && (
-                    <div className="md:col-span-2 space-y-1 text-xs">
+                    <div className="md:col-span-3 space-y-1 text-xs">
                       <span className="block" style={{ color: 'var(--text-muted)' }}>成本法口径</span>
                       <SelectPopover
                         fullWidth
@@ -1181,7 +1228,7 @@ export const AiConnectPage: React.FC<{
                   )}
 
                   {selectedTool === 'get_dividends_and_ledger' && (
-                    <label className="md:col-span-2 space-y-1 text-xs">
+                    <label className="md:col-span-3 space-y-1 text-xs">
                       <span style={{ color: 'var(--text-muted)' }}>回看天数</span>
                       <input
                         type="number"
@@ -1195,7 +1242,11 @@ export const AiConnectPage: React.FC<{
                   )}
 
                   {(selectedTool === 'get_full_portfolio_snapshot' || selectedTool === 'get_holdings') && (
-                    <label className="md:col-span-3 flex items-center gap-2 h-10 text-xs cursor-pointer select-none">
+                    <label
+                      className={`${
+                        selectedTool === 'get_holdings' ? 'md:col-span-10' : 'md:col-span-3'
+                      } flex items-center gap-2 h-10 text-xs cursor-pointer select-none`}
+                    >
                       <input
                         type="checkbox"
                         checked={pgIncludeLots}

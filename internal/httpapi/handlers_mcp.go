@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"sort"
@@ -22,6 +23,39 @@ const (
 	mcpMaxBodyBytes           = 256 * 1024
 	mcpMaxBatchSize           = 8
 )
+
+var mcpSupportedProtocolVersions = map[string]bool{
+	"2025-06-18": true,
+	"2025-03-26": true,
+	"2024-11-05": true,
+}
+
+func isReadOnlyAITool(name string) bool {
+	for _, t := range mcpReadOnlyTools() {
+		if t.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeAIToolClientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, prefix := range []string{
+		"invalid US ticker",
+		"invalid symbol",
+		"invalid tax rate",
+		"unknown tool:",
+	} {
+		if strings.HasPrefix(msg, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 type mcpRPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -174,12 +208,15 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 
 	switch req.Method {
 	case "initialize":
+		if isNotification {
+			return mcpRPCResponse{}, false
+		}
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		_ = json.Unmarshal(req.Params, &params)
 		proto := strings.TrimSpace(params.ProtocolVersion)
-		if proto == "" || len(proto) > 32 || strings.ContainsAny(proto, "\r\n\t<>\"'") {
+		if !mcpSupportedProtocolVersions[proto] {
 			proto = mcpDefaultProtocolVersion
 		}
 		return mcpRPCResponse{
@@ -194,7 +231,7 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 				},
 				"serverInfo": map[string]any{
 					"name":    "folio-workstation",
-					"version": "4.2.0",
+					"version": appVersion,
 				},
 				"instructions": "Read-only US equity & ETF portfolio MCP server for Folio Workstation. IMPORTANT: Use get_full_portfolio_snapshot for a complete single-call view of ALL holdings (with per-broker lots, fundamentals, ETF fees, and quotes), cash/margin accounts, 0-100 health check, X-Ray exposures, and TWR/MWR/Sharpe performance. Other specialized tools: get_today_asset_summary (today's assets, P&L, and full compact holdings list), get_holdings (filterable/sortable complete holdings with optional HIFO tax lots), get_daily_briefing, get_portfolio_xray (ETF look-through, fee summary & health check), get_symbol_research (live quote, fundamentals, SEC EDGAR filings), get_tax_lots_and_wash_sale (HIFO/FIFO/AVG tax lots & IRS 30-day wash-sale scan), and get_dividends_and_ledger (dividends & transactions).",
 			},
@@ -214,6 +251,9 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 		}, true
 
 	case "tools/list":
+		if isNotification {
+			return mcpRPCResponse{}, false
+		}
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -223,6 +263,9 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 		}, true
 
 	case "tools/call":
+		if isNotification {
+			return mcpRPCResponse{}, false
+		}
 		var params struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
@@ -234,14 +277,21 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 				Error:   &mcpRPCError{Code: -32602, Message: "Invalid tools/call parameters"},
 			}, true
 		}
-		result, err := s.executeMCPTool(ctx, strings.TrimSpace(params.Name), params.Arguments)
+		toolName := strings.TrimSpace(params.Name)
+		result, err := s.executeMCPTool(ctx, toolName, params.Arguments)
 		if err != nil {
+			errText := "Internal tool execution error"
+			if isSafeAIToolClientError(err) {
+				errText = err.Error()
+			} else {
+				slog.Warn("mcp tools/call failed", "tool", toolName, "err", err)
+			}
 			return mcpRPCResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": err.Error()},
+						{"type": "text", "text": errText},
 					},
 					"isError": true,
 				},
@@ -497,10 +547,10 @@ func (s *Server) executeReadOnlyAITool(ctx context.Context, name string, rawArgs
 		return s.mcpSymbolResearchMode(ctx, args.Symbol, isDemo)
 	case "get_tax_lots_and_wash_sale":
 		var args struct {
-			Method           string  `json:"method"`
-			Symbol           string  `json:"symbol"`
-			ShortTermRatePct float64 `json:"short_term_rate_pct"`
-			LongTermRatePct  float64 `json:"long_term_rate_pct"`
+			Method           string   `json:"method"`
+			Symbol           string   `json:"symbol"`
+			ShortTermRatePct *float64 `json:"short_term_rate_pct"`
+			LongTermRatePct  *float64 `json:"long_term_rate_pct"`
 		}
 		if len(bytes.TrimSpace(rawArgs)) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
@@ -1124,7 +1174,7 @@ func (s *Server) mcpSymbolResearchMode(ctx context.Context, symbol string, isDem
 	}, nil
 }
 
-func (s *Server) mcpTaxLotsAndWashSaleMode(ctx context.Context, method, symbol string, stRate, ltRate float64, isDemo bool) (map[string]any, error) {
+func (s *Server) mcpTaxLotsAndWashSaleMode(ctx context.Context, method, symbol string, stRatePtr, ltRatePtr *float64, isDemo bool) (map[string]any, error) {
 	normMethod := domain.NormalizeCostBasisMethod(method)
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	if sym != "" {
@@ -1133,6 +1183,21 @@ func (s *Server) mcpTaxLotsAndWashSaleMode(ctx context.Context, method, symbol s
 			return nil, fmt.Errorf("invalid symbol filter: %w", err)
 		}
 		sym = validSym
+	}
+
+	stRate := 35.0
+	if stRatePtr != nil {
+		if math.IsNaN(*stRatePtr) || math.IsInf(*stRatePtr, 0) || *stRatePtr < 0 || *stRatePtr > 55 {
+			return nil, fmt.Errorf("invalid tax rate: short_term_rate_pct must be between 0 and 55")
+		}
+		stRate = *stRatePtr
+	}
+	ltRate := 15.0
+	if ltRatePtr != nil {
+		if math.IsNaN(*ltRatePtr) || math.IsInf(*ltRatePtr, 0) || *ltRatePtr < 0 || *ltRatePtr > 35 {
+			return nil, fmt.Errorf("invalid tax rate: long_term_rate_pct must be between 0 and 35")
+		}
+		ltRate = *ltRatePtr
 	}
 
 	openLots, err := s.ledgerSvc.OpenLots(ctx, sym, "", normMethod, isDemo)
@@ -1145,12 +1210,6 @@ func (s *Server) mcpTaxLotsAndWashSaleMode(ctx context.Context, method, symbol s
 		sanitizedLots = append(sanitizedLots, lot)
 	}
 
-	if stRate <= 0 {
-		stRate = 35.0
-	}
-	if ltRate <= 0 {
-		ltRate = 15.0
-	}
 	harvest, err := s.labSvc.TaxHarvest(ctx, stRate, ltRate, "", isDemo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to run tax-loss harvesting scan: %w", err)

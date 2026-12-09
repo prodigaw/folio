@@ -510,6 +510,8 @@ function sanitizeWidgetConfig(type: WidgetType, raw: unknown): Record<string, un
   return out;
 }
 
+export const MAX_WIDGETS_PER_PAGE = 30;
+
 function sanitizeState(raw: unknown): WorkspaceLayoutState {
   const fallback = buildDefaultState();
   if (!raw || typeof raw !== 'object') return fallback;
@@ -604,7 +606,7 @@ function sanitizeState(raw: unknown): WorkspaceLayoutState {
       if (Array.isArray(arr)) {
         pages[pk] = arr
           .filter((w) => w && typeof w.id === 'string' && typeof w.type === 'string' && VALID_WIDGET_TYPES.has(w.type as WidgetType))
-          .slice(0, 30)
+          .slice(0, MAX_WIDGETS_PER_PAGE)
           .map((w) => {
             const wType = w.type as WidgetType;
             let rawSpan = validSpans.has(w.span) ? w.span : 6;
@@ -661,6 +663,13 @@ function loadStoredLayout(isDemo = false): WorkspaceLayoutState {
   }
 }
 
+export interface BootWorkspaceLayout {
+  synced: boolean;
+  readonly: boolean;
+  layout: unknown;
+  updated_at?: string;
+}
+
 export interface EditingWidgetRef {
   page: PageKey;
   widgetId: string;
@@ -712,14 +721,20 @@ interface WorkspaceLayoutContextValue {
   importConfigJson: (jsonText: string) => { ok: boolean; error?: string };
   syncSessionMode: (
     mode: SessionInfo['mode'],
-    bootLayout?: { synced: boolean; readonly: boolean; layout: unknown } | null
+    bootLayout?: BootWorkspaceLayout | null,
+    options?: { isPlaceholder?: boolean }
   ) => void;
 }
 
 const WorkspaceLayoutContext = createContext<WorkspaceLayoutContextValue | null>(null);
 
-export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const isTestEnv = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
+export const WorkspaceLayoutProvider: React.FC<{
+  children: React.ReactNode;
+  disableCloudSync?: boolean;
+}> = ({ children, disableCloudSync }) => {
+  const isTestEnv =
+    disableCloudSync ??
+    (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
   const [layout, setLayout] = useState<WorkspaceLayoutState>(() =>
     isTestEnv ? loadStoredLayout(false) : buildDefaultState()
   );
@@ -728,38 +743,111 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
   const [featureManagerOpen, setFeatureManagerOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<EditingWidgetRef | null>(null);
   const [sessionScope, setSessionScope] = useState<'unknown' | 'owner' | 'demo'>('unknown');
+  const [loadedScope, setLoadedScope] = useState<'unknown' | 'owner' | 'demo'>('unknown');
+  const [fallbackFetchSeq, setFallbackFetchSeq] = useState(0);
+  const [hydrateSeq, setHydrateSeq] = useState(0);
+
+  const sessionScopeRef = useRef<'unknown' | 'owner' | 'demo'>(sessionScope);
+  sessionScopeRef.current = sessionScope;
+  const loadedScopeRef = useRef<'unknown' | 'owner' | 'demo'>(loadedScope);
+  loadedScopeRef.current = loadedScope;
   const cloudWritableRef = useRef(false);
   const hydratedRef = useRef(false);
-  const dirtyBeforeHydrateRef = useRef(false);
-  const skipNextUploadRef = useRef(false);
+  const userEditRevRef = useRef(0);
+  const syncedRevRef = useRef(0);
   const latestLayoutRef = useRef(layout);
   latestLayoutRef.current = layout;
-  const bootLayoutRef = useRef<{ synced: boolean; readonly: boolean; layout: unknown } | null>(null);
+  const bootLayoutRef = useRef<BootWorkspaceLayout | null>(null);
+  const bootIsPlaceholderRef = useRef(false);
+  const lastAppliedBootLayoutRef = useRef<BootWorkspaceLayout | null>(null);
+  const ownerFreshResolvedRef = useRef(false);
+  const ownerFallbackStartedRef = useRef(false);
+
+  const updateUserLayout = useCallback(
+    (updater: WorkspaceLayoutState | ((prev: WorkspaceLayoutState) => WorkspaceLayoutState)) => {
+      setLayout((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (next === prev) return prev;
+        userEditRevRef.current += 1;
+        return next;
+      });
+    },
+    []
+  );
 
   // Strictly isolate Demo Mode vs Owner workspace layouts & cloud persistence.
   const syncSessionMode = useCallback(
-    (mode: SessionInfo['mode'], bootLayout?: { synced: boolean; readonly: boolean; layout: unknown } | null) => {
+    (
+      mode: SessionInfo['mode'],
+      bootLayout?: BootWorkspaceLayout | null,
+      options?: { isPlaceholder?: boolean }
+    ) => {
       if (isTestEnv) return;
       if (mode === 'demo') {
         bootLayoutRef.current = null;
+        bootIsPlaceholderRef.current = false;
+        lastAppliedBootLayoutRef.current = null;
+        ownerFreshResolvedRef.current = false;
+        ownerFallbackStartedRef.current = false;
         cloudWritableRef.current = false;
         hydratedRef.current = true;
         setSessionScope('demo');
         return;
       }
       if (mode === 'owner' || mode === 'local') {
+        const isPlaceholder = Boolean(options?.isPlaceholder);
         if (bootLayout !== undefined) {
           bootLayoutRef.current = bootLayout;
         }
-        setSessionScope('owner');
+        bootIsPlaceholderRef.current = isPlaceholder;
+
+        if (sessionScopeRef.current !== 'owner') {
+          ownerFreshResolvedRef.current = false;
+          ownerFallbackStartedRef.current = false;
+          lastAppliedBootLayoutRef.current = null;
+          setSessionScope('owner');
+          return;
+        }
+
+        // Transition from placeholderData (or stale boot snapshot) to fresh server workspace_layout.
+        if (!isPlaceholder) {
+          if (bootLayout && (!ownerFreshResolvedRef.current || bootLayout !== lastAppliedBootLayoutRef.current)) {
+            const sameRef = bootLayout === lastAppliedBootLayoutRef.current;
+            lastAppliedBootLayoutRef.current = bootLayout;
+            ownerFreshResolvedRef.current = true;
+            cloudWritableRef.current = !bootLayout.readonly;
+            hydratedRef.current = true;
+            if (userEditRevRef.current === syncedRevRef.current) {
+              if (!sameRef && bootLayout.synced && bootLayout.layout && typeof bootLayout.layout === 'object') {
+                setLayout(sanitizeState(bootLayout.layout));
+                setLoadedScope('owner');
+              }
+            } else if (cloudWritableRef.current) {
+              setHydrateSeq((n) => n + 1);
+            }
+          } else if (
+            bootLayout === null &&
+            !ownerFreshResolvedRef.current &&
+            !ownerFallbackStartedRef.current
+          ) {
+            setFallbackFetchSeq((n) => n + 1);
+          }
+        }
         return;
       }
       // Expired or anonymous: wipe Owner local layout cache so private notes never remain on shared devices
       bootLayoutRef.current = null;
+      bootIsPlaceholderRef.current = false;
+      lastAppliedBootLayoutRef.current = null;
+      ownerFreshResolvedRef.current = false;
+      ownerFallbackStartedRef.current = false;
       cloudWritableRef.current = false;
       hydratedRef.current = false;
+      userEditRevRef.current = 0;
+      syncedRevRef.current = 0;
       clearOwnerWorkspaceCache();
       setSessionScope('unknown');
+      setLoadedScope('unknown');
       setLayout(buildDefaultState());
     },
     [isTestEnv]
@@ -769,76 +857,111 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
     if (isTestEnv || sessionScope === 'unknown') return;
     let active = true;
     if (sessionScope === 'demo') {
+      userEditRevRef.current = 0;
+      syncedRevRef.current = 0;
       cloudWritableRef.current = false;
       hydratedRef.current = true;
-      skipNextUploadRef.current = true;
       // Demo mode strictly reads isolated sessionStorage (never leaks Owner localStorage memos/goals)
       setLayout(loadStoredLayout(true));
+      setLoadedScope('demo');
       return () => {
         active = false;
       };
     }
 
-    hydratedRef.current = false;
-    dirtyBeforeHydrateRef.current = false;
-    skipNextUploadRef.current = true;
-    setLayout(loadStoredLayout(false));
+    const isScopeEntry = loadedScopeRef.current !== 'owner';
+    if (isScopeEntry) {
+      userEditRevRef.current = 0;
+      syncedRevRef.current = 0;
+      hydratedRef.current = false;
+      const stored = loadStoredLayout(false);
+      const bootRes = bootLayoutRef.current;
+      const isPlaceholder = bootIsPlaceholderRef.current;
 
-    // Reuse cloud layout bundled inside /api/v1/bootstrap when available to eliminate an extra RTT.
-    if (bootLayoutRef.current) {
-      const res = bootLayoutRef.current;
-      bootLayoutRef.current = null;
-      cloudWritableRef.current = !res.readonly;
-      if (res.synced && res.layout && typeof res.layout === 'object' && !dirtyBeforeHydrateRef.current) {
-        skipNextUploadRef.current = true;
-        setLayout(sanitizeState(res.layout));
-      } else {
-        skipNextUploadRef.current = false;
+      // Reuse cloud layout bundled inside /api/v1/bootstrap when available to eliminate an extra RTT.
+      if (bootRes) {
+        lastAppliedBootLayoutRef.current = bootRes;
+        cloudWritableRef.current = !bootRes.readonly;
+        if (bootRes.synced && bootRes.layout && typeof bootRes.layout === 'object') {
+          setLayout(sanitizeState(bootRes.layout));
+        } else {
+          setLayout(stored);
+        }
+        setLoadedScope('owner');
+        if (!isPlaceholder) {
+          ownerFreshResolvedRef.current = true;
+          hydratedRef.current = true;
+        }
+        return () => {
+          active = false;
+        };
       }
-      hydratedRef.current = true;
+
+      setLayout(stored);
+      setLoadedScope('owner');
+      if (isPlaceholder) {
+        // Wait for in-flight bootstrap response before firing fallback getWorkspaceLayout().
+        return () => {
+          active = false;
+        };
+      }
+    }
+
+    if (ownerFreshResolvedRef.current || ownerFallbackStartedRef.current) {
       return () => {
         active = false;
       };
     }
 
+    ownerFallbackStartedRef.current = true;
     void api
       .getWorkspaceLayout()
       .then((res) => {
         if (!active) return;
+        ownerFreshResolvedRef.current = true;
         cloudWritableRef.current = !res.readonly;
-        if (dirtyBeforeHydrateRef.current) {
-          hydratedRef.current = true;
+        hydratedRef.current = true;
+        if (userEditRevRef.current > syncedRevRef.current) {
           if (cloudWritableRef.current) {
-            void api.saveWorkspaceLayout(latestLayoutRef.current).catch(() => {});
+            const revAtSend = userEditRevRef.current;
+            void api
+              .saveWorkspaceLayout(latestLayoutRef.current)
+              .then(() => {
+                if (syncedRevRef.current < revAtSend) {
+                  syncedRevRef.current = revAtSend;
+                }
+              })
+              .catch(() => {});
           }
           return;
         }
         if (res.synced && res.layout && typeof res.layout === 'object') {
-          skipNextUploadRef.current = true;
           setLayout(sanitizeState(res.layout));
-        } else {
-          skipNextUploadRef.current = false;
+          setLoadedScope('owner');
         }
-        hydratedRef.current = true;
       })
       .catch(() => {
         if (active) {
-          skipNextUploadRef.current = false;
           hydratedRef.current = true;
         }
       });
 
     return () => {
       active = false;
+      if (!ownerFreshResolvedRef.current) {
+        ownerFallbackStartedRef.current = false;
+      }
     };
-  }, [sessionScope, isTestEnv]);
+  }, [sessionScope, fallbackFetchSeq, isTestEnv]);
 
-  // Persist to isolated storage (Demo -> sessionStorage, Owner -> localStorage + SQLite), sync root DOM attributes
+  // Persist to isolated storage (Demo -> sessionStorage, Owner -> localStorage + SQLite), sync root DOM attributes.
+  // Never write to storage before the current sessionScope's initial layout has committed, and never upload to cloud
+  // unless an explicit user mutation incremented userEditRevRef beyond syncedRevRef.
   useEffect(() => {
     try {
-      if (sessionScope === 'demo') {
+      if (sessionScope === 'demo' && loadedScope === 'demo') {
         sessionStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(layout));
-      } else if (sessionScope === 'owner' || isTestEnv) {
+      } else if ((sessionScope === 'owner' && loadedScope === 'owner') || isTestEnv) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
       }
     } catch {
@@ -848,29 +971,29 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       document.documentElement.setAttribute('data-density', layout.appearance.density);
       document.documentElement.setAttribute('data-font-scale', layout.appearance.fontScale);
     }
-    if (sessionScope !== 'owner' || isTestEnv) {
+    if (sessionScope !== 'owner' || loadedScope !== 'owner' || isTestEnv) {
       return;
     }
-    if (!hydratedRef.current) {
-      if (skipNextUploadRef.current) {
-        skipNextUploadRef.current = false;
-      } else {
-        dirtyBeforeHydrateRef.current = true;
-      }
+    if (!hydratedRef.current || !cloudWritableRef.current) {
       return;
     }
-    if (!cloudWritableRef.current) {
-      return;
-    }
-    if (skipNextUploadRef.current) {
-      skipNextUploadRef.current = false;
+    if (userEditRevRef.current <= syncedRevRef.current) {
       return;
     }
     const timer = window.setTimeout(() => {
-      void api.saveWorkspaceLayout(layout).catch(() => {});
+      const revAtSend = userEditRevRef.current;
+      if (revAtSend <= syncedRevRef.current) return;
+      void api
+        .saveWorkspaceLayout(latestLayoutRef.current)
+        .then(() => {
+          if (syncedRevRef.current < revAtSend) {
+            syncedRevRef.current = revAtSend;
+          }
+        })
+        .catch(() => {});
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [layout, sessionScope, isTestEnv]);
+  }, [layout, sessionScope, loadedScope, hydrateSeq, isTestEnv]);
 
   const toggleEditMode = useCallback(() => setEditMode((v) => !v), []);
   const openCatalog = useCallback((page: PageKey) => setCatalogPage(page), []);
@@ -882,113 +1005,137 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
   }, []);
   const closeWidgetEditor = useCallback(() => setEditingWidget(null), []);
 
-  const updateAppearance = useCallback((patch: Partial<WorkspaceAppearance>) => {
-    setLayout((prev) => ({
-      ...prev,
-      appearance: {
-        ...prev.appearance,
-        ...patch,
-        sidebarWidth:
-          patch.sidebarWidth !== undefined
-            ? Math.max(200, Math.min(300, Math.round(patch.sidebarWidth)))
-            : prev.appearance.sidebarWidth,
-      },
-    }));
-  }, []);
+  const updateAppearance = useCallback(
+    (patch: Partial<WorkspaceAppearance>) => {
+      updateUserLayout((prev) => ({
+        ...prev,
+        appearance: {
+          ...prev.appearance,
+          ...patch,
+          sidebarWidth:
+            patch.sidebarWidth !== undefined
+              ? Math.max(200, Math.min(300, Math.round(patch.sidebarWidth)))
+              : prev.appearance.sidebarWidth,
+        },
+      }));
+    },
+    [updateUserLayout]
+  );
 
-  const updateTopBar = useCallback((patch: Partial<TopBarFeatures>) => {
-    setLayout((prev) => ({
-      ...prev,
-      features: {
-        ...prev.features,
-        topBar: { ...prev.features.topBar, ...patch },
-      },
-    }));
-  }, []);
-
-  const toggleNavItem = useCallback((id: PageKey) => {
-    setLayout((prev) => {
-      const enabledCount = prev.features.navItems.filter((n) => n.enabled).length;
-      const target = prev.features.navItems.find((n) => n.id === id);
-      if (target?.enabled && enabledCount <= 1) return prev; // Keep at least 1 active nav item
-      return {
+  const updateTopBar = useCallback(
+    (patch: Partial<TopBarFeatures>) => {
+      updateUserLayout((prev) => ({
         ...prev,
         features: {
           ...prev.features,
-          navItems: prev.features.navItems.map((n) => (n.id === id ? { ...n, enabled: !n.enabled } : n)),
+          topBar: { ...prev.features.topBar, ...patch },
         },
-      };
-    });
-  }, []);
+      }));
+    },
+    [updateUserLayout]
+  );
 
-  const moveNavItem = useCallback((id: PageKey, dir: -1 | 1) => {
-    setLayout((prev) => {
-      const list = [...prev.features.navItems];
-      const idx = list.findIndex((n) => n.id === id);
-      const nextIdx = idx + dir;
-      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
-      [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
-      return {
-        ...prev,
-        features: { ...prev.features, navItems: list },
-      };
-    });
-  }, []);
+  const toggleNavItem = useCallback(
+    (id: PageKey) => {
+      updateUserLayout((prev) => {
+        const enabledCount = prev.features.navItems.filter((n) => n.enabled).length;
+        const target = prev.features.navItems.find((n) => n.id === id);
+        if (target?.enabled && enabledCount <= 1) return prev; // Keep at least 1 active nav item
+        return {
+          ...prev,
+          features: {
+            ...prev.features,
+            navItems: prev.features.navItems.map((n) => (n.id === id ? { ...n, enabled: !n.enabled } : n)),
+          },
+        };
+      });
+    },
+    [updateUserLayout]
+  );
 
-  const renameNavItem = useCallback((id: PageKey, label: string, shortLabel?: string) => {
-    const clean = label.trim();
-    if (!clean) return;
-    setLayout((prev) => ({
-      ...prev,
-      features: {
-        ...prev.features,
-        navItems: prev.features.navItems.map((n) =>
-          n.id === id ? { ...n, label: clean, shortLabel: (shortLabel ?? clean.slice(0, 3)).trim() || n.shortLabel } : n
-        ),
-      },
-    }));
-  }, []);
+  const moveNavItem = useCallback(
+    (id: PageKey, dir: -1 | 1) => {
+      updateUserLayout((prev) => {
+        const list = [...prev.features.navItems];
+        const idx = list.findIndex((n) => n.id === id);
+        const nextIdx = idx + dir;
+        if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
+        [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
+        return {
+          ...prev,
+          features: { ...prev.features, navItems: list },
+        };
+      });
+    },
+    [updateUserLayout]
+  );
 
-  const toggleKpiItem = useCallback((key: KpiMetricKey) => {
-    setLayout((prev) => {
-      const enabledCount = prev.features.cockpitKpis.filter((k) => k.enabled).length;
-      const target = prev.features.cockpitKpis.find((k) => k.key === key);
-      if (target?.enabled && enabledCount <= 1) return prev;
-      return {
+  const renameNavItem = useCallback(
+    (id: PageKey, label: string, shortLabel?: string) => {
+      const clean = label.trim();
+      if (!clean) return;
+      updateUserLayout((prev) => ({
         ...prev,
         features: {
           ...prev.features,
-          cockpitKpis: prev.features.cockpitKpis.map((k) => (k.key === key ? { ...k, enabled: !k.enabled } : k)),
+          navItems: prev.features.navItems.map((n) =>
+            n.id === id ? { ...n, label: clean, shortLabel: (shortLabel ?? clean.slice(0, 3)).trim() || n.shortLabel } : n
+          ),
         },
-      };
-    });
-  }, []);
+      }));
+    },
+    [updateUserLayout]
+  );
 
-  const moveKpiItem = useCallback((key: KpiMetricKey, dir: -1 | 1) => {
-    setLayout((prev) => {
-      const list = [...prev.features.cockpitKpis];
-      const idx = list.findIndex((k) => k.key === key);
-      const nextIdx = idx + dir;
-      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
-      [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
-      return {
+  const toggleKpiItem = useCallback(
+    (key: KpiMetricKey) => {
+      updateUserLayout((prev) => {
+        const enabledCount = prev.features.cockpitKpis.filter((k) => k.enabled).length;
+        const target = prev.features.cockpitKpis.find((k) => k.key === key);
+        if (target?.enabled && enabledCount <= 1) return prev;
+        return {
+          ...prev,
+          features: {
+            ...prev.features,
+            cockpitKpis: prev.features.cockpitKpis.map((k) => (k.key === key ? { ...k, enabled: !k.enabled } : k)),
+          },
+        };
+      });
+    },
+    [updateUserLayout]
+  );
+
+  const moveKpiItem = useCallback(
+    (key: KpiMetricKey, dir: -1 | 1) => {
+      updateUserLayout((prev) => {
+        const list = [...prev.features.cockpitKpis];
+        const idx = list.findIndex((k) => k.key === key);
+        const nextIdx = idx + dir;
+        if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
+        [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
+        return {
+          ...prev,
+          features: { ...prev.features, cockpitKpis: list },
+        };
+      });
+    },
+    [updateUserLayout]
+  );
+
+  const renameKpiItem = useCallback(
+    (key: KpiMetricKey, label: string) => {
+      const clean = label.trim();
+      if (!clean) return;
+      updateUserLayout((prev) => ({
         ...prev,
-        features: { ...prev.features, cockpitKpis: list },
-      };
-    });
-  }, []);
-
-  const renameKpiItem = useCallback((key: KpiMetricKey, label: string) => {
-    const clean = label.trim();
-    if (!clean) return;
-    setLayout((prev) => ({
-      ...prev,
-      features: {
-        ...prev.features,
-        cockpitKpis: prev.features.cockpitKpis.map((k) => (k.key === key ? { ...k, label: clean } : k)),
-      },
-    }));
-  }, []);
+        features: {
+          ...prev.features,
+          cockpitKpis: prev.features.cockpitKpis.map((k) => (k.key === key ? { ...k, label: clean } : k)),
+        },
+      }));
+    },
+    [updateUserLayout]
+  );
 
   const addWidget = useCallback(
     (
@@ -996,6 +1143,9 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
       type: WidgetType,
       overrides?: Partial<Pick<WidgetInstance, 'title' | 'subtitle' | 'span' | 'size' | 'accent' | 'config'>>
     ): string => {
+      if ((latestLayoutRef.current.pages[page]?.length ?? 0) >= MAX_WIDGETS_PER_PAGE) {
+        return '';
+      }
       const id = `${page}-${type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const instance: WidgetInstance = {
         id,
@@ -1009,151 +1159,179 @@ export const WorkspaceLayoutProvider: React.FC<{ children: React.ReactNode }> = 
         collapsed: false,
         config: overrides?.config ? JSON.parse(JSON.stringify(overrides.config)) : {},
       };
-      setLayout((prev) => ({
+      updateUserLayout((prev) => {
+        if (prev.pages[page].length >= MAX_WIDGETS_PER_PAGE) return prev;
+        return {
+          ...prev,
+          activePreset: 'custom',
+          pages: {
+            ...prev.pages,
+            [page]: [...prev.pages[page], instance],
+          },
+        };
+      });
+      return id;
+    },
+    [updateUserLayout]
+  );
+
+  const removeWidget = useCallback(
+    (page: PageKey, widgetId: string) => {
+      updateUserLayout((prev) => ({
         ...prev,
         activePreset: 'custom',
         pages: {
           ...prev.pages,
-          [page]: [...prev.pages[page], instance],
+          [page]: prev.pages[page].filter((w) => w.id !== widgetId),
         },
       }));
-      return id;
+      setEditingWidget((cur) => (cur && cur.page === page && cur.widgetId === widgetId ? null : cur));
     },
-    []
+    [updateUserLayout]
   );
 
-  const removeWidget = useCallback((page: PageKey, widgetId: string) => {
-    setLayout((prev) => ({
-      ...prev,
-      activePreset: 'custom',
-      pages: {
-        ...prev.pages,
-        [page]: prev.pages[page].filter((w) => w.id !== widgetId),
-      },
-    }));
-    setEditingWidget((cur) => (cur && cur.page === page && cur.widgetId === widgetId ? null : cur));
-  }, []);
-
-  const updateWidget = useCallback((page: PageKey, widgetId: string, patch: Partial<WidgetInstance>) => {
-    setLayout((prev) => ({
-      ...prev,
-      activePreset: 'custom',
-      pages: {
-        ...prev.pages,
-        [page]: prev.pages[page].map((w) => {
-          if (w.id !== widgetId) return w;
-          const mergedConfig =
-            patch.config !== undefined ? sanitizeWidgetConfig(w.type as WidgetType, { ...(w.config ?? {}), ...patch.config }) : w.config;
-          const nextSpan = patch.span !== undefined ? clampWidgetSpan(w.type, patch.span) : clampWidgetSpan(w.type, w.span);
-          return {
-            ...w,
-            ...patch,
-            span: nextSpan,
-            config: mergedConfig,
-          };
-        }),
-      },
-    }));
-  }, []);
-
-  const reorderWidgets = useCallback((page: PageKey, sourceId: string, targetId: string) => {
-    if (sourceId === targetId) return;
-    setLayout((prev) => {
-      const list = [...prev.pages[page]];
-      const fromIdx = list.findIndex((w) => w.id === sourceId);
-      const toIdx = list.findIndex((w) => w.id === targetId);
-      if (fromIdx < 0 || toIdx < 0) return prev;
-      const [moved] = list.splice(fromIdx, 1);
-      list.splice(toIdx, 0, moved);
-      return {
+  const updateWidget = useCallback(
+    (page: PageKey, widgetId: string, patch: Partial<WidgetInstance>) => {
+      updateUserLayout((prev) => ({
         ...prev,
         activePreset: 'custom',
-        pages: { ...prev.pages, [page]: list },
-      };
-    });
-  }, []);
+        pages: {
+          ...prev.pages,
+          [page]: prev.pages[page].map((w) => {
+            if (w.id !== widgetId) return w;
+            const mergedConfig =
+              patch.config !== undefined ? sanitizeWidgetConfig(w.type as WidgetType, { ...(w.config ?? {}), ...patch.config }) : w.config;
+            const nextSpan = patch.span !== undefined ? clampWidgetSpan(w.type, patch.span) : clampWidgetSpan(w.type, w.span);
+            return {
+              ...w,
+              ...patch,
+              span: nextSpan,
+              config: mergedConfig,
+            };
+          }),
+        },
+      }));
+    },
+    [updateUserLayout]
+  );
 
-  const moveWidget = useCallback((page: PageKey, widgetId: string, dir: -1 | 1) => {
-    setLayout((prev) => {
-      const list = [...prev.pages[page]];
-      const idx = list.findIndex((w) => w.id === widgetId);
-      const nextIdx = idx + dir;
-      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
-      [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
-      return {
+  const reorderWidgets = useCallback(
+    (page: PageKey, sourceId: string, targetId: string) => {
+      if (sourceId === targetId) return;
+      updateUserLayout((prev) => {
+        const list = [...prev.pages[page]];
+        const fromIdx = list.findIndex((w) => w.id === sourceId);
+        const toIdx = list.findIndex((w) => w.id === targetId);
+        if (fromIdx < 0 || toIdx < 0) return prev;
+        const [moved] = list.splice(fromIdx, 1);
+        list.splice(toIdx, 0, moved);
+        return {
+          ...prev,
+          activePreset: 'custom',
+          pages: { ...prev.pages, [page]: list },
+        };
+      });
+    },
+    [updateUserLayout]
+  );
+
+  const moveWidget = useCallback(
+    (page: PageKey, widgetId: string, dir: -1 | 1) => {
+      updateUserLayout((prev) => {
+        const list = [...prev.pages[page]];
+        const idx = list.findIndex((w) => w.id === widgetId);
+        const nextIdx = idx + dir;
+        if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
+        [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
+        return {
+          ...prev,
+          activePreset: 'custom',
+          pages: { ...prev.pages, [page]: list },
+        };
+      });
+    },
+    [updateUserLayout]
+  );
+
+  const duplicateWidget = useCallback(
+    (page: PageKey, widgetId: string) => {
+      updateUserLayout((prev) => {
+        if (prev.pages[page].length >= MAX_WIDGETS_PER_PAGE) return prev;
+        const list = [...prev.pages[page]];
+        const idx = list.findIndex((w) => w.id === widgetId);
+        if (idx < 0) return prev;
+        const src = list[idx];
+        const clone: WidgetInstance = {
+          ...src,
+          id: `${page}-${src.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          title: src.title ? `${src.title} (副本)` : undefined,
+          config: src.config ? JSON.parse(JSON.stringify(src.config)) : undefined,
+        };
+        list.splice(idx + 1, 0, clone);
+        return {
+          ...prev,
+          activePreset: 'custom',
+          pages: { ...prev.pages, [page]: list },
+        };
+      });
+    },
+    [updateUserLayout]
+  );
+
+  const applyPreset = useCallback(
+    (preset: LayoutPresetId) => {
+      const meta = LAYOUT_PRESETS.find((p) => p.id === preset);
+      updateUserLayout((prev) => ({
         ...prev,
-        activePreset: 'custom',
-        pages: { ...prev.pages, [page]: list },
-      };
-    });
-  }, []);
+        activePreset: preset,
+        appearance: {
+          ...prev.appearance,
+          density: meta?.density ?? prev.appearance.density,
+        },
+        pages: buildPresetPages(preset),
+      }));
+    },
+    [updateUserLayout]
+  );
 
-  const duplicateWidget = useCallback((page: PageKey, widgetId: string) => {
-    setLayout((prev) => {
-      const list = [...prev.pages[page]];
-      const idx = list.findIndex((w) => w.id === widgetId);
-      if (idx < 0) return prev;
-      const src = list[idx];
-      const clone: WidgetInstance = {
-        ...src,
-        id: `${page}-${src.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        title: src.title ? `${src.title} (副本)` : undefined,
-        config: src.config ? JSON.parse(JSON.stringify(src.config)) : undefined,
-      };
-      list.splice(idx + 1, 0, clone);
-      return {
+  const resetPageLayout = useCallback(
+    (page: PageKey) => {
+      const defPages = buildPresetPages('balanced');
+      updateUserLayout((prev) => ({
         ...prev,
-        activePreset: 'custom',
-        pages: { ...prev.pages, [page]: list },
-      };
-    });
-  }, []);
-
-  const applyPreset = useCallback((preset: LayoutPresetId) => {
-    const meta = LAYOUT_PRESETS.find((p) => p.id === preset);
-    setLayout((prev) => ({
-      ...prev,
-      activePreset: preset,
-      appearance: {
-        ...prev.appearance,
-        density: meta?.density ?? prev.appearance.density,
-      },
-      pages: buildPresetPages(preset),
-    }));
-  }, []);
-
-  const resetPageLayout = useCallback((page: PageKey) => {
-    const defPages = buildPresetPages('balanced');
-    setLayout((prev) => ({
-      ...prev,
-      pages: {
-        ...prev.pages,
-        [page]: defPages[page],
-      },
-    }));
-  }, []);
+        pages: {
+          ...prev.pages,
+          [page]: defPages[page],
+        },
+      }));
+    },
+    [updateUserLayout]
+  );
 
   const resetAllLayouts = useCallback(() => {
-    setLayout(buildDefaultState());
-  }, []);
+    updateUserLayout(buildDefaultState());
+  }, [updateUserLayout]);
 
   const exportConfigJson = useCallback(() => JSON.stringify(layout, null, 2), [layout]);
 
-  const importConfigJson = useCallback((jsonText: string): { ok: boolean; error?: string } => {
-    try {
-      if (typeof jsonText !== 'string' || jsonText.length > MAX_IMPORT_JSON_BYTES) {
-        return { ok: false, error: '配置 JSON 超过 128 KB 安全大小限制' };
+  const importConfigJson = useCallback(
+    (jsonText: string): { ok: boolean; error?: string } => {
+      try {
+        if (typeof jsonText !== 'string' || jsonText.length > MAX_IMPORT_JSON_BYTES) {
+          return { ok: false, error: '配置 JSON 超过 128 KB 安全大小限制' };
+        }
+        const parsed = JSON.parse(jsonText);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { ok: false, error: '配置 JSON 格式无效' };
+        }
+        updateUserLayout(sanitizeState(parsed));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'JSON 解析失败' };
       }
-      const parsed = JSON.parse(jsonText);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ok: false, error: '配置 JSON 格式无效' };
-      }
-      setLayout(sanitizeState(parsed));
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'JSON 解析失败' };
-    }
-  }, []);
+    },
+    [updateUserLayout]
+  );
 
   const value = useMemo<WorkspaceLayoutContextValue>(
     () => ({

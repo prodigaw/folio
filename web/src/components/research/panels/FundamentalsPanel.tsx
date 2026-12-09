@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Calendar, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import type { ResearchFinancialsResponse, SymbolDetailResponse } from '../../../types/api';
 import { fmtCompactMoney, fmtPct, fmtPrice } from '../../../utils/format';
-import { Badge, Card, DeltaPill, EmptyState, Skeleton } from '../../ui/Primitives';
+import { Badge, Card, DeltaPill, EmptyState, QueryErrorPanel, Skeleton } from '../../ui/Primitives';
 import { fmtShareCount } from '../ResearchHeroHeader';
 
 /* -------------------------------------------------------------------------- */
@@ -13,14 +13,40 @@ export const FundamentalsPanel: React.FC<{
   isETF: boolean;
   overview?: SymbolDetailResponse;
   ovLoading: boolean;
+  ovError?: boolean;
+  ovErrObj?: unknown;
+  onRetryOv?: () => void;
   finData?: ResearchFinancialsResponse;
   finLoading: boolean;
+  finError?: boolean;
+  finErrObj?: unknown;
+  onRetryFin?: () => void;
   lastPx: number | null;
   heldSymSet: Set<string>;
   onSelectSymbol: (sym: string) => void;
-}> = ({ symbol, isETF, overview, ovLoading, finData, finLoading, lastPx, heldSymSet, onSelectSymbol }) => {
+}> = ({
+  symbol,
+  isETF,
+  overview,
+  ovLoading,
+  ovError = false,
+  ovErrObj,
+  onRetryOv,
+  finData,
+  finLoading,
+  finError = false,
+  finErrObj,
+  onRetryFin,
+  lastPx,
+  heldSymSet,
+  onSelectSymbol,
+}) => {
   const fund = overview?.fund;
-  const [expandHoldings, setExpandHoldings] = useState(false);
+  const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
+  const expandHoldings = expandedSymbol === symbol;
+  const toggleExpandHoldings = () => {
+    setExpandedSymbol((prev) => (prev === symbol ? null : symbol));
+  };
 
   const analystMetrics = useMemo(() => {
     const a = overview?.analyst;
@@ -37,6 +63,7 @@ export const FundamentalsPanel: React.FC<{
   if (isETF) {
     const allHoldings = fund?.holdings ?? [];
     const visibleHoldings = expandHoldings ? allHoldings.slice(0, 30) : allHoldings.slice(0, 10);
+    const maxHoldingPct = Math.max(0.01, ...visibleHoldings.map((item) => Math.max(0, item.pct)));
     const covPct =
       fund?.holdings_coverage_pct ??
       Math.min(100, allHoldings.reduce((acc, h) => acc + (h.pct > 0 ? h.pct : 0), 0));
@@ -61,11 +88,9 @@ export const FundamentalsPanel: React.FC<{
             allHoldings.length > 10 ? (
               <button
                 type="button"
-                onClick={() => setExpandHoldings((v) => !v)}
-                className="press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium cursor-pointer"
+                onClick={toggleExpandHoldings}
+                className="press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium cursor-pointer bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-[var(--accent)]"
                 style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  color: 'var(--accent)',
                   boxShadow: 'inset 0 0 0 1px var(--border)',
                 }}
               >
@@ -82,7 +107,11 @@ export const FundamentalsPanel: React.FC<{
             ) : undefined
           }
         >
-          {allHoldings.length === 0 ? (
+          {ovError && !overview ? (
+            <QueryErrorPanel title="ETF 穿透数据加载失败" error={ovErrObj} onRetry={onRetryOv} compact />
+          ) : ovLoading ? (
+            <Skeleton className="h-44" />
+          ) : allHoldings.length === 0 ? (
             <EmptyState compact title="暂无 ETF 成分股穿透明细" />
           ) : (
             <div className="divide-y text-xs -mx-2">
@@ -91,7 +120,7 @@ export const FundamentalsPanel: React.FC<{
                 const isBucket = cleanCode.includes(':') || (h.asset_class != null && h.asset_class !== '' && h.asset_class !== 'equity');
                 const dispCode = isBucket ? cleanCode.replace(/^[A-Z]+:/, '') : cleanCode;
                 const isDirectHeld = !isBucket && heldSymSet.has(cleanCode.toUpperCase());
-                const barWidth = Math.min(100, isBucket ? h.pct : h.pct * 10);
+                const barWidth = Math.min(100, (Math.max(0, h.pct) / maxHoldingPct) * 100);
                 if (isBucket) {
                   return (
                     <div
@@ -176,7 +205,7 @@ export const FundamentalsPanel: React.FC<{
                 <div className="text-[15px] font-semibold tracking-tight mt-1">
                   {fund?.style_size && fund?.style_tone
                     ? `${fund.style_size} · ${fund.style_tone}`
-                    : fund?.style || '大盘核心'}
+                    : fund?.style || '—'}
                 </div>
               </div>
               <div className="py-2 sm:py-0 sm:px-3" style={{ borderColor: 'var(--border)' }}>
@@ -184,7 +213,9 @@ export const FundamentalsPanel: React.FC<{
                   基金规模 (AUM)
                 </div>
                 <div className="num text-[15px] font-semibold tracking-tight mt-1">
-                  {fund?.aum ? fmtCompactMoney(Number(fund.aum), false) : '—'}
+                  {fund?.aum != null && Number.isFinite(Number(fund.aum)) && Number(fund.aum) > 0
+                    ? fmtCompactMoney(Number(fund.aum), false)
+                    : '—'}
                 </div>
               </div>
               <div className="py-2 sm:py-0 sm:pl-3" style={{ borderColor: 'var(--border)' }}>
@@ -192,22 +223,28 @@ export const FundamentalsPanel: React.FC<{
                   折溢价率 / Beta
                 </div>
                 <div className="num text-[15px] font-semibold tracking-tight mt-1">
-                  {fund?.premium !== undefined ? fmtPct(Number(fund.premium)) : '—'} /{' '}
-                  {fund?.beta ? Number(fund.beta).toFixed(2) : '1.00'}
+                  {fund?.premium != null && Number.isFinite(Number(fund.premium))
+                    ? fmtPct(Number(fund.premium))
+                    : '—'}{' '}
+                  /{' '}
+                  {fund?.beta != null && Number.isFinite(Number(fund.beta))
+                    ? Number(fund.beta).toFixed(2)
+                    : '—'}
                 </div>
               </div>
             </div>
 
             {(() => {
               const distMap = fund?.etf_dist ?? {};
-              const rows = distMap.SECTORS ?? Object.values(distMap)[0] ?? [];
+              const rows = (distMap.SECTORS ?? Object.values(distMap)[0] ?? []).slice(0, 7);
               if (rows.length === 0) return null;
+              const maxSecPct = Math.max(0.01, ...rows.map((sec) => Math.max(0, sec.pct)));
               return (
                 <div className="space-y-2.5 pt-1">
                   <div className="font-semibold text-[13px] flex items-center gap-1.5">
                     <Layers className="h-4 w-4" style={{ color: 'var(--accent)' }} /> 行业配置权重
                   </div>
-                  {rows.slice(0, 7).map((sec) => (
+                  {rows.map((sec) => (
                     <div key={sec.name} className="flex items-center gap-3 text-xs">
                       <span className="w-32 sm:w-40 truncate" style={{ color: 'var(--text-secondary)' }}>
                         {sec.name}
@@ -218,7 +255,10 @@ export const FundamentalsPanel: React.FC<{
                       >
                         <div
                           className="h-full rounded-full"
-                          style={{ width: `${Math.min(100, sec.pct * 2.2)}%`, backgroundColor: 'var(--accent)' }}
+                          style={{
+                            width: `${Math.min(100, (Math.max(0, sec.pct) / maxSecPct) * 100)}%`,
+                            backgroundColor: 'var(--accent)',
+                          }}
                         />
                       </div>
                       <span className="num w-12 text-right font-semibold">{sec.pct.toFixed(1)}%</span>
@@ -238,7 +278,9 @@ export const FundamentalsPanel: React.FC<{
       {/* Row 1: Analyst Ratings & Valuation / Short Interest */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card title="华尔街分析师评级与目标价空间">
-          {ovLoading ? (
+          {ovError && !overview ? (
+            <QueryErrorPanel title="分析师评级加载失败" error={ovErrObj} onRetry={onRetryOv} compact />
+          ) : ovLoading ? (
             <Skeleton className="h-44" />
           ) : !overview?.analyst ? (
             <EmptyState compact title="当前标的暂无一致目标价" />
@@ -393,7 +435,9 @@ export const FundamentalsPanel: React.FC<{
         </Card>
 
         <Card title="核心基本面、估值板块分位与做空详情">
-          {ovLoading ? (
+          {ovError && !overview ? (
+            <QueryErrorPanel title="基本面估值加载失败" error={ovErrObj} onRetry={onRetryOv} compact />
+          ) : ovLoading ? (
             <Skeleton className="h-44" />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 text-xs">
@@ -448,9 +492,11 @@ export const FundamentalsPanel: React.FC<{
                   Beta / ROE / 毛利率
                 </div>
                 <div className="num text-[17px] font-semibold tracking-tight">
-                  {fund?.beta ? Number(fund.beta).toFixed(2) : '—'} /{' '}
-                  {fund?.roe ? `${Number(fund.roe).toFixed(1)}%` : '—'} /{' '}
-                  {fund?.gross_margin ? `${Number(fund.gross_margin).toFixed(1)}%` : '—'}
+                  {fund?.beta != null && Number.isFinite(Number(fund.beta)) ? Number(fund.beta).toFixed(2) : '—'} /{' '}
+                  {fund?.roe != null && Number.isFinite(Number(fund.roe)) ? `${Number(fund.roe).toFixed(1)}%` : '—'} /{' '}
+                  {fund?.gross_margin != null && Number.isFinite(Number(fund.gross_margin))
+                    ? `${Number(fund.gross_margin).toFixed(1)}%`
+                    : '—'}
                 </div>
               </div>
 
@@ -473,15 +519,30 @@ export const FundamentalsPanel: React.FC<{
       </div>
 
       {/* Row 2: Quarterly Financial Statements */}
-      <Card title={`${symbol} 季度核心财务报表趋势 (营收 / 营业利润 / 净利润 / 毛利率)`}>
-        {finLoading ? (
+      {(() => {
+        const allStmts = finData?.statements ?? [];
+        const tableStmts = allStmts.slice(0, 8);
+        const anyFcfFallback = tableStmts.some((s) => s.operating_profit == null && s.fcf != null);
+        const allFcfFallback =
+          tableStmts.length > 0 && tableStmts.every((s) => s.operating_profit == null && s.fcf != null);
+        const opColLabel = allFcfFallback
+          ? '自由现金流 (FCF)'
+          : anyFcfFallback
+            ? '营业利润 / 自由现金流 (FCF)'
+            : '营业利润';
+
+        return (
+      <Card title={`${symbol} 季度核心财务报表趋势 (营收 / ${opColLabel} / 净利润 / 毛利率)`}>
+        {finError && !finData ? (
+          <QueryErrorPanel title="季度财务报表加载失败" error={finErrObj} onRetry={onRetryFin} compact />
+        ) : finLoading ? (
           <Skeleton className="h-48" />
-        ) : !finData || (finData.statements ?? []).length === 0 ? (
+        ) : !finData || allStmts.length === 0 ? (
           <EmptyState compact title="暂无季度财务报表数据" />
         ) : (
           <div className="space-y-4 text-xs">
             {(() => {
-              const stmts = finData.statements.slice(0, 6);
+              const stmts = allStmts.slice(0, 6);
               const maxRev = Math.max(1, ...stmts.map((s) => Math.abs(s.revenue || 0)));
               return (
                 <div
@@ -489,9 +550,13 @@ export const FundamentalsPanel: React.FC<{
                   style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
                 >
                   {stmts.slice(0, 4).map((st, idx) => {
-                    const opVal = st.operating_profit ?? st.fcf ?? 0;
+                    const isFcfFallback = st.operating_profit == null && st.fcf != null;
+                    const opVal = st.operating_profit ?? st.fcf ?? null;
+                    const opLabel = isFcfFallback ? '自由现金流 (FCF)' : '营业利润';
+                    const opLoss = opVal !== null && opVal < 0;
+                    const netLoss = st.net_income < 0;
                     const revW = Math.min(100, (Math.abs(st.revenue) / maxRev) * 100);
-                    const opW = Math.min(100, (Math.abs(opVal) / maxRev) * 100);
+                    const opW = opVal !== null ? Math.min(100, (Math.abs(opVal) / maxRev) * 100) : 0;
                     const netW = Math.min(100, (Math.abs(st.net_income) / maxRev) * 100);
                     return (
                       <div
@@ -519,21 +584,43 @@ export const FundamentalsPanel: React.FC<{
                             </div>
                           </div>
                           <div className="space-y-1">
-                            <div className="flex justify-between">
-                              <span style={{ color: 'var(--text-muted)' }}>营业利润</span>
-                              <span className="font-semibold">{fmtCompactMoney(opVal, false)}</span>
+                            <div className="flex justify-between gap-2">
+                              <span className="truncate" style={{ color: 'var(--text-muted)' }}>{opLabel}</span>
+                              <span
+                                className="font-semibold shrink-0"
+                                style={opLoss ? { color: 'var(--market-down)' } : undefined}
+                              >
+                                {opVal !== null ? fmtCompactMoney(opVal, false) : '—'}
+                              </span>
                             </div>
                             <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
-                              <div className="h-full rounded-full" style={{ width: `${opW}%`, backgroundColor: 'var(--status-info)' }} />
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${opW}%`,
+                                  backgroundColor: opLoss ? 'var(--market-down)' : 'var(--status-info)',
+                                }}
+                              />
                             </div>
                           </div>
                           <div className="space-y-1">
                             <div className="flex justify-between">
                               <span style={{ color: 'var(--text-muted)' }}>净利润</span>
-                              <span className="font-semibold">{fmtCompactMoney(st.net_income, false)}</span>
+                              <span
+                                className="font-semibold"
+                                style={netLoss ? { color: 'var(--market-down)' } : undefined}
+                              >
+                                {fmtCompactMoney(st.net_income, false)}
+                              </span>
                             </div>
                             <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-inset)' }}>
-                              <div className="h-full rounded-full" style={{ width: `${netW}%`, backgroundColor: 'var(--chart-3, var(--accent))' }} />
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${netW}%`,
+                                  backgroundColor: netLoss ? 'var(--market-down)' : 'var(--chart-3, var(--accent))',
+                                }}
+                              />
                             </div>
                           </div>
                         </div>
@@ -555,32 +642,61 @@ export const FundamentalsPanel: React.FC<{
                     <th className="text-right">营业总收入</th>
                     <th className="text-right">营收同比</th>
                     <th className="text-right">毛利率</th>
-                    <th className="text-right">营业利润</th>
+                    <th className="text-right">{opColLabel}</th>
                     <th className="text-right">净利润</th>
                     <th className="text-right">净利率</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {finData.statements.slice(0, 8).map((st, i) => {
+                  {tableStmts.map((st, i) => {
                     const netMargin = st.revenue > 0 ? (st.net_income / st.revenue) * 100 : null;
-                    const opVal = st.operating_profit ?? st.fcf ?? 0;
+                    const isFcfFallback = st.operating_profit == null && st.fcf != null;
+                    const opVal = st.operating_profit ?? st.fcf ?? null;
+                    const opLoss = opVal !== null && opVal < 0;
+                    const netLoss = st.net_income < 0;
                     return (
-                      <tr key={i}>
+                      <tr key={st.period || i}>
                         <td className="font-semibold whitespace-nowrap sticky-col-first">
                           {st.period}
                         </td>
                         <td className="num text-right whitespace-nowrap">{fmtCompactMoney(st.revenue, false)}</td>
                         <td className="num text-right whitespace-nowrap">
-                          {st.revenue_yoy ? (
+                          {st.revenue_yoy != null && Number.isFinite(st.revenue_yoy) ? (
                             <DeltaPill value={st.revenue_yoy} text={fmtPct(st.revenue_yoy)} pill={false} />
                           ) : (
                             '—'
                           )}
                         </td>
                         <td className="num text-right whitespace-nowrap">{st.gross_margin.toFixed(1)}%</td>
-                        <td className="num text-right whitespace-nowrap">{opVal ? fmtCompactMoney(opVal, false) : '—'}</td>
-                        <td className="num text-right font-semibold whitespace-nowrap">{fmtCompactMoney(st.net_income, false)}</td>
-                        <td className="num text-right whitespace-nowrap">{netMargin !== null ? `${netMargin.toFixed(1)}%` : '—'}</td>
+                        <td
+                          className="num text-right whitespace-nowrap"
+                          style={opLoss ? { color: 'var(--market-down)' } : undefined}
+                        >
+                          {opVal !== null ? (
+                            <>
+                              {fmtCompactMoney(opVal, false)}
+                              {isFcfFallback && !allFcfFallback && (
+                                <span className="ml-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                  FCF
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td
+                          className="num text-right font-semibold whitespace-nowrap"
+                          style={netLoss ? { color: 'var(--market-down)' } : undefined}
+                        >
+                          {fmtCompactMoney(st.net_income, false)}
+                        </td>
+                        <td
+                          className="num text-right whitespace-nowrap"
+                          style={netMargin !== null && netMargin < 0 ? { color: 'var(--market-down)' } : undefined}
+                        >
+                          {netMargin !== null ? `${netMargin.toFixed(1)}%` : '—'}
+                        </td>
                       </tr>
                     );
                   })}
@@ -590,12 +706,19 @@ export const FundamentalsPanel: React.FC<{
           </div>
         )}
       </Card>
+        );
+      })()}
 
       {/* Row 3: Forward EPS Estimates, Revenue Breakdown & Historical Surprise */}
       <Card title="未来 4 季 EPS 一致预期、历史超预期追踪 & 营收构成">
-        {finLoading ? (
+        {finError && !finData ? (
+          <QueryErrorPanel title="财报预期数据加载失败" error={finErrObj} onRetry={onRetryFin} compact />
+        ) : finLoading ? (
           <Skeleton className="h-48" />
-        ) : !finData ? (
+        ) : !finData ||
+          ((finData.estimates?.future ?? []).length === 0 &&
+            (finData.revenue_breakdown ?? []).length === 0 &&
+            (finData.estimates?.historical ?? []).length === 0) ? (
           <EmptyState compact title="暂无财报预期数据" />
         ) : (
           <div className="space-y-5 text-xs">
@@ -605,7 +728,7 @@ export const FundamentalsPanel: React.FC<{
                   <Calendar className="h-4 w-4" style={{ color: 'var(--accent)' }} /> 华尔街未来季度一致预期 (Forward Estimates)
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-4 border-b pb-4">
-                  {finData.estimates.future.slice(0, 4).map((fe, idx) => {
+                  {(finData.estimates?.future ?? []).slice(0, 4).map((fe, idx) => {
                     const impliedFwdPe = lastPx && fe.eps_est > 0 ? lastPx / (fe.eps_est * 4) : null;
                     return (
                       <div
@@ -637,11 +760,11 @@ export const FundamentalsPanel: React.FC<{
               </div>
             )}
 
-            {finData.revenue_breakdown.length > 0 && (
+            {(finData.revenue_breakdown ?? []).length > 0 && (
               <div className="space-y-2.5 pt-1">
                 <div className="font-semibold text-[13px]">主营业务与地区营收构成</div>
                 <div className="space-y-2.5">
-                  {finData.revenue_breakdown.map((rb) => (
+                  {(finData.revenue_breakdown ?? []).map((rb) => (
                     <div key={rb.name} className="space-y-1 sm:space-y-0 sm:flex sm:items-center sm:gap-3">
                       <div className="flex items-center justify-between sm:w-48 shrink-0">
                         <span className="truncate font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -677,7 +800,7 @@ export const FundamentalsPanel: React.FC<{
               </div>
             )}
 
-            {finData.estimates.historical.length > 0 && (
+            {(finData.estimates?.historical ?? []).length > 0 && (
               <div
                 className="isolate overflow-x-auto rounded-2xl"
                 style={{ boxShadow: 'inset 0 0 0 1px var(--border)' }}
@@ -693,7 +816,7 @@ export const FundamentalsPanel: React.FC<{
                     </tr>
                   </thead>
                   <tbody>
-                    {finData.estimates.historical.map((e, i) => (
+                    {(finData.estimates?.historical ?? []).map((e, i) => (
                       <tr key={i}>
                         <td className="font-semibold whitespace-nowrap sticky-col-first">
                           {e.period}
@@ -717,26 +840,28 @@ export const FundamentalsPanel: React.FC<{
       </Card>
 
       {/* Row 4: Deep Financial Health Ratios */}
-      {finData?.ratios && Object.keys(finData.ratios).length > 0 && (
+      {(() => {
+        if (!finData?.ratios) return null;
+        const ratioItems = [
+          { label: '毛利率 (TTM)', val: finData.ratios.gross_margin ?? fund?.gross_margin, suffix: '%' },
+          { label: '营业利润率', val: finData.ratios.operating_margin, suffix: '%' },
+          { label: '净利率 (TTM)', val: finData.ratios.net_margin, suffix: '%' },
+          { label: '净资产收益率 ROE', val: finData.ratios.roe ?? fund?.roe, suffix: '%' },
+          { label: '总资产收益率 ROA', val: finData.ratios.roa, suffix: '%' },
+          { label: '流动比率', val: finData.ratios.current_ratio ?? fund?.current_ratio, suffix: 'x' },
+          { label: '速动比率', val: finData.ratios.quick_ratio, suffix: 'x' },
+          { label: '负债权益比 D/E', val: finData.ratios.debt_to_equity, suffix: '%' },
+          { label: 'EPS 同比增速', val: finData.ratios.eps_growth_ttm, suffix: '%' },
+          { label: '股息率 (TTM)', val: finData.ratios.divy ?? fund?.divy, suffix: '%' },
+        ].filter((item) => item.val !== undefined && item.val !== null && Number.isFinite(Number(item.val)) && Number(item.val) !== 0);
+        if (ratioItems.length === 0) return null;
+        return (
         <Card title="深度财务健康度与增长指标 (Schwab / 财报比率)">
           <div
             className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 rounded-[var(--radius-card)] overflow-hidden text-xs"
             style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
           >
-            {[
-              { label: '毛利率 (TTM)', val: finData.ratios.gross_margin ?? fund?.gross_margin, suffix: '%' },
-              { label: '营业利润率', val: finData.ratios.operating_margin, suffix: '%' },
-              { label: '净利率 (TTM)', val: finData.ratios.net_margin, suffix: '%' },
-              { label: '净资产收益率 ROE', val: finData.ratios.roe ?? fund?.roe, suffix: '%' },
-              { label: '总资产收益率 ROA', val: finData.ratios.roa, suffix: '%' },
-              { label: '流动比率', val: finData.ratios.current_ratio ?? fund?.current_ratio, suffix: 'x' },
-              { label: '速动比率', val: finData.ratios.quick_ratio, suffix: 'x' },
-              { label: '负债权益比 D/E', val: finData.ratios.debt_to_equity, suffix: '%' },
-              { label: 'EPS 同比增速', val: finData.ratios.eps_growth_ttm, suffix: '%' },
-              { label: '股息率 (TTM)', val: finData.ratios.divy ?? fund?.divy, suffix: '%' },
-            ]
-              .filter((item) => item.val !== undefined && item.val !== null && Number(item.val) !== 0)
-              .map((item, idx) => (
+            {ratioItems.map((item, idx) => (
                 <div
                   key={item.label}
                   className={`p-3.5 ${
@@ -761,7 +886,8 @@ export const FundamentalsPanel: React.FC<{
               ))}
           </div>
         </Card>
-      )}
+        );
+      })()}
     </div>
   );
 };

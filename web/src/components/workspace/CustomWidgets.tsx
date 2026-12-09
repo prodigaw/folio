@@ -344,9 +344,8 @@ const CustomChecklistWidget: React.FC<{
           {items.map((it) => (
             <div
               key={it.id}
-              className="row-hover flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5"
+              className="bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] transition-colors flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5"
               style={{
-                backgroundColor: 'var(--surface-subtle)',
                 boxShadow: 'inset 0 0 0 1px var(--border)',
               }}
             >
@@ -478,9 +477,8 @@ const CustomMemoWidget: React.FC<{
             setDraft(stored);
             setEditing(true);
           }}
-          className="row-hover w-full text-left rounded-2xl p-4 text-[13px] leading-relaxed whitespace-pre-wrap min-h-[104px] cursor-pointer"
+          className="bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] transition-colors w-full text-left rounded-2xl p-4 text-[13px] leading-relaxed whitespace-pre-wrap min-h-[104px] cursor-pointer"
           style={{
-            backgroundColor: 'var(--surface-subtle)',
             boxShadow: stored
               ? 'inset 3px 0 0 0 var(--accent), inset 0 0 0 1px var(--border)'
               : 'inset 0 0 0 1px var(--border)',
@@ -646,9 +644,8 @@ const CustomShortcutsWidget: React.FC<{
               disabled={tradeLocked}
               title={tradeLocked ? '当前为只读模式，登录后可下单' : undefined}
               onClick={() => handleClick(lnk)}
-              className="press row-hover flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-3 text-left cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className="press bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] transition-colors flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-3 text-left cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               style={{
-                backgroundColor: 'var(--surface-subtle)',
                 boxShadow: 'inset 0 0 0 1px var(--border)',
               }}
             >

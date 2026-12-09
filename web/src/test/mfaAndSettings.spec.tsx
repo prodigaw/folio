@@ -125,6 +125,52 @@ describe('TOTP Multi-Factor Authentication (Login & Settings Enrollment)', () =>
     vi.restoreAllMocks();
   });
 
+  it('renders QueryErrorPanel instead of falsely showing 未开启 MFA when mfaStatus fails', async () => {
+    const statusSpy = vi.spyOn(api, 'mfaStatus').mockRejectedValueOnce(new Error('MFA 接口 503 不可用'));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <MfaSecurityCard
+            isDemo={false}
+            session={{
+              authenticated: true,
+              mode: 'owner',
+              user: 'owner',
+              auth_enabled: true,
+              is_demo: false,
+              has_auth_hint: true,
+              public_demo: true,
+              mock: false,
+              display_tz: 'Asia/Shanghai',
+              refresh_seconds: 5,
+              version: '4.0.0',
+            }}
+          />
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('无法读取双因素认证 (MFA) 状态')).toBeInTheDocument();
+    expect(screen.getByText('MFA 接口 503 不可用')).toBeInTheDocument();
+    expect(screen.queryByText('未开启 MFA')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /开启双因素认证/ })).not.toBeInTheDocument();
+
+    // Retry button triggers refetch
+    statusSpy.mockResolvedValueOnce({
+      auth_enabled: true,
+      enabled: true,
+      method: 'totp',
+      recovery_codes_remaining: 6,
+    });
+    fireEvent.click(screen.getByRole('button', { name: /重新加载/ }));
+    expect(await screen.findByText('已受 MFA 保护')).toBeInTheDocument();
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+
   it('redacts currency magnitudes, HKD/CNY, quantities, and avg costs in privacy mode', () => {
     expect(maskMoneyInText('组合净值 $1.25M，可用 HK$ 50,000 与 ¥12,300（1,500 USD / 800 CNY），Beta 1.15，涨 +3.2%')).toBe(
       '组合净值 ••••，可用 •••• 与 ••••（•••• / ••••），Beta 1.15，涨 +3.2%'
@@ -565,6 +611,14 @@ describe('SettingsPage Schwab OAuth re-authorization', () => {
       await Promise.resolve();
     });
     expect(completeSpy).toHaveBeenCalledWith('https://127.0.0.1:8443/callback?code=CODE999&state=st-123', 'st-123');
+
+    // Scheduler cadence inputs allow clearing with Backspace and typing a new positive integer
+    const quoteInput = screen.getByLabelText(/行情轮询间隔/) as HTMLInputElement;
+    expect(quoteInput.value).toBe('15');
+    fireEvent.change(quoteInput, { target: { value: '' } });
+    expect(quoteInput.value).toBe('');
+    fireEvent.change(quoteInput, { target: { value: '25' } });
+    expect(quoteInput.value).toBe('25');
 
     unmount();
     vi.restoreAllMocks();

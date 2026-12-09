@@ -33,8 +33,10 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const previewSeqRef = useRef(0);
 
   const runPreview = async (csvContent: string) => {
+    const seq = ++previewSeqRef.current;
     if (!csvContent.trim()) {
       setPreview(null);
       return;
@@ -43,16 +45,20 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
     setError('');
     try {
       const res = await api.previewCsv(csvContent);
+      if (seq !== previewSeqRef.current) return;
       setPreview(res);
       setMapping(res.suggested_mapping ?? {});
       if (res.detected_preset === 'schwab') {
         setImportMode('schwab');
       }
     } catch (err) {
+      if (seq !== previewSeqRef.current) return;
       setPreview(null);
       setError(err instanceof ApiError ? err.message : '预览解析失败');
     } finally {
-      setPreviewLoading(false);
+      if (seq === previewSeqRef.current) {
+        setPreviewLoading(false);
+      }
     }
   };
 
@@ -225,6 +231,7 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              e.target.value = '';
               if (f) void handleFile(f);
             }}
           />
@@ -281,7 +288,11 @@ export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = 
               )}
               <button
                 type="button"
-                onClick={() => void downloadEndpointFile('/api/v1/import/template', 'positions_template.csv')}
+                onClick={() => {
+                  void downloadEndpointFile('/api/v1/import/template', 'positions_template.csv').catch(() => {
+                    toast('示例模板下载失败', 'danger');
+                  });
+                }}
                 className="press inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold cursor-pointer"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >

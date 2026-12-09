@@ -417,7 +417,18 @@ func gzipMiddleware(next http.Handler) http.Handler {
 		}
 		w.Header().Add("Vary", "Accept-Encoding")
 		gw := &gzipResponseWriter{ResponseWriter: w}
-		defer gw.Close()
+		completed := false
+		defer func() {
+			if completed {
+				gw.Close()
+			} else if gw.gz != nil {
+				_ = gw.gz.Close()
+				gw.gz.Reset(io.Discard)
+				gzipWriterPool.Put(gw.gz)
+				gw.gz = nil
+			}
+		}()
 		next.ServeHTTP(gw, r)
+		completed = true
 	})
 }

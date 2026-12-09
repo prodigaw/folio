@@ -86,27 +86,31 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 			return fail(http.StatusTooManyRequests, -32002, "rate_limited", "Too many AI / MCP requests")
 		}
 	}
+	var finishAuth func(bool)
 	if s.mcpLimiter != nil {
-		if allowed, retryAfter := s.mcpLimiter.Allow(ip); !allowed {
+		var allowed bool
+		var retryAfter int
+		finishAuth, allowed, retryAfter = s.mcpLimiter.TryBeginAttempt(ip)
+		if !allowed {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			return fail(http.StatusTooManyRequests, -32002, "rate_limited", "Too many failed AI authentication attempts")
 		}
 	}
+	authFailed := true
+	defer func() {
+		if finishAuth != nil {
+			finishAuth(authFailed)
+		}
+	}()
 
 	authz := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(authz) < 8 || !strings.EqualFold(authz[:7], "Bearer ") {
-		if s.mcpLimiter != nil {
-			s.mcpLimiter.RecordFailure(ip)
-		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="folio-ai"`)
 		return fail(http.StatusUnauthorized, -32001, "missing_token", "Missing or invalid Bearer token")
 	}
 
 	got := strings.TrimSpace(authz[7:])
 	if got == "" || len(got) > 512 {
-		if s.mcpLimiter != nil {
-			s.mcpLimiter.RecordFailure(ip)
-		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="folio-ai", error="invalid_token"`)
 		return fail(http.StatusUnauthorized, -32001, "invalid_token", "Invalid read-only AI token")
 	}
@@ -117,6 +121,7 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 		gotHash := sha256.Sum256([]byte(got))
 		wantHash := sha256.Sum256([]byte(cfg.ReadOnlyToken))
 		if subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) == 1 {
+			authFailed = false
 			if s.mcpLimiter != nil {
 				s.mcpLimiter.Clear(ip)
 			}
@@ -128,6 +133,7 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 	if s.store != nil {
 		tokenHash := security.HashToken(got)
 		if rec, ok, err := s.store.FindActiveAITokenByHash(r.Context(), tokenHash); err == nil && ok && rec.Active {
+			authFailed = false
 			if s.mcpLimiter != nil {
 				s.mcpLimiter.Clear(ip)
 			}
@@ -136,9 +142,6 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 		}
 	}
 
-	if s.mcpLimiter != nil {
-		s.mcpLimiter.RecordFailure(ip)
-	}
 	if s.store != nil {
 		cat := "ai_api"
 		msg := "AI 只读接口鉴权失败（无效或已吊销令牌）"
@@ -158,10 +161,7 @@ func deriveRequestBaseURL(r *http.Request, trustedProxies []string) string {
 	trusted := security.IsTrustedProxy(r.RemoteAddr, trustedProxies)
 	host := ""
 	if trusted {
-		cand := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-		if idx := strings.Index(cand, ","); idx >= 0 {
-			cand = strings.TrimSpace(cand[:idx])
-		}
+		cand := rightmostForwardedHeader(r, "X-Forwarded-Host")
 		if isValidCallbackHost(cand) {
 			host = cand
 		}
@@ -545,7 +545,7 @@ func (s *Server) handleAIOpenAPI(w http.ResponseWriter, r *http.Request) {
 		"openapi": "3.1.0",
 		"info": map[string]any{
 			"title":       "Folio Workstation v4 — Read-Only AI Portfolio API",
-			"version":     "4.2.0",
+			"version":     appVersion,
 			"description": "Strictly read-only US equity & ETF portfolio API for AI assistants (ChatGPT Custom GPT Actions, Coze, Dify, Claude, Cursor, scripts). All responses are account-ID sanitized and isolated from trading/write operations.",
 		},
 		"servers": []map[string]any{
@@ -578,7 +578,7 @@ func (s *Server) handleAICatalog(w http.ResponseWriter, r *http.Request) {
 	baseURL := s.requestBaseURL(r)
 	WriteOK(w, http.StatusOK, map[string]any{
 		"server":       "folio-workstation",
-		"version":      "4.2.0",
+		"version":      appVersion,
 		"base_url":     baseURL,
 		"mcp_url":      baseURL + "/mcp",
 		"llms_txt_url": baseURL + "/llms.txt",
@@ -725,13 +725,28 @@ func (s *Server) handleAITaxLots(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	method := strings.TrimSpace(q.Get("method"))
 	sym := strings.TrimSpace(q.Get("symbol"))
-	stRate, _ := strconv.ParseFloat(strings.TrimSpace(q.Get("short_term_rate_pct")), 64)
-	ltRate, _ := strconv.ParseFloat(strings.TrimSpace(q.Get("long_term_rate_pct")), 64)
+	var stRatePtr, ltRatePtr *float64
+	if rawST := strings.TrimSpace(q.Get("short_term_rate_pct")); rawST != "" {
+		v, ok := parseOptionalFloatRange(rawST, 0, 0.0, 55.0)
+		if !ok {
+			WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "短期税率 short_term_rate_pct 须为 0%–55% 之间的有效数字")
+			return
+		}
+		stRatePtr = &v
+	}
+	if rawLT := strings.TrimSpace(q.Get("long_term_rate_pct")); rawLT != "" {
+		v, ok := parseOptionalFloatRange(rawLT, 0, 0.0, 35.0)
+		if !ok {
+			WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "长期税率 long_term_rate_pct 须为 0%–35% 之间的有效数字")
+			return
+		}
+		ltRatePtr = &v
+	}
 
-	data, err := s.mcpTaxLotsAndWashSaleMode(r.Context(), method, sym, stRate, ltRate, false)
+	data, err := s.mcpTaxLotsAndWashSaleMode(r.Context(), method, sym, stRatePtr, ltRatePtr, false)
 	if err != nil {
-		if strings.Contains(err.Error(), "invalid symbol") {
-			WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		if isSafeAIToolClientError(err) {
+			WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		slog.Error("ai tax lots failed", "err", err)
@@ -822,7 +837,7 @@ func (s *Server) handleCreateAIToken(w http.ResponseWriter, r *http.Request) {
 		ExpiresDays int    `json:"expires_days"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 
@@ -929,21 +944,11 @@ func (s *Server) handleAIPlayground(w http.ResponseWriter, r *http.Request) {
 		Format string          `json:"format"`
 	}
 	if err := DecodeJSON(r, 32*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	toolName := strings.TrimSpace(body.Tool)
-	allowed := map[string]bool{
-		"get_full_portfolio_snapshot": true,
-		"get_today_asset_summary":     true,
-		"get_holdings":                true,
-		"get_daily_briefing":          true,
-		"get_portfolio_xray":          true,
-		"get_symbol_research":         true,
-		"get_tax_lots_and_wash_sale":  true,
-		"get_dividends_and_ledger":    true,
-	}
-	if !allowed[toolName] {
+	if !isReadOnlyAITool(toolName) {
 		WriteError(w, http.StatusBadRequest, "invalid_tool", "不支持的 AI 只读工具名称")
 		return
 	}
@@ -953,7 +958,12 @@ func (s *Server) handleAIPlayground(w http.ResponseWriter, r *http.Request) {
 	result, err := s.executeReadOnlyAITool(r.Context(), toolName, body.Args, id.IsDemo)
 	elapsedMs := time.Since(started).Milliseconds()
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, "playground_error", err.Error())
+		if isSafeAIToolClientError(err) {
+			WriteError(w, http.StatusBadRequest, "playground_error", err.Error())
+			return
+		}
+		slog.Warn("ai playground execution failed", "tool", toolName, "is_demo", id.IsDemo, "err", err)
+		WriteError(w, http.StatusInternalServerError, "playground_error", "AI 只读工具执行失败，请稍后重试")
 		return
 	}
 

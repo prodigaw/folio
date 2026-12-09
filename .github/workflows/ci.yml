@@ -36,7 +36,13 @@ jobs:
       - name: Go test (race)
         run: go test -race -count=1 ./...
       - name: Go build
-        run: go build -trimpath ./cmd/folio
+        run: go build -trimpath -o folio ./cmd/folio
+      - name: Upload Go binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-linux
+          path: folio
+          retention-days: 1
 
   frontend:
     name: React Frontend (lint + css + typecheck + test + build)
@@ -59,12 +65,16 @@ jobs:
         run: npm run check:css
       - name: Production dependency audit
         run: npm audit --omit=dev
-      - name: Typecheck
-        run: npm run typecheck
       - name: Unit tests
         run: npm test
-      - name: Production build
+      - name: Typecheck & Production build
         run: npm run build
+      - name: Upload frontend bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
 
   e2e:
     name: Full-Stack Playwright E2E (--mock)
@@ -72,26 +82,31 @@ jobs:
     needs: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Build Go binary
-        run: go build -trimpath -o folio ./cmd/folio
-      - name: Install frontend dependencies
+      - name: Download Go binary
+        uses: actions/download-artifact@v4
+        with:
+          name: folio-linux
+          path: .
+      - name: Mark Go binary executable
+        run: chmod +x ./folio
+      - name: Download frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Install Playwright dependencies
         working-directory: web
         run: npm ci
-      - name: Build frontend bundle
-        working-directory: web
-        run: npm run build
       - name: Install Playwright Chromium
         working-directory: web
         run: npx playwright install --with-deps chromium
       - name: Run Playwright E2E tests
         working-directory: web
+        env:
+          FOLIO_E2E_BIN: ${{ github.workspace }}/folio
         run: npm run test:e2e

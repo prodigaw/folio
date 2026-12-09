@@ -63,7 +63,11 @@ export function useGlobalHotkeys(
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      if (gTimer.current) window.clearTimeout(gTimer.current);
+      awaitingG.current = false;
+      if (gTimer.current) {
+        window.clearTimeout(gTimer.current);
+        gTimer.current = null;
+      }
     };
   }, [navigate, onOpenCommandPalette, modalOpen, defaultResearchSymbol]);
 }

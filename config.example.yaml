@@ -4,9 +4,9 @@
 app:
   host: 127.0.0.1            # 仅监听本机回环，通过 Cloudflare Tunnel / 反向代理暴露
   port: 8787
-  log_level: INFO            # DEBUG | INFO | WARN | ERROR
+  log_level: INFO            # DEBUG | INFO | WARN | ERROR（支持 APP_LOG_LEVEL 环境变量）
   display_timezone: Asia/Shanghai
-  market_timezone: America/New_York
+  market_timezone: America/New_York # 保留配置项；美股市场时钟当前固定 America/New_York
   data_dir: data
   public_url: ""             # 可选：公网根 URL（如 https://folio.example.com），用于规范 OAuth 回调与安全声明
   security_contact: ""       # 可选：/.well-known/security.txt 公开安全联系地址（mailto: 或 https://）
@@ -20,7 +20,7 @@ schwab:
   client_id: ""
   client_secret: ""
   redirect_uri: "https://127.0.0.1:8443/callback"
-  scope: "api"               # 含账户、流水、市场行情与现货交易权限
+  scope: "api"               # 含账户、流水、市场行情与现货交易权限（代码未填时默认 readonly）
   account_hashes: []         # 留空同步全部账户；填写加密 hashValue 或末四位过滤
   include_asset_types: [EQUITY, ETF, COLLECTIVE_INVESTMENT, MUTUAL_FUND, FIXED_INCOME]
   exclude_symbols: []
@@ -92,6 +92,7 @@ web:
 
 mcp:
   # 只读远程 MCP 端点（POST /mcp），供 Muse 等外部 AI 助手读取今日资产与持仓快照
-  # 仅允许通过服务器 config.yaml 或环境变量（MCP_ENABLED / MCP_READONLY_TOKEN）配置，不可经 Web 修改
+  # 仅允许通过服务器 config.yaml 或环境变量（MCP_ENABLED / MCP_READONLY_TOKEN）配置静态令牌；
+  # 注意：若通过 Web /ai 页面创建了未吊销的只读数据库密钥（flk_ro_*），/mcp 与 /api/ai/v1/* 同样接受该密钥鉴权。
   enabled: false
   readonly_token: ""         # 建议使用高熵随机令牌（如 openssl rand -hex 32），严禁提交至 Git

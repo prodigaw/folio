@@ -9,8 +9,8 @@
 | 层级 | 技术选型 | 选型理由与职责 |
 | :--- | :--- | :--- |
 | **后端服务与 CLI** | **Go 1.26** (`net/http` + `shopspring/decimal` + `gorilla/websocket` + `golang.org/x/crypto` + `golang.org/x/sync` + `gopkg.in/yaml.v3`) | 单静态二进制（内嵌 `time/tzdata` 与 `schema.sql`）、极低内存占用、原生并发调度、Ed25519 签名与 AES-256-GCM 令牌加密 |
-| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **28 张关系表**（Schema v7）、4 路并发只读池 + 串行 `BEGIN IMMEDIATE` 写连接、多券商持仓/流水物理隔离 |
-| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Meridian 私行极简设计系统（4 套表面皮肤：Warm Paper / Porcelain 浅色与 Graphite / Midnight 暗色 + 4 套强调色预设，默认日间浅色）、内联首屏 `/api/v1/bootstrap` 预取、悬停数据预加载与两段式 K 线、5 大可拖拽 12 列网格工作台 + `/lab`、KLineChart v10 交互看盘、移动端高密矩阵与 Portal 抽屉、SSE 实时流、Network-First Hybrid Service Worker v4.19（Navigation Preload + 1.8s 快速回退 + `FOLIO_APP_UPDATED` 更新提示条）与 Brotli/GZip 预压缩 |
+| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **28 张关系表**（Schema v8）、4 路并发只读池 + 串行 `BEGIN IMMEDIATE` 写连接、多券商持仓/流水物理隔离 |
+| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Meridian 私行极简设计系统（4 套表面皮肤：Warm Paper / Porcelain 浅色与 Graphite / Midnight 暗色 + 4 套强调色预设，默认日间浅色）、内联首屏 `/api/v1/bootstrap` 预取、悬停数据预加载与两段式 K 线、5 大可拖拽 12 列网格工作台 + `/lab`、KLineChart v10 交互看盘、移动端高密矩阵与 Portal 抽屉、SSE 实时流、Network-First Hybrid Service Worker v4.20（Navigation Preload + 1.8s 快速回退 + 5xx 自动回退缓存壳 + `FOLIO_APP_UPDATED` 更新提示条）与 Brotli/GZip 预压缩 |
 | **自动化验证** | Go `vet` + `testing` + `httptest` + Vitest + React Testing Library + `verify-live.ps1` | 后端单元/HTTP 契约测试、前端组件/安全回归测试与本地模拟进程全链路验收 |
 
 ---
@@ -21,7 +21,7 @@
    - **`schwab.Client`、`schwab.Streamer` & 通用 CSV 映射 (`csv_mapper.go`)**：对接 Charles Schwab Trader API v1 与 Market Data API（AES-256-GCM 持久化单次 `refresh_token`、Web OAuth 2.0 设置页重授权与保活 `/api/v1/schwab/*`、账户净值与保证金健康快照、60 天分段交易流水、缺失分红代码自动识别补全 `symbol_resolver.go`、行情/K 线/`SPX` 异动广度）及 WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时流；同时兼容嘉信导出 CSV 与**任意美股券商通用 CSV 交互列映射导入**（`/api/v1/import/csv/preview`、`/api/v1/import/template`）。官方交易通道严格限定整股（`FractionalShares: false, DollarOrders: false`），并兼容存量碎股与 DRIP 流水展示。
    - **`ibkr.Client`**：支持 **官方远程 MCP（OAuth 2.1 + 自动续期保活，免本地网关，支持多币种碎股持仓同步与 MCP 整股委托协议）**、**本地 Client Portal Web API Gateway** 与 **IBKR Flex Query (`flex.go`)** 三通道协同；Gateway 模式原生支持**美股碎股**（最高 4 位小数）与**按金额下单**（`cashQty`），Flex Query 支持通过设置页（`/api/v1/ibkr/flex*`）AES-256-GCM 加密绑定、在线连通性测试与一键清除，补全长周期历史成交、股息、预扣税与 HIFO 批次对账。
    - **`moomoo.RestClient`**：基于 Ed25519 签名的官方 OpenAPI REST 客户端，提供美股深度投研（财报超预期、营收拆分、主力筹码/Form 4/ARK、形态信号、十档盘口）与自选分组镜像同步。
-   - **`sec.Client` (`internal/adapters/sec/edgar.go`)**：零 Key 对接美国证监会 SEC EDGAR 官方接口，按 6 小时缓存拉取美股 `10-K`/`10-Q`/`8-K`/`Form 4` 原始公告并整合至投研新闻与只读 MCP。
+   - **`sec.Client` (`internal/adapters/sec/edgar.go`, `nport.go`)**：零 Key 对接美国证监会 SEC EDGAR 官方接口，按 6 小时缓存拉取美股 `10-K`/`10-Q`/`8-K`/`Form 4` 原始公告并流式解析 **Form NPORT-P** 全量 ETF 底层持仓穿透（含 SEC 注册基金目录自动纠正券商误标 ETF、衍生品策略基金归类、串行时间槽限速与 `singleflight` 去重）。
 2. **领域核心 (`internal/domain`)**
    - **税务批次引擎 (`lots.go`)**：分账户隔离的 **HIFO（最高成本优先，默认）** / FIFO / AVG 批次计算与售前扣减预演 (`PreviewHIFOSell`)。
    - **净值归因与实验室 (`analytics.go`, `lab.go`, `xray.go`, `search.go`)**：`TWR` 时间加权收益率、`MWR (XIRR)` 资金加权收益率、`Sharpe` / `Sortino` 风险调整收益指标、`SPY`/`QQQ` Alpha 对比、ETF X-Ray 底层穿透、**ETF 费率汇总与低费替代建议 (`XRayFeeSummary`)**、**0–100 组合健康度体检 (`PortfolioHealthCheck`)**、HIFO 税损收割与 IRS §1091 30 天洗售（Wash Sale）扫描、总资产口径跨券商目标权重再平衡、历史危机压测与蒙特卡洛模拟、Black-Scholes 期权覆盖收益/希腊字母测算、中英/拼音/容错模糊检索。
@@ -46,9 +46,9 @@
 
 ---
 
-## 4. 数据库规范化设计（28 张物理表，Schema v7）
+## 4. 数据库规范化设计（28 张物理表，Schema v8）
 
-SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与单路串行写连接（`BEGIN IMMEDIATE`），当前 `PRAGMA user_version = 7`，共 **28 张物理表**：
+SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与单路串行写连接（`BEGIN IMMEDIATE`），当前 `PRAGMA user_version = 8`，共 **28 张物理表**：
 
 - **v1 核心账本、行情与安全基线（1–18）**：
   `accounts`、`instruments`、`account_positions`、`cash_balances`、`cash_ledger`、`quotes`、`fundamentals`、`watchlist_items`、`equity_snapshots`、`trade_orders`、`order_audit_events`、`seen_fills`、`sessions`、`broker_tokens`、`runtime_settings`、`insight_cache`、`trading_calendar_days`、`system_events`
@@ -69,3 +69,5 @@ SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与�
   28. `ai_tokens` — 可吊销、可配置过期时间的只读 AI / MCP 访问密钥（仅存储 SHA-256 哈希与前缀 `flk_ro_`），用于外部 AI 助手安全接入
 - **v7 日线缓存双时间戳去重迁移**：
   - 一次性清洗 `kline_daily_cache` 中因 Schwab EST/CST 跨时区时间戳产生的同日重复 K 线行，配合写入侧按交易日去重归一化保证日/周/月/季/年 K 线连续唯一
+- **v8 交易幂等唯一索引与查询索引加固**：
+  - 将 `idx_trade_orders_idem` 升级为部分唯一索引（`WHERE idempotency_key <> ''`）配合实盘 write-ahead `PENDING_SUBMIT` 意图行防双单；新增 `broker_transactions(symbol, tx_time DESC)`、`(tx_time DESC)` 与 `benchmark_bars(granularity, ts)` 索引；将 `migrateScientificBrokerIDs` 纳入版本门控避免每次启动全表扫描

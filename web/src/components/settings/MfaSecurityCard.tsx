@@ -16,7 +16,7 @@ import { api, ApiError } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import type { MFASetupResponse, SessionInfo } from '../../types/api';
 import { fmtRelativeTime } from '../../utils/format';
-import { Badge, Button, Card, IconButton, Skeleton } from '../ui/Primitives';
+import { Badge, Button, Card, IconButton, QueryErrorPanel, Skeleton } from '../ui/Primitives';
 
 export const MfaSecurityCard: React.FC<{
   session?: SessionInfo;
@@ -26,7 +26,7 @@ export const MfaSecurityCard: React.FC<{
   const { toast } = usePreferences();
 
   const canManage = !isDemo && Boolean(session?.auth_enabled);
-  const { data: status, isLoading, refetch } = useQuery({
+  const { data: status, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['auth-mfa-status'],
     queryFn: () => api.mfaStatus(),
     enabled: canManage,
@@ -36,6 +36,7 @@ export const MfaSecurityCard: React.FC<{
 
   const [setupData, setSetupData] = useState<MFASetupResponse | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrError, setQrError] = useState(false);
   const [enablePass, setEnablePass] = useState('');
   const [enableCode, setEnableCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
@@ -49,8 +50,11 @@ export const MfaSecurityCard: React.FC<{
     let cancelled = false;
     if (!setupData?.otpauth_uri) {
       setQrDataUrl('');
+      setQrError(false);
       return;
     }
+    setQrDataUrl('');
+    setQrError(false);
     void import('qrcode')
       .then((mod) =>
         mod.default.toDataURL(setupData.otpauth_uri, {
@@ -60,10 +64,16 @@ export const MfaSecurityCard: React.FC<{
         })
       )
       .then((dataUrl) => {
-        if (!cancelled) setQrDataUrl(dataUrl);
+        if (!cancelled) {
+          setQrDataUrl(dataUrl);
+          setQrError(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setQrDataUrl('');
+        if (!cancelled) {
+          setQrDataUrl('');
+          setQrError(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -178,6 +188,12 @@ export const MfaSecurityCard: React.FC<{
       action={
         !canManage ? (
           <Badge tone="neutral">{isDemo ? '演示只读' : '本地免密模式'}</Badge>
+        ) : isLoading ? (
+          <Badge tone="neutral">读取中…</Badge>
+        ) : isError ? (
+          <Badge tone="danger" dot>
+            状态读取失败
+          </Badge>
         ) : enabled ? (
           <Badge tone="success" dot>
             已受 MFA 保护
@@ -206,6 +222,13 @@ export const MfaSecurityCard: React.FC<{
         <div className="space-y-2 py-1" aria-busy="true" aria-label="正在读取双因素认证状态">
           <Skeleton className="h-14" />
         </div>
+      ) : isError ? (
+        <QueryErrorPanel
+          title="无法读取双因素认证 (MFA) 状态"
+          error={error}
+          onRetry={() => void refetch()}
+          compact
+        />
       ) : (
         <div className="space-y-4">
           {/* One-time Recovery Codes Reveal Panel */}
@@ -299,6 +322,20 @@ export const MfaSecurityCard: React.FC<{
                   >
                     {qrDataUrl ? (
                       <img src={qrDataUrl} alt="TOTP 绑定二维码" width={184} height={184} className="block" />
+                    ) : qrError ? (
+                      <div
+                        role="status"
+                        className="h-[184px] w-[184px] flex flex-col items-center justify-center gap-2 px-3 text-center text-xs"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <AlertTriangle className="h-5 w-5 shrink-0" style={{ color: 'var(--status-warning)' }} />
+                        <div className="font-semibold" style={{ color: 'var(--text)' }}>
+                          二维码生成失败
+                        </div>
+                        <p className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                          请手动输入或复制右侧 32 位 Base32 密钥完成绑定
+                        </p>
+                      </div>
                     ) : (
                       <div className="h-[184px] w-[184px] flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
                         生成二维码中…
@@ -306,7 +343,7 @@ export const MfaSecurityCard: React.FC<{
                     )}
                   </div>
                   <span className="text-[11px] text-center" style={{ color: 'var(--text-muted)' }}>
-                    使用手机身份验证器扫描二维码
+                    {qrError ? '可直接复制右侧 Base32 密钥手动录入验证器' : '使用手机身份验证器扫描二维码'}
                   </span>
                 </div>
                 <div className="md:col-span-8 space-y-3.5 text-xs">

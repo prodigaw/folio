@@ -32,7 +32,7 @@ var (
 		"closed end funds": "ETF",
 		"mutual fund":      "MUTUAL_FUND", "mutual funds": "MUTUAL_FUND",
 		"fund": "MUTUAL_FUND", "基金": "MUTUAL_FUND",
-		"option": "OPTION", "期权": "OPTION",
+		"option": "OPTION", "options": "OPTION", "期权": "OPTION",
 		"cash": "CASH", "cash & cash investments": "CASH",
 		"cash and money market": "CASH", "money market": "CASH",
 		"fixed income": "FIXED_INCOME", "bond": "FIXED_INCOME", "债券": "FIXED_INCOME",
@@ -345,8 +345,16 @@ func ParsePositionsCSV(text string, cfg config.SchwabConfig) (CSVParseResult, er
 		if !symOrCusipRe.MatchString(sym) || exclude[sym] {
 			continue
 		}
+		if assetType == "OPTION" {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s 为期权持仓，按纯美股架构已跳过", sym))
+			continue
+		}
 		if assetType == "" {
-			assetType = "EQUITY"
+			if domain.IsETFDescription(desc) {
+				assetType = "ETF"
+			} else {
+				assetType = "EQUITY"
+			}
 		}
 		if len(include) > 0 && !include[assetType] {
 			continue

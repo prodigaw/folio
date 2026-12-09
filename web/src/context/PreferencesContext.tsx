@@ -288,11 +288,9 @@ interface PreferencesContextValue {
   klineRememberZoom: boolean;
   setKlineRememberZoom: (v: boolean) => void;
 
-  klineZoomScales: KlineZoomScaleMap;
   setKlineZoomScale: (range: KlineRange, barSpace: number) => void;
   clearKlineZoomScale: (range: KlineRange) => void;
   resetKlineZoomScales: () => void;
-  klineZoomResetSeq: number;
 
   klineParams: KlineIndicatorParams;
   updateKlineParams: (patch: Partial<KlineIndicatorParams>) => void;
@@ -321,12 +319,10 @@ interface PreferencesContextValue {
   ledgerMethod: CostBasisMethod;
   setLedgerMethod: (m: CostBasisMethod) => void;
 
-  toasts: ToastItem[];
   toast: (message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: number) => void;
 
   confirm: (opts: ConfirmOptions) => Promise<boolean>;
-  confirmState: ConfirmState | null;
   resolveConfirm: (ok: boolean) => void;
 }
 
@@ -539,7 +535,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
   const [curveRange, setCurveRangeState] = useState<CurveRange>(() => {
     const saved = readLS<CurveRange>('folio.curveRange', '1m');
-    return (['1d', '1w', '1m', '3m', '6m', 'ytd', '1y'] as CurveRange[]).includes(saved) ? saved : '1m';
+    return (['1d', '1w', '1m', '3m', '6m', 'ytd', '1y', 'all'] as CurveRange[]).includes(saved) ? saved : '1m';
   });
   const [benchmark, setBenchmarkState] = useState<BenchmarkSymbol>(() => {
     const saved = readLS<BenchmarkSymbol>('folio.curveBenchmark', '');
@@ -573,8 +569,6 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const klineZoomScalesRef = useRef<KlineZoomScaleMap>(klineZoomScales);
   klineZoomScalesRef.current = klineZoomScales;
   const [klineZoomResetSeq, setKlineZoomResetSeq] = useState<number>(0);
-  const klineZoomResetSeqRef = useRef<number>(klineZoomResetSeq);
-  klineZoomResetSeqRef.current = klineZoomResetSeq;
   const [klineParams, setKlineParamsState] = useState<KlineIndicatorParams>(() => readKlineParams());
   const [subInd, setSubIndState] = useState<SubIndicator>(() => {
     const saved = readLS<SubIndicator>('folio.subInd', 'macd');
@@ -597,8 +591,6 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const confirmStateRef = useRef<ConfirmState | null>(null);
   confirmStateRef.current = confirmState;
-  const toastsRef = useRef<ToastItem[]>(toasts);
-  toastsRef.current = toasts;
   const toastSeqRef = useRef(0);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
 
@@ -882,11 +874,9 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       klineStyle, setKlineStyle,
       klineCompare, setKlineCompare,
       klineRememberZoom, setKlineRememberZoom,
-      get klineZoomScales() { return klineZoomScalesRef.current; },
       setKlineZoomScale,
       clearKlineZoomScale,
       resetKlineZoomScales,
-      get klineZoomResetSeq() { return klineZoomResetSeqRef.current; },
       klineParams, updateKlineParams, resetKlineParams,
       subInd, setSubInd,
       subInd2, setSubInd2,
@@ -895,11 +885,9 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       accountScope, setAccountScope,
       sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
-      get toasts() { return toastsRef.current; },
       toast,
       dismissToast,
       confirm,
-      get confirmState() { return confirmStateRef.current; },
       resolveConfirm,
     }),
     [

@@ -3,12 +3,14 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PreferencesProvider } from '../context/PreferencesContext';
-import { WorkspaceLayoutProvider } from '../context/WorkspaceLayoutContext';
+import { WorkspaceLayoutProvider, useWorkspaceLayout } from '../context/WorkspaceLayoutContext';
 import { OrderTicketDrawer } from '../components/drawers/OrderTicketDrawer';
 import { TaxHarvestPanel } from '../components/tax/TaxHarvestPanel';
 import { SettingsPage } from '../pages/SettingsPage';
+import { Modal, SelectPopover } from '../components/ui/Primitives';
+import { scopePortfolio } from '../utils/portfolioScope';
 import { api } from '../api/client';
-import type { TaxHarvestReport, TradeAccount } from '../types/api';
+import type { PortfolioSummary, TaxHarvestReport, TradeAccount } from '../types/api';
 
 function makeClient() {
   return new QueryClient({
@@ -235,5 +237,157 @@ describe('Audit Regression Fixes (2026-12-07)', () => {
     expect(screen.getByTestId('ok')).toBeInTheDocument();
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(document.documentElement.dataset.updown).toBe('us');
+  });
+
+  it('scopePortfolio slices cash_detail.by_account to active scope and formats fractional sum cleanly', () => {
+    const portfolio: PortfolioSummary = {
+      count: 1,
+      priced_count: 1,
+      coverage_ratio: 1,
+      market_value: 12000,
+      cost_basis: 10000,
+      priced_cost_basis: 10000,
+      unrealized_pl: 2000,
+      unrealized_pct: 20,
+      day_change: 100,
+      day_change_pct: 0.5,
+      cash: 8000,
+      total_assets: 20000,
+      annual_dividend: 120,
+      monthly_dividend: 10,
+      portfolio_yield: 1.0,
+      top5_concentration: 100,
+      accounts: ['Schwab …1111', 'IBKR …2222'],
+      account_details: [
+        { account_id: 'acct-s', broker: 'schwab', account_label: 'Schwab …1111', cash: 3000, market_value: 5000, total_assets: 8000, position_count: 1 },
+        { account_id: 'acct-i', broker: 'ibkr', account_label: 'IBKR …2222', cash: 5000, market_value: 7000, total_assets: 12000, position_count: 1 },
+      ],
+      cash_detail: {
+        total: 8000,
+        by_account: { 'Schwab …1111': 3000, 'IBKR …2222': 5000 },
+      },
+      positions: [
+        {
+          symbol: 'NVDA',
+          description: 'NVIDIA',
+          asset_type: 'EQUITY',
+          sector: 'Technology',
+          quantity: 0.3,
+          quantity_text: '0.3',
+          avg_cost: 100,
+          cost_basis: 30,
+          last_price: 120,
+          prev_close: 118,
+          change_pct: 1.69,
+          day_change: 1,
+          market_value: 36,
+          unrealized_pl: 6,
+          unrealized_pct: 20,
+          weight: 100,
+          annual_dividend: 0,
+          dividend_yield: 0,
+          lots: [
+            { account_id: 'acct-s', account: 'Schwab …1111', broker: 'schwab', quantity: 0.1, quantity_text: '0.1', avg_cost: 100, cost_basis: 10, market_value: 12, unrealized_pl: 2 },
+            { account_id: 'acct-i', account: 'IBKR …2222', broker: 'ibkr', quantity: 0.2, quantity_text: '0.2', avg_cost: 100, cost_basis: 20, market_value: 24, unrealized_pl: 4 },
+          ],
+        },
+      ],
+    } as unknown as PortfolioSummary;
+
+    const schwabOnly = scopePortfolio(portfolio, { accountScope: 'acct-s' });
+    expect(schwabOnly).not.toBeNull();
+    if (!schwabOnly) return;
+    expect(schwabOnly.portfolio.cash_detail?.total).toBe(3000);
+    expect(Object.keys(schwabOnly.portfolio.cash_detail?.by_account ?? {})).toEqual(['Schwab …1111']);
+    expect(schwabOnly.portfolio.account_details?.map((a) => a.account_id)).toEqual(['acct-s']);
+
+    // Multi-lot 0.1 + 0.2 under broker filter must not expose IEEE-754 noise "0.30000000000000004"
+    const scopedPair = scopePortfolio(
+      {
+        ...portfolio,
+        positions: [
+          {
+            ...portfolio.positions[0],
+            lots: [
+              portfolio.positions[0].lots[0],
+              { ...portfolio.positions[0].lots[1], account_id: 'acct-s', broker: 'schwab', account: 'Schwab …1111' },
+            ],
+          },
+        ],
+      },
+      { accountScope: 'acct-s' }
+    );
+    expect(scopedPair).not.toBeNull();
+    if (!scopedPair) return;
+    expect(scopedPair.positions[0]?.quantity_text).toBe('0.3');
+  });
+
+  it('SelectPopover Escape closes popover without dismissing parent Modal', async () => {
+    const onModalClose = vi.fn();
+    render(
+      <Modal open={true} onClose={onModalClose} title="测试弹窗">
+        <SelectPopover
+          value="a"
+          onChange={() => {}}
+          ariaLabel="测试下拉"
+          testId="nested-select"
+          options={[
+            { value: 'a', label: '选项 A' },
+            { value: 'b', label: '选项 B' },
+          ]}
+        />
+      </Modal>
+    );
+
+    const trigger = screen.getByTestId('nested-select');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).toBeNull();
+    });
+    expect(onModalClose).not.toHaveBeenCalled();
+  });
+
+  it('WorkspaceLayoutProvider does not overwrite cloud layout or fire unsolicited PUT on fallback hydration', async () => {
+    const getSpy = vi.spyOn(api, 'getWorkspaceLayout').mockResolvedValue({
+      synced: true,
+      readonly: false,
+      updated_at: '2026-12-09T10:00:00Z',
+      layout: {
+        version: 2,
+        activePreset: 'compact_trader',
+        appearance: { density: 'compact', canvasWidth: 'wide', fontScale: 'sm', sidebarWidth: 216 },
+      },
+    } as never);
+    const saveSpy = vi.spyOn(api, 'saveWorkspaceLayout').mockResolvedValue({ synced: true, updated_at: '2026-12-09T10:01:00Z' } as never);
+
+    const Probe = () => {
+      const { layout, syncSessionMode } = useWorkspaceLayout();
+      return (
+        <div>
+          <span data-testid="preset">{layout.activePreset}</span>
+          <button type="button" onClick={() => syncSessionMode('owner')}>
+            sync-owner
+          </button>
+        </div>
+      );
+    };
+
+    render(
+      <WorkspaceLayoutProvider disableCloudSync={false}>
+        <Probe />
+      </WorkspaceLayoutProvider>
+    );
+
+    fireEvent.click(screen.getByText('sync-owner'));
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('preset').textContent).toBe('compact_trader');
+    });
+    expect(saveSpy).not.toHaveBeenCalled();
   });
 });

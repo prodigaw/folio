@@ -92,6 +92,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 	seenNews := map[string]bool{}
 	var movers map[string]any
 	var spxGainers, spxLosers []map[string]any
+	upstreamSucceeded := 0
 
 	var g errgroup.Group
 	g.SetLimit(4)
@@ -113,6 +114,9 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 						}
 					}
 					dataMu.Lock()
+					if len(extracted) > 0 {
+						upstreamSucceeded++
+					}
 					for _, row := range extracted {
 						if len(news) >= 24 {
 							break
@@ -131,6 +135,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 				if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
 					norm := normalizeInsiders(it)
 					dataMu.Lock()
+					upstreamSucceeded++
 					for _, ins := range norm {
 						if len(smartAlerts) >= 12 {
 							break
@@ -146,6 +151,8 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		}
 		g.Go(func() error {
 			if mf, err := s.moomooCli.MacroFocus(ctx); err == nil {
+				dataMu.Lock()
+				upstreamSucceeded++
 				if rows, ok := mf["items"].([]any); ok {
 					var local []map[string]any
 					for _, r := range rows {
@@ -156,10 +163,9 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 							break
 						}
 					}
-					dataMu.Lock()
 					macroFocus = local
-					dataMu.Unlock()
 				}
+				dataMu.Unlock()
 			}
 			return nil
 		})
@@ -177,6 +183,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		g.Go(func() error {
 			if gUp, err := s.schwabCli.GetMarketMovers(ctx, "$SPX", "up"); err == nil {
 				dataMu.Lock()
+				upstreamSucceeded++
 				spxGainers = gUp
 				dataMu.Unlock()
 			}
@@ -185,6 +192,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		g.Go(func() error {
 			if gDn, err := s.schwabCli.GetMarketMovers(ctx, "$SPX", "down"); err == nil {
 				dataMu.Lock()
+				upstreamSucceeded++
 				spxLosers = gDn
 				dataMu.Unlock()
 			}
@@ -210,6 +218,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 				bellNames[b.Symbol] = b.Name
 			}
 			if qs, err := s.schwabCli.GetMarketQuotes(ctx, bellSyms); err == nil && len(qs) > 0 {
+				upstreamSucceeded++
 				supp := buildSPXQuoteSupplement(qs, bellNames)
 				if len(supp) > 0 {
 					gainers, losers = partitionSPXMovers(gainers, losers, supp)
@@ -234,7 +243,9 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		"symbols":     symbols,
 		"updated_at":  time.Now().UTC().Format(time.RFC3339),
 	}
-	_ = s.store.SaveInsightCache(ctx, radarCacheKey, payload, radarCacheTTL)
+	if ctx.Err() == nil && upstreamSucceeded > 0 {
+		_ = s.store.SaveInsightCache(ctx, radarCacheKey, payload, radarCacheTTL)
+	}
 	return payload
 }
 

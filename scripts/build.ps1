@@ -7,19 +7,24 @@ function Assert-ExitCode($step) {
     }
 }
 
-Write-Host "==> 1/3 Building React frontend (web/dist)..." -ForegroundColor Cyan
+Write-Host "==> 1/3 Checking & building React frontend (web/dist)..." -ForegroundColor Cyan
 Push-Location (Join-Path $root "web")
 try {
-    npm run typecheck; Assert-ExitCode "frontend typecheck"
+    npm run lint; Assert-ExitCode "frontend eslint"
+    npm run check:css; Assert-ExitCode "frontend check:css"
     npm test; Assert-ExitCode "frontend vitest"
-    npm run build; Assert-ExitCode "frontend vite build"
+    npm run build; Assert-ExitCode "frontend typecheck & vite build"
 } finally {
     Pop-Location
 }
 
-Write-Host "==> 2/3 Running Go vet & backend test suite..." -ForegroundColor Cyan
+Write-Host "==> 2/3 Running gofmt, Go vet & backend test suite..." -ForegroundColor Cyan
 Push-Location $root
 try {
+    $unfmt = gofmt -l cmd internal
+    if ($unfmt) {
+        throw "Unformatted Go files:`n$unfmt"
+    }
     go vet ./...; Assert-ExitCode "backend go vet"
     go test ./...; Assert-ExitCode "backend go test"
     Write-Host "==> 3/3 Building folio.exe binary..." -ForegroundColor Cyan

@@ -67,7 +67,7 @@ function readCachedState(isDemo: boolean): StateResponse | undefined {
 }
 
 function readCachedBootstrap(curveRange: CurveRange, benchmark: string): BootstrapResponse | undefined {
-  // Prefer owner tab-ephemeral 3-minute snapshot if present, else demo snapshot.
+  // Prefer owner tab-ephemeral 10-minute snapshot if present, else 15-minute demo snapshot.
   const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
   if (!snap || !snap.session || !snap.data) return undefined;
   const matchedCurve =
@@ -112,7 +112,15 @@ function writeCachedState(
   }
 }
 
+const bootstrapHydratedSessions = new WeakSet<SessionInfo>();
+let lastBootstrapMode: SessionInfo['mode'] | null = null;
+
+export function wasSessionHydratedByBootstrap(session: SessionInfo | undefined): boolean {
+  return Boolean(session && bootstrapHydratedSessions.has(session));
+}
+
 export function clearCachedState() {
+  lastBootstrapMode = null;
   clearCachedKlines();
   try {
     localStorage.removeItem(LEGACY_LOCAL_SNAPSHOT_KEY);
@@ -171,12 +179,30 @@ export function useBootstrapQuery(enabled = true) {
     retry: 1,
     placeholderData: () => readCachedBootstrap(curveRange, effectiveBench),
     queryFn: async () => {
+      const prevSession = qc.getQueryData<SessionInfo>(['session']);
+      const prevMode = prevSession?.mode ?? lastBootstrapMode;
+      const storedIsDemo = readStoredSnapshot(false) ? false : readStoredSnapshot(true) ? true : null;
       const res = await api.bootstrap(true, curveRange, effectiveBench);
+      const nextIsDemo = Boolean(res.session.is_demo || res.state?.is_demo);
+      const modeChanged =
+        (prevMode !== null && prevMode !== res.session.mode) ||
+        (storedIsDemo !== null && storedIsDemo !== nextIsDemo);
+
       qc.setQueryData(['session'], res.session);
       if (res.session.mode === 'expired' || res.session.mode === 'anonymous') {
         clearCachedState();
+        qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== 'bootstrap' });
+        lastBootstrapMode = res.session.mode;
         return res;
       }
+      // Clear stale opposite-mode caches BEFORE hydrating fresh bootstrap payloads.
+      if (modeChanged) {
+        clearCachedState();
+        qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== 'bootstrap' });
+      }
+      lastBootstrapMode = res.session.mode;
+      bootstrapHydratedSessions.add(res.session);
+
       const curveEntry =
         res.equity_curve && Array.isArray(res.equity_curve.rows)
           ? {
@@ -222,10 +248,23 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
     queryFn: async () => {
       const prev = qc.getQueryData<StateResponse>(stateKey);
       const data = await api.state(true);
+      if (Boolean(data.is_demo) !== isDemo) {
+        // Cross-tab auth/mode drift (e.g. logged out in another tab while bootstrap still held stale placeholderData).
+        // Do NOT poison this queryKey or sessionStorage with mismatched demo/live data; force bootstrap revalidation.
+        try {
+          sessionStorage.removeItem(isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY);
+        } catch {
+          // ignore storage errors
+        }
+        void qc.invalidateQueries({ queryKey: ['bootstrap'] });
+        throw new Error('SESSION_MODE_MISMATCH');
+      }
       const merged = mergeSlimState(prev, data, true);
       writeCachedState(isDemo, merged);
       return merged;
     },
+    retry: (failureCount, error) =>
+      error instanceof Error && error.message === 'SESSION_MODE_MISMATCH' ? false : failureCount < 1,
     refetchInterval: (query) => {
       if (query.state.errorUpdateCount > 0) {
         return Math.min(refreshSec * 1000 * Math.pow(2, query.state.errorUpdateCount), 120_000);

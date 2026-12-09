@@ -67,13 +67,14 @@ func (s *Service) SyntheticKlines(symbol string, ktype, num int, endDate ...stri
 	cacheKey := fmt.Sprintf("synth:%s:%d:%d:%s", sym, ktype, reqNum, endStr)
 	s.mu.RLock()
 	if hit, ok := s.demoKlineCache[cacheKey]; ok && time.Since(hit.fetchedAt) < 120*time.Second {
+		cp := append([]domain.KlineBar(nil), hit.bars...)
 		s.mu.RUnlock()
-		return hit.bars, hit.source, nil
+		return cp, hit.source, nil
 	}
 	s.mu.RUnlock()
 	bars := GenerateMockKlines(sym, ktype, reqNum, endStr)
 	s.putKlineCache(true, cacheKey, bars, "demo")
-	return bars, "demo", nil
+	return append([]domain.KlineBar(nil), bars...), "demo", nil
 }
 
 // Klines returns OHLCV bars with Schwab Market Data API primary (full historical depth + SQLite incremental daily cache) -> moomoo REST fallback.
@@ -126,7 +127,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		ttl *= 3
 		staleWindow *= 2
 	}
-	if endStr != "" && endStr < s.clock.NowET().Format("2006-01-02") {
+	if endStr != "" && endStr < s.nowETDate() {
 		ttl = 10 * time.Minute
 		staleWindow = 60 * time.Minute
 	}
@@ -187,14 +188,15 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		source string
 	}
 
-	runFetch := func(callCtx context.Context, bypassRAM bool) (any, error) {
+	runFetch := func(callCtx context.Context, reqNum int, bypassRAM bool) (any, error) {
+		targetCacheKey := fmt.Sprintf("%s:%d:%d:%v:%s", sym, ktype, reqNum, extended, endStr)
 		if !bypassRAM {
 			s.mu.RLock()
 			c := s.authKlineCache
 			if isDemo {
 				c = s.demoKlineCache
 			}
-			if hit, ok := c[cacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
+			if hit, ok := c[targetCacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
 				barsCopy := append([]domain.KlineBar(nil), hit.bars...)
 				s.mu.RUnlock()
 				return sfRes{bars: barsCopy, source: hit.source}, nil
@@ -202,7 +204,12 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			s.mu.RUnlock()
 		}
 
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(callCtx), 25*time.Second)
+		baseCtx := context.WithoutCancel(callCtx)
+		if bypassRAM {
+			// Background SWR passes bgCtx so Close() cancels in-flight upstream requests promptly.
+			baseCtx = callCtx
+		}
+		fetchCtx, cancel := context.WithTimeout(baseCtx, 25*time.Second)
 		defer cancel()
 
 		cfg := s.cfgMgr.Current()
@@ -221,12 +228,18 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		var ovBarsCh chan []domain.KlineBar
 		if endStr == "" && isIntradayKType(ktype) && extended && s.moomooCli != nil && s.moomooCli.Enabled() {
 			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-			mmNum := num
+			mmNum := reqNum
 			if mmNum <= 0 || mmNum > 370 {
 				mmNum = 370
 			}
 			ovBarsCh = make(chan []domain.KlineBar, 1)
 			go func() {
+				defer func() {
+					if rec := recover(); rec != nil {
+						slog.Error("overnight klines fetch panicked", "symbol", sym, "recover", rec)
+						ovBarsCh <- nil
+					}
+				}()
 				ovBarsCh <- s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum)
 			}()
 		}
@@ -257,8 +270,8 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			}
 
 			if !usedIncremental {
-				bars, err = s.schwabCli.GetPriceHistory(fetchCtx, sym, ktype, num, extended, endStr)
-				if err == nil && len(bars) > 0 && ktype == 2 && endStr == "" && !isDemo && num == 0 && s.store != nil {
+				bars, err = s.schwabCli.GetPriceHistory(fetchCtx, sym, ktype, reqNum, extended, endStr)
+				if err == nil && len(bars) > 0 && ktype == 2 && endStr == "" && !isDemo && reqNum == 0 && s.store != nil {
 					_ = s.store.UpsertDailyKlineCache(fetchCtx, sym, bars, "schwab", len(persistedDaily) > 0)
 				}
 			}
@@ -271,11 +284,11 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				//     moomoo cur-kline extended_time=2 overnight bars (fetched concurrently above).
 				if endStr == "" && isIntradayKType(ktype) && s.moomooCli != nil && s.moomooCli.Enabled() {
 					code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-					mmNum := num
+					mmNum := reqNum
 					if mmNum <= 0 || mmNum > 370 {
 						mmNum = 370
 					}
-					if s.clock.EffectiveSession(time.Now()) != "overnight" && s.intradayNeedsFreshnessFallback(bars, extended) {
+					if s.effectiveSessionNow() != "overnight" && s.intradayNeedsFreshnessFallback(bars, extended) {
 						extMode := 0
 						if extended {
 							extMode = 1
@@ -285,7 +298,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 								bars = mergeKlineBars(bars, mmBars)
 								src = "schwab+moomoo"
 							}
-						} else if mmBars, mmErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, s.clock.NowET().Format("2006-01-02"), extended); mmErr == nil && len(mmBars) > 0 {
+						} else if mmBars, mmErr := s.moomooCli.Klines(fetchCtx, code, ktype, mmNum, s.nowETDate(), extended); mmErr == nil && len(mmBars) > 0 {
 							if mmBars[len(mmBars)-1].Time > bars[len(bars)-1].Time {
 								bars = mergeKlineBars(bars, mmBars)
 								src = "schwab+moomoo"
@@ -305,13 +318,20 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				}
 				// When incremental SQLite history assembled the full series during a sliced Stage-1 request,
 				// warm the full-history cache entry too so Stage-2 backfill serves from RAM in <1ms.
-				if usedIncremental && num > 0 {
+				if usedIncremental && reqNum > 0 {
 					s.putKlineCache(isDemo, fullCacheKey, bars, src)
 				}
-				if num > 0 && len(bars) > num {
-					bars = bars[len(bars)-num:]
+				if reqNum > 0 && len(bars) > reqNum {
+					bars = bars[len(bars)-reqNum:]
 				}
-				s.putKlineCache(isDemo, cacheKey, bars, src)
+				s.putKlineCache(isDemo, targetCacheKey, bars, src)
+				if reqNum == 0 && num > 0 {
+					sliced := bars
+					if len(sliced) > num {
+						sliced = sliced[len(sliced)-num:]
+					}
+					s.putKlineCache(isDemo, cacheKey, sliced, src)
+				}
 				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: src}, nil
 			}
 			if err != nil {
@@ -324,9 +344,9 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
 			targetEnd := endStr
 			if targetEnd == "" {
-				targetEnd = s.clock.NowET().Format("2006-01-02")
+				targetEnd = s.nowETDate()
 			}
-			mmNum := num
+			mmNum := reqNum
 			if mmNum <= 0 || mmNum > 370 {
 				mmNum = 370
 			}
@@ -373,13 +393,20 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				if endStr == "" && isLongHorizonKType(ktype) {
 					bars = s.enrichLivePeriodBar(fetchCtx, sym, ktype, bars)
 				}
-				if src == "cache+moomoo" && num > 0 {
+				if src == "cache+moomoo" && reqNum > 0 {
 					s.putKlineCache(isDemo, fullCacheKey, bars, src)
 				}
-				if num > 0 && len(bars) > num {
-					bars = bars[len(bars)-num:]
+				if reqNum > 0 && len(bars) > reqNum {
+					bars = bars[len(bars)-reqNum:]
 				}
-				s.putKlineCache(isDemo, cacheKey, bars, src)
+				s.putKlineCache(isDemo, targetCacheKey, bars, src)
+				if reqNum == 0 && num > 0 {
+					sliced := bars
+					if len(sliced) > num {
+						sliced = sliced[len(sliced)-num:]
+					}
+					s.putKlineCache(isDemo, cacheKey, sliced, src)
+				}
 				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: src}, nil
 			}
 			if err != nil {
@@ -392,16 +419,16 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		// 3) Offline / upstream-outage graceful fallback to persisted SQLite daily history
 		if len(persistedDaily) > 0 {
 			bars := s.enrichLivePeriodBar(fetchCtx, sym, ktype, persistedDaily)
-			if num > 0 && len(bars) > num {
-				bars = bars[len(bars)-num:]
+			if reqNum > 0 && len(bars) > reqNum {
+				bars = bars[len(bars)-reqNum:]
 			}
-			s.putKlineCache(isDemo, cacheKey, bars, "cache")
+			s.putKlineCache(isDemo, targetCacheKey, bars, "cache")
 			return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "cache"}, nil
 		}
 
 		if isDemo {
-			bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, num), endStr)
-			s.putKlineCache(true, cacheKey, bars, "demo")
+			bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, reqNum), endStr)
+			s.putKlineCache(true, targetCacheKey, bars, "demo")
 			return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: "demo"}, nil
 		}
 		return nil, fmt.Errorf("当前未启用嘉信或 moomoo 行情通道，无法获取历史 K 线")
@@ -413,11 +440,11 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		if endStr == "" && isLongHorizonKType(ktype) {
 			staleBars = s.enrichLivePeriodBar(ctx, sym, ktype, staleBars)
 		}
-		go func() {
+		s.goBackground("kline-swr:"+sym, func(bgCtx context.Context) {
 			_, _, _ = s.klineSF.Do(sfKey, func() (any, error) {
-				return runFetch(context.Background(), true)
+				return runFetch(bgCtx, num, true)
 			})
-		}()
+		})
 		return staleBars, staleSource, nil
 	}
 
@@ -438,18 +465,18 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 					outBars = outBars[len(outBars)-num:]
 				}
 				s.putKlineCache(false, cacheKey, outBars, pSrc)
-				go func() {
+				s.goBackground("kline-sqlite-swr:"+sym, func(bgCtx context.Context) {
 					_, _, _ = s.klineSF.Do(fmt.Sprintf("%v:%s", false, fullCacheKey), func() (any, error) {
-						return runFetch(context.Background(), true)
+						return runFetch(bgCtx, 0, true)
 					})
-				}()
+				})
 				return append([]domain.KlineBar(nil), outBars...), pSrc, nil
 			}
 		}
 	}
 
 	v, sfErr, _ := s.klineSF.Do(sfKey, func() (any, error) {
-		return runFetch(ctx, false)
+		return runFetch(ctx, num, false)
 	})
 	if sfErr != nil {
 		return nil, "", sfErr

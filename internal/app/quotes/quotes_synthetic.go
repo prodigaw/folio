@@ -256,6 +256,9 @@ func GenerateMockQuotes(symbols []string, session string) []domain.Quote {
 // GenerateMockKlines builds realistic deterministic OHLCV series ending near current mock price.
 // Optional endDate (YYYY-MM-DD) anchors the last bar on or right before that date.
 func GenerateMockKlines(symbol string, ktype, num int, endDate ...string) []domain.KlineBar {
+	if num <= 0 {
+		return []domain.KlineBar{}
+	}
 	u := strings.ToUpper(symbol)
 	seed := deterministicSeed(u)
 	target := 120.0 + float64(seed%220)

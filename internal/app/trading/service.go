@@ -2,6 +2,10 @@ package trading
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -63,9 +67,12 @@ type Service struct {
 	acctCacheAt  time.Time
 	acctCache    []domain.TradeAccount
 
-	acctLocksMu sync.Mutex
-	acctLocks   map[string]*sync.Mutex
+	acctLocksMu  sync.Mutex
+	acctLocks    map[string]*sync.Mutex
+	mockLedgerMu sync.Mutex
 
+	bgMu     sync.Mutex
+	bgClosed bool
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -105,10 +112,40 @@ func (s *Service) Shutdown() {
 	if s == nil {
 		return
 	}
-	if s.bgCancel != nil {
-		s.bgCancel()
+	s.bgMu.Lock()
+	s.bgClosed = true
+	cancel := s.bgCancel
+	s.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	s.bgWG.Wait()
+}
+
+func (s *Service) goBackground(fn func(context.Context)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		return
+	}
+	parentCtx := s.bgCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+	go func() {
+		defer s.bgWG.Done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("post-trade background task panicked", "recover", rec)
+			}
+		}()
+		fn(parentCtx)
+	}()
 }
 
 func (s *Service) accountLock(acctID string) *sync.Mutex {
@@ -218,6 +255,7 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 	s.mu.Unlock()
 
 	var accounts []domain.TradeAccount
+	var partialErr error
 	mode := s.Mode()
 	if mode == "mock" {
 		storedAccts, _ := s.store.ListAccounts(ctx)
@@ -332,6 +370,7 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 		if len(accounts) == 0 && lastErr != nil {
 			return nil, lastErr
 		}
+		partialErr = lastErr
 	}
 
 	sort.Slice(accounts, func(i, j int) bool {
@@ -340,10 +379,12 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 		}
 		return accounts[i].Account < accounts[j].Account
 	})
-	s.mu.Lock()
-	s.acctCache = append([]domain.TradeAccount(nil), accounts...)
-	s.acctCacheAt = time.Now()
-	s.mu.Unlock()
+	if partialErr == nil {
+		s.mu.Lock()
+		s.acctCache = append([]domain.TradeAccount(nil), accounts...)
+		s.acctCacheAt = time.Now()
+		s.mu.Unlock()
+	}
 	return accounts, nil
 }
 
@@ -583,13 +624,14 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 	if len(idem) < 8 || len(idem) > 128 {
 		return SubmitResult{}, &TradeError{Status: 400, Code: "invalid_idempotency_key", Message: "缺少有效的幂等键 idempotency_key（8–128 字符）"}
 	}
+	replaceOrderID = strings.TrimSpace(replaceOrderID)
 
 	acct, err := s.resolveAccount(ctx, in.AccountHash)
 	if err != nil {
 		return SubmitResult{}, err
 	}
 	in.OrderInput.AccountHash = acct.AccountHash
-	in.ReplaceOrderID = strings.TrimSpace(replaceOrderID)
+	in.ReplaceOrderID = replaceOrderID
 
 	spec, err := domain.ValidateOrderInputWithRules(in.OrderInput, rulesForAccount(acct))
 	if err != nil {
@@ -621,6 +663,14 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 				Status:  409,
 				Code:    "idempotency_mismatch",
 				Message: "该幂等键已绑定不同参数的委托请求，禁止复用",
+			}
+		}
+		prevStatus := strings.ToUpper(strings.TrimSpace(prevOrder.Status))
+		if prevStatus == "PENDING_SUBMIT" || prevStatus == "SUBMIT_UNKNOWN" {
+			return SubmitResult{}, &TradeError{
+				Status:  409,
+				Code:    "order_pending_reconcile",
+				Message: fmt.Sprintf("该委托（%s，状态 %s）尚未完成对账，请先核对券商在途订单后再决定是否重新下单", prevOrder.OrderID, prevStatus),
 			}
 		}
 		if entered, pErr := time.Parse(time.RFC3339, prevOrder.EnteredTime); pErr == nil && time.Since(entered) > idempotencyTTL {
@@ -684,6 +734,64 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		if ad == nil {
 			return SubmitResult{}, &TradeError{Status: 503, Code: "broker_unavailable", Message: fmt.Sprintf("券商 %s 适配器未启用", acct.BrokerLabel)}
 		}
+
+		// Write-ahead PENDING_SUBMIT record before contacting the broker so crashes/retries fail closed.
+		pendingOID := pendingOrderIDForKey(idem)
+		if existingPend, hasPend, gErr := s.store.GetTradeOrder(ctx, pendingOID); gErr != nil {
+			return SubmitResult{}, &TradeError{Status: 503, Code: "order_write_ahead_failed", Message: "校验预登记委托状态失败，已中止提交"}
+		} else if hasPend {
+			return SubmitResult{}, &TradeError{
+				Status:  409,
+				Code:    "order_pending_reconcile",
+				Message: fmt.Sprintf("该幂等键已存在预登记委托（%s，状态 %s），请先核对券商在途订单", existingPend.OrderID, existingPend.Status),
+			}
+		}
+		pendingDesc := "pending broker submission"
+		if replaceOrderID != "" {
+			pendingDesc = "pending broker replace of " + replaceOrderID
+		}
+		pendingOrder := domain.TradeOrder{
+			OrderID:           pendingOID,
+			Broker:            acct.Broker,
+			AccountID:         acct.AccountHash,
+			Account:           acct.Account,
+			Symbol:            spec.Symbol,
+			AssetType:         "EQUITY",
+			Side:              spec.Side,
+			OrderType:         spec.OrderType,
+			OrderMode:         spec.OrderMode,
+			Session:           spec.Session,
+			Duration:          spec.Duration,
+			Quantity:          estShares,
+			CashAmount:        spec.CashAmount,
+			RemainingQuantity: estShares,
+			Price:             spec.Price,
+			StopPrice:         spec.StopPrice,
+			Status:            "PENDING_SUBMIT",
+			StatusLabel:       domain.OrderStatusLabel("PENDING_SUBMIT"),
+			StatusDescription: pendingDesc,
+			Mode:              "live",
+			Simulated:         false,
+			Editable:          false,
+			Cancelable:        false,
+			EnteredTime:       nowISO,
+		}
+		if waErr := s.store.SaveTradeOrder(ctx, pendingOrder, idem, fp, "pending_submit", map[string]any{"replace": replaceOrderID, "broker": acct.Broker}); waErr != nil {
+			slog.Error("write-ahead pending live order failed", "order_id", pendingOID, "err", waErr)
+			if strings.Contains(strings.ToLower(waErr.Error()), "unique") {
+				return SubmitResult{}, &TradeError{
+					Status:  409,
+					Code:    "order_pending_reconcile",
+					Message: "该幂等键已存在待对账或已提交委托，已阻止重复下单",
+				}
+			}
+			return SubmitResult{}, &TradeError{
+				Status:  503,
+				Code:    "order_write_ahead_failed",
+				Message: "写入委托预登记记录失败，已中止向券商提交",
+			}
+		}
+
 		var brokerOID, status string
 		if replaceOrderID != "" {
 			brokerOID, err = ad.ReplaceOrder(ctx, acct.AccountHash, replaceOrderID, spec)
@@ -691,7 +799,18 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		} else {
 			brokerOID, status, err = ad.PlaceOrder(ctx, acct.AccountHash, spec)
 		}
+
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer persistCancel()
+
 		if err != nil {
+			pendingOrder.Status = "REJECTED"
+			pendingOrder.StatusLabel = domain.OrderStatusLabel("REJECTED")
+			pendingOrder.StatusDescription = truncateStatusDesc(err.Error(), 300)
+			pendingOrder.CloseTime = time.Now().UTC().Format(time.RFC3339)
+			if rejErr := s.store.SaveTradeOrder(persistCtx, pendingOrder, idem, fp, "rejected_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker, "error": err.Error()}); rejErr != nil {
+				slog.Error("update rejected pending live order failed", "order_id", pendingOID, "err", rejErr)
+			}
 			return SubmitResult{}, mapBrokerErr(acct.Broker, err)
 		}
 		if brokerOID == "" {
@@ -729,26 +848,33 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			Cancelable:        isAct,
 			EnteredTime:       nowISO,
 		}
-		if saveErr := s.store.SaveTradeOrder(ctx, order, idem, fp, "submitted_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker}); saveErr != nil {
-			slog.Error("save live trade order failed", "order_id", order.OrderID, "err", saveErr)
+		if saveErr := s.finalizePendingLiveOrder(persistCtx, pendingOID, order, replaceOrderID, acct.Broker); saveErr != nil {
+			slog.Error("finalize live trade order failed; marking SUBMIT_UNKNOWN", "pending_order_id", pendingOID, "order_id", order.OrderID, "err", saveErr)
+			pendingOrder.BrokerOrderID = order.OrderID
+			pendingOrder.Status = "SUBMIT_UNKNOWN"
+			pendingOrder.StatusLabel = domain.OrderStatusLabel("SUBMIT_UNKNOWN")
+			pendingOrder.StatusDescription = truncateStatusDesc(fmt.Sprintf("broker accepted order_id=%s; local save failed: %v", order.OrderID, saveErr), 300)
+			if unkErr := s.store.SaveTradeOrder(persistCtx, pendingOrder, idem, fp, "submit_unknown", map[string]any{"broker_order_id": order.OrderID, "broker": acct.Broker, "error": saveErr.Error()}); unkErr != nil {
+				slog.Error("mark pending live order SUBMIT_UNKNOWN failed", "pending_order_id", pendingOID, "order_id", order.OrderID, "err", unkErr)
+			}
+			s.invalidateAccountCache()
+			s.store.AddSystemEvent(persistCtx, "error", "trade",
+				fmt.Sprintf("券商已受理委托 %s，但本地账本持久化失败，请人工核对切勿重复下单", order.OrderID),
+				map[string]any{"order_id": order.OrderID, "pending_order_id": pendingOID, "broker": acct.Broker})
+			return SubmitResult{Order: order, Duplicate: false, Mode: mode}, &TradeError{
+				Status:  500,
+				Code:    "order_persist_failed",
+				Message: fmt.Sprintf("券商已受理委托（order_id=%s），但本地账本持久化失败，请勿重复提交并先核对券商在途订单", order.OrderID),
+			}
 		}
 		s.invalidateAccountCache()
-		parentCtx := s.bgCtx
-		if parentCtx == nil {
-			parentCtx = context.Background()
+		if s.engine != nil {
+			s.goBackground(func(parentCtx context.Context) {
+				rCtx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
+				defer cancel()
+				s.engine.RefreshPositions(rCtx, "trade")
+			})
 		}
-		s.bgWG.Add(1)
-		go func() {
-			defer s.bgWG.Done()
-			defer func() {
-				if rec := recover(); rec != nil {
-					slog.Error("post-trade position refresh panicked", "recover", rec)
-				}
-			}()
-			rCtx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
-			defer cancel()
-			s.engine.RefreshPositions(rCtx, "trade")
-		}()
 	} else {
 		prefix := "MOCK-"
 		if mode == "dry_run" {
@@ -832,7 +958,9 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			return SubmitResult{}, err
 		}
 		if mode == "mock" && status == "FILLED" {
-			s.applyMockFillToLedger(ctx, acct, spec, estShares, refPrice, order.OrderID)
+			if fillErr := s.applyMockFillToLedger(ctx, acct, spec, estShares, refPrice, order.OrderID); fillErr != nil {
+				slog.Error("apply mock fill to ledger failed", "order_id", order.OrderID, "err", fillErr)
+			}
 		}
 		s.invalidateAccountCache()
 	}
@@ -1044,7 +1172,11 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 		reserved := 0.0
 		for _, o := range orders {
 			if o.Symbol == spec.Symbol && o.Side == "SELL" && o.OrderID != spec.ReplaceOrderID {
-				reserved += o.RemainingQuantity
+				rem := o.RemainingQuantity
+				if rem <= 0 {
+					rem = o.Quantity
+				}
+				reserved += rem
 			}
 		}
 		available := held - reserved
@@ -1103,16 +1235,21 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 			reservedBuy += n
 		}
 		if isReplace && prevNotional == 0 && spec.ReplaceOrderID != "" {
-			if prev, ok, _ := s.store.GetTradeOrder(ctx, spec.ReplaceOrderID); ok && prev.Side == "BUY" {
+			if prev, ok, _ := s.store.GetTradeOrder(ctx, spec.ReplaceOrderID); ok && prev.Side == "BUY" && prev.AccountID == acct.AccountHash && domain.IsOrderActive(prev.Status) {
 				prevNotional = orderNotional(prev)
 			}
 		}
 
+		mode := s.Mode()
 		neededNotional := estNotional
-		if isReplace {
-			neededNotional = math.Max(0, estNotional-prevNotional)
-		}
 		availBP := math.Max(0, acct.BuyingPower-reservedBuy)
+		if mode == "live" && isReplace {
+			// In live mode broker BuyingPower already reflects open working orders (including the replaced one).
+			neededNotional = math.Max(0, estNotional-prevNotional)
+			availBP = math.Max(0, acct.BuyingPower)
+		}
+		// In mock/dry_run mode working LIMIT orders do not decrement acct.BuyingPower,
+		// and the replaced order was already excluded from reservedBuy above, so do NOT subtract prevNotional again.
 		if neededNotional > 0 {
 			if acct.BuyingPower <= 0 || neededNotional*1.05 > availBP {
 				return &TradeError{
@@ -1195,8 +1332,69 @@ func (s *Service) referencePrice(ctx context.Context, spec domain.OrderSpec) (fl
 	return 0, &TradeError{Status: 400, Code: "no_reference_price", Message: fmt.Sprintf("无法获取 %s 的参考报价，请改用限价单", spec.Symbol)}
 }
 
-func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAccount, spec domain.OrderSpec, fillShares, fillPrice float64, orderID string) {
-	positions, _ := s.store.GetAccountPositions(ctx)
+func pendingOrderIDForKey(idem string) string {
+	sum := sha256.Sum256([]byte(idem))
+	return "PENDING-" + strings.ToUpper(hex.EncodeToString(sum[:8]))
+}
+
+func truncateStatusDesc(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return s
+	}
+	if r := []rune(s); len(r) > maxRunes {
+		return string(r[:maxRunes])
+	}
+	return s
+}
+
+func (s *Service) finalizePendingLiveOrder(ctx context.Context, pendingOID string, order domain.TradeOrder, replaceOrderID, broker string) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	editInt, cancInt := 0, 0
+	if order.Editable {
+		editInt = 1
+	}
+	if order.Cancelable {
+		cancInt = 1
+	}
+	return s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE trade_orders
+			SET order_id = ?, broker_order_id = ?, status = ?, status_description = ?,
+			    editable = ?, cancelable = ?, updated_at = ?
+			WHERE order_id = ?
+		`, order.OrderID, order.BrokerOrderID, order.Status, order.StatusDescription, editInt, cancInt, nowISO, pendingOID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("pending live order %s not found", pendingOID)
+		}
+		pb, _ := json.Marshal(map[string]any{
+			"replace":          replaceOrderID,
+			"broker":           broker,
+			"pending_order_id": pendingOID,
+		})
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO order_audit_events (order_id, event_type, payload_json, created_at)
+			VALUES (?, ?, ?, ?)
+		`, order.OrderID, "submitted_live", string(pb), nowISO)
+		return err
+	})
+}
+
+func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAccount, spec domain.OrderSpec, fillShares, fillPrice float64, orderID string) error {
+	s.mockLedgerMu.Lock()
+	defer s.mockLedgerMu.Unlock()
+
+	positions, err := s.store.GetAccountPositions(ctx)
+	if err != nil {
+		return fmt.Errorf("get account positions: %w", err)
+	}
 	qtyD := decimal.NewFromFloat(fillShares)
 	pxD := decimal.NewFromFloat(fillPrice)
 	found := false
@@ -1236,7 +1434,9 @@ func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAc
 			Source:       "mock",
 		})
 	}
-	_, _ = s.store.ReplacePositions(ctx, nextPos)
+	if _, err := s.store.ReplacePositions(ctx, nextPos); err != nil {
+		return fmt.Errorf("replace positions: %w", err)
+	}
 
 	// Record matching fill into broker_transactions so HIFO tax lots & K-line B/S markers reflect the fill!
 	now := time.Now().UTC()
@@ -1244,7 +1444,7 @@ func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAc
 	if spec.Side == "SELL" {
 		net = math.Round(fillShares*fillPrice*100) / 100
 	}
-	_ = s.store.UpsertBrokerTransactions(ctx, []domain.BrokerTransaction{
+	if err := s.store.UpsertBrokerTransactions(ctx, []domain.BrokerTransaction{
 		{
 			TxID:           "mocktx-" + orderID,
 			Broker:         acct.Broker,
@@ -1266,10 +1466,15 @@ func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAc
 			TxTime:         now.Format(time.RFC3339),
 			Description:    fmt.Sprintf("模拟成交：%s %.4g %s @ $%.2f", spec.Side, fillShares, spec.Symbol, fillPrice),
 		},
-	})
+	}); err != nil {
+		return fmt.Errorf("upsert mock broker transaction: %w", err)
+	}
 
 	// Adjust mock cash balance
-	balances, _ := s.store.ListCashBalances(ctx)
+	balances, err := s.store.ListCashBalances(ctx)
+	if err != nil {
+		return fmt.Errorf("list cash balances: %w", err)
+	}
 	delta := qtyD.Mul(pxD)
 	if spec.Side == "BUY" {
 		delta = delta.Neg()
@@ -1281,8 +1486,11 @@ func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAc
 		}
 	}
 	if len(balances) > 0 {
-		_ = s.store.SaveCashBalances(ctx, balances, "mock")
+		if err := s.store.SaveCashBalances(ctx, balances, "mock"); err != nil {
+			return fmt.Errorf("save mock cash balances: %w", err)
+		}
 	}
+	return nil
 }
 
 func (s *Service) activeAdapters() []broker.Adapter {

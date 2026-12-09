@@ -58,13 +58,21 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
   const [newChannel, setNewChannel] = useState<AlertChannel>('in_app');
   const [newWebhook, setNewWebhook] = useState('');
   const [newNote, setNewNote] = useState('');
-  const [alertBusy, setAlertBusy] = useState(false);
+  const [addingRule, setAddingRule] = useState(false);
+  const [evaluating, setEvaluating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleAddAlert = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addingRule) return;
     if (isDemo) {
       toast('访客演示模式为只读，登录后可创建实时告警规则', 'info');
+      return;
+    }
+    const isPortfolioKind = newKind === 'DRAWDOWN_EXCEEDS' || newKind === 'MARGIN_BUFFER_BELOW';
+    const cleanSym = newSym.trim().toUpperCase();
+    if (!isPortfolioKind && !cleanSym) {
+      toast('请输入有效的标的代码', 'warning');
       return;
     }
     const thr = parseStrictNumber(newThreshold);
@@ -72,10 +80,10 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
       toast('请输入大于 0 的有效告警阈值', 'warning');
       return;
     }
-    setAlertBusy(true);
+    setAddingRule(true);
     try {
       await api.alertSave({
-        symbol: newKind === 'DRAWDOWN_EXCEEDS' || newKind === 'MARGIN_BUFFER_BELOW' ? '' : newSym.toUpperCase(),
+        symbol: isPortfolioKind ? '' : cleanSym,
         kind: newKind,
         threshold: thr,
         channel: newChannel,
@@ -90,7 +98,7 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
     } catch (err) {
       toast(err instanceof ApiError ? err.message : '保存告警失败', 'danger');
     } finally {
-      setAlertBusy(false);
+      setAddingRule(false);
     }
   };
 
@@ -116,11 +124,12 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
   };
 
   const handleEvalAlerts = async () => {
+    if (evaluating) return;
     if (isDemo) {
       toast('访客模式下仅展示示例规则', 'info');
       return;
     }
-    setAlertBusy(true);
+    setEvaluating(true);
     try {
       const res = await api.alertEvaluate();
       await qc.invalidateQueries({ queryKey: ['alerts'] });
@@ -128,7 +137,7 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
     } catch (err) {
       toast(err instanceof ApiError ? err.message : '评估告警失败', 'danger');
     } finally {
-      setAlertBusy(false);
+      setEvaluating(false);
     }
   };
 
@@ -268,15 +277,15 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
                 </label>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                  <Button type="submit" variant="primary" size="md" loading={alertBusy} disabled={isDemo}>
+                  <Button type="submit" variant="primary" size="md" loading={addingRule} disabled={isDemo || addingRule}>
                     <Plus className="h-4 w-4" /> 添加规则
                   </Button>
                   <Button
                     type="button"
                     variant="secondary"
                     size="md"
-                    loading={alertBusy}
-                    disabled={isDemo}
+                    loading={evaluating}
+                    disabled={isDemo || evaluating}
                     onClick={() => void handleEvalAlerts()}
                   >
                     <RefreshCw className="h-4 w-4" /> 立即评估一次
@@ -359,7 +368,19 @@ export const LabAlertsPanel: React.FC<LabAlertsPanelProps> = ({
             </Card>
 
             <Card title="最近告警触发记录">
-              {!alertsData?.events?.length ? (
+              {alertsLoading ? (
+                <div className="space-y-2.5" aria-busy="true">
+                  <Skeleton className="h-12" />
+                  <Skeleton className="h-12" />
+                </div>
+              ) : alertsError ? (
+                <QueryErrorPanel
+                  title="无法加载告警触发记录"
+                  message={alertsErrObj instanceof Error ? alertsErrObj.message : '接口请求异常，暂无法获取历史触发记录'}
+                  onRetry={() => void refetchAlerts()}
+                  compact
+                />
+              ) : !alertsData?.events?.length ? (
                 <EmptyState compact title="暂无历史触发记录" />
               ) : (
                 <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>

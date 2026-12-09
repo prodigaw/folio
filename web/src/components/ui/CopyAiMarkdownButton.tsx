@@ -10,10 +10,14 @@ function legacyExecCopy(text: string): boolean {
   ta.style.position = 'fixed';
   ta.style.opacity = '0';
   document.body.appendChild(ta);
-  ta.select();
-  const ok = document.execCommand('copy');
-  document.body.removeChild(ta);
-  return ok;
+  try {
+    ta.select();
+    return document.execCommand('copy');
+  } finally {
+    if (ta.parentNode) {
+      ta.parentNode.removeChild(ta);
+    }
+  }
 }
 
 /**

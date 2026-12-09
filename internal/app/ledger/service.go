@@ -139,16 +139,32 @@ func (s *Service) EffectiveMethod(requested string) string {
 	return domain.NormalizeCostBasisMethod(s.cfgMgr.Current().Ledger.CostBasisMethod)
 }
 
+func isDividendWithholdingTx(t domain.BrokerTransaction) bool {
+	return strings.EqualFold(strings.TrimSpace(t.TxType), "DIVIDEND") &&
+		strings.Contains(strings.ToUpper(t.SubType), "WITHHOLDING")
+}
+
 // Report computes TaxLotsReport (Realized P&L + Open Lots + Summary) using HIFO by default.
 // Always reconstructs tax lots from full transaction history before applying any display window (`days`),
 // so selling older lots never fabricates 100% profit or drops long-term cost basis.
 func (s *Service) Report(ctx context.Context, method, accountFilter string, days int, isDemo bool) (domain.TaxLotsReport, error) {
 	m := s.EffectiveMethod(method)
-	txs, err := s.loadTransactions(ctx, sqlite.TransactionFilter{
-		AccountID: accountFilter,
-		Days:      0,
-		Limit:     10000,
-	}, isDemo)
+	var (
+		txs []domain.BrokerTransaction
+		err error
+	)
+	if isDemo {
+		txs, err = s.loadTransactions(ctx, sqlite.TransactionFilter{
+			AccountID: accountFilter,
+			Days:      0,
+		}, true)
+	} else {
+		s.ensureEmptySymbolsBackfilled(ctx)
+		txs, err = s.store.ListAllBrokerTransactions(ctx, accountFilter)
+		if err == nil {
+			s.resolveTransactionsSlice(ctx, txs, false, true)
+		}
+	}
 	if err != nil {
 		return domain.TaxLotsReport{}, err
 	}
@@ -159,7 +175,7 @@ func (s *Service) Report(ctx context.Context, method, accountFilter string, days
 
 	cutoff := s.clock.NowET().AddDate(0, 0, -days).Format("2006-01-02")
 	filtered := make([]domain.RealizedTrade, 0, len(rep.RealizedTrades))
-	var totalRealized, shortTermPL, longTermPL float64
+	totalRealizedD, shortTermPLD, longTermPLD := domain.Zero, domain.Zero, domain.Zero
 	winCount, lossCount := 0, 0
 	var grossWin, grossLoss float64
 	monthMap := map[string]*domain.MonthlyRealized{}
@@ -174,19 +190,36 @@ func (s *Service) Report(ctx context.Context, method, accountFilter string, days
 			continue
 		}
 		filtered = append(filtered, rt)
-		totalRealized += rt.RealizedPL
-		for _, ml := range rt.MatchedLots {
-			if ml.Term == "LONG" {
-				longTermPL += ml.RealizedPL
-			} else {
-				shortTermPL += ml.RealizedPL
-			}
-		}
+		// Match domain/lots.go conservation rule so ShortTermPL + LongTermPL == TotalRealizedPL exactly.
+		plD := domain.Q2(domain.D(rt.RealizedPL))
+		totalRealizedD = totalRealizedD.Add(plD)
 		if len(rt.MatchedLots) == 0 {
 			if rt.Term == "LONG" {
-				longTermPL += rt.RealizedPL
+				longTermPLD = longTermPLD.Add(plD)
 			} else {
-				shortTermPL += rt.RealizedPL
+				shortTermPLD = shortTermPLD.Add(plD)
+			}
+		} else {
+			hasShort, hasLong := false, false
+			stSum := domain.Zero
+			for _, ml := range rt.MatchedLots {
+				if ml.Term == "LONG" {
+					hasLong = true
+				} else {
+					hasShort = true
+					stSum = stSum.Add(domain.D(ml.RealizedPL))
+				}
+			}
+			switch {
+			case hasShort && hasLong:
+				stQ := domain.Q2(stSum)
+				ltQ := plD.Sub(stQ)
+				shortTermPLD = shortTermPLD.Add(stQ)
+				longTermPLD = longTermPLD.Add(ltQ)
+			case hasLong:
+				longTermPLD = longTermPLD.Add(plD)
+			default:
+				shortTermPLD = shortTermPLD.Add(plD)
 			}
 		}
 		if rt.RealizedPL > 0 {
@@ -234,7 +267,7 @@ func (s *Service) Report(ctx context.Context, method, accountFilter string, days
 		totalFees += math.Abs(tx.Fees)
 		switch strings.ToUpper(strings.TrimSpace(tx.TxType)) {
 		case "DIVIDEND":
-			if !strings.EqualFold(strings.TrimSpace(tx.Side), "REINVEST") {
+			if !strings.EqualFold(strings.TrimSpace(tx.Side), "REINVEST") && !isDividendWithholdingTx(tx) {
 				dividendsCash += tx.NetAmount
 			}
 		case "DEPOSIT", "WITHDRAWAL":
@@ -276,9 +309,9 @@ func (s *Service) Report(ctx context.Context, method, accountFilter string, days
 	rep.RealizedTrades = filtered
 	rep.Summary = domain.LedgerSummary{
 		Method:          rep.Method,
-		TotalRealizedPL: math.Round(totalRealized*100) / 100,
-		ShortTermPL:     math.Round(shortTermPL*100) / 100,
-		LongTermPL:      math.Round(longTermPL*100) / 100,
+		TotalRealizedPL: domain.Float64(totalRealizedD, 2),
+		ShortTermPL:     domain.Float64(shortTermPLD, 2),
+		LongTermPL:      domain.Float64(longTermPLD, 2),
 		TotalTrades:     len(filtered),
 		WinCount:        winCount,
 		LossCount:       lossCount,
@@ -413,6 +446,11 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 		if strings.EqualFold(strings.TrimSpace(t.Side), "REINVEST") {
 			continue
 		}
+		// Treat IBKR Flex dividend withholding rows as tax rather than mixing negative tax into gross ReceivedTotal.
+		if isDividendWithholdingTx(t) {
+			taxTxs = append(taxTxs, t)
+			continue
+		}
 		amt := math.Round(t.NetAmount*100) / 100
 		receivedTotal += amt
 		d := t.TradeDate
@@ -446,12 +484,36 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 	upcoming := make([]domain.UpcomingDividendItem, 0)
 	proj45D := 0.0
 
-	k1Syms := map[string]bool{"EPD": true, "ET": true, "MPLX": true, "PAA": true, "USO": true, "UNG": true, "UVXY": true}
+	k1Syms := map[string]bool{
+		"EPD": true, "ET": true, "MPLX": true, "PAA": true, "USO": true, "UNG": true, "UVXY": true,
+		"WES": true, "SUN": true, "CQP": true, "BIP": true, "BEP": true, "DBC": true, "DBA": true,
+		"DBB": true, "UUP": true, "SVXY": true, "VIXY": true, "BOIL": true, "KOLD": true, "AGQ": true, "UGL": true,
+	}
 	foreignDomiciledSyms := map[string]bool{"VWRA": true, "CSPX": true, "VUAA": true, "VWCE": true, "EIMI": true, "IUIT": true, "SGLN": true}
-	adrSyms := map[string]bool{"TSM": true, "ASML": true, "BABA": true, "PDD": true, "JD": true, "BIDU": true, "NTES": true, "NIO": true, "LI": true, "XPEV": true, "NVO": true, "SE": true, "GRAB": true, "ZTO": true, "TCOM": true, "TME": true, "BEKE": true, "VIPS": true, "MNSO": true, "HSAI": true, "FUTU": true, "AZN": true, "ARM": true, "SAP": true, "SONY": true, "TM": true}
-	var k1Hits, foreignHits, adrHits []string
+	usIntlETFSyms := map[string]bool{
+		"EWS": true, "EWJ": true, "EWG": true, "EUFN": true, "VXUS": true, "VEA": true, "VWO": true,
+		"EFA": true, "EEM": true, "VYMI": true, "INDA": true, "MCHI": true, "FXI": true, "KWEB": true,
+	}
+	adrSyms := map[string]bool{
+		"TSM": true, "ASML": true, "BABA": true, "PDD": true, "JD": true, "BIDU": true, "NTES": true,
+		"NIO": true, "LI": true, "XPEV": true, "NVO": true, "SE": true, "GRAB": true, "ZTO": true,
+		"TCOM": true, "TME": true, "BEKE": true, "VIPS": true, "MNSO": true, "HSAI": true, "FUTU": true,
+		"AZN": true, "ARM": true, "SAP": true, "SONY": true, "TM": true,
+		"HSBC": true, "RY": true, "TD": true, "BP": true, "SHEL": true, "UL": true, "WB": true,
+		"IQ": true, "EDU": true, "TAL": true, "YUMC": true, "ONC": true, "ZLAB": true, "HTHT": true,
+		"QFIN": true, "FINV": true, "YMM": true, "BZ": true,
+	}
+	var k1Hits, foreignHits, usIntlETFHits, adrHits []string
 	adrFeeTotal := 0.0
+	cutoff365 := nowET.AddDate(0, 0, -365).Format("2006-01-02")
 	for _, tt := range taxTxs {
+		td := tt.TradeDate
+		if td == "" && len(tt.TxTime) >= 10 {
+			td = tt.TxTime[:10]
+		}
+		if td != "" && td < cutoff365 {
+			continue
+		}
 		if strings.Contains(strings.ToUpper(tt.SubType), "ADR_FEE") || strings.Contains(strings.ToLower(tt.Description), "adr") {
 			adrFeeTotal += math.Abs(tt.NetAmount)
 		}
@@ -468,6 +530,9 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 		}
 		if foreignDomiciledSyms[sym] || strings.HasSuffix(sym, ".L") || strings.HasSuffix(sym, ".IR") || strings.HasSuffix(sym, ".AS") {
 			foreignHits = append(foreignHits, sym)
+		}
+		if usIntlETFSyms[sym] {
+			usIntlETFHits = append(usIntlETFHits, sym)
 		}
 		if adrSyms[sym] {
 			adrHits = append(adrHits, sym)
@@ -500,13 +565,15 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 					SharesHeld:    math.Round(qty*10000) / 10000,
 					ProjectedCash: cash,
 				})
-				m := f.NextEx[:7]
-				st, ok := monthMap[m]
-				if !ok {
-					st = &domain.MonthlyDividendStat{Month: m}
-					monthMap[m] = st
+				if len(f.NextEx) >= 7 {
+					m := f.NextEx[:7]
+					st, ok := monthMap[m]
+					if !ok {
+						st = &domain.MonthlyDividendStat{Month: m}
+						monthMap[m] = st
+					}
+					st.Projected = math.Round((st.Projected+cash)*100) / 100
 				}
-				st.Projected = math.Round((st.Projected+cash)*100) / 100
 			}
 		}
 	}
@@ -527,11 +594,15 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 	var warnings []string
 	if len(k1Hits) > 0 {
 		sort.Strings(k1Hits)
-		warnings = append(warnings, fmt.Sprintf("K-1 合伙企业/商品信托预警（%s）：可能面临高达 37%% ECI 预扣税与复杂 K-1 税务申报", strings.Join(k1Hits, ", ")))
+		warnings = append(warnings, fmt.Sprintf("K-1 合伙企业/MLP/PTP/商品信托预警（%s）：可能面临高达 37%% ECI 预扣税、IRC §1446(f) 10%% 卖出总金额预扣税与复杂 K-1 税务申报", strings.Join(k1Hits, ", ")))
 	}
 	if len(foreignHits) > 0 {
 		sort.Strings(foreignHits)
 		warnings = append(warnings, fmt.Sprintf("非美注册/UCITS ETF 预警（%s）：无法享受中美 W-8BEN 10%% 税收协定，可能存在 15%%–30%% 基金底层预扣+CN 20%% 重复税负", strings.Join(foreignHits, ", ")))
+	}
+	if len(usIntlETFHits) > 0 {
+		sort.Strings(usIntlETFHits)
+		warnings = append(warnings, fmt.Sprintf("美国注册国际 ETF 双重税负拖累预警（%s）：底层海外股息在基金层已被来源国预扣（NRA 无法抵免 FTC），美股派息层再按 W-8BEN 10%% + CN 补税 10%% 征收，建议对比直持 ADR 或本土标的税后净股息率", strings.Join(usIntlETFHits, ", ")))
 	}
 	if len(adrHits) > 0 || adrFeeTotal > 0 {
 		sort.Strings(adrHits)

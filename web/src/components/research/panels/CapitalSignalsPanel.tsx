@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { TrendingUp } from 'lucide-react';
 import type { ResearchSignalsResponse, ResearchSmartMoneyResponse, SymbolDetailResponse } from '../../../types/api';
 import { directionColor, fmtCompactMoney, fmtInt, fmtPct, fmtPrice } from '../../../utils/format';
-import { Badge, Card, EmptyState, SegmentedControl, Skeleton } from '../../ui/Primitives';
+import { Badge, Card, EmptyState, QueryErrorPanel, SegmentedControl, Skeleton } from '../../ui/Primitives';
 import { fmtShareCount } from '../ResearchHeroHeader';
 
 /* -------------------------------------------------------------------------- */
@@ -13,10 +13,30 @@ export const CapitalSignalsPanel: React.FC<{
   overview?: SymbolDetailResponse;
   smartData?: ResearchSmartMoneyResponse;
   smartLoading: boolean;
+  smartError?: boolean;
+  smartErrObj?: unknown;
+  onRetrySmart?: () => void;
   sigData?: ResearchSignalsResponse;
   sigLoading: boolean;
+  sigError?: boolean;
+  sigErrObj?: unknown;
+  onRetrySig?: () => void;
   privacy: boolean;
-}> = ({ isETF, overview, smartData, smartLoading, sigData, sigLoading, privacy: _privacy }) => {
+}> = ({
+  isETF,
+  overview,
+  smartData,
+  smartLoading,
+  smartError = false,
+  smartErrObj,
+  onRetrySmart,
+  sigData,
+  sigLoading,
+  sigError = false,
+  sigErrObj,
+  onRetrySig,
+  privacy: _privacy,
+}) => {
   const [flowMode, setFlowMode] = useState<'main_net' | 'net'>('main_net');
 
   const flowStats = useMemo(() => {
@@ -104,14 +124,21 @@ export const CapitalSignalsPanel: React.FC<{
           title="K 线形态识别与历史指标回测"
           icon={<TrendingUp className="h-4 w-4" />}
           action={
-            sigData?.shape?.direction ? (
-              <Badge tone={sigData.shape.direction === 'BULLISH' ? 'up' : 'down'} dot>
-                {sigData.shape.direction === 'BULLISH' ? '看涨形态' : '看跌形态'}
-              </Badge>
-            ) : undefined
+            sigData?.shape?.direction ? (() => {
+              const dir = sigData.shape.direction.toUpperCase();
+              const tone = dir === 'BULLISH' ? 'up' : dir === 'BEARISH' ? 'down' : 'neutral';
+              const label = dir === 'BULLISH' ? '看涨形态' : dir === 'BEARISH' ? '看跌形态' : '中性震荡';
+              return (
+                <Badge tone={tone} dot>
+                  {label}
+                </Badge>
+              );
+            })() : undefined
           }
         >
-          {sigLoading ? (
+          {sigError && !sigData ? (
+            <QueryErrorPanel title="形态识别与指标回测加载失败" error={sigErrObj} onRetry={onRetrySig} compact />
+          ) : sigLoading ? (
             <Skeleton className="h-36" />
           ) : (
             <div className="space-y-3.5 text-xs">
@@ -179,7 +206,9 @@ export const CapitalSignalsPanel: React.FC<{
           />
         }
       >
-        {smartLoading ? (
+        {smartError && !smartData ? (
+          <QueryErrorPanel title="历史资金流加载失败" error={smartErrObj} onRetry={onRetrySmart} compact />
+        ) : smartLoading ? (
           <Skeleton className="h-48" />
         ) : !flowStats ? (
           <EmptyState compact title="暂无历史资金流序列" />
@@ -284,7 +313,9 @@ export const CapitalSignalsPanel: React.FC<{
       {!isETF && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Card title="机构持股总览与十大重仓股东">
-            {smartLoading ? (
+            {smartError && !smartData ? (
+              <QueryErrorPanel title="机构持股数据加载失败" error={smartErrObj} onRetry={onRetrySmart} compact />
+            ) : smartLoading ? (
               <Skeleton className="h-44" />
             ) : (
               <div className="space-y-3.5 text-xs">
@@ -376,7 +407,9 @@ export const CapitalSignalsPanel: React.FC<{
           </Card>
 
           <Card title="高管内幕交易 (Form 4 / 144) & ARK 动态">
-            {smartLoading ? (
+            {smartError && !smartData ? (
+              <QueryErrorPanel title="内幕交易数据加载失败" error={smartErrObj} onRetry={onRetrySmart} compact />
+            ) : smartLoading ? (
               <Skeleton className="h-44" />
             ) : (
               <div className="space-y-3 text-xs">

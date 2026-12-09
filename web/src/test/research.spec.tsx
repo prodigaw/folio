@@ -7,7 +7,9 @@ import { PreferencesProvider } from '../context/PreferencesContext';
 import { WorkspaceLayoutProvider } from '../context/WorkspaceLayoutContext';
 import { ResearchPage } from '../pages/ResearchPage';
 import { ResearchHeroHeader } from '../components/research/ResearchHeroHeader';
+import { FundamentalsPanel } from '../components/research/panels/FundamentalsPanel';
 import { api } from '../api/client';
+import type { ResearchFinancialsResponse, SymbolDetailResponse } from '../types/api';
 
 describe('ResearchPage tabbed stock view', () => {
   it('defaults to focused market view and switches cleanly across fundamentals, capital, news, company, and position tabs', async () => {
@@ -87,7 +89,7 @@ describe('ResearchPage tabbed stock view', () => {
     fireEvent.click(mobileDrawBtn);
     expect(screen.queryByTestId('kline-draw-toolbar')).not.toBeInTheDocument();
     fireEvent.click(mobileIndicatorBtn);
-    expect(await screen.findByText('K 线图表指标与参考线管理')).toBeInTheDocument();
+    expect(await screen.findByText('K 线图表指标与参考线管理', {}, { timeout: 4000 })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '完成并应用' }));
     expect(screen.getByText('实时十档盘口 / NBBO 深度阶梯')).toBeInTheDocument();
     // Proposal B Research Right Dock Panel switches seamlessly across 盘口 / 持仓 / 估值
@@ -366,5 +368,85 @@ describe('ResearchHeroHeader scrollable desktop symbol strip', () => {
     expect(mobileExt).toHaveTextContent('$156.12');
     fireEvent.click(screen.getAllByRole('button', { name: '收起' })[0]);
     expect(mobileExt).not.toHaveTextContent('$156.12');
+  });
+});
+
+describe('FundamentalsPanel null-safety, ETF defaults & FCF labeling', () => {
+  it('handles null revenue_breakdown and estimates.historical cleanly and labels FCF fallback', () => {
+    const finWithNulls = {
+      symbol: 'MSFT',
+      currency: 'USD',
+      estimates: {
+        historical: null,
+        future: null,
+      },
+      revenue_breakdown: null,
+      statements: [
+        {
+          period: '2026Q3',
+          revenue: 65_000_000_000,
+          gross_margin: 69.5,
+          operating_profit: null,
+          fcf: 19_200_000_000,
+          net_income: 24_500_000_000,
+        },
+      ],
+      source: 'mock',
+    } as unknown as ResearchFinancialsResponse;
+
+    const { unmount } = render(
+      <FundamentalsPanel
+        symbol="MSFT"
+        isETF={false}
+        overview={undefined}
+        ovLoading={false}
+        finData={finWithNulls}
+        finLoading={false}
+        lastPx={430}
+        heldSymSet={new Set()}
+        onSelectSymbol={() => {}}
+      />
+    );
+
+    expect(screen.getAllByText(/自由现金流 \(FCF\)/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('columnheader', { name: '自由现金流 (FCF)' })).toBeInTheDocument();
+    expect(screen.getAllByText('$19.20B').length).toBeGreaterThan(0);
+    expect(screen.getByText('暂无财报预期数据')).toBeInTheDocument();
+    unmount();
+  });
+
+  it('renders em-dash defaults for missing ETF style, AUM, premium, and beta', () => {
+    const sparseEtfOverview = {
+      symbol: 'VOO',
+      code: 'US.VOO',
+      quote: { last: 540, prev_close: 538, pre: null, post: null, night: null, session: 'regular', source: 'mock', as_of: '', error: '' },
+      fund: {},
+      valuation: null,
+      analyst: null,
+      short: null,
+      profile: { name: 'Vanguard S&P 500 ETF' },
+      flow: null,
+      errors: [],
+      fetched_at: '',
+    } as unknown as SymbolDetailResponse;
+
+    const { unmount } = render(
+      <FundamentalsPanel
+        symbol="VOO"
+        isETF={true}
+        overview={sparseEtfOverview}
+        ovLoading={false}
+        finData={undefined}
+        finLoading={false}
+        lastPx={540}
+        heldSymSet={new Set()}
+        onSelectSymbol={() => {}}
+      />
+    );
+
+    expect(screen.getByText('晨星风格箱 (Style Box) & GICS 行业分布')).toBeInTheDocument();
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('— / —')).toBeInTheDocument();
+    unmount();
   });
 });

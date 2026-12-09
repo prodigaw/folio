@@ -360,9 +360,12 @@ func (s *Service) fetchRemoteUSMatches(ctx context.Context, query string) []doma
 		results = append(results, it)
 	}
 
+	anySucceeded := false
+
 	// Primary: Moomoo official first-party bilingual search-quote (strictly US Stocks & ETFs)
 	if s.moomooCli != nil && s.moomooCli.Enabled() {
 		if hits, err := s.moomooCli.SearchQuote(rctx, query, 25); err == nil {
+			anySucceeded = true
 			for _, h := range hits {
 				add(domain.SearchResult{
 					Symbol:    h.Symbol,
@@ -378,36 +381,39 @@ func (s *Service) fetchRemoteUSMatches(ctx context.Context, query string) []doma
 
 	// Secondary / Fallback: Eastmoney US-only Chinese/Pinyin suggest (MktNum 105=NASDAQ, 106=NYSE, 107=US ETF/AMEX)
 	if len(results) < 6 {
-		if emHits := fetchEastmoneyUSSuggest(rctx, query, 20); len(emHits) > 0 {
+		if emHits, ok := fetchEastmoneyUSSuggest(rctx, query, 20); ok {
+			anySucceeded = true
 			for _, h := range emHits {
 				add(h)
 			}
 		}
 	}
 
-	s.mu.Lock()
-	if s.searchCache == nil {
-		s.searchCache = map[string]searchCacheEntry{}
-	}
-	if len(s.searchCache) >= searchCacheMax {
-		// Evict expired or oldest quarter
-		now := time.Now()
-		for k, v := range s.searchCache {
-			if now.Sub(v.at) > searchCacheTTL {
-				delete(s.searchCache, k)
-			}
-		}
-		if len(s.searchCache) >= searchCacheMax {
+	if ctx.Err() == nil && rctx.Err() == nil && anySucceeded {
+		s.mu.Lock()
+		if s.searchCache == nil {
 			s.searchCache = map[string]searchCacheEntry{}
 		}
+		if len(s.searchCache) >= searchCacheMax {
+			// Evict expired or oldest quarter
+			now := time.Now()
+			for k, v := range s.searchCache {
+				if now.Sub(v.at) > searchCacheTTL {
+					delete(s.searchCache, k)
+				}
+			}
+			if len(s.searchCache) >= searchCacheMax {
+				s.searchCache = map[string]searchCacheEntry{}
+			}
+		}
+		s.searchCache[key] = searchCacheEntry{at: time.Now(), items: results}
+		s.mu.Unlock()
 	}
-	s.searchCache[key] = searchCacheEntry{at: time.Now(), items: results}
-	s.mu.Unlock()
 
 	return results
 }
 
-func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) []domain.SearchResult {
+func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) ([]domain.SearchResult, bool) {
 	u := "https://searchapi.eastmoney.com/api/suggest/get?" + url.Values{
 		"input": {query},
 		"type":  {"14"},
@@ -416,7 +422,7 @@ func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) []dom
 	}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
 	req.Header.Set("Referer", "https://www.eastmoney.com/")
@@ -424,15 +430,15 @@ func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) []dom
 
 	resp, err := eastmoneyHTTP.Do(req)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil
+		return nil, false
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var payload struct {
 		QuotationCodeTable struct {
@@ -445,7 +451,7 @@ func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) []dom
 		} `json:"QuotationCodeTable"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil
+		return nil, false
 	}
 
 	out := make([]domain.SearchResult, 0, len(payload.QuotationCodeTable.Data))
@@ -473,7 +479,7 @@ func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) []dom
 			continue
 		}
 		assetType := "EQUITY"
-		if strings.Contains(secTypeName, "ETF") || strings.Contains(secTypeName, "基金") || strings.Contains(strings.ToUpper(d.Name), "ETF") {
+		if strings.Contains(secTypeName, "ETF") || strings.Contains(secTypeName, "基金") || domain.IsETFDescription(d.Name) {
 			assetType = "ETF"
 		}
 		name := strings.TrimSpace(d.Name)
@@ -495,5 +501,5 @@ func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) []dom
 			break
 		}
 	}
-	return out
+	return out, true
 }

@@ -419,7 +419,8 @@ func (s *Store) LoadInsightCache(ctx context.Context, key string) (raw []byte, u
 	}
 	upd, _ := time.Parse(time.RFC3339, updS)
 	if expS != "" {
-		if exp, err := time.Parse(time.RFC3339, expS); err == nil && time.Now().UTC().After(exp) {
+		exp, err := time.Parse(time.RFC3339, expS)
+		if err != nil || time.Now().UTC().After(exp) {
 			return []byte(body), upd, true, true
 		}
 	}

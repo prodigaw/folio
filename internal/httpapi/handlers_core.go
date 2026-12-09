@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -66,7 +67,7 @@ func (s *Server) buildSessionPayload(ctx context.Context, id auth.Identity) map[
 		"display_tz":      displayTZ,
 		"refresh_seconds": refreshSec,
 		"ledger_method":   ledgerMethod,
-		"version":         "4.0.0",
+		"version":         appVersion,
 	}
 	if id.Mode == auth.ModeOwner {
 		payload["mfa_enabled"] = s.authSvc.IsMFAEnabled(ctx, id.Username)
@@ -124,10 +125,22 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		wg.Add(3)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("bootstrap state goroutine panicked", "panic", rec)
+					stateErr = errors.New("bootstrap state panicked")
+				}
+			}()
 			statePayload, stateErr = s.buildStatePayload(ctx, id, slim)
 		}()
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("bootstrap workspace layout goroutine panicked", "panic", rec)
+					layoutErr = errors.New("bootstrap layout panicked")
+				}
+			}()
 			lp, err := s.buildWorkspaceLayoutPayload(ctx, id)
 			if err != nil {
 				layoutErr = err
@@ -137,6 +150,12 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}()
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("bootstrap equity curve goroutine panicked", "panic", rec)
+					curveErr = errors.New("bootstrap curve panicked")
+				}
+			}()
 			cp, err := s.buildEquityCurvePayload(ctx, id, curveRange, 0, curveBench)
 			if err != nil {
 				curveErr = err
@@ -200,7 +219,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		RecoveryCode string `json:"recovery_code"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	user := body.Username
@@ -252,7 +271,7 @@ func (s *Server) handleAuthMFAVerify(w http.ResponseWriter, r *http.Request) {
 		Code         string `json:"code"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	res, err := s.authSvc.VerifyMFAChallenge(r.Context(), r, body.MFAChallenge, body.Code)
@@ -300,7 +319,7 @@ func (s *Server) handleAuthMFAEnable(w http.ResponseWriter, r *http.Request) {
 		Code     string `json:"code"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	res, err := s.authSvc.ConfirmMFAEnable(r.Context(), r, id.Username, id.TokenHash, body.Password, body.Code)
@@ -319,7 +338,7 @@ func (s *Server) handleAuthMFARegenerateRecovery(w http.ResponseWriter, r *http.
 		Code     string `json:"code"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	codes, err := s.authSvc.RegenerateRecoveryCodes(r.Context(), r, id.Username, body.Password, body.Code)
@@ -340,7 +359,7 @@ func (s *Server) handleAuthMFADisable(w http.ResponseWriter, r *http.Request) {
 		Code     string `json:"code"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	if err := s.authSvc.DisableMFA(r.Context(), r, id.Username, id.TokenHash, body.Password, body.Code); err != nil {
@@ -403,7 +422,7 @@ func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim b
 				{ID: 2, Timestamp: time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339), Level: "info", Category: "quote", Message: "已接入 120 天 HIFO 税务批次流水、股息日历与 SPY 基准对比"},
 			},
 			"server": map[string]any{
-				"version":         "4.0.0",
+				"version":         appVersion,
 				"display_tz":      "Asia/Shanghai",
 				"refresh_seconds": 5,
 				"time":            time.Now().UTC().Format(time.RFC3339),
@@ -440,7 +459,7 @@ func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim b
 		"scheduler":        s.sched.Status(),
 		"events":           events,
 		"server": map[string]any{
-			"version":         "4.0.0",
+			"version":         appVersion,
 			"display_tz":      cfg.App.DisplayTimezone,
 			"refresh_seconds": cfg.Web.RefreshSeconds,
 			"time":            time.Now().UTC().Format(time.RFC3339),
@@ -769,8 +788,8 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	if days <= 0 {
 		days = 14
-	} else if days > 365 {
-		days = 365
+	} else if days > 60 {
+		days = 60
 	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 60 * time.Second
@@ -818,7 +837,11 @@ func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	sym := strings.ToUpper(strings.TrimSpace(r.PathValue("symbol")))
+	sym, err := domain.ValidateSymbol(r.PathValue("symbol"))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 15 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
@@ -832,7 +855,8 @@ func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		return s.insightSv.SymbolDetail(r.Context(), sym, force, id.IsDemo, demoQuotes)
 	}, func(err error) {
-		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		slog.Error("symbol detail error", "symbol", sym, "err", err)
+		WriteError(w, http.StatusInternalServerError, "symbol_detail_error", "加载标的详情失败")
 	})
 }
 
@@ -850,7 +874,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		What string `json:"what"`
 	}
 	if err := DecodeJSON(r, 16*1024, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	what := strings.ToLower(strings.TrimSpace(body.What))
@@ -883,11 +907,7 @@ func (s *Server) handleImportCSVPreview(w http.ResponseWriter, r *http.Request) 
 		Text string `json:"text"`
 	}
 	if err := DecodeJSON(r, maxCSVBytes+64*1024, &body); err != nil {
-		status := http.StatusBadRequest
-		if err == ErrBodyTooLarge {
-			status = http.StatusRequestEntityTooLarge
-		}
-		WriteError(w, status, "preview_error", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	prev, err := schwab.PreviewGenericCSV(body.Text)
@@ -918,11 +938,7 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 			ColumnMapping map[string]int `json:"column_mapping"`
 		}
 		if err := DecodeJSON(r, maxCSVBytes+64*1024, &body); err != nil {
-			status := http.StatusBadRequest
-			if err == ErrBodyTooLarge {
-				status = http.StatusRequestEntityTooLarge
-			}
-			WriteError(w, status, "import_error", err.Error())
+			WriteDecodeJSONError(w, err)
 			return
 		}
 		csvText = body.Text
@@ -983,11 +999,41 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 		res, err = s.engine.ImportCSV(r.Context(), csvText, filename)
 	}
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, "csv_parse_error", err.Error())
+		if isUserCSVImportError(err) {
+			WriteError(w, http.StatusBadRequest, "csv_parse_error", err.Error())
+			return
+		}
+		slog.Error("import csv internal error", "filename", filename, "err", err)
+		WriteError(w, http.StatusInternalServerError, "csv_import_error", "导入 CSV 失败，请稍后重试")
 		return
 	}
 	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, res)
+}
+
+func isUserCSVImportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, marker := range []string{
+		"仅当 schwab.mode=csv",
+		"模拟沙盒模式",
+		"CSV 内容为空",
+		"CSV 未包含任何有效持仓",
+		"文件内容为空",
+		"找不到表头",
+		"没有解析到任何持仓",
+		"未读取到有效 CSV 行",
+		"未找到包含多列的表头行",
+		"列映射必须至少指定",
+		"按当前列映射未解析出任何有效美股持仓",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleImportTemplate(w http.ResponseWriter, r *http.Request) {

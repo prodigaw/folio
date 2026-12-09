@@ -217,3 +217,43 @@ func TestFlexSecuritySSRFAndTokenRedaction(t *testing.T) {
 		t.Fatalf("network error leaked raw Flex token: %v", netErr)
 	}
 }
+
+func TestFlexStrictTLSAndMCPSingleAccountMapping(t *testing.T) {
+	// 1. Gateway VerifySSL=false MUST NOT leak InsecureSkipVerify=true to secureHTTPClient() (used by Flex/MCP).
+	cfg := config.Default()
+	cfg.IBKR.Enabled = true
+	cfg.IBKR.Mode = "gateway"
+	cfg.IBKR.BaseURL = "https://127.0.0.1:5000/v1/api"
+	cfg.IBKR.VerifySSL = false
+	cli := NewClient(config.NewManager(cfg, false))
+
+	secTransport, ok := cli.secureHTTPClient().Transport.(*http.Transport)
+	if !ok || secTransport.TLSClientConfig == nil {
+		t.Fatalf("expected *http.Transport with TLSClientConfig on secureHTTPClient")
+	}
+	if secTransport.TLSClientConfig.InsecureSkipVerify {
+		t.Fatalf("secureHTTPClient MUST enforce InsecureSkipVerify=false even when Gateway VerifySSL=false")
+	}
+
+	// 2. Parse Flex XML and verify MCP single-account remapping maps physical U1234567 -> ibkr:mcp:primary cleanly,
+	// and corporate action splits carry the SPLIT_DELTA marker.
+	txs, err := ParseFlexStatementXML([]byte(sampleFlexXML), "", []string{"USD"})
+	if err != nil {
+		t.Fatalf("ParseFlexStatementXML failed: %v", err)
+	}
+	if len(txs) == 0 {
+		t.Fatalf("expected non-empty Flex transactions")
+	}
+	remapped := remapFlexTransactionsForMCP(txs, nil)
+	if len(remapped) != len(txs) {
+		t.Fatalf("expected single-account MCP remap to preserve all %d txs, got %d", len(txs), len(remapped))
+	}
+	for _, tx := range remapped {
+		if tx.AccountID != MCPPrimaryAccountID {
+			t.Fatalf("expected remapped AccountID %q, got %q", MCPPrimaryAccountID, tx.AccountID)
+		}
+		if tx.TxType == "SPLIT" && !strings.Contains(strings.ToUpper(tx.SubType), "SPLIT_DELTA") {
+			t.Fatalf("expected Flex corporate action split SubType to carry SPLIT_DELTA tag, got %q", tx.SubType)
+		}
+	}
+}

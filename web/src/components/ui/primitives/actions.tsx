@@ -103,12 +103,12 @@ export const IconButton: React.FC<
     aria-label={label}
     title={label}
     {...rest}
-    style={{
-      color: active ? 'var(--accent)' : 'var(--text-secondary)',
-      backgroundColor: active ? 'var(--accent-soft)' : undefined,
-      ...style,
-    }}
-    className={`press inline-flex items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--surface-hover)] hover:text-[var(--text)] disabled:opacity-40 disabled:cursor-not-allowed ${
+    style={style}
+    className={`press inline-flex items-center justify-center rounded-xl cursor-pointer transition-colors ${
+      active
+        ? 'bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--surface-hover)]'
+        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+    } disabled:opacity-40 disabled:cursor-not-allowed ${
       size === 'sm' ? 'h-8 w-8' : 'h-9 w-9'
     } ${className}`}
   >
@@ -302,7 +302,6 @@ export const AnimatedNumber: React.FC<{
     rafId = window.requestAnimationFrame(tick);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
-      currentRef.current = target;
     };
   }, [valid, value, disabled, durationMs]);
 

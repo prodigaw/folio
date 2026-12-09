@@ -443,3 +443,41 @@ func TestComputeTaxHarvest_HonorsPerAccountCapabilities(t *testing.T) {
 		t.Fatalf("expected lot-whole to honor explicit AccountDetails.Capabilities FractionalShares=false")
 	}
 }
+
+func TestIsETFDescriptionAndGICSAndValidation(t *testing.T) {
+	if domain.IsETFDescription("NETFLIX INC") {
+		t.Fatalf("NETFLIX INC must NOT be misclassified as an ETF")
+	}
+	if !domain.IsETFDescription("VANGUARD S&P 500 ETF") {
+		t.Fatalf("VANGUARD S&P 500 ETF must be recognized as an ETF")
+	}
+	if !domain.IsETFDescription("ISHARES CORE ETFS") {
+		t.Fatalf("ISHARES CORE ETFS must be recognized as an ETF")
+	}
+
+	if got := domain.ToGICS("Real Estate Investment Trust"); got != "Real Estate" {
+		t.Fatalf("Real Estate Investment Trust -> %q, want Real Estate", got)
+	}
+	if got := domain.ToGICS("Industrial Automation"); got == "Consumer Discretionary" {
+		t.Fatalf("Industrial Automation must not match auto -> Consumer Discretionary, got %q", got)
+	}
+	if got := domain.ToGICS("Internet Content & Information"); got != "Communication Services" {
+		t.Fatalf("Internet Content & Information -> %q, want Communication Services", got)
+	}
+
+	if _, err := domain.ValidateSymbol("A..B"); err == nil {
+		t.Fatalf("expected consecutive dot ticker A..B to fail ValidateSymbol")
+	}
+	tiny := 0.00001
+	spec, err := domain.ValidateOrderInput(domain.OrderInput{
+		AccountHash: "acct-1",
+		Symbol:      "AAPL",
+		Side:        "BUY",
+		OrderType:   "LIMIT",
+		Quantity:    1,
+		Price:       &tiny,
+	})
+	if err != nil || spec.Price == nil || *spec.Price <= 0 {
+		t.Fatalf("expected sub-tick limit price 0.00001 to clamp to positive min tick (0.0001), got spec=%+v err=%v", spec, err)
+	}
+}

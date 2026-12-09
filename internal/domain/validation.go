@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-var SymbolRegex = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.\-]{0,11}$`)
+var SymbolRegex = regexp.MustCompile(`^[A-Z0-9]+(?:[.\-][A-Z0-9]+)*$`)
 
 // Unified 12 active order statuses across backend and frontend.
 var ActiveOrderStatuses = map[string]struct{}{
@@ -50,6 +50,9 @@ var OrderStatusLabels = map[string]string{
 	"AWAITING_RELEASE_TIME":   "待释放",
 	"PENDING_ACKNOWLEDGEMENT": "待确认",
 	"PENDING_RECALL":          "召回中",
+	"PENDING_SUBMIT":          "提交中",
+	"SUBMIT_UNKNOWN":          "提交待确认",
+	"PARTIALLY_FILLED":        "部分成交",
 }
 
 func IsOrderActive(status string) bool {
@@ -68,7 +71,7 @@ func OrderStatusLabel(status string) string {
 // ValidateSymbol validates a US equity / ETF symbol.
 func ValidateSymbol(raw string) (string, error) {
 	s := strings.ToUpper(strings.TrimSpace(raw))
-	if !SymbolRegex.MatchString(s) {
+	if len(s) > 12 || !SymbolRegex.MatchString(s) {
 		return "", fmt.Errorf("请输入合法的美股/ETF 代码（如 NVDA、BRK.B）")
 	}
 	return s, nil
@@ -229,6 +232,9 @@ func ValidateOrderInputWithRules(in OrderInput, rules BrokerOrderRules) (OrderSp
 			return OrderSpec{}, fmt.Errorf("限价单 / 止损限价单必须填写大于 0 的委托价格")
 		}
 		p := roundTick(*in.Price)
+		if p <= 0 {
+			return OrderSpec{}, fmt.Errorf("委托价格过小，最小报价精度为 $0.0001")
+		}
 		pricePtr = &p
 	}
 	if ot == "STOP" || ot == "STOP_LIMIT" {
@@ -236,6 +242,9 @@ func ValidateOrderInputWithRules(in OrderInput, rules BrokerOrderRules) (OrderSp
 			return OrderSpec{}, fmt.Errorf("止损单 / 止损限价单必须填写大于 0 的触发价格")
 		}
 		sp := roundTick(*in.StopPrice)
+		if sp <= 0 {
+			return OrderSpec{}, fmt.Errorf("止损触发价格过小，最小报价精度为 $0.0001")
+		}
 		stopPtr = &sp
 	}
 
@@ -266,5 +275,9 @@ func roundTick(v float64) float64 {
 	if v >= 1.0 {
 		return math.Round(v*100) / 100
 	}
-	return math.Round(v*10000) / 10000
+	r := math.Round(v*10000) / 10000
+	if v > 0 && r < 0.0001 {
+		return 0.0001
+	}
+	return r
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -137,6 +138,34 @@ func (s *Store) ListBrokerTransactions(ctx context.Context, f TransactionFilter)
 	}
 	defer rows.Close()
 
+	return scanBrokerTransactionRows(rows)
+}
+
+// ListAllBrokerTransactions returns ALL matching broker_transactions ordered chronologically
+// (ORDER BY tx_time ASC, tx_id ASC) with no row-limit clamp, for full tax-lot & ledger replay.
+func (s *Store) ListAllBrokerTransactions(ctx context.Context, accountID string) ([]domain.BrokerTransaction, error) {
+	query := `
+		SELECT tx_id, broker, account_id, account_label, tx_type, sub_type, symbol, asset_type, side,
+		       quantity, price, net_amount, fees, currency, order_id, trade_date, settlement_date,
+		       tx_time, description, synced_at
+		FROM broker_transactions WHERE 1=1
+	`
+	var args []any
+	if acct := strings.TrimSpace(accountID); acct != "" && !strings.EqualFold(acct, "ALL") {
+		query += ` AND (account_id = ? OR account_label = ?)`
+		args = append(args, acct, acct)
+	}
+	query += ` ORDER BY tx_time ASC, tx_id ASC`
+
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanBrokerTransactionRows(rows)
+}
+
+func scanBrokerTransactionRows(rows *sql.Rows) ([]domain.BrokerTransaction, error) {
 	out := make([]domain.BrokerTransaction, 0)
 	for rows.Next() {
 		var t domain.BrokerTransaction
@@ -234,25 +263,7 @@ func (s *Store) ListEmptySymbolTransactions(ctx context.Context, txTypes []strin
 	}
 	defer rows.Close()
 
-	out := make([]domain.BrokerTransaction, 0)
-	for rows.Next() {
-		var t domain.BrokerTransaction
-		var qtyS, pxS, netS, feeS string
-		if err := rows.Scan(
-			&t.TxID, &t.Broker, &t.AccountID, &t.AccountLabel, &t.TxType, &t.SubType,
-			&t.Symbol, &t.AssetType, &t.Side, &qtyS, &pxS, &netS, &feeS,
-			&t.Currency, &t.OrderID, &t.TradeDate, &t.SettlementDate,
-			&t.TxTime, &t.Description, &t.SyncedAt,
-		); err != nil {
-			return nil, err
-		}
-		t.Quantity = domain.Float64(domain.D(qtyS), 4)
-		t.Price = domain.Float64(domain.D(pxS), 4)
-		t.NetAmount = domain.Float64(domain.D(netS), 2)
-		t.Fees = domain.Float64(domain.D(feeS), 2)
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	return scanBrokerTransactionRows(rows)
 }
 
 // UpdateBrokerTransactionSymbols backfills missing symbols on existing rows without overwriting explicit symbols.
@@ -395,7 +406,7 @@ func (s *Store) ListMarginSnapshots(ctx context.Context) ([]domain.MarginSnapsho
 		}
 		if m.Equity > 0 {
 			cushion := ((m.Equity - m.MaintenanceReq) / m.Equity) * 100
-			m.CushionPct = float64(int(cushion*100)) / 100
+			m.CushionPct = math.Round(cushion*100) / 100
 		}
 		out = append(out, m)
 	}
@@ -534,7 +545,8 @@ func (s *Store) LoadResearchCache(ctx context.Context, symbol, section string) (
 	}
 	upd, _ := time.Parse(time.RFC3339, updS)
 	if expS != "" {
-		if exp, err := time.Parse(time.RFC3339, expS); err == nil && time.Now().UTC().After(exp) {
+		exp, err := time.Parse(time.RFC3339, expS)
+		if err != nil || time.Now().UTC().After(exp) {
 			return []byte(body), upd, true, true
 		}
 	}

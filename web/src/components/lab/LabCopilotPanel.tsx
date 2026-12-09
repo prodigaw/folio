@@ -18,6 +18,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
   IconButton,
   QueryErrorPanel,
   SegmentedControl,
@@ -54,6 +55,7 @@ export const LabCopilotPanel: React.FC<{
     positions[0]?.avg_cost ? positions[0].avg_cost.toFixed(2) : ''
   );
   const [optFormError, setOptFormError] = useState('');
+  const [optCalcBusy, setOptCalcBusy] = useState(false);
   const [optResult, setOptResult] = useState<OptionOverlayResult | null>(null);
 
   useEffect(() => {
@@ -98,6 +100,7 @@ export const LabCopilotPanel: React.FC<{
   };
 
   const runOptionCalc = async () => {
+    if (optCalcBusy) return;
     const spot = parseStrictNumber(optSpot);
     const strike = parseStrictNumber(optStrike);
     const dte = parseStrictNumber(optDte);
@@ -130,6 +133,7 @@ export const LabCopilotPanel: React.FC<{
       return;
     }
     setOptFormError('');
+    setOptCalcBusy(true);
     try {
       const res = await api.labOptionOverlay({
         symbol: optSym.trim().toUpperCase() || 'US',
@@ -146,6 +150,8 @@ export const LabCopilotPanel: React.FC<{
       const msg = err instanceof ApiError ? err.message : '期权测算失败';
       setOptFormError(msg);
       toast(msg, 'danger');
+    } finally {
+      setOptCalcBusy(false);
     }
   };
 
@@ -387,7 +393,14 @@ export const LabCopilotPanel: React.FC<{
                       {optFormError}
                     </AlertBanner>
                   )}
-                  <Button size="md" variant="primary" block onClick={() => void runOptionCalc()}>
+                  <Button
+                    size="md"
+                    variant="primary"
+                    block
+                    loading={optCalcBusy}
+                    disabled={optCalcBusy}
+                    onClick={() => void runOptionCalc()}
+                  >
                     <Calculator className="h-4 w-4" /> 计算权利金与希腊字母
                   </Button>
 
@@ -500,53 +513,72 @@ export const LabCopilotPanel: React.FC<{
             title="跨境多币种净值折算与 ±5% 汇率冲击"
             subtitle="面向跨境美元资产投资者的多币种购买力对照（按参考静态汇率折算）"
           >
-            <div
-              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 rounded-[var(--radius-card)] overflow-hidden"
-              style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
-            >
-              {(briefing?.fx_exposure ?? []).map((fx, idx, arr) => {
-                const isLastOdd2 = arr.length % 2 === 1 && idx === arr.length - 1;
-                const isLastRem3 = arr.length === 5 && idx === 4;
-                return (
-                  <div
-                    key={fx.code}
-                    className={`p-3.5 space-y-1.5 min-w-0 ${
-                      idx >= 3
-                        ? 'border-t lg:border-t-0'
-                        : idx === 2
-                        ? 'border-t sm:border-t-0'
-                        : ''
-                    } ${idx % 2 === 1 ? 'border-l' : ''} ${
-                      idx % 3 === 0 ? 'sm:border-l-0' : 'sm:border-l'
-                    } ${idx > 0 ? 'lg:border-l' : ''} ${
-                      isLastOdd2 ? 'col-span-2' : ''
-                    } ${isLastRem3 ? 'sm:col-span-2 lg:col-span-1' : 'sm:col-span-1'}`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[13px] font-bold tracking-tight">{fx.code}</span>
-                      <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        ×{fx.rate_per_usd}
-                      </span>
-                    </div>
+            {briefingLoading ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" aria-busy="true">
+                <Skeleton className="h-20" />
+                <Skeleton className="h-20" />
+                <Skeleton className="h-20" />
+                <Skeleton className="h-20 hidden sm:block" />
+                <Skeleton className="h-20 hidden lg:block" />
+              </div>
+            ) : briefingError || !briefing ? (
+              <QueryErrorPanel
+                title="无法加载多币种净值折算"
+                message={briefingErrObj instanceof Error ? briefingErrObj.message : '接口请求异常，请重试'}
+                onRetry={() => void refetchBriefing()}
+                compact
+              />
+            ) : (briefing.fx_exposure ?? []).length === 0 ? (
+              <EmptyState compact title="暂无多币种汇率折算数据" />
+            ) : (
+              <div
+                className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 rounded-[var(--radius-card)] overflow-hidden"
+                style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+              >
+                {(briefing.fx_exposure ?? []).map((fx, idx, arr) => {
+                  const isLastOdd2 = arr.length % 2 === 1 && idx === arr.length - 1;
+                  const isLastRem3 = arr.length === 5 && idx === 4;
+                  return (
                     <div
-                      className="num text-[15.5px] xl:text-[16.5px] font-semibold tracking-tight truncate"
-                      title={privacy ? undefined : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
+                      key={fx.code}
+                      className={`p-3.5 space-y-1.5 min-w-0 ${
+                        idx >= 3
+                          ? 'border-t lg:border-t-0'
+                          : idx === 2
+                          ? 'border-t sm:border-t-0'
+                          : ''
+                      } ${idx % 2 === 1 ? 'border-l' : ''} ${
+                        idx % 3 === 0 ? 'sm:border-l-0' : 'sm:border-l'
+                      } ${idx > 0 ? 'lg:border-l' : ''} ${
+                        isLastOdd2 ? 'col-span-2' : ''
+                      } ${isLastRem3 ? 'sm:col-span-2 lg:col-span-1' : 'sm:col-span-1'}`}
                     >
-                      {privacy ? '••••' : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[13px] font-bold tracking-tight">{fx.code}</span>
+                        <span className="num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          ×{fx.rate_per_usd}
+                        </span>
+                      </div>
+                      <div
+                        className="num text-[15.5px] xl:text-[16.5px] font-semibold tracking-tight truncate"
+                        title={privacy ? undefined : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
+                      >
+                        {privacy ? '••••' : `${fx.symbol}${fx.total_nav.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
+                      </div>
+                      {fx.code !== 'USD' ? (
+                        <div className="text-[11px] num truncate" style={{ color: 'var(--text-muted)' }}>
+                          ±5%汇兑: {privacy ? '••••' : `${fx.symbol}${fmtInt(fx.fx_shock_5pct_impact)}`}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                          基准记账本位币
+                        </div>
+                      )}
                     </div>
-                    {fx.code !== 'USD' ? (
-                      <div className="text-[11px] num truncate" style={{ color: 'var(--text-muted)' }}>
-                        ±5%汇兑: {privacy ? '••••' : `${fx.symbol}${fmtInt(fx.fx_shock_5pct_impact)}`}
-                      </div>
-                    ) : (
-                      <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                        基准记账本位币
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </Card>
         </div>
   );

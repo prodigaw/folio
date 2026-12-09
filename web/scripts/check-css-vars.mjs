@@ -7,12 +7,20 @@ const srcDir = path.resolve(__dirname, '..', 'src');
 const cssFile = path.join(srcDir, 'styles', 'index.css');
 
 const cssText = fs.readFileSync(cssFile, 'utf8');
-const defined = new Set();
-for (const match of cssText.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
-  defined.add(match[1]);
+const strippedCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+const rootDefined = new Set();
+for (const blockMatch of strippedCss.matchAll(/(?:^|\n)\s*(?::root|@theme)\s*\{([^}]*)\}/g)) {
+  for (const propMatch of blockMatch[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+    rootDefined.add(propMatch[1]);
+  }
+}
+const allDefined = new Set();
+for (const match of strippedCss.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+  allDefined.add(match[1]);
 }
 
 const missing = new Map();
+const missingInRoot = new Map();
 
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -25,10 +33,14 @@ function walk(dir) {
     const text = fs.readFileSync(full, 'utf8');
     for (const match of text.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,|\))/g)) {
       const name = match[1];
-      if (!defined.has(name) && !name.startsWith('--tw-')) {
-        const rel = path.relative(srcDir, full).replace(/\\/g, '/');
+      if (name.startsWith('--tw-')) continue;
+      const rel = path.relative(srcDir, full).replace(/\\/g, '/');
+      if (!allDefined.has(name)) {
         if (!missing.has(name)) missing.set(name, new Set());
         missing.get(name).add(rel);
+      } else if (!rootDefined.has(name)) {
+        if (!missingInRoot.has(name)) missingInRoot.set(name, new Set());
+        missingInRoot.get(name).add(rel);
       }
     }
   }
@@ -36,12 +48,20 @@ function walk(dir) {
 
 walk(srcDir);
 
-if (missing.size > 0) {
-  console.error('Undefined CSS custom properties detected:');
-  for (const [token, files] of missing.entries()) {
-    console.error(`  ${token}: ${[...files].join(', ')}`);
+if (missing.size > 0 || missingInRoot.size > 0) {
+  if (missing.size > 0) {
+    console.error('Undefined CSS custom properties detected:');
+    for (const [token, files] of missing.entries()) {
+      console.error(`  ${token}: ${[...files].join(', ')}`);
+    }
+  }
+  if (missingInRoot.size > 0) {
+    console.error('CSS custom properties missing a base :root definition:');
+    for (const [token, files] of missingInRoot.entries()) {
+      console.error(`  ${token}: ${[...files].join(', ')}`);
+    }
   }
   process.exit(1);
 }
 
-console.log(`CSS variable check passed: 0 undefined tokens (${defined.size} defined in src/styles/index.css).`);
+console.log(`CSS variable check passed: 0 undefined tokens (${rootDefined.size} base :root/@theme tokens, ${allDefined.size} total in src/styles/index.css).`);

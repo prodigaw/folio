@@ -65,6 +65,7 @@ func NewRestClient(cfgMgr *config.Manager) *RestClient {
 		httpCli: &http.Client{
 			Timeout: 25 * time.Second,
 			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
 				TLSClientConfig: &tls.Config{
 					MinVersion: tls.VersionTLS12,
 				},
@@ -258,7 +259,15 @@ func (c *RestClient) RequestJSON(ctx context.Context, method, path string, param
 		if err := json.Unmarshal(respBytes, &payload); err != nil {
 			return nil, &Error{Message: fmt.Sprintf("moomoo 响应非 JSON %s", path)}
 		}
-		retCode := int(toFloat(payload["ret_code"]))
+		rawRet, hasRet := payload["ret_code"]
+		if !hasRet || rawRet == nil {
+			return nil, &Error{Message: fmt.Sprintf("moomoo 响应缺少 ret_code (%s)", path)}
+		}
+		retDec, ok := domain.ParseDecimal(rawRet)
+		if !ok {
+			return nil, &Error{Message: fmt.Sprintf("moomoo 响应 ret_code 无效 (%v) (%s)", rawRet, path)}
+		}
+		retCode := int(retDec.IntPart())
 		if retCode == 0 {
 			return payload, nil
 		}
@@ -332,7 +341,13 @@ func (c *RestClient) GetGroupMembers(ctx context.Context, groupName string) ([]s
 		if code == "" || code == "<NIL>" {
 			continue
 		}
-		if !strings.Contains(code, ".") {
+		hasKnownPrefix := false
+		if head, tail, ok := strings.Cut(code, "."); ok && tail != "" {
+			if _, isKnown := domain.MarketPrefixes[head]; isKnown || head == prefix {
+				hasKnownPrefix = true
+			}
+		}
+		if !hasKnownPrefix {
 			code = prefix + "." + code
 		}
 		if !seen[code] {
@@ -790,24 +805,59 @@ func getNYLocation() *time.Location {
 	return nyLoc
 }
 
+func parseCompactDateTimeString(s string) (int64, bool) {
+	if len(s) == 14 && (strings.HasPrefix(s, "19") || strings.HasPrefix(s, "20")) {
+		if t, err := time.ParseInLocation("20060102150405", s, getNYLocation()); err == nil {
+			return t.Unix(), true
+		}
+	}
+	if len(s) == 8 && (strings.HasPrefix(s, "19") || strings.HasPrefix(s, "20")) {
+		if t, err := time.ParseInLocation("20060102", s, time.UTC); err == nil {
+			return t.Unix(), true
+		}
+	}
+	return 0, false
+}
+
 func parseKlineTime(timeKey, tsRaw any, dateRaw ...any) int64 {
 	parseEpoch := func(v any) int64 {
-		if n := int64(toFloat(v)); n >= 1e8 {
-			if n > 1e11 {
-				return n / 1000
+		if s, ok := v.(string); ok {
+			s = strings.TrimSpace(s)
+			if ts, matched := parseCompactDateTimeString(s); matched {
+				return ts
 			}
-			return n
 		}
-		return 0
+		d, ok := domain.ParseDecimal(v)
+		if !ok {
+			return 0
+		}
+		n := d.IntPart()
+		if n < 1e8 {
+			return 0
+		}
+		if n >= 1e13 {
+			// Guard against 14-digit YYYYMMDDHHMMSS values (or invalid oversized integers) being treated as epoch ms.
+			if n >= 19000101000000 && n <= 21991231235959 {
+				if ts, matched := parseCompactDateTimeString(strconv.FormatInt(n, 10)); matched {
+					return ts
+				}
+			}
+			return 0
+		}
+		// Epoch seconds won't exceed 1e10 until year 2286; values > 1e10 are epoch milliseconds.
+		if n > 1e10 {
+			return n / 1000
+		}
+		return n
 	}
 	if ts := parseEpoch(tsRaw); ts > 0 {
 		return ts
 	}
-	if ts := parseEpoch(timeKey); ts > 0 {
-		return ts
-	}
 	s := safeStr(timeKey)
 	if s != "" {
+		if ts, matched := parseCompactDateTimeString(s); matched {
+			return ts
+		}
 		if t, err := time.Parse(time.RFC3339, s); err == nil {
 			return t.Unix()
 		}
@@ -820,14 +870,14 @@ func parseKlineTime(timeKey, tsRaw any, dateRaw ...any) int64 {
 		if t, err := time.ParseInLocation("2006-01-02", s, time.UTC); err == nil {
 			return t.Unix()
 		}
-		if t, err := time.ParseInLocation("20060102", s, time.UTC); err == nil {
-			return t.Unix()
-		}
+	}
+	if ts := parseEpoch(timeKey); ts > 0 {
+		return ts
 	}
 	if len(dateRaw) > 0 {
 		ds := safeStr(dateRaw[0])
-		if t, err := time.ParseInLocation("20060102", ds, time.UTC); err == nil {
-			return t.Unix()
+		if ts, matched := parseCompactDateTimeString(ds); matched {
+			return ts
 		}
 		if t, err := time.ParseInLocation("2006-01-02", ds, time.UTC); err == nil {
 			return t.Unix()

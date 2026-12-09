@@ -132,14 +132,18 @@ type StreamerInfo struct {
 
 // Client implements Charles Schwab Trader & Market Data API v1 + broker.Adapter.
 type Client struct {
-	cfgMgr         *config.Manager
-	store          *sqlite.Store
-	keys           *security.KeyRing
-	limiter        *RateLimiter
-	tokenMu        sync.Mutex
-	httpMu         sync.Mutex
-	httpCli        *http.Client
-	retryBaseDelay time.Duration
+	cfgMgr           *config.Manager
+	store            *sqlite.Store
+	keys             *security.KeyRing
+	limiter          *RateLimiter
+	tokenMu          sync.Mutex
+	httpMu           sync.Mutex
+	httpCli          *http.Client
+	httpCliBaseURL   string
+	httpCliVerifySSL bool
+	httpCliProxy     string
+	retryBaseDelay   time.Duration
+	nowFunc          func() time.Time
 }
 
 var _ broker.Adapter = (*Client)(nil)
@@ -214,25 +218,34 @@ func allowInsecureTLSForURL(rawURL string, verifySSL bool) bool {
 }
 
 func (c *Client) httpClient() *http.Client {
+	scfg := c.cfgMgr.Current().Schwab
+	base := c.baseURL()
+	verify := scfg.VerifySSL
+	proxyStr := strings.TrimSpace(scfg.Proxy)
+
 	c.httpMu.Lock()
 	defer c.httpMu.Unlock()
-	if c.httpCli != nil {
+	if c.httpCli != nil && c.httpCliBaseURL == base && c.httpCliVerifySSL == verify && c.httpCliProxy == proxyStr {
 		return c.httpCli
 	}
-	scfg := c.cfgMgr.Current().Schwab
-	skipVerify := allowInsecureTLSForURL(c.baseURL(), scfg.VerifySSL)
+	skipVerify := allowInsecureTLSForURL(base, verify)
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: skipVerify,
 		},
 	}
-	if scfg.Proxy != "" {
-		if pu, err := url.Parse(scfg.Proxy); err == nil {
+	if proxyStr != "" {
+		if pu, err := url.Parse(proxyStr); err == nil {
 			tr.Proxy = http.ProxyURL(pu)
+		} else {
+			tr.Proxy = http.ProxyFromEnvironment
 		}
 	} else {
 		tr.Proxy = http.ProxyFromEnvironment
+	}
+	if c.httpCli != nil {
+		c.httpCli.CloseIdleConnections()
 	}
 	c.httpCli = &http.Client{
 		Transport: tr,
@@ -241,6 +254,9 @@ func (c *Client) httpClient() *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
+	c.httpCliBaseURL = base
+	c.httpCliVerifySSL = verify
+	c.httpCliProxy = proxyStr
 	return c.httpCli
 }
 
@@ -750,15 +766,16 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 			if at == "" {
 				at = strings.ToUpper(strField(pm, "assetType"))
 			}
-			if strings.ToUpper(strField(inst, "type")) == "EXCHANGE_TRADED_FUND" {
+			// Strictly US spot equities/ETFs — unconditionally skip OPTION positions even when IncludeAssetTypes is empty
+			if at == "OPTION" || at == "OPTIONS" || at == "FUTURE_OPTION" || strField(inst, "putCall") != "" {
+				continue
+			}
+			if strings.ToUpper(strField(inst, "type")) == "EXCHANGE_TRADED_FUND" ||
+				(at == "COLLECTIVE_INVESTMENT" && domain.IsETFDescription(strField(inst, "description"))) {
 				at = "ETF"
 			}
 			if at == "" {
 				at = "EQUITY"
-			}
-			// Strictly US spot equities/ETFs — skip OPTION positions if any exist in account
-			if at == "OPTION" {
-				continue
 			}
 			if len(include) > 0 && !include[at] {
 				continue
@@ -983,17 +1000,38 @@ func BuildOrderPayload(spec domain.OrderSpec) map[string]any {
 
 // NormalizeSchwabOrder converts a raw Schwab Trader API v1 order JSON object into domain.TradeOrder.
 func NormalizeSchwabOrder(raw map[string]any, acctHash, acctLabel string) domain.TradeOrder {
+	if acctHash == "" {
+		if rawAcct := strField(raw, "accountNumber"); rawAcct != "" {
+			acctHash = rawAcct
+		}
+	}
+	if acctLabel == "" && acctHash != "" {
+		acctLabel = MaskAccount(acctHash)
+	}
 	legs, _ := raw["orderLegCollection"].([]any)
 	var firstLeg, inst map[string]any
-	if len(legs) > 0 {
-		firstLeg, _ = legs[0].(map[string]any)
-		if firstLeg != nil {
-			inst, _ = firstLeg["instrument"].(map[string]any)
+	hasOptionLeg := false
+	for i, legRaw := range legs {
+		lm, _ := legRaw.(map[string]any)
+		if lm == nil {
+			continue
+		}
+		li, _ := lm["instrument"].(map[string]any)
+		if i == 0 {
+			firstLeg = lm
+			inst = li
+		}
+		legAT := strings.ToUpper(strField(li, "assetType"))
+		legType := strings.ToUpper(strField(lm, "orderLegType"))
+		if legAT == "OPTION" || legAT == "OPTIONS" || legAT == "FUTURE_OPTION" || legType == "OPTION" || strField(li, "putCall") != "" {
+			hasOptionLeg = true
 		}
 	}
 	sym := strings.ToUpper(strField(inst, "symbol"))
 	at := strings.ToUpper(strField(inst, "assetType"))
-	if at == "" {
+	if hasOptionLeg {
+		at = "OPTION"
+	} else if at == "" {
 		at = "EQUITY"
 	}
 	side := strings.ToUpper(strField(firstLeg, "instruction"))

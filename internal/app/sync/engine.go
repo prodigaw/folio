@@ -3,6 +3,7 @@ package syncengine
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -583,6 +584,9 @@ func (e *Engine) activeAdapters() []broker.Adapter {
 
 // ImportCSV parses and imports Schwab CSV text (ONLY allowed when schwab.mode=csv; scopes overwrite to schwab).
 func (e *Engine) ImportCSV(ctx context.Context, text, filename string) (map[string]any, error) {
+	e.posSyncMu.Lock()
+	defer e.posSyncMu.Unlock()
+
 	cfg := e.cfgMgr.Current()
 	if e.cfgMgr.IsMock() || cfg.Schwab.Mode != "csv" {
 		return nil, fmt.Errorf("仅当 schwab.mode=csv 且非 mock 模式时允许导入 CSV")
@@ -651,6 +655,9 @@ func (e *Engine) ImportMappedCSV(
 	accountLabel string,
 	mapping map[string]int,
 ) (map[string]any, error) {
+	e.posSyncMu.Lock()
+	defer e.posSyncMu.Unlock()
+
 	if e.cfgMgr.IsMock() {
 		return nil, fmt.Errorf("模拟沙盒模式不支持写入外部 CSV 持仓")
 	}
@@ -804,12 +811,14 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 		loc = time.UTC
 	}
 	now := time.Now()
+	dayStr := now.In(loc).Format("2006-01-02")
+	netCashFlow := e.todayNetExternalCashFlow(ctx, dayStr)
 	pl := 0.0
 	if pf.UnrealizedPL != nil {
 		pl = *pf.UnrealizedPL
 	}
 	_ = e.store.RecordEquitySnapshots(ctx, domain.EquitySnapshot{
-		Day:           now.In(loc).Format("2006-01-02"),
+		Day:           dayStr,
 		Timestamp:     now.UTC().Unix(),
 		MarketValue:   pf.MarketValue,
 		CostBasis:     pf.CostBasis,
@@ -820,7 +829,43 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 		PricedCount:   pf.PricedCount,
 		TotalCount:    pf.Count,
 		CoverageRatio: pf.CoverageRatio,
+		NetCashFlow:   netCashFlow,
 	})
+}
+
+func (e *Engine) todayNetExternalCashFlow(ctx context.Context, dayStr string) float64 {
+	if e.store == nil || dayStr == "" {
+		return 0
+	}
+	var total float64
+	for _, txType := range []string{"DEPOSIT", "WITHDRAWAL"} {
+		rows, err := e.store.ListBrokerTransactions(ctx, sqlite.TransactionFilter{
+			TxType: txType,
+			Days:   3,
+			Limit:  200,
+		})
+		if err != nil {
+			continue
+		}
+		for _, tx := range rows {
+			d := strings.TrimSpace(tx.TradeDate)
+			if len(d) >= 10 {
+				d = d[:10]
+			} else if len(tx.TxTime) >= 10 {
+				d = tx.TxTime[:10]
+			}
+			if d != dayStr {
+				continue
+			}
+			amt := math.Abs(tx.NetAmount)
+			if txType == "DEPOSIT" {
+				total += amt
+			} else {
+				total -= amt
+			}
+		}
+	}
+	return math.Round(total*100) / 100
 }
 
 func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {

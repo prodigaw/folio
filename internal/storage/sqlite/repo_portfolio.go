@@ -203,6 +203,10 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 			}
 			existing[k] = r
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 
 		// Deduplicate incoming by (account_id, symbol) summing qty/weighted cost if duplicates appear

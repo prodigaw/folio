@@ -174,7 +174,7 @@ func (s *Server) handleSchwabOAuthComplete(w http.ResponseWriter, r *http.Reques
 		State         string `json:"state"`
 	}
 	if err := DecodeJSON(r, 16<<10, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	rawInput := strings.TrimSpace(body.CallbackInput)
@@ -207,14 +207,14 @@ func (s *Server) handleSchwabOAuthComplete(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if !s.consumeSchwabOAuthState(extractedState, GetIdentity(r).SessionID) {
-		WriteError(w, http.StatusBadRequest, "invalid_state", "授权会话已过期或 state 校验失败，请重新点击「重新授权 Schwab」发起授权")
-		return
-	}
-
 	code := schwab.ExtractCodeFromManualInput(rawInput)
 	if code == "" {
 		WriteError(w, http.StatusBadRequest, "missing_code", "未能从输入中解析出有效授权码 (code)，请完整复制回调地址栏 URL")
+		return
+	}
+
+	if !s.consumeSchwabOAuthState(extractedState, GetIdentity(r).SessionID) {
+		WriteError(w, http.StatusBadRequest, "invalid_state", "授权会话已过期或 state 校验失败，请重新点击「重新授权 Schwab」发起授权")
 		return
 	}
 
@@ -249,6 +249,10 @@ func (s *Server) handleSchwabOAuthCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	code := strings.TrimSpace(q.Get("code"))
+	if code == "" {
+		http.Redirect(w, r, "/settings?tab=brokers&schwab_oauth=error&msg="+url.QueryEscape("回调缺少有效授权码 (code)"), http.StatusFound)
+		return
+	}
 	state := strings.TrimSpace(q.Get("state"))
 	if !s.consumeSchwabOAuthState(state, GetIdentity(r).SessionID) {
 		http.Redirect(w, r, "/settings?tab=brokers&schwab_oauth=error&msg="+url.QueryEscape("授权会话已过期或 state 无效"), http.StatusFound)

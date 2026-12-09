@@ -19,7 +19,7 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const CurrentSchemaVersion = 7
+const CurrentSchemaVersion = 8
 
 // Store manages a normalized WAL SQLite database with concurrent read connections
 // and a serialized writer handle (preventing SQLITE_BUSY under WAL without blocking reads!).
@@ -44,14 +44,14 @@ func Open(dbPath string) (*Store, error) {
 	writerDSN := dbPath
 	readerDSN := dbPath
 	if dbPath != ":memory:" {
-		slashed := filepath.ToSlash(dbPath)
+		escaped := escapeSQLiteURIPath(dbPath)
 		writerDSN = fmt.Sprintf(
-			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_txlock=immediate",
-			slashed,
+			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_txlock=immediate",
+			escaped,
 		)
 		readerDSN = fmt.Sprintf(
-			"file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=query_only(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)",
-			slashed,
+			"file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=query_only(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)",
+			escaped,
 		)
 	} else {
 		writerDSN = "file::memory:?cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)&_txlock=immediate"
@@ -90,6 +90,14 @@ func Open(dbPath string) (*Store, error) {
 		restrictSQLiteFileModes(dbPath)
 	}
 	return s, nil
+}
+
+func escapeSQLiteURIPath(dbPath string) string {
+	s := strings.ReplaceAll(dbPath, "\\", "/")
+	s = strings.ReplaceAll(s, "%", "%25")
+	s = strings.ReplaceAll(s, "?", "%3F")
+	s = strings.ReplaceAll(s, "#", "%23")
+	return s
 }
 
 func restrictSQLiteFileModes(dbPath string) {
@@ -136,6 +144,12 @@ func (s *Store) migrate() error {
 	var curVersion int
 	_ = s.writer.QueryRow("PRAGMA user_version").Scan(&curVersion)
 
+	if curVersion < 8 {
+		if err := s.prepareTradeOrdersUniqueIdempotencyIndex(); err != nil {
+			return fmt.Errorf("prepare trade_orders unique idempotency index: %w", err)
+		}
+	}
+
 	if _, err := s.writer.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema.sql: %w", err)
 	}
@@ -171,8 +185,10 @@ func (s *Store) migrate() error {
 		}
 	}
 
-	if err := s.migrateScientificBrokerIDs(); err != nil {
-		return fmt.Errorf("normalize broker transaction scientific IDs: %w", err)
+	if curVersion < 8 {
+		if err := s.migrateScientificBrokerIDs(); err != nil {
+			return fmt.Errorf("normalize broker transaction scientific IDs: %w", err)
+		}
 	}
 
 	if curVersion < 7 {
@@ -189,6 +205,42 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("set user_version: %w", err)
 	}
 	return nil
+}
+
+// prepareTradeOrdersUniqueIdempotencyIndex clears older duplicate non-empty idempotency_key values
+// (keeping the newest row's key) and drops the legacy non-unique idx_trade_orders_idem index so
+// schema.sql can cleanly create the v8 partial UNIQUE index.
+func (s *Store) prepareTradeOrdersUniqueIdempotencyIndex() error {
+	var tableName string
+	err := s.writer.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'trade_orders'`).Scan(&tableName)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := s.writer.Exec(`
+		UPDATE trade_orders
+		SET idempotency_key = ''
+		WHERE idempotency_key <> ''
+		  AND rowid IN (
+			SELECT rowid FROM (
+				SELECT
+					rowid,
+					ROW_NUMBER() OVER (
+						PARTITION BY idempotency_key
+						ORDER BY updated_at DESC, entered_at DESC, rowid DESC
+					) AS rn
+				FROM trade_orders
+				WHERE idempotency_key <> ''
+			)
+			WHERE rn > 1
+		  )
+	`); err != nil {
+		return err
+	}
+	_, err = s.writer.Exec(`DROP INDEX IF EXISTS idx_trade_orders_idem`)
+	return err
 }
 
 // migrateScientificBrokerIDs repairs legacy rows where 64-bit integer Schwab activityId / orderId

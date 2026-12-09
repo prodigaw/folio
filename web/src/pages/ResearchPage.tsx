@@ -34,7 +34,7 @@ import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
-import { Badge, Button, Card, DeltaPill, EmptyState, hasOpenOverlay, ProgressBar, SegmentedControl, Skeleton } from '../components/ui/Primitives';
+import { Badge, Button, Card, DeltaPill, EmptyState, hasOpenOverlay, ProgressBar, QueryErrorPanel, SegmentedControl, Skeleton } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
 import {
   fmtShareCount,
@@ -73,7 +73,7 @@ export const ResearchPage: React.FC<{
   const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
   const heldSymSet = useMemo(() => new Set(positions.map((p) => p.symbol.toUpperCase())), [positions]);
   const symbol = (params.symbol || positions[0]?.symbol || 'NVDA').toUpperCase();
-  const heldPos = positions.find((p) => p.symbol === symbol);
+  const heldPos = positions.find((p) => p.symbol.toUpperCase() === symbol);
   const { prefetchNow } = useSymbolPrefetch(Boolean(state?.portfolio || symbol), canTrade);
 
   const rawTabParam = searchParams.get('tab') as ResearchSection | null;
@@ -160,7 +160,13 @@ export const ResearchPage: React.FC<{
     }
   }, [stage1Num, klineWindowKey]);
 
-  const { data: overview, isLoading: ovLoading } = useResearchOverviewQuery(symbol, Boolean(symbol));
+  const {
+    data: overview,
+    isLoading: ovLoading,
+    isError: ovError,
+    error: ovErrObj,
+    refetch: refetchOverview,
+  } = useResearchOverviewQuery(symbol, Boolean(symbol));
 
   const q = overview?.quote;
   const fund = overview?.fund;
@@ -236,11 +242,23 @@ export const ResearchPage: React.FC<{
     '',
     sseLive
   );
-  const { data: bookData } = useResearchOrderBookQuery(
+  const {
+    data: bookData,
+    isLoading: bookLoading,
+    isError: bookError,
+    error: bookErrObj,
+    refetch: refetchBook,
+  } = useResearchOrderBookQuery(
     symbol,
     Boolean(symbol) && (activeSection === 'market' || editMode)
   );
-  const { data: execData } = useResearchExecutionsQuery(
+  const {
+    data: execData,
+    isLoading: execLoading,
+    isError: execError,
+    error: execErrObj,
+    refetch: refetchExec,
+  } = useResearchExecutionsQuery(
     symbol,
     Boolean(symbol) && (activeSection === 'market' || activeSection === 'position' || editMode)
   );
@@ -251,9 +269,16 @@ export const ResearchPage: React.FC<{
   const { data: alertsData } = useAlertsQuery(
     Boolean(symbol) && klineSettings.alerts && activeSection === 'market'
   );
-  const { data: finData, isLoading: finLoading } = useResearchFinancialsQuery(
+  const {
+    data: finData,
+    isLoading: finLoading,
+    isError: finError,
+    error: finErrObj,
+    refetch: refetchFin,
+  } = useResearchFinancialsQuery(
     symbol,
-    !isETF &&
+    !ovLoading &&
+      !isETF &&
       (activeSection === 'fundamentals' ||
         editMode ||
         (activeSection === 'market' && klineSettings.events && Boolean(klinesData)))
@@ -310,15 +335,33 @@ export const ResearchPage: React.FC<{
     }
     return evs;
   }, [fund?.div_history, fund?.splits, finData?.estimates?.historical]);
-  const { data: smartData, isLoading: smartLoading } = useResearchSmartMoneyQuery(
+  const {
+    data: smartData,
+    isLoading: smartLoading,
+    isError: smartError,
+    error: smartErrObj,
+    refetch: refetchSmart,
+  } = useResearchSmartMoneyQuery(
     symbol,
     activeSection === 'capital' || editMode
   );
-  const { data: sigData, isLoading: sigLoading } = useResearchSignalsQuery(
+  const {
+    data: sigData,
+    isLoading: sigLoading,
+    isError: sigError,
+    error: sigErrObj,
+    refetch: refetchSig,
+  } = useResearchSignalsQuery(
     symbol,
     activeSection === 'capital' || activeSection === 'company' || editMode
   );
-  const { data: newsData, isLoading: newsLoading } = useResearchNewsQuery(
+  const {
+    data: newsData,
+    isLoading: newsLoading,
+    isError: newsError,
+    error: newsErrObj,
+    refetch: refetchNews,
+  } = useResearchNewsQuery(
     symbol,
     activeSection === 'news' || editMode
   );
@@ -541,10 +584,8 @@ export const ResearchPage: React.FC<{
                     <button
                       type="button"
                       onClick={() => setQuoteDetailsOpen((v) => !v)}
-                      className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                      className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-xs font-semibold cursor-pointer bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors"
                       style={{
-                        backgroundColor: 'var(--surface-subtle)',
-                        color: 'var(--text-secondary)',
                         boxShadow: 'inset 0 0 0 1px var(--border)',
                       }}
                     >
@@ -675,7 +716,11 @@ export const ResearchPage: React.FC<{
             }
           >
             {dockTab === 'book' ? (
-              !bookMetrics ? (
+              bookError && !bookData ? (
+                <QueryErrorPanel title="盘口报价加载失败" error={bookErrObj} onRetry={() => void refetchBook()} compact />
+              ) : bookLoading && !bookData ? (
+                <Skeleton className="h-52" />
+              ) : !bookMetrics ? (
                 <EmptyState compact title="当前暂无盘口报价" />
               ) : (
                 <div className="space-y-3 text-xs">
@@ -1231,7 +1276,11 @@ export const ResearchPage: React.FC<{
               ) : undefined
             }
           >
-            {!overview?.profile ? (
+            {ovError && !overview ? (
+              <QueryErrorPanel title="基本档案加载失败" error={ovErrObj} onRetry={() => void refetchOverview()} compact />
+            ) : ovLoading && !overview ? (
+              <Skeleton className="h-36" />
+            ) : !overview?.profile ? (
               <div
                 className="rounded-2xl py-8 px-4 text-center text-[13px]"
                 style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
@@ -1357,8 +1406,14 @@ export const ResearchPage: React.FC<{
                   isETF={isETF}
                   overview={overview}
                   ovLoading={ovLoading}
+                  ovError={ovError}
+                  ovErrObj={ovErrObj}
+                  onRetryOv={() => void refetchOverview()}
                   finData={finData}
-                  finLoading={finLoading}
+                  finLoading={finLoading || (ovLoading && !isETF)}
+                  finError={finError}
+                  finErrObj={finErrObj}
+                  onRetryFin={() => void refetchFin()}
                   lastPx={lastPx}
                   heldSymSet={heldSymSet}
                   onSelectSymbol={handleSelectSymbol}
@@ -1370,8 +1425,14 @@ export const ResearchPage: React.FC<{
                   overview={overview}
                   smartData={smartData}
                   smartLoading={smartLoading}
+                  smartError={smartError}
+                  smartErrObj={smartErrObj}
+                  onRetrySmart={() => void refetchSmart()}
                   sigData={sigData}
                   sigLoading={sigLoading}
+                  sigError={sigError}
+                  sigErrObj={sigErrObj}
+                  onRetrySig={() => void refetchSig()}
                   privacy={privacy}
                 />
               )}
@@ -1381,6 +1442,9 @@ export const ResearchPage: React.FC<{
                   overview={overview}
                   newsData={newsData}
                   newsLoading={newsLoading}
+                  newsError={newsError}
+                  newsErrObj={newsErrObj}
+                  onRetryNews={() => void refetchNews()}
                 />
               )}
               {effectivePanel === 'company' && (
@@ -1389,6 +1453,9 @@ export const ResearchPage: React.FC<{
                   heldPos={heldPos}
                   sigData={sigData}
                   sigLoading={sigLoading}
+                  sigError={sigError}
+                  sigErrObj={sigErrObj}
+                  onRetrySig={() => void refetchSig()}
                   privacy={privacy}
                 />
               )}
@@ -1396,6 +1463,10 @@ export const ResearchPage: React.FC<{
                 <PositionExtrasPanel
                   symbol={symbol}
                   execData={execData}
+                  execLoading={execLoading}
+                  execError={execError}
+                  execErrObj={execErrObj}
+                  onRetryExec={() => void refetchExec()}
                   lastPx={lastPx}
                   privacy={privacy}
                 />
@@ -1411,7 +1482,7 @@ export const ResearchPage: React.FC<{
   };
 
   return (
-    <div className={canTrade ? 'pb-16 md:pb-0' : undefined}>
+    <div className={canTrade ? 'pb-20 md:pb-0' : undefined}>
       <WorkspaceGrid
         page="research"
         filterWidget={filterWidget}

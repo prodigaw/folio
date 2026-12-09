@@ -131,9 +131,13 @@ func (s *Service) Calendar(ctx context.Context, symbols []string, days int, forc
 	var errs []string
 	seen := map[string]bool{}
 	cfg := s.cfgMgr.Current()
+	earningsSucceeded := 0
 
 	// 1) Earnings in strict 7-day slices (Moomoo rejects >7d spans with ret=-3!)
 	for offset := 0; offset <= days; offset += 7 {
+		if ctx.Err() != nil {
+			break
+		}
 		begin := today.AddDate(0, 0, offset)
 		finish := begin.AddDate(0, 0, 6)
 		if finish.After(end) {
@@ -151,44 +155,50 @@ func (s *Service) Calendar(ctx context.Context, symbols []string, days int, forc
 		})
 		if err != nil {
 			errs = append(errs, "财报日历: "+err.Error())
-		} else if rows, ok := data["items"].([]any); ok {
-			for _, r := range rows {
-				m, ok := r.(map[string]any)
-				if !ok {
-					continue
+		} else {
+			earningsSucceeded++
+			if rows, ok := data["items"].([]any); ok {
+				for _, r := range rows {
+					m, ok := r.(map[string]any)
+					if !ok {
+						continue
+					}
+					sym := domain.PlainCode(fmt.Sprint(m["code"]))
+					if !wanted[sym] {
+						continue
+					}
+					d := safePrefix(fmt.Sprint(m["earnings_date"]), 10)
+					if d == "" || seen[sym+":"+d] {
+						continue
+					}
+					seen[sym+":"+d] = true
+					pub := map[string]string{"BEFORE": "盘前", "AFTER": "盘后", "REGULAR": "盘中"}[strings.ToUpper(fmt.Sprint(m["pub_type"]))]
+					var bits []string
+					if pt := strings.TrimSpace(fmt.Sprint(m["period_text"])); pt != "" && pt != "<nil>" {
+						bits = append(bits, pt)
+					}
+					if pub != "" {
+						bits = append(bits, pub)
+					}
+					if eps, ok := domain.ParseDecimal(m["eps_predict"]); ok {
+						bits = append(bits, fmt.Sprintf("预期 EPS %.2f", domain.Float64(eps, 2)))
+					}
+					items = append(items, map[string]any{
+						"date":   d,
+						"symbol": sym,
+						"kind":   "earnings",
+						"title":  sym + " 财报",
+						"detail": strings.Join(bits, " · "),
+					})
 				}
-				sym := domain.PlainCode(fmt.Sprint(m["code"]))
-				if !wanted[sym] {
-					continue
-				}
-				d := safePrefix(fmt.Sprint(m["earnings_date"]), 10)
-				if d == "" || seen[sym+":"+d] {
-					continue
-				}
-				seen[sym+":"+d] = true
-				pub := map[string]string{"BEFORE": "盘前", "AFTER": "盘后", "REGULAR": "盘中"}[strings.ToUpper(fmt.Sprint(m["pub_type"]))]
-				var bits []string
-				if pt := strings.TrimSpace(fmt.Sprint(m["period_text"])); pt != "" && pt != "<nil>" {
-					bits = append(bits, pt)
-				}
-				if pub != "" {
-					bits = append(bits, pub)
-				}
-				if eps, ok := domain.ParseDecimal(m["eps_predict"]); ok {
-					bits = append(bits, fmt.Sprintf("预期 EPS %.2f", domain.Float64(eps, 2)))
-				}
-				items = append(items, map[string]any{
-					"date":   d,
-					"symbol": sym,
-					"kind":   "earnings",
-					"title":  sym + " 财报",
-					"detail": strings.Join(bits, " · "),
-				})
 			}
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(550 * time.Millisecond):
+		}
+		if ctx.Err() != nil {
+			break
 		}
 	}
 
@@ -197,14 +207,16 @@ func (s *Service) Calendar(ctx context.Context, symbols []string, days int, forc
 	items = append(items, collectLocalCorporateEvents(wanted, funds, todayStr, endStr)...)
 
 	// 3) Macro economic calendar (star >= 2, US first, top 6, CN translated)
-	macro := s.fetchMacro(ctx, &errs)
+	macro, macroOK := s.fetchMacro(ctx, &errs)
 
 	payload := assembleCalendarPayload(days, items, macro, errs)
-	_ = s.store.SaveInsightCache(ctx, cacheKey, payload, calTTL)
+	if ctx.Err() == nil && (earningsSucceeded > 0 || macroOK) {
+		_ = s.store.SaveInsightCache(ctx, cacheKey, payload, calTTL)
+	}
 	return payload
 }
 
-func (s *Service) fetchMacro(ctx context.Context, errs *[]string) []map[string]any {
+func (s *Service) fetchMacro(ctx context.Context, errs *[]string) ([]map[string]any, bool) {
 	tzName := s.cfgMgr.Current().App.DisplayTimezone
 	loc, err := time.LoadLocation(tzName)
 	if err != nil {
@@ -220,7 +232,7 @@ func (s *Service) fetchMacro(ctx context.Context, errs *[]string) []map[string]a
 	})
 	if err != nil {
 		*errs = append(*errs, "宏观日历: "+err.Error())
-		return []map[string]any{}
+		return []map[string]any{}, false
 	}
 	rows, _ := data["items"].([]any)
 	nowUnix := time.Now().Unix()
@@ -287,7 +299,7 @@ func (s *Service) fetchMacro(ctx context.Context, errs *[]string) []map[string]a
 	if len(combined) > 6 {
 		combined = combined[:6]
 	}
-	return combined
+	return combined, true
 }
 
 func (s *Service) buildLocalOnlyCalendar(ctx context.Context, symbols []string, days int) map[string]any {

@@ -2,6 +2,7 @@ package quotes
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,12 @@ type Service struct {
 	demoKlineCache  map[string]klineEntry
 	klineSF         singleflight.Group
 	benchSF         singleflight.Group
+
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 func NewService(
@@ -82,6 +89,7 @@ func NewService(
 	sc *schwab.Client,
 	hub *stream.Hub,
 ) *Service {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Service{
 		cfgMgr:          cfgMgr,
 		store:           store,
@@ -92,7 +100,75 @@ func NewService(
 		benchLiveQuotes: map[string]domain.Quote{},
 		authKlineCache:  map[string]klineEntry{},
 		demoKlineCache:  map[string]klineEntry{},
+		bgCtx:           bgCtx,
+		bgCancel:        bgCancel,
 	}
+}
+
+// Close cancels and waits for all detached SWR background refresh goroutines.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.bgMu.Lock()
+	s.bgClosed = true
+	cancel := s.bgCancel
+	s.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.bgWG.Wait()
+}
+
+func (s *Service) tryAcquireBG() (context.Context, func(), bool) {
+	if s == nil {
+		return nil, nil, false
+	}
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		return nil, nil, false
+	}
+	ctx := s.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+	return ctx, s.bgWG.Done, true
+}
+
+func (s *Service) goBackground(name string, fn func(context.Context)) {
+	if s == nil || fn == nil {
+		return
+	}
+	ctx, done, ok := s.tryAcquireBG()
+	if !ok {
+		return
+	}
+	go func() {
+		defer done()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("quotes background task panicked", "task", name, "recover", rec)
+			}
+		}()
+		fn(ctx)
+	}()
+}
+
+func (s *Service) effectiveSessionNow() string {
+	if s != nil && s.clock != nil {
+		return s.clock.EffectiveSession(time.Now())
+	}
+	return "regular"
+}
+
+func (s *Service) nowETDate() string {
+	if s != nil && s.clock != nil {
+		return s.clock.NowET().Format("2006-01-02")
+	}
+	return time.Now().UTC().Format("2006-01-02")
 }
 
 // PickSessionPrice selects the most realistic execution price for the active market session.
@@ -127,7 +203,7 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 	}
 
 	if s.cfgMgr.IsMock() {
-		mockQuotes := GenerateMockQuotes(uniq, s.clock.EffectiveSession(time.Now()))
+		mockQuotes := GenerateMockQuotes(uniq, s.effectiveSessionNow())
 		_ = s.store.UpsertQuotes(ctx, mockQuotes)
 		res := RefreshResult{
 			Priced: len(mockQuotes),
@@ -144,7 +220,7 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 
 	cfg := s.cfgMgr.Current()
 	provider := strings.ToLower(cfg.Quotes.Provider)
-	session := s.clock.EffectiveSession(time.Now())
+	session := s.effectiveSessionNow()
 	fresh := map[string]bool{}
 	sources := map[string]bool{}
 	var errs []string
@@ -166,10 +242,13 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 		if len(snap) > 0 {
 			for code, sym := range codeToSym {
 				q, ok := snap[code]
-				if !ok || q.LastPrice == nil {
+				if !ok || q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
 					continue
 				}
 				picked, srcLabel := PickSessionPrice(q, session)
+				if picked == nil || !picked.GreaterThan(domain.Zero) {
+					continue
+				}
 				q.Symbol = sym
 				q.LastPrice = picked
 				q.Session = session
@@ -201,10 +280,13 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 		if len(sq) > 0 {
 			for _, sym := range schwabTargets {
 				q, ok := sq[sym]
-				if !ok || q.LastPrice == nil {
+				if !ok || q.LastPrice == nil || !q.LastPrice.GreaterThan(domain.Zero) {
 					continue
 				}
 				picked, srcLabel := PickSessionPrice(q, session)
+				if picked == nil || !picked.GreaterThan(domain.Zero) {
+					continue
+				}
 				q.Symbol = sym
 				q.LastPrice = picked
 				q.Session = session

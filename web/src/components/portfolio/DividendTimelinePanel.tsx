@@ -57,19 +57,19 @@ export const DividendTimelinePanel: React.FC<{
         subtitle: `${r.account_label || r.broker || '账户'} · 真实到账`,
       });
     }
-    for (const u of data?.upcoming_45d ?? []) {
+    (data?.upcoming_45d ?? []).forEach((u, idx) => {
       const dk = normalizeDateKey(u.ex_date || u.pay_date);
-      if (!dk) continue;
+      if (!dk) return;
       out.push({
-        id: `up-${u.symbol}-${dk}`,
+        id: `up-${u.symbol}-${dk}-${idx}`,
         date: dk,
-        symbol: u.symbol,
+        symbol: (u.symbol || '').trim(),
         kind: 'upcoming',
         amount: u.projected_cash,
-        subtitle: `除息 ${u.ex_date} · ${fmtQty(u.shares_held, privacy)}股 × ${fmtPrice(u.per_share)}`,
+        subtitle: `除息 ${u.ex_date} · ${fmtQty(u.shares_held, privacy)}股 × ${fmtPrice(u.per_share)} · 税前预计`,
         estimated: u.estimated,
       });
-    }
+    });
     out.sort((a, b) => b.date.localeCompare(a.date));
     return out;
   }, [data, privacy]);
@@ -306,14 +306,13 @@ export const DividendTimelinePanel: React.FC<{
                     disabled={list.length === 0}
                     onClick={() => setSelectedDay(isSelected ? '' : dk)}
                     className={`min-h-[58px] sm:min-h-[68px] p-1.5 flex flex-col justify-between text-left transition-colors ${
-                      list.length > 0 ? 'cursor-pointer hover:bg-[var(--surface-hover)]' : 'cursor-default'
+                      isSelected
+                        ? 'cursor-pointer bg-[var(--accent-soft)]'
+                        : list.length > 0
+                        ? 'cursor-pointer bg-[color-mix(in_srgb,var(--accent-soft)_24%,var(--surface))] hover:bg-[var(--surface-hover)]'
+                        : 'cursor-default bg-[var(--surface)]'
                     }`}
                     style={{
-                      backgroundColor: isSelected
-                        ? 'var(--accent-soft)'
-                        : list.length > 0
-                        ? 'color-mix(in srgb, var(--accent-soft) 24%, var(--surface))'
-                        : 'var(--surface)',
                       borderRight: (idx + 1) % 7 !== 0 ? '1px solid var(--border)' : undefined,
                       borderBottom: idx < calendarCells.length - 7 ? '1px solid var(--border)' : undefined,
                       boxShadow: isSelected ? 'inset 0 0 0 1.5px var(--accent)' : undefined,
@@ -353,13 +352,22 @@ export const DividendTimelinePanel: React.FC<{
                     {list.length > 0 && (
                       <div className="space-y-0.5 min-w-0 w-full">
                         <div className="num text-[10px] font-bold truncate" style={{ color: 'var(--text)' }}>
-                          {list.length === 1 ? list[0].symbol || '派息' : `${list[0].symbol}+${list.length - 1}`}
+                          {list.length === 1
+                            ? list[0].symbol || '派息'
+                            : `${list[0].symbol || '派息'}+${list.length - 1}`}
                         </div>
                         <div
                           className="num text-[10px] font-semibold truncate"
-                          style={{ color: hasReceived ? 'var(--status-success)' : 'var(--accent)' }}
+                          style={{
+                            color:
+                              dayTotal < 0
+                                ? 'var(--status-danger)'
+                                : hasReceived
+                                  ? 'var(--status-success)'
+                                  : 'var(--accent)',
+                          }}
                         >
-                          {privacy ? '•••' : `+$${dayTotal.toFixed(dayTotal >= 100 ? 0 : 2)}`}
+                          {privacy ? '•••' : fmtMoney(dayTotal, false, true)}
                         </div>
                       </div>
                     )}
@@ -436,19 +444,33 @@ export const DividendTimelinePanel: React.FC<{
         /* Chronological Cashflow Timeline View */
         <div className="space-y-4 max-h-[380px] overflow-y-auto pr-1">
           {timelineGroups.map(([ym, list]) => {
-            const sum = list.reduce((acc, x) => acc + x.amount, 0);
+            const receivedItems = list.filter((x) => x.kind === 'received');
+            const upcomingItems = list.filter((x) => x.kind === 'upcoming');
+            const recSum = receivedItems.reduce((acc, x) => acc + x.amount, 0);
+            const upSum = upcomingItems.reduce((acc, x) => acc + x.amount, 0);
             return (
               <div key={ym} className="space-y-2">
                 <div
-                  className="flex items-center justify-between pb-1 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 pb-1 text-xs"
                   style={{ borderBottom: '1px solid var(--border)' }}
                 >
                   <span className="num font-bold inline-flex items-center gap-1.5">
                     <List className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
                     {ym}
                   </span>
-                  <span className="num font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    小计 {fmtMoney(sum, privacy, true)} · {list.length} 笔
+                  <span className="num font-semibold inline-flex flex-wrap items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
+                    <span>小计</span>
+                    {receivedItems.length > 0 && (
+                      <span style={{ color: 'var(--status-success)' }}>
+                        已入账 {fmtMoney(recSum, privacy, true)}
+                      </span>
+                    )}
+                    {upcomingItems.length > 0 && (
+                      <span style={{ color: 'var(--accent)' }}>
+                        税前预计 {fmtMoney(upSum, privacy, true)}
+                      </span>
+                    )}
+                    <span style={{ color: 'var(--text-muted)' }}>· {list.length} 笔</span>
                   </span>
                 </div>
                 <div className="relative pl-5 space-y-1.5">

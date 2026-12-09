@@ -90,7 +90,9 @@ func (c *Client) FetchETFHoldings(ctx context.Context, symbol string) (*NPortRep
 	}
 
 	// Ensure company ticker/name index is loaded so equity rows resolve cleanly to US tickers.
-	_ = c.ensureTickerIndex(ctx)
+	if err := c.ensureTickerIndex(ctx); err != nil {
+		return nil, fmt.Errorf("load SEC ticker index for %s: %w", sym, err)
+	}
 
 	filing, err := c.findLatestNPortFiling(ctx, fi)
 	if err != nil {
@@ -100,98 +102,162 @@ func (c *Client) FetchETFHoldings(ctx context.Context, symbol string) (*NPortRep
 		return nil, nil
 	}
 
-	rawXML, err := c.getBytes(ctx, filing.docURL, "application/xml, text/xml, */*", nportMaxXMLBytes)
+	resp, err := c.doGet(ctx, filing.docURL, "application/xml, text/xml, */*")
 	if err != nil {
 		return nil, fmt.Errorf("download NPORT-P XML for %s: %w", sym, err)
 	}
+	defer resp.Body.Close()
 
-	report, err := c.parseNPortXML(rawXML, fi, filing.filingDate, filing.reportDate)
+	cr := &countingReader{r: io.LimitReader(resp.Body, nportMaxXMLBytes+1)}
+	report, err := c.parseNPortXMLReader(cr, fi, filing.filingDate, filing.reportDate)
+	if cr.n > nportMaxXMLBytes {
+		return nil, fmt.Errorf("NPORT-P XML for %s exceeds %d byte limit", sym, nportMaxXMLBytes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("parse NPORT-P XML for %s: %w", sym, err)
 	}
 	return report, nil
 }
 
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (cr *countingReader) Read(p []byte) (int, error) {
+	n, err := cr.r.Read(p)
+	cr.n += int64(n)
+	return n, err
+}
+
 func (c *Client) resolveFundIdentity(ctx context.Context, sym string) (fundIdentity, error) {
 	c.mu.Lock()
-	fresh := len(c.mfBySymbol) > 0 && time.Since(c.mfLoadedAt) < tickerMapTTL
-	if fresh {
+	if len(c.mfBySymbol) > 0 && time.Since(c.mfLoadedAt) < tickerMapTTL {
 		fi := c.mfBySymbol[sym]
 		c.mu.Unlock()
 		return fi, nil
 	}
+	if len(c.mfBySymbol) == 0 && !c.mfFailedAt.IsZero() && time.Since(c.mfFailedAt) < mfFailureBackoff {
+		lastErr := c.mfLastErr
+		c.mu.Unlock()
+		if lastErr != nil {
+			return fundIdentity{}, lastErr
+		}
+		return fundIdentity{}, fmt.Errorf("SEC fund directory temporarily unavailable")
+	}
 	c.mu.Unlock()
 
-	body, err := c.getJSON(ctx, c.mfTickersURL)
-	if err != nil {
+	_, err, _ := c.sf.Do("mf_tickers", func() (any, error) {
 		c.mu.Lock()
-		fi := c.mfBySymbol[sym]
-		c.mu.Unlock()
-		if fi.SeriesID != "" {
-			return fi, nil
+		if len(c.mfBySymbol) > 0 && time.Since(c.mfLoadedAt) < tickerMapTTL {
+			c.mu.Unlock()
+			return nil, nil
 		}
+		if len(c.mfBySymbol) == 0 && !c.mfFailedAt.IsZero() && time.Since(c.mfFailedAt) < mfFailureBackoff {
+			lastErr := c.mfLastErr
+			c.mu.Unlock()
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("SEC fund directory temporarily unavailable")
+		}
+		c.mu.Unlock()
+
+		body, err := c.getJSON(ctx, c.mfTickersURL)
+		if err != nil {
+			c.mu.Lock()
+			hasStale := len(c.mfBySymbol) > 0
+			if !hasStale {
+				c.mfFailedAt = time.Now()
+				c.mfLastErr = err
+			}
+			c.mu.Unlock()
+			if hasStale {
+				return nil, nil
+			}
+			return nil, err
+		}
+
+		var payload struct {
+			Fields []string `json:"fields"`
+			Data   [][]any  `json:"data"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			decErr := fmt.Errorf("decode SEC company_tickers_mf.json: %w", err)
+			c.mu.Lock()
+			hasStale := len(c.mfBySymbol) > 0
+			if !hasStale {
+				c.mfFailedAt = time.Now()
+				c.mfLastErr = decErr
+			}
+			c.mu.Unlock()
+			if hasStale {
+				return nil, nil
+			}
+			return nil, decErr
+		}
+
+		cikIdx, seriesIdx, classIdx, symIdx := 0, 1, 2, 3
+		for i, f := range payload.Fields {
+			switch strings.ToLower(strings.TrimSpace(f)) {
+			case "cik":
+				cikIdx = i
+			case "seriesid":
+				seriesIdx = i
+			case "classid":
+				classIdx = i
+			case "symbol":
+				symIdx = i
+			}
+		}
+
+		next := make(map[string]fundIdentity, len(payload.Data))
+		for _, row := range payload.Data {
+			if len(row) <= symIdx || len(row) <= seriesIdx || len(row) <= cikIdx {
+				continue
+			}
+			ticker := strings.ToUpper(strings.TrimSpace(anyString(row[symIdx])))
+			seriesID := strings.ToUpper(strings.TrimSpace(anyString(row[seriesIdx])))
+			cik := normalizeCIK(row[cikIdx])
+			if ticker == "" || seriesID == "" || cik == "" {
+				continue
+			}
+			classID := ""
+			if len(row) > classIdx {
+				classID = strings.ToUpper(strings.TrimSpace(anyString(row[classIdx])))
+			}
+			next[ticker] = fundIdentity{
+				CIK:      cik,
+				SeriesID: seriesID,
+				ClassID:  classID,
+				Symbol:   ticker,
+			}
+		}
+
+		c.mu.Lock()
+		c.mfBySymbol = next
+		c.mfLoadedAt = time.Now()
+		c.mfFailedAt = time.Time{}
+		c.mfLastErr = nil
+		c.mu.Unlock()
+		return nil, nil
+	})
+	if err != nil {
 		return fundIdentity{}, err
 	}
-
-	var payload struct {
-		Fields []string `json:"fields"`
-		Data   [][]any  `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return fundIdentity{}, fmt.Errorf("decode SEC company_tickers_mf.json: %w", err)
-	}
-
-	cikIdx, seriesIdx, classIdx, symIdx := 0, 1, 2, 3
-	for i, f := range payload.Fields {
-		switch strings.ToLower(strings.TrimSpace(f)) {
-		case "cik":
-			cikIdx = i
-		case "seriesid":
-			seriesIdx = i
-		case "classid":
-			classIdx = i
-		case "symbol":
-			symIdx = i
-		}
-	}
-
-	next := make(map[string]fundIdentity, len(payload.Data))
-	for _, row := range payload.Data {
-		if len(row) <= symIdx || len(row) <= seriesIdx || len(row) <= cikIdx {
-			continue
-		}
-		ticker := strings.ToUpper(strings.TrimSpace(anyString(row[symIdx])))
-		seriesID := strings.ToUpper(strings.TrimSpace(anyString(row[seriesIdx])))
-		cik := normalizeCIK(row[cikIdx])
-		if ticker == "" || seriesID == "" || cik == "" {
-			continue
-		}
-		classID := ""
-		if len(row) > classIdx {
-			classID = strings.ToUpper(strings.TrimSpace(anyString(row[classIdx])))
-		}
-		next[ticker] = fundIdentity{
-			CIK:      cik,
-			SeriesID: seriesID,
-			ClassID:  classID,
-			Symbol:   ticker,
-		}
-	}
-
 	c.mu.Lock()
-	c.mfBySymbol = next
-	c.mfLoadedAt = time.Now()
-	fi := next[sym]
+	fi := c.mfBySymbol[sym]
 	c.mu.Unlock()
 	return fi, nil
 }
 
 type nportFilingRef struct {
-	accession  string
-	docName    string
-	filingDate string
-	reportDate string
-	docURL     string
+	accession   string
+	docName     string
+	filingDate  string
+	reportDate  string
+	isAmendment bool
+	docURL      string
 }
 
 func (c *Client) findLatestNPortFiling(ctx context.Context, fi fundIdentity) (*nportFilingRef, error) {
@@ -254,10 +320,9 @@ func (c *Client) queryEFTSNPort(ctx context.Context, fi fundIdentity, startDate 
 			continue
 		}
 		acc, doc, ok := strings.Cut(strings.TrimSpace(hit.ID), ":")
-		if !ok || acc == "" || doc == "" {
-			continue
-		}
-		if strings.Contains(doc, "..") || strings.HasPrefix(doc, "/") || strings.ContainsAny(doc, "\\ \t\r\n") {
+		acc = strings.TrimSpace(acc)
+		doc = strings.TrimSpace(doc)
+		if !ok || !isValidAccessionNumber(acc) || !isValidPrimaryDoc(doc) {
 			continue
 		}
 		if !strings.HasSuffix(strings.ToLower(doc), ".xml") {
@@ -265,19 +330,29 @@ func (c *Client) queryEFTSNPort(ctx context.Context, fi fundIdentity, startDate 
 		}
 		fDate := strings.TrimSpace(hit.Source.FileDate)
 		rDate := strings.TrimSpace(hit.Source.PeriodEnding)
+		isAmend := strings.HasSuffix(form, "/A")
 		if best != nil {
-			// Prefer newer period_ending, breaking ties by filing_date.
-			if rDate < best.reportDate || (rDate == best.reportDate && fDate <= best.filingDate) {
+			// Prefer newer period_ending, breaking ties by filing_date, then NPORT-P/A amendment over base filing.
+			if rDate < best.reportDate {
 				continue
+			}
+			if rDate == best.reportDate {
+				if fDate < best.filingDate {
+					continue
+				}
+				if fDate == best.filingDate && (!isAmend || best.isAmendment) {
+					continue
+				}
 			}
 		}
 		accNoDash := strings.ReplaceAll(acc, "-", "")
 		best = &nportFilingRef{
-			accession:  acc,
-			docName:    doc,
-			filingDate: fDate,
-			reportDate: rDate,
-			docURL:     fmt.Sprintf("%s/%s/%s/%s", strings.TrimRight(c.archivesBase, "/"), cikTrimmed, accNoDash, doc),
+			accession:   acc,
+			docName:     doc,
+			filingDate:  fDate,
+			reportDate:  rDate,
+			isAmendment: isAmend,
+			docURL:      fmt.Sprintf("%s/%s/%s/%s", strings.TrimRight(c.archivesBase, "/"), cikTrimmed, accNoDash, doc),
 		}
 	}
 	return best, nil
@@ -335,7 +410,11 @@ type xmlInvstOrSec struct {
 }
 
 func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, reportDate string) (*NPortReport, error) {
-	dec := xml.NewDecoder(bytes.NewReader(rawXML))
+	return c.parseNPortXMLReader(bytes.NewReader(rawXML), fi, filingDate, reportDate)
+}
+
+func (c *Client) parseNPortXMLReader(r io.Reader, fi fundIdentity, filingDate, reportDate string) (*NPortReport, error) {
+	dec := xml.NewDecoder(r)
 
 	type aggRow struct {
 		code       string
@@ -396,18 +475,19 @@ func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, repor
 		switch se.Name.Local {
 		case "genInfo":
 			var gi xmlGenInfo
-			if err := dec.DecodeElement(&gi, &se); err == nil {
-				if gi.SeriesID != "" && !strings.EqualFold(strings.TrimSpace(gi.SeriesID), fi.SeriesID) {
-					return nil, fmt.Errorf("NPORT-P series mismatch: got %s want %s", gi.SeriesID, fi.SeriesID)
-				}
-				if s := strings.TrimSpace(gi.SeriesName); s != "" {
-					seriesName = s
-				}
+			if err := dec.DecodeElement(&gi, &se); err != nil {
+				return nil, fmt.Errorf("decode NPORT-P genInfo: %w", err)
+			}
+			if gi.SeriesID != "" && !strings.EqualFold(strings.TrimSpace(gi.SeriesID), fi.SeriesID) {
+				return nil, fmt.Errorf("NPORT-P series mismatch: got %s want %s", gi.SeriesID, fi.SeriesID)
+			}
+			if s := strings.TrimSpace(gi.SeriesName); s != "" {
+				seriesName = s
+			}
+			if reportDate == "" {
+				reportDate = strings.TrimSpace(gi.RepPdDate)
 				if reportDate == "" {
-					reportDate = strings.TrimSpace(gi.RepPdDate)
-					if reportDate == "" {
-						reportDate = strings.TrimSpace(gi.RepPdEnd)
-					}
+					reportDate = strings.TrimSpace(gi.RepPdEnd)
 				}
 			}
 		case "fundInfo":
@@ -456,7 +536,7 @@ func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, repor
 				addAgg(BucketCorpBond, "债券与固定收益证券", "bond", country, pct)
 				totalCov += pct
 				continue
-			case assetCat == "STIV" || (assetCat == "RE" && issuerCat == "RF"):
+			case assetCat == "STIV" || assetCat == "RA" || assetCat == "RP" || (assetCat == "RE" && issuerCat == "RF"):
 				addAgg(BucketCashMMF, "现金与货币市场基金", "cash", country, pct)
 				totalCov += pct
 				continue
@@ -482,16 +562,20 @@ func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, repor
 				continue
 			}
 
-			// Money market / registered fund fallback.
+			// Money market / registered fund fallback: distinguish cash/liquidity MMFs from other registered funds.
 			if issuerCat == "RF" {
-				addAgg(BucketCashMMF, "现金与货币市场基金", "cash", country, pct)
+				if looksLikeMoneyMarketFund(name, title) {
+					addAgg(BucketCashMMF, "现金与货币市场基金", "cash", country, pct)
+				} else {
+					addAgg(BucketOtherAssets, "其他注册基金与资产", "other", country, pct)
+				}
 				totalCov += pct
 				continue
 			}
 		}
 	}
 
-	if totalCov < 30.0 && derivativePct >= 30.0 {
+	if (totalCov < 30.0 && derivativePct >= 30.0) || (totalCov >= 30.0 && totalCov < 100.0 && derivativePct >= 50.0) {
 		capped := math.Min(derivativePct, 100.0-totalCov)
 		if capped > nportMinWeightPct {
 			addAgg(BucketDerivative, "衍生品与策略合约（期权/期货）", "derivative", "US", capped)
@@ -519,7 +603,40 @@ func (c *Client) parseNPortXML(rawXML []byte, fi fundIdentity, filingDate, repor
 		return holdings[i].Code < holdings[j].Code
 	})
 	if len(holdings) > nportMaxHoldings {
+		var tailPct float64
+		for _, h := range holdings[nportMaxHoldings:] {
+			tailPct += h.Pct
+		}
 		holdings = holdings[:nportMaxHoldings]
+		if tailPct > nportMinWeightPct {
+			merged := false
+			for i := range holdings {
+				if holdings[i].Code == BucketOtherAssets {
+					holdings[i].Pct = math.Round((holdings[i].Pct+tailPct)*10000) / 10000
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				// Fold the last entry into the tail so len(holdings) stays <= nportMaxHoldings.
+				last := holdings[nportMaxHoldings-1]
+				tailPct += last.Pct
+				holdings[nportMaxHoldings-1] = NPortHolding{
+					Code:       BucketOtherAssets,
+					Name:       "其他注册基金与资产",
+					Pct:        math.Round(tailPct*10000) / 10000,
+					AssetClass: "other",
+				}
+			}
+		}
+		matchedEq = 0
+		totalCov = 0
+		for _, h := range holdings {
+			totalCov += h.Pct
+			if h.AssetClass == "equity" {
+				matchedEq += h.Pct
+			}
+		}
 	}
 
 	return &NPortReport{
@@ -552,17 +669,43 @@ func extractXMLTicker(ids xmlIdentifiers) string {
 	return ""
 }
 
+func looksLikeMoneyMarketFund(name, title string) bool {
+	combined := strings.ToLower(strings.TrimSpace(name + " " + title))
+	for _, kw := range []string{
+		"money market", "mmf", "liquidity", "cash fund", "cash management",
+		"cash reserve", "treasury fund", "treasury money", "gov money",
+		"government money", "govt money", "prime money",
+		"short-term investment", "short term investment", "sweep",
+	} {
+		if strings.Contains(combined, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+var allowedUSExchangeSuffixes = map[string]bool{
+	"US": true, "UN": true, "UQ": true, "UW": true, "UP": true, "UR": true,
+}
+
 // canonicalUSStockTicker normalizes SEC equity tickers (e.g. "BRK-B" -> "BRK.B") and rejects non-ticker strings.
 func canonicalUSStockTicker(raw string) string {
 	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" || len(s) > 16 {
+		return ""
+	}
+	// Accept space-suffixed US exchange codes only (e.g. "AAPL US", "AAPL UW"); reject foreign ("7203 JP").
+	if head, tail, ok := strings.Cut(s, " "); ok {
+		suffix := strings.TrimSpace(tail)
+		if !allowedUSExchangeSuffixes[suffix] {
+			return ""
+		}
+		s = strings.TrimSpace(head)
+	}
+	s = strings.TrimPrefix(s, "US.")
 	if s == "" || len(s) > 10 {
 		return ""
 	}
-	// Strip optional market prefix/suffix such as "US.AAPL" or "AAPL US"
-	if head, _, ok := strings.Cut(s, " "); ok {
-		s = head
-	}
-	s = strings.TrimPrefix(s, "US.")
 	// Convert single-letter class suffix dash to dot: BRK-B -> BRK.B, BF-B -> BF.B
 	if idx := strings.LastIndex(s, "-"); idx > 0 && idx == len(s)-2 {
 		suffix := s[idx+1]
@@ -570,11 +713,23 @@ func canonicalUSStockTicker(raw string) string {
 			s = s[:idx] + "." + s[idx+1:]
 		}
 	}
-	// Validate characters (letters, digits, single dot)
+	if strings.HasPrefix(s, ".") || strings.HasSuffix(s, ".") || strings.Count(s, ".") > 1 {
+		return ""
+	}
+	// Validate characters (letters, digits, single internal dot) and reject pure-digit foreign tickers.
+	hasLetter := false
 	for _, r := range s {
-		if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.') {
-			return ""
+		if r >= 'A' && r <= 'Z' {
+			hasLetter = true
+			continue
 		}
+		if (r >= '0' && r <= '9') || r == '.' {
+			continue
+		}
+		return ""
+	}
+	if !hasLetter {
+		return ""
 	}
 	return s
 }
@@ -610,7 +765,6 @@ var knownCompanyAliases = map[string]string{
 	"LOWES":                 "LOW",
 	"MARSH MCLENNAN":        "MMC",
 	"ESTEE LAUDER":          "EL",
-	"THE WALT DISNEY":       "DIS",
 	"WALT DISNEY":           "DIS",
 	"MCDONALD S":            "MCD",
 	"MCDONALDS":             "MCD",
@@ -744,11 +898,46 @@ func applyShareClassOverride(ticker, name, title string) string {
 		if isClassA {
 			return "NWSA"
 		}
+	case "BF.A", "BF.B":
+		if isClassB {
+			return "BF.B"
+		}
+		if isClassA {
+			return "BF.A"
+		}
+	case "LEN", "LEN.B":
+		if isClassB {
+			return "LEN.B"
+		}
+		if isClassA {
+			return "LEN"
+		}
+	case "HEI", "HEI.A":
+		if isClassA {
+			return "HEI.A"
+		}
+	case "UHAL", "UHAL.B":
+		if isClassB || strings.Contains(combined, "SERIES N") || strings.Contains(combined, "SER N") || strings.Contains(combined, "NON-VOTING") {
+			return "UHAL.B"
+		}
+		if isClassA {
+			return "UHAL"
+		}
+	case "Z", "ZG":
+		if isClassA {
+			return "ZG"
+		}
+		if isClassC {
+			return "Z"
+		}
 	}
 	return ticker
 }
 
 func anyString(v any) string {
+	if v == nil {
+		return ""
+	}
 	switch x := v.(type) {
 	case string:
 		return x

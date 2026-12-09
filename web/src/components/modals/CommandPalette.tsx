@@ -158,16 +158,17 @@ export const CommandPalette: React.FC<{
       const arg = parts[1] ?? '';
       if ((verb === 'GP' || verb === 'DES' || verb === 'CHART' || verb === 'SEC') && isValidTickerSyntax(arg)) {
         const isSec = verb === 'SEC';
+        const tabParam = isSec ? '?tab=news' : verb === 'DES' ? '?tab=fundamentals' : '';
         cmdItems.push({
           id: `cmd:${verb}:${arg}`,
           group: '终端快捷指令',
           label: `${verb} ${arg} · ${isSec ? '查看个股 SEC 公告与资讯' : verb === 'DES' ? '打开公司概览与财报投研' : '直达 K 线交互看盘'}`,
-          sub: `跳转至 /research/${arg}`,
+          sub: `跳转至 /research/${arg}${tabParam}`,
           shortcut: 'ENTER',
           tickerSymbol: arg,
           icon: <Terminal className="h-4 w-4" />,
           run: () => {
-            navigate(`/research/${encodeURIComponent(arg)}`);
+            navigate(`/research/${encodeURIComponent(arg)}${tabParam}`);
             onClose();
           },
         });
@@ -455,6 +456,7 @@ export const CommandPalette: React.FC<{
           <input
             ref={inputRef}
             type="text"
+            aria-label="搜索股票或执行终端命令"
             value={query}
             onCompositionStart={() => {
               composingRef.current = true;
@@ -521,10 +523,8 @@ export const CommandPalette: React.FC<{
                   setQuery(chip.cmd);
                   inputRef.current?.focus();
                 }}
-                className="press shrink-0 inline-flex items-center gap-1.5 h-6 rounded-full px-2.5 text-[11px] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
+                className="press shrink-0 inline-flex items-center gap-1.5 h-6 rounded-full px-2.5 text-[11px] font-medium cursor-pointer transition-colors bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                 style={{
-                  backgroundColor: 'var(--surface)',
-                  color: 'var(--text-secondary)',
                   boxShadow: 'inset 0 0 0 1px var(--border)',
                 }}
               >

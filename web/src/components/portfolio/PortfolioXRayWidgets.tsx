@@ -149,6 +149,7 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
   const baseLimit = Number(widget.config?.itemLimit ?? 20);
   const [kindFilter, setKindFilter] = useState<XRayFilterKind>('all');
   const [showAll, setShowAll] = useState(false);
+  const [expandFees, setExpandFees] = useState(false);
 
   const allStocks = useMemo(() => xrayData?.stocks ?? [], [xrayData?.stocks]);
 
@@ -169,10 +170,13 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
     return counts;
   }, [allStocks]);
 
+  const effectiveFilter: XRayFilterKind =
+    kindFilter === 'all' || (kindCounts[kindFilter] ?? 0) > 0 ? kindFilter : 'all';
+
   const filteredStocks = useMemo(() => {
-    if (kindFilter === 'all') return allStocks;
-    return allStocks.filter((s) => s.kind === kindFilter);
-  }, [allStocks, kindFilter]);
+    if (effectiveFilter === 'all') return allStocks;
+    return allStocks.filter((s) => s.kind === effectiveFilter);
+  }, [allStocks, effectiveFilter]);
 
   const visibleStocks = showAll ? filteredStocks : filteredStocks.slice(0, baseLimit);
   const funds = xrayData?.funds ?? [];
@@ -267,8 +271,8 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                     key={f.symbol}
                     type="button"
                     onClick={() => navigate(`/research/${encodeURIComponent(f.symbol)}`)}
-                    className="press rounded-[var(--radius-control)] p-3 text-left space-y-2 transition-colors cursor-pointer hover:bg-[var(--surface-hover)]"
-                    style={{ backgroundColor: 'var(--surface-subtle)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                    className="press rounded-[var(--radius-control)] p-3 text-left space-y-2 transition-colors cursor-pointer bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)]"
+                    style={{ boxShadow: 'inset 0 0 0 1px var(--border)' }}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -479,16 +483,31 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                       </div>
                     </div>
 
-                    {funds.filter((f) => f.expense_ratio_pct != null).length > 0 && (
-                      <div className="space-y-1">
-                        <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                          单只 ETF 费率明细
-                        </div>
-                        <div className="divide-y border-t">
-                          {funds
-                            .filter((f) => f.expense_ratio_pct != null)
-                            .slice(0, 6)
-                            .map((f) => (
+                    {(() => {
+                      const feeFunds = [...funds]
+                        .filter((f) => f.expense_ratio_pct != null)
+                        .sort((a, b) => (b.annual_fee_usd ?? 0) - (a.annual_fee_usd ?? 0));
+                      if (feeFunds.length === 0) return null;
+                      const shownFeeFunds = expandFees ? feeFunds : feeFunds.slice(0, 6);
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              单只 ETF 费率明细（按年费降序）
+                            </span>
+                            {feeFunds.length > 6 && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandFees((v) => !v)}
+                                className="text-[11px] font-semibold cursor-pointer hover:underline"
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                {expandFees ? '收起' : `展开全部 ${feeFunds.length} 只`}
+                              </button>
+                            )}
+                          </div>
+                          <div className="divide-y border-t">
+                            {shownFeeFunds.map((f) => (
                               <div
                                 key={f.symbol}
                                 className="flex items-center justify-between gap-2 text-xs py-1.5"
@@ -499,9 +518,10 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                                 </span>
                               </div>
                             ))}
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
 
                   {(xrayData.fee_summary.optimization_tips ?? []).length > 0 && (
@@ -534,7 +554,7 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按穿透类型筛选">
                   {filterChips.map((chip) => {
-                    const active = kindFilter === chip.key;
+                    const active = effectiveFilter === chip.key;
                     return (
                       <button
                         key={chip.key}
@@ -589,6 +609,10 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                 )}
               </div>
 
+              {filteredStocks.length === 0 ? (
+                <EmptyState compact title="当前筛选条件下暂无穿透标的" />
+              ) : (
+                <>
               {/* Desktop X-Ray Table */}
               <div className="hidden md:block overflow-x-auto max-h-[480px] overflow-y-auto">
                 <table className="w-full dense-table text-left">
@@ -610,10 +634,12 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                         <tr
                           key={`${s.kind}:${s.symbol}`}
                           tabIndex={clickable ? 0 : undefined}
+                          aria-label={clickable ? `查看 ${dispCode} 深度投研` : undefined}
                           onClick={() => clickable && navigate(`/research/${encodeURIComponent(s.symbol)}`)}
                           onKeyDown={
                             clickable
                               ? (e) => {
+                                  if (e.target !== e.currentTarget) return;
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault();
                                     navigate(`/research/${encodeURIComponent(s.symbol)}`);
@@ -688,6 +714,7 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                       onKeyDown={
                         clickable
                           ? (e) => {
+                              if (e.target !== e.currentTarget) return;
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
                                 navigate(`/research/${encodeURIComponent(s.symbol)}`);
@@ -738,12 +765,22 @@ export const PortfolioXRayStocksWidget: React.FC<PortfolioXRayWidgetProps> = ({
                               来自 {v.fund}
                             </span>
                           ))}
+                          {s.via.length > 3 && (
+                            <span
+                              className="num rounded-full px-2 py-0.5 text-[11px] font-medium"
+                              style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                            >
+                              +{s.via.length - 3}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
                   );
                 })}
               </div>
+                </>
+              )}
             </div>
           )}
         </div>

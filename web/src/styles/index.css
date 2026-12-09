@@ -34,7 +34,7 @@
   --border-strong: rgba(28, 25, 23, 0.16);
   --text: #181715;
   --text-secondary: #4e4a44;
-  --text-muted: #78736a;
+  --text-muted: #635e55;
   --text-faint: #a6a095;
 
   /* Meridian Signature Accent: Burnished Champagne Bronze + Deep Charcoal CTA */
@@ -46,21 +46,21 @@
   --cta-text: #faf9f6;
 
   /* System Status Tokens — INVARIANT across US/CN up-down modes */
-  --status-success: #0b8756;
-  --status-success-soft: rgba(11, 135, 86, 0.11);
-  --status-danger: #d9383e;
-  --status-danger-soft: rgba(217, 56, 62, 0.1);
-  --status-warning: #b26a00;
-  --status-warning-soft: rgba(178, 106, 0, 0.12);
+  --status-success: #087046;
+  --status-success-soft: rgba(8, 112, 70, 0.11);
+  --status-danger: #c2272d;
+  --status-danger-soft: rgba(194, 39, 45, 0.1);
+  --status-warning: #8f5400;
+  --status-warning-soft: rgba(143, 84, 0, 0.12);
   --status-info: #2457a6;
   --status-info-soft: rgba(36, 87, 166, 0.1);
 
   /* Market Direction Tokens — Default US (Green Up / Red Down) */
-  --market-up: #0b8756;
-  --market-up-soft: rgba(11, 135, 86, 0.11);
+  --market-up: #087046;
+  --market-up-soft: rgba(8, 112, 70, 0.11);
   --market-up-contrast: #ffffff;
-  --market-down: #d9383e;
-  --market-down-soft: rgba(217, 56, 62, 0.11);
+  --market-down: #c2272d;
+  --market-down-soft: rgba(194, 39, 45, 0.11);
   --market-down-contrast: #ffffff;
   --status-danger-contrast: #ffffff;
 
@@ -81,9 +81,9 @@
 
   /* High-Contrast PK Comparison Series Palette (accent-independent for multi-curve clarity) */
   --pk-line-1: #2563eb;
-  --pk-line-2: #ea580c;
+  --pk-line-2: #c2410c;
   --pk-line-3: #7c3aed;
-  --pk-line-4: #db2777;
+  --pk-line-4: #be185d;
 
   /* Architectural Radius tokens */
   --radius-card: 14px;
@@ -113,6 +113,7 @@
 
   --dock-h: 62px;
   --topbar-h: 54px;
+  --update-banner-offset: 0px;
 }
 
 /* ---------- Dark theme (Warm Deep Graphite) ---------- */
@@ -153,8 +154,8 @@ html[data-theme="dark"] {
   --market-up-contrast: #061b12;
   --market-down: #ff5c6c;
   --market-down-soft: rgba(255, 92, 108, 0.13);
-  --market-down-contrast: #ffffff;
-  --status-danger-contrast: #ffffff;
+  --market-down-contrast: #14120f;
+  --status-danger-contrast: #14120f;
   --backdrop-scrim: rgba(0, 0, 0, 0.68);
   --sticky-col-shadow: rgba(0, 0, 0, 0.48);
 
@@ -192,7 +193,7 @@ html[data-theme="light"][data-skin="porcelain"] {
   --border-strong: rgba(15, 23, 42, 0.16);
   --text: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #515e70;
   --text-faint: #94a3b8;
   --cta-bg: #0f172a;
   --cta-text: #f8fafc;
@@ -217,7 +218,7 @@ html[data-theme="dark"][data-skin="midnight"] {
   --border-strong: rgba(226, 232, 240, 0.16);
   --text: #f1f5f9;
   --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-muted: #8899b0;
   --text-faint: #475569;
   --cta-bg: #f1f5f9;
   --cta-text: #0b1120;
@@ -313,7 +314,8 @@ html[data-font-scale="lg"] { font-size: 17px; }
 
 /* Mobile-calibrated proportional scale (< 768px) */
 @media (max-width: 767px) {
-  :root {
+  :root,
+  html[data-density] {
     --topbar-h: 48px;
     --ws-gap: 0.75rem;
     --ws-card-pad: 0.875rem;
@@ -322,6 +324,18 @@ html[data-font-scale="lg"] { font-size: 17px; }
     --ws-table-px: 0.5rem;
     --radius-card: 12px;
     --radius-control: 9px;
+  }
+
+  html[data-density="compact"] {
+    --ws-gap: 0.55rem;
+    --ws-card-pad: 0.7rem;
+    --ws-card-header-py: 0.5rem;
+    --ws-table-py: 0.35rem;
+    --ws-table-px: 0.45rem;
+  }
+
+  body:has([data-testid="app-update-banner"]) {
+    --update-banner-offset: 64px;
   }
 
   [data-mobile-topbar="hidden"] {
@@ -333,53 +347,18 @@ html[data-font-scale="lg"] { font-size: 17px; }
   html[data-font-scale="lg"] { font-size: 15.5px; }
 }
 
-/* Research section tabs: crisp Meridian architectural underline across mobile & desktop */
-.research-tab-btn {
-  color: var(--text-muted);
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-}
-.research-tab-btn:hover {
-  color: var(--text);
-}
-.research-tab-btn[aria-selected="true"] {
-  color: var(--text);
-  border-bottom-color: var(--accent);
-}
-.research-tab-btn[aria-selected="true"] > svg {
-  color: var(--accent);
-}
-@media (min-width: 768px) {
-  .research-tab-btn {
-    color: var(--text-muted);
-    background-color: transparent;
-    border-bottom: 2px solid transparent;
-    border-radius: 0 !important;
-  }
-  .research-tab-btn:hover {
-    color: var(--text);
-    background-color: color-mix(in srgb, var(--surface-subtle) 65%, transparent);
-  }
-  .research-tab-btn[aria-selected="true"] {
-    color: var(--text);
-    background-color: transparent;
-    border-bottom-color: var(--accent);
-    box-shadow: none;
-  }
-}
-
 /* CN Market Scheme: ONLY swaps market directional tokens — System Status stays invariant! */
 html[data-updown="cn"] {
-  --market-up: #d9383e;
-  --market-up-soft: rgba(217, 56, 62, 0.11);
-  --market-down: #0b8756;
-  --market-down-soft: rgba(11, 135, 86, 0.11);
+  --market-up: #c2272d;
+  --market-up-soft: rgba(194, 39, 45, 0.11);
+  --market-down: #087046;
+  --market-down-soft: rgba(8, 112, 70, 0.11);
 }
 
 html[data-theme="dark"][data-updown="cn"] {
   --market-up: #ff5c6c;
   --market-up-soft: rgba(255, 92, 108, 0.13);
-  --market-up-contrast: #ffffff;
+  --market-up-contrast: #14120f;
   --market-down: #22d39a;
   --market-down-soft: rgba(34, 211, 154, 0.13);
   --market-down-contrast: #061b12;
@@ -458,6 +437,15 @@ html[data-theme="dark"][data-updown="cn"] {
   textarea {
     color-scheme: inherit;
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 @utility glass-topbar {
@@ -473,6 +461,41 @@ html[data-theme="dark"][data-updown="cn"] {
 
 /* ---------- Surfaces & Component Primitives (layered so Tailwind utilities always override!) ---------- */
 @layer components {
+  /* Research section tabs: crisp Meridian architectural underline across mobile & desktop */
+  .research-tab-btn {
+    color: var(--text-muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .research-tab-btn:hover {
+    color: var(--text);
+  }
+  .research-tab-btn[aria-selected="true"] {
+    color: var(--text);
+    border-bottom-color: var(--accent);
+  }
+  .research-tab-btn[aria-selected="true"] > svg {
+    color: var(--accent);
+  }
+  @media (min-width: 768px) {
+    .research-tab-btn {
+      color: var(--text-muted);
+      background-color: transparent;
+      border-bottom: 2px solid transparent;
+      border-radius: 0 !important;
+    }
+    .research-tab-btn:hover {
+      color: var(--text);
+      background-color: color-mix(in srgb, var(--surface-subtle) 65%, transparent);
+    }
+    .research-tab-btn[aria-selected="true"] {
+      color: var(--text);
+      background-color: transparent;
+      border-bottom-color: var(--accent);
+      box-shadow: none;
+    }
+  }
+
   .card-surface {
     background-color: var(--surface);
     border: 1px solid var(--border);
@@ -783,15 +806,6 @@ html[data-theme="dark"][data-updown="cn"] {
   }
 }
 
-button:focus-visible,
-a:focus-visible,
-select:focus-visible,
-input:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 /* ---------- Workspace grid ---------- */
 .workspace-grid {
   display: grid;
@@ -871,6 +885,16 @@ textarea:focus-visible {
 
 .dense-table tbody tr:hover .sticky-col-first {
   background-color: color-mix(in srgb, var(--surface-hover) 62%, var(--surface));
+}
+
+.dense-table tbody tr[data-expanded-sub="true"] td,
+.dense-table tbody tr[data-expanded-sub="true"] .sticky-col-first {
+  background-color: var(--surface-subtle);
+}
+
+.dense-table tbody tr[data-expanded-sub="true"]:hover td,
+.dense-table tbody tr[data-expanded-sub="true"]:hover .sticky-col-first {
+  background-color: color-mix(in srgb, var(--surface-hover) 62%, var(--surface-subtle));
 }
 
 [data-scrolled-x="true"] .dense-table .sticky-col-first {

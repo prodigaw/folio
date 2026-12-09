@@ -3,7 +3,7 @@ import { Flame, ShieldAlert } from 'lucide-react';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useStressTestQuery } from '../../hooks/useAppQueries';
 import { MonteCarloFanChart } from '../charts/MonteCarloFanChart';
-import { fmtMoney, fmtPct } from '../../utils/format';
+import { directionColor, fmtMoney, fmtPct } from '../../utils/format';
 import { Badge, Card, ProgressBar, QueryErrorPanel, Skeleton, StatTile } from '../ui/Primitives';
 
 export const LabStressPanel: React.FC<{
@@ -66,7 +66,7 @@ export const LabStressPanel: React.FC<{
                   <StatTile
                     size="lg"
                     label="月度 95% VaR"
-                    value={privacy ? '••••' : `-${fmtMoney(stress.monthly_var_95, false)}`}
+                    value={privacy ? '••••' : `-${fmtMoney(Math.abs(stress.monthly_var_95), false)}`}
                     valueColor="var(--market-down)"
                     hint="95% 置信度单月在险价值"
                   />
@@ -75,7 +75,7 @@ export const LabStressPanel: React.FC<{
                   <StatTile
                     size="lg"
                     label="月度 95% CVaR"
-                    value={privacy ? '••••' : `-${fmtMoney(stress.monthly_cvar_95, false)}`}
+                    value={privacy ? '••••' : `-${fmtMoney(Math.abs(stress.monthly_cvar_95), false)}`}
                     valueColor="var(--market-down)"
                     hint="极端 5% 尾部平均亏损"
                   />
@@ -101,6 +101,7 @@ export const LabStressPanel: React.FC<{
                     <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                       {stress.scenarios.map((sc) => {
                         const shockWidth = Math.min(100, Math.max(6, Math.round(Math.abs(sc.portfolio_impact_pct) * 2)));
+                        const impactColor = directionColor(sc.portfolio_impact_pct);
                         return (
                           <div
                             key={sc.id}
@@ -129,15 +130,15 @@ export const LabStressPanel: React.FC<{
                                 </div>
                               </div>
                               <div className="sm:text-right num shrink-0">
-                                <div className="text-[16px] font-bold tracking-tight" style={{ color: 'var(--market-down)' }}>
-                                  {fmtPct(sc.portfolio_impact_pct)} ({fmtMoney(sc.impact_dollar, privacy)})
+                                <div className="text-[16px] font-bold tracking-tight" style={{ color: impactColor }}>
+                                  {fmtPct(sc.portfolio_impact_pct)} ({fmtMoney(sc.impact_dollar, privacy, true)})
                                 </div>
                                 <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                                   冲击后净值 {fmtMoney(sc.projected_nav, privacy)}
                                 </div>
                               </div>
                             </div>
-                            <ProgressBar value={shockWidth} color="var(--market-down)" height="xs" />
+                            <ProgressBar value={shockWidth} color={impactColor} height="xs" />
                           </div>
                         );
                       })}

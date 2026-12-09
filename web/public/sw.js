@@ -7,10 +7,10 @@
 //     while background revalidation still updates the cache and notifies clients via FOLIO_APP_UPDATED.
 // - Ticker raster logos (/api/v1/logo/*): Bounded Cache-First (max 180 entries) so stock icons
 //   render at 0ms across Web, PWA WebAPK, and Android WebView cold starts.
-// - Static brand icons & manifest: Cache-First / SWR with background refresh.
+// - Static brand icons: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.19';
+const SHELL_CACHE = 'folio-shell-v4.20';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
 const NAV_NETWORK_TIMEOUT_MS = 1800;
@@ -167,15 +167,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-First with background refresh for lightweight PWA brand icons & manifest
+  // Cache-First with background refresh for lightweight PWA brand icons
   if (ICON_PATHS.has(url.pathname)) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
         const hit = await cache.match(url.pathname);
         const bgFetch = fetch(req)
-          .then((res) => {
+          .then(async (res) => {
             if (res && res.status === 200 && res.type === 'basic') {
-              void cache.put(url.pathname, res.clone());
+              await cache.put(url.pathname, res.clone());
             }
             return res;
           })
@@ -213,7 +213,7 @@ self.addEventListener('fetch', (event) => {
           }),
         ]);
         if (timerId !== null) clearTimeout(timerId);
-        if (raced.kind === 'net' && raced.res) {
+        if (raced.kind === 'net' && isValidHtmlResponse(raced.res)) {
           return raced.res;
         }
         // Slow or offline network: paint cached shell immediately while network finishes revalidating

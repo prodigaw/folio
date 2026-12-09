@@ -4,10 +4,30 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
 )
+
+// DefaultRiskFreeRate is the baseline US 3M T-Bill annual risk-free rate (4.25%).
+const DefaultRiskFreeRate = 0.0425
+
+var (
+	usEasternOnce sync.Once
+	usEasternLoc  *time.Location
+)
+
+func getUSEasternLoc() *time.Location {
+	usEasternOnce.Do(func() {
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			loc = time.FixedZone("America/New_York", -5*3600)
+		}
+		usEasternLoc = loc
+	})
+	return usEasternLoc
+}
 
 // BuildPortfolioSummary aggregates physical per-(account_id, symbol) positions into
 // the authoritative PortfolioSummary read-model (used identically by Live and Demo modes!).
@@ -87,6 +107,7 @@ func BuildPortfolioSummary(
 	pricedCost := Zero
 	totalDayChange := Zero
 	totalAnnualDiv := Zero
+	pricedAnnualDiv := Zero
 	pricedCount := 0
 	betaWeightSum := 0.0
 	betaValSum := 0.0
@@ -100,7 +121,7 @@ func BuildPortfolioSummary(
 		if qty.GreaterThan(Zero) {
 			avgCost = Q4(g.totalCost.Div(qty))
 		}
-		cb := Q2(qty.Mul(avgCost))
+		cb := Q2(g.totalCost)
 		totalCost = totalCost.Add(cb)
 
 		sort.Slice(g.rows, func(i, j int) bool {
@@ -219,7 +240,7 @@ func BuildPortfolioSummary(
 			if bVal, ok := ParseDecimal(fundMap["beta"]); ok {
 				bf := Float64(bVal, 3)
 				mvF := Float64(mvDec, 2)
-				if bf > 0 && bf < 5 && mvF > 0 {
+				if bf > -5 && bf < 5 && mvF > 0 {
 					betaWeightSum += mvF
 					betaValSum += mvF * bf
 				}
@@ -256,6 +277,9 @@ func BuildPortfolioSummary(
 		}
 		annualDiv := Q2(divPsTTM.Mul(qty))
 		totalAnnualDiv = totalAnnualDiv.Add(annualDiv)
+		if isPriced {
+			pricedAnnualDiv = pricedAnnualDiv.Add(annualDiv)
+		}
 		if isPriced && q.LastPrice.GreaterThan(Zero) && divPsTTM.GreaterThan(Zero) {
 			dy := divPsTTM.Div(*q.LastPrice).Mul(Hundred)
 			divYieldPtr = Float64Ptr(&dy, 2)
@@ -358,8 +382,8 @@ func BuildPortfolioSummary(
 	cashDec := Q2(decimal.NewFromFloat(cash.Total))
 	totalAssets := Q2(totalMV.Add(cashDec))
 	portfolioYield := 0.0
-	if totalMV.GreaterThan(Zero) && totalAnnualDiv.GreaterThan(Zero) {
-		portfolioYield = Float64(totalAnnualDiv.Div(totalMV).Mul(Hundred), 2)
+	if totalMV.GreaterThan(Zero) && pricedAnnualDiv.GreaterThan(Zero) {
+		portfolioYield = Float64(pricedAnnualDiv.Div(totalMV).Mul(Hundred), 2)
 	}
 	monthlyDiv := 0.0
 	if totalAnnualDiv.GreaterThan(Zero) {
@@ -491,7 +515,18 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		series = valid
 	}
 
+	hasCashFlow := false
+	for i := 1; i < len(series); i++ {
+		if series[i].NetCashFlow != 0 {
+			hasCashFlow = true
+			break
+		}
+	}
+
 	peak := series[0].Total
+	if hasCashFlow {
+		peak = 1.0
+	}
 	peakLabel := pointLabel(series[0])
 	maxDD := 0.0
 	ddPeakDay := peakLabel
@@ -507,29 +542,6 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 
 	for i, pt := range series {
 		lbl := pointLabel(pt)
-		if pt.Total > peak {
-			if inMaxDD && recoveredDay == "" {
-				recoveredDay = lbl
-			}
-			peak = pt.Total
-			peakLabel = lbl
-		}
-		dd := 0.0
-		if peak > 0 {
-			dd = ((pt.Total / peak) - 1.0) * 100.0
-		}
-		underwater = append(underwater, UnderwaterPt{
-			Day: lbl,
-			Pct: math.Round(dd*100) / 100,
-		})
-		if dd < maxDD {
-			maxDD = dd
-			ddPeakDay = peakLabel
-			troughDay = lbl
-			recoveredDay = ""
-			inMaxDD = true
-		}
-
 		if i > 0 {
 			prev := series[i-1]
 			if prev.Total > 0 {
@@ -555,6 +567,33 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 				}
 			}
 		}
+
+		ddVal := pt.Total
+		if hasCashFlow {
+			ddVal = math.Max(0, twrFactor)
+		}
+		if ddVal > peak {
+			if inMaxDD && recoveredDay == "" {
+				recoveredDay = lbl
+			}
+			peak = ddVal
+			peakLabel = lbl
+		}
+		dd := 0.0
+		if peak > 0 {
+			dd = ((ddVal / peak) - 1.0) * 100.0
+		}
+		underwater = append(underwater, UnderwaterPt{
+			Day: lbl,
+			Pct: math.Round(dd*100) / 100,
+		})
+		if dd < maxDD {
+			maxDD = dd
+			ddPeakDay = peakLabel
+			troughDay = lbl
+			recoveredDay = ""
+			inMaxDD = true
+		}
 	}
 
 	curDD := 0.0
@@ -562,7 +601,7 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 		curDD = underwater[len(underwater)-1].Pct
 	}
 
-	const riskFreeAnnual = 0.0425 // Baseline US 3M T-Bill annual risk-free rate (4.25%)
+	const riskFreeAnnual = DefaultRiskFreeRate
 	periodsPerYear := 252.0
 	if rangeKey == "1d" {
 		periodsPerYear = 252.0 * 39.0
@@ -677,6 +716,26 @@ func computeMoneyWeightedReturnPct(series []EquitySnapshot) *float64 {
 	v1 := series[len(series)-1].Total
 	n := len(series) - 1
 
+	useTS := series[0].Timestamp > 0 && series[n].Timestamp > series[0].Timestamp
+	if useTS {
+		for i := 1; i < n; i++ {
+			if series[i].Timestamp <= 0 {
+				useTS = false
+				break
+			}
+		}
+	}
+	var startDay, endDay time.Time
+	useDay := false
+	if !useTS {
+		if ts0, ok0 := ParseDate(series[0].Day); ok0 {
+			if tsn, okn := ParseDate(series[n].Day); okn && tsn.After(ts0) {
+				startDay, endDay = ts0, tsn
+				useDay = true
+			}
+		}
+	}
+
 	totalCF := 0.0
 	weightedCF := 0.0
 	for i := 1; i <= n; i++ {
@@ -687,6 +746,18 @@ func computeMoneyWeightedReturnPct(series []EquitySnapshot) *float64 {
 		totalCF += cf
 		// Time weight = remaining fraction of the period after cashflow occurs.
 		w := float64(n-i) / float64(n)
+		if useTS {
+			w = float64(series[n].Timestamp-series[i].Timestamp) / float64(series[n].Timestamp-series[0].Timestamp)
+		} else if useDay {
+			if ti, ok := ParseDate(series[i].Day); ok {
+				w = endDay.Sub(ti).Seconds() / endDay.Sub(startDay).Seconds()
+			}
+		}
+		if w < 0 {
+			w = 0
+		} else if w > 1 {
+			w = 1
+		}
 		weightedCF += w * cf
 	}
 	denom := v0 + weightedCF
@@ -876,11 +947,7 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 // Overnight snapshots (20:00–23:59 ET) map to the next calendar trading date to match live overnight benchmark bars.
 func snapshotUSTradingDay(s EquitySnapshot) string {
 	if s.Timestamp > 0 {
-		etLoc, err := time.LoadLocation("America/New_York")
-		if err != nil {
-			etLoc = time.FixedZone("America/New_York", -5*3600)
-		}
-		tET := time.Unix(s.Timestamp, 0).In(etLoc)
+		tET := time.Unix(s.Timestamp, 0).In(getUSEasternLoc())
 		if tET.Hour() >= 20 {
 			return tET.AddDate(0, 0, 1).Format("2006-01-02")
 		}

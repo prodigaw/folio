@@ -39,6 +39,7 @@ import (
 )
 
 const (
+	appVersion       = "4.2.0"
 	maxSSEPerIPOwner = 12
 	maxSSEPerIPDemo  = 4
 	maxGlobalDemoSSE = 128
@@ -69,13 +70,17 @@ type Server struct {
 	aiTokenTouchMu    sync.Mutex
 	aiTokenLastTouch  map[string]time.Time
 	logos             *logoProxy
-	respCache         *responseCache
+	ownerRespCache    *responseCache
+	demoRespCache     *responseCache
+	settingsMu        sync.Mutex
 	schwabOAuthMu     sync.Mutex
 	schwabOAuthStates map[string]schwabOAuthPending
 	sseMu             sync.Mutex
 	sseByIP           map[string]int
 	demoSSEByIP       map[string]int
 	demoSSEAll        int
+	bgMu              sync.Mutex
+	bgClosed          bool
 	bgCtx             context.Context
 	bgCancel          context.CancelFunc
 	bgWG              sync.WaitGroup
@@ -151,7 +156,8 @@ func NewServer(
 		mcpReqLimiter:    security.NewRequestRateLimiter(120, time.Minute, 1024),
 		aiTokenLastTouch: map[string]time.Time{},
 		logos:            newLogoProxy(),
-		respCache:        newResponseCache(defaultRespCacheMaxEntries),
+		ownerRespCache:   newResponseCache(defaultRespCacheMaxEntries),
+		demoRespCache:    newResponseCache(defaultRespCacheMaxEntries),
 		sseByIP:          map[string]int{},
 		demoSSEByIP:      map[string]int{},
 		bgCtx:            bgCtx,
@@ -181,11 +187,17 @@ func (s *Server) goBackground(name string, fn func(context.Context)) {
 	if s == nil || fn == nil {
 		return
 	}
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		return
+	}
 	ctx := s.bgCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	s.bgWG.Add(1)
+	s.bgMu.Unlock()
 	go func() {
 		defer s.bgWG.Done()
 		defer func() {
@@ -202,29 +214,30 @@ func (s *Server) ShutdownBackground() {
 	if s == nil {
 		return
 	}
-	if s.bgCancel != nil {
-		s.bgCancel()
+	s.bgMu.Lock()
+	s.bgClosed = true
+	cancel := s.bgCancel
+	s.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	s.bgWG.Wait()
 }
 
-func (s *Server) AttachIBKR(cli *ibkr.Client) {
-	s.ibkrCli = cli
-}
-
-func (s *Server) AttachServices(col *metrics.Collector, labSvc *lab.Service, alertSvc *alerts.Service) {
-	if col != nil {
-		s.metrics = col
-		if s.engine != nil {
-			s.engine.SetMetrics(col)
+func rightmostForwardedHeader(r *http.Request, name string) string {
+	if r == nil {
+		return ""
+	}
+	vals := r.Header.Values(name)
+	for i := len(vals) - 1; i >= 0; i-- {
+		parts := strings.Split(vals[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			if s := strings.TrimSpace(parts[j]); s != "" {
+				return s
+			}
 		}
 	}
-	if labSvc != nil {
-		s.labSvc = labSvc
-	}
-	if alertSvc != nil {
-		s.alertSvc = alertSvc
-	}
+	return ""
 }
 
 func (s *Server) acquireSSEIP(ip string, isDemo bool) bool {

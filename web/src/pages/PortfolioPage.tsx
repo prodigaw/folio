@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Briefcase,
@@ -33,10 +33,6 @@ import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
-
-const QuickPeekDrawer = lazy(() =>
-  import('../components/drawers/QuickPeekDrawer').then((m) => ({ default: m.QuickPeekDrawer }))
-);
 import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
@@ -44,6 +40,7 @@ import {
   Button,
   Card,
   PageHeaderCard,
+  QueryErrorPanel,
   Skeleton,
 } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
@@ -58,6 +55,7 @@ import {
   type CompareSymbolSnapshot,
 } from '../components/portfolio/CompareSymbolsDrawer';
 import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
+import { DividendTaxBreakdownBar } from '../components/tax/DividendTaxBreakdownBar';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
 import {
@@ -107,7 +105,6 @@ export const PortfolioPage: React.FC<{
   const [mobileScrolledX, setMobileScrolledX] = useState(false);
   const [sortKey, setSortKey] = useState<PositionSortKey>('market_value');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
-  const [peekSymbol, setPeekSymbol] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [remoteSuggestions, setRemoteSuggestions] = useState<SymbolSearchItem[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -133,6 +130,14 @@ export const PortfolioPage: React.FC<{
     setSearchParams(p, { replace: true });
   };
 
+  const acctScopedView = useMemo(
+    () =>
+      scopePortfolio(portfolio, {
+        accountScope: acctQuery || 'ALL',
+      }),
+    [portfolio, acctQuery]
+  );
+
   const scopedView = useMemo(
     () =>
       scopePortfolio(portfolio, {
@@ -142,6 +147,7 @@ export const PortfolioPage: React.FC<{
     [portfolio, acctQuery, brokerFilter]
   );
 
+  const acctScopedPositions = acctScopedView?.positions ?? positions;
   const scopedPositions = scopedView?.positions ?? positions;
   const slicedCash = scopedView?.cash ?? 0;
 
@@ -406,10 +412,11 @@ export const PortfolioPage: React.FC<{
         type="button"
         onClick={() => toggleSort(key)}
         aria-label={`按${label}排序`}
-        className={`group inline-flex items-center gap-0.5 cursor-pointer select-none transition-colors hover:text-[var(--text)] ${
+        className={`group inline-flex items-center gap-0.5 cursor-pointer select-none transition-colors ${
+          active ? 'text-[var(--accent)]' : 'text-inherit hover:text-[var(--text)]'
+        } ${
           align === 'right' ? 'justify-end w-full' : 'justify-start'
         }`}
-        style={{ color: active ? 'var(--accent)' : 'inherit' }}
       >
         <span>{label}</span>
         <span
@@ -498,7 +505,13 @@ export const PortfolioPage: React.FC<{
     refetch: refetchXRay,
   } = useXRayQuery(acctQuery, Boolean(portfolio && (tab === 'xray' || editMode)));
   const { data: calData } = useCalendarQuery(14, Boolean(portfolio && (tab === 'xray' || editMode)));
-  const { data: divLedgerData } = useLedgerDividendsQuery(
+  const {
+    data: divLedgerData,
+    isLoading: divLedgerLoading,
+    isError: divLedgerError,
+    error: divLedgerErrObj,
+    refetch: refetchDivLedger,
+  } = useLedgerDividendsQuery(
     acctQuery || 'ALL',
     Boolean(portfolio && (tab === 'dividends' || editMode))
   );
@@ -563,7 +576,14 @@ export const PortfolioPage: React.FC<{
       return widget.type === 'portfolio_holdings' || widget.type.startsWith('custom_');
     }
     if (tab === 'xray') {
-      return ['portfolio_allocation', 'portfolio_sectors', 'portfolio_xray_stocks', 'allocation_donut', 'portfolio_pulse'].includes(widget.type);
+      return [
+        'portfolio_allocation',
+        'portfolio_sectors',
+        'portfolio_xray_stocks',
+        'allocation_donut',
+        'portfolio_pulse',
+        'heatmap',
+      ].includes(widget.type);
     }
     if (tab === 'dividends') {
       return widget.type === 'dividend_bars';
@@ -593,6 +613,13 @@ export const PortfolioPage: React.FC<{
   const renderShortBadge = (isHtb?: boolean, isShortable?: boolean) => {
     if (isHtb) return <Badge tone="warning" dot>HTB</Badge>;
     if (isShortable === false) return <Badge tone="neutral">不可融</Badge>;
+    if (isShortable == null) {
+      return (
+        <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          —
+        </span>
+      );
+    }
     return <Badge tone="success" dot>可融券</Badge>;
   };
 
@@ -634,8 +661,7 @@ export const PortfolioPage: React.FC<{
               remoteSuggestions={remoteSuggestions}
               mobileScrolledX={mobileScrolledX}
               setMobileScrolledX={setMobileScrolledX}
-              peekSymbol={peekSymbol}
-              setPeekSymbol={setPeekSymbol}
+              onQuickPeek={onQuickPeek}
               privacy={privacy}
               renderSortBtn={renderSortBtn}
               renderMobileCell={renderMobileCell}
@@ -756,21 +782,21 @@ export const PortfolioPage: React.FC<{
             title={widget.title || '持仓市值热力图'}
             subtitle={widget.subtitle || '面积代表仓位权重，色彩映射当日涨跌表现'}
           >
-            <HoldingsHeatmap positions={filteredPositions} height={h} />
+            <HoldingsHeatmap positions={acctScopedPositions} height={h} />
           </Card>
         );
       }
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 184, lg: 240, xl: 300, auto: 184 });
-        const dividendPayers = [...filteredPositions]
+        const dividendPayers = [...acctScopedPositions]
           .filter((p) => (p.annual_dividend ?? 0) > 0 || (p.dividend_yield ?? 0) > 0)
           .sort((a, b) => (b.annual_dividend ?? 0) - (a.annual_dividend ?? 0));
         return (
           <Card
             icon={<Coins className="h-4 w-4" />}
             title={widget.title || '近 12 个月派息现金流'}
-            subtitle={widget.subtitle || '基于当前持仓回溯月度现金分红节奏与单标年化股息明细'}
+            subtitle={widget.subtitle || '基于当前账户持仓回溯月度现金分红节奏、税后净到手拆解与单标年化股息明细'}
             action={
               <Button variant="ghost" size="xs" onClick={() => navigate('/ledger?tab=dividends')}>
                 股息总账与除息预告 →
@@ -778,17 +804,30 @@ export const PortfolioPage: React.FC<{
             }
           >
             <div className="space-y-5">
-              <DividendBarChart positions={filteredPositions} privacy={privacy} height={h} />
+              <DividendTaxBreakdownBar data={divLedgerData} privacy={privacy} compact />
+
+              <DividendBarChart positions={acctScopedPositions} privacy={privacy} height={h} />
 
               <div className="pt-4 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="eyebrow">月度派息日历与现金流时间轴</span>
                 </div>
-                <DividendTimelinePanel
-                  data={divLedgerData}
-                  privacy={privacy}
-                  onSelectSymbol={onQuickPeek}
-                />
+                {divLedgerError && !divLedgerData ? (
+                  <QueryErrorPanel
+                    title="股息日历加载失败"
+                    error={divLedgerErrObj}
+                    onRetry={() => void refetchDivLedger()}
+                    compact
+                  />
+                ) : divLedgerLoading && !divLedgerData ? (
+                  <Skeleton className="h-48" />
+                ) : (
+                  <DividendTimelinePanel
+                    data={divLedgerData}
+                    privacy={privacy}
+                    onSelectSymbol={onQuickPeek}
+                  />
+                )}
               </div>
 
               {dividendPayers.length > 0 && (
@@ -862,7 +901,10 @@ export const PortfolioPage: React.FC<{
         const cashVal = scopedView?.cash ?? 0;
         const totalVal = scopedView?.total ?? 0;
         const cashRatio = totalVal > 0 ? (cashVal / totalVal) * 100 : 0;
-        const margins = state?.margin_snapshots ?? [];
+        const allMargins = state?.margin_snapshots ?? [];
+        const margins = acctQuery
+          ? allMargins.filter((m) => m.account_label === acctQuery || m.account_id === acctQuery)
+          : allMargins;
         const bp = margins.reduce((s, m) => s + m.buying_power, 0);
         return (
           <PortfolioPulseCard
@@ -887,11 +929,6 @@ export const PortfolioPage: React.FC<{
         return null;
     }
   };
-
-  const peekPosition = useMemo(
-    () => (peekSymbol ? scopedPositions.find((p) => p.symbol === peekSymbol) : undefined),
-    [peekSymbol, scopedPositions]
-  );
 
   const headerUnPl = scopedView?.unPl ?? null;
   const headerUnPct = scopedView?.unPct ?? null;
@@ -964,18 +1001,6 @@ export const PortfolioPage: React.FC<{
       }
         renderWidget={renderWidget}
       />
-
-      {peekSymbol && (
-        <Suspense fallback={null}>
-          <QuickPeekDrawer
-            symbol={peekSymbol}
-            position={peekPosition}
-            canTrade={canTrade}
-            onClose={() => setPeekSymbol(null)}
-            onOpenTrade={onOpenTrade}
-          />
-        </Suspense>
-      )}
 
       {tab === 'holdings' && (
         <CompareTrayBar

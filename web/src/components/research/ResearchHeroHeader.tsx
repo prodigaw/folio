@@ -691,10 +691,8 @@ export const ResearchHeroHeader: React.FC<{
                 onClick={() => scrollStripBy(-1)}
                 aria-label="向左滑动标的"
                 title="向左滑动"
-                className="pointer-events-auto press inline-flex h-7 w-7 items-center justify-center rounded-full cursor-pointer transition-colors hover:text-[var(--text)]"
+                className="pointer-events-auto press inline-flex h-7 w-7 items-center justify-center rounded-full cursor-pointer transition-colors bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text)]"
                 style={{
-                  backgroundColor: 'var(--surface)',
-                  color: 'var(--text-secondary)',
                   boxShadow: 'inset 0 0 0 1px var(--border-strong), var(--shadow-card)',
                 }}
               >
@@ -724,21 +722,13 @@ export const ResearchHeroHeader: React.FC<{
                   onMouseEnter={!active && onPrefetchSymbol ? () => onPrefetchSymbol(sym) : undefined}
                   onTouchStart={!active && onPrefetchSymbol ? () => onPrefetchSymbol(sym) : undefined}
                   onClick={() => onSelectSymbol(sym)}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--cta-bg)',
-                          color: 'var(--cta-text)',
-                          boxShadow: 'var(--shadow-control)',
-                        }
-                      : {
-                          backgroundColor: 'var(--surface)',
-                          color: 'var(--text-secondary)',
-                          boxShadow: 'inset 0 0 0 1px var(--border)',
-                        }
-                  }
+                  style={{
+                    boxShadow: active ? 'var(--shadow-control)' : 'inset 0 0 0 1px var(--border)',
+                  }}
                   className={`press num inline-flex items-center gap-1.5 h-8 rounded-full px-3.5 text-[12.5px] font-semibold shrink-0 transition-all ${
-                    active ? 'hover:opacity-90' : 'hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                    active
+                      ? 'bg-[var(--cta-bg)] text-[var(--cta-text)] hover:opacity-90'
+                      : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
                   } ${isDraggingStrip ? 'cursor-grabbing' : 'cursor-pointer'}`}
                 >
                   {isHeld && (
@@ -763,10 +753,8 @@ export const ResearchHeroHeader: React.FC<{
                 onClick={() => scrollStripBy(1)}
                 aria-label="向右滑动标的"
                 title="向右滑动"
-                className="pointer-events-auto press inline-flex h-7 w-7 items-center justify-center rounded-full cursor-pointer transition-colors hover:text-[var(--text)]"
+                className="pointer-events-auto press inline-flex h-7 w-7 items-center justify-center rounded-full cursor-pointer transition-colors bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text)]"
                 style={{
-                  backgroundColor: 'var(--surface)',
-                  color: 'var(--text-secondary)',
                   boxShadow: 'inset 0 0 0 1px var(--border-strong), var(--shadow-card)',
                 }}
               >

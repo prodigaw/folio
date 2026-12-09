@@ -413,12 +413,12 @@ export function computeKLineRSI(dataList: KLineData[], period = 14): Array<{ rsi
     } else if (i === period) {
       avgGain = (avgGain + gain) / period;
       avgLoss = (avgLoss + loss) / period;
-      const rsi = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+      const rsi = avgGain === 0 && avgLoss === 0 ? 50 : avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
       out[i] = { rsi };
     } else {
       avgGain = (avgGain * (period - 1) + gain) / period;
       avgLoss = (avgLoss * (period - 1) + loss) / period;
-      const rsi = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+      const rsi = avgGain === 0 && avgLoss === 0 ? 50 : avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
       out[i] = { rsi };
     }
   }

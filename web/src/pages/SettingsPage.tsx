@@ -123,6 +123,7 @@ export const SettingsPage: React.FC<{
       const res = await api.resetSettings();
       setForm(res.values);
       setLedgerMethod(res.values.cost_basis_method);
+      lastSyncedSettingsRef.current = JSON.stringify(res.values);
       await qc.invalidateQueries({ queryKey: ['settings'] });
       invalidate();
       toast('已恢复默认配置基线', 'success');

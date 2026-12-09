@@ -289,6 +289,7 @@ const WidgetEditorModal: React.FC = () => {
     'movers',
     'recent_orders',
     'top_holdings',
+    'pnl_attribution',
     'portfolio_sectors',
     'portfolio_xray_stocks',
     'radar_news',
@@ -297,10 +298,12 @@ const WidgetEditorModal: React.FC = () => {
   ].includes(widget.type);
 
   const handleSave = () => {
-    const parsedHeight = customHeight.trim() ? Math.max(160, Math.min(960, Math.round(Number(customHeight)))) : null;
+    const rawH = Number(customHeight);
+    const parsedHeight = customHeight.trim() && Number.isFinite(rawH) ? Math.max(160, Math.min(960, Math.round(rawH))) : null;
     const nextConfig: Record<string, unknown> = { ...(widget.config ?? {}) };
     if (hasItemLimit) {
-      nextConfig.itemLimit = Math.max(2, Math.min(30, Math.round(itemLimit)));
+      const safeLimit = Number.isFinite(itemLimit) ? itemLimit : 6;
+      nextConfig.itemLimit = Math.max(2, Math.min(30, Math.round(safeLimit)));
     }
     if (widget.type === 'custom_watchlist') {
       nextConfig.symbols = symbolsText
@@ -932,7 +935,7 @@ const FeatureManagerModal: React.FC = () => {
                   onChange={(cw) => updateAppearance({ canvasWidth: cw })}
                   options={[
                     { value: 'standard', label: '标准 1360px' },
-                    { value: 'wide', label: '宽屏 1680px' },
+                    { value: 'wide', label: '宽屏 1760px' },
                     { value: 'full', label: '100% 全宽' },
                   ]}
                 />

@@ -65,6 +65,8 @@ type runtimeBundle struct {
 	labSvc    *lab.Service
 	streamer  *schwab.Streamer
 	sched     *scheduler.Scheduler
+	bgMu      *sync.Mutex
+	bgClosed  *bool
 	bgCtx     context.Context
 	bgCancel  context.CancelFunc
 	bgWG      *sync.WaitGroup
@@ -115,6 +117,8 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	bgWG := &sync.WaitGroup{}
+	bgMu := &sync.Mutex{}
+	bgClosed := new(bool)
 
 	clock := domain.NewMarketClock()
 	schwabCli := schwab.NewClient(cfgMgr, store, keys)
@@ -172,7 +176,13 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 		},
 		OnOrderEvent: func(msgType string) {
 			hub.BroadcastOwner("order_update", map[string]any{"event": msgType, "ts": time.Now().UTC().Format(time.RFC3339)})
+			bgMu.Lock()
+			if *bgClosed {
+				bgMu.Unlock()
+				return
+			}
 			bgWG.Add(1)
+			bgMu.Unlock()
 			go func() {
 				defer bgWG.Done()
 				defer func() {
@@ -191,7 +201,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	sched.AttachIBKR(ibkrCli)
 	sched.AttachAlerts(alertSvc)
 
-	return &runtimeBundle{
+	bundle := &runtimeBundle{
 		cfgMgr:    cfgMgr,
 		store:     store,
 		clock:     clock,
@@ -214,10 +224,13 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 		labSvc:    labSvc,
 		streamer:  streamer,
 		sched:     sched,
+		bgMu:      bgMu,
+		bgClosed:  bgClosed,
 		bgCtx:     bgCtx,
 		bgCancel:  bgCancel,
 		bgWG:      bgWG,
-	}, nil
+	}
+	return bundle, nil
 }
 
 func (b *runtimeBundle) Close() {
@@ -228,7 +241,26 @@ func (b *runtimeBundle) Close() {
 	if b.tradeSvc != nil {
 		b.tradeSvc.Shutdown()
 	}
-	if b.bgCancel != nil {
+	if b.insightSv != nil {
+		b.insightSv.Close()
+	}
+	if b.quoteSvc != nil {
+		b.quoteSvc.Close()
+	}
+	if b.demoSvc != nil {
+		b.demoSvc.Close()
+	}
+	if b.bgMu != nil {
+		b.bgMu.Lock()
+		if b.bgClosed != nil {
+			*b.bgClosed = true
+		}
+		cancel := b.bgCancel
+		b.bgMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	} else if b.bgCancel != nil {
 		b.bgCancel()
 	}
 	if b.bgWG != nil {

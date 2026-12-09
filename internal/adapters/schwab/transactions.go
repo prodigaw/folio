@@ -82,6 +82,7 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 
 	var sym, assetType, side string
 	var qty, signedQty, price, fees float64
+	var signedQtySum, absQtySum, notionalSum, pricedQtySum, lastPositivePrice float64
 
 	if items, ok := raw["transferItems"].([]any); ok {
 		for _, itRaw := range items {
@@ -106,38 +107,64 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 			if at == "CURRENCY" || at == "CASH_EQUIVALENT" {
 				continue
 			}
-			// US equity / ETF spot only
-			if at == "OPTION" {
+			// US equity / ETF spot only — exclude derivatives, FX, and fixed income
+			switch at {
+			case "OPTION", "OPTIONS", "FUTURE", "FUTURE_OPTION", "FOREX", "FIXED_INCOME":
 				return domain.BrokerTransaction{}, false
 			}
-			if at == "COLLECTIVE_INVESTMENT" && strings.ToUpper(strField(inst, "type")) == "EXCHANGE_TRADED_FUND" {
+			if strField(inst, "putCall") != "" {
+				return domain.BrokerTransaction{}, false
+			}
+			if at == "COLLECTIVE_INVESTMENT" && (strings.ToUpper(strField(inst, "type")) == "EXCHANGE_TRADED_FUND" || domain.IsETFDescription(strField(inst, "description"))) {
 				at = "ETF"
 			}
 			s := strings.ToUpper(strField(inst, "symbol"))
 			if s != "" {
-				sym = s
-				assetType = at
+				if sym == "" {
+					sym = s
+					assetType = at
+				} else if s != sym {
+					continue
+				} else if (assetType == "" || assetType == "EQUITY") && at != "" {
+					assetType = at
+				}
 			}
 			qVal := domain.Float64(domain.D(it["amount"]), 4)
 			pVal := domain.Float64(domain.D(it["price"]), 4)
 			pe := strings.ToUpper(strField(it, "positionEffect"))
 			if qVal != 0 {
-				signedQty = qVal
-				qty = math.Abs(qVal)
+				signedQtySum += qVal
+				absQ := math.Abs(qVal)
+				absQtySum += absQ
 				if pVal > 0 {
-					price = pVal
+					notionalSum += absQ * pVal
+					pricedQtySum += absQ
+					lastPositivePrice = pVal
 				}
-				if qVal > 0 {
+			} else if side == "" {
+				if pe == "OPENING" {
 					side = "BUY"
-				} else if qVal < 0 {
+				} else if pe == "CLOSING" {
 					side = "SELL"
 				}
-			} else if pe == "OPENING" {
-				side = "BUY"
-			} else if pe == "CLOSING" {
-				side = "SELL"
 			}
 		}
+	}
+	if signedQtySum != 0 {
+		signedQty = math.Round(signedQtySum*10000) / 10000
+		qty = math.Abs(signedQty)
+		if signedQty > 0 {
+			side = "BUY"
+		} else {
+			side = "SELL"
+		}
+	} else if absQtySum > 0 {
+		qty = math.Round(absQtySum*10000) / 10000
+	}
+	if pricedQtySum > 0 {
+		price = math.Round((notionalSum/pricedQtySum)*10000) / 10000
+	} else if lastPositivePrice > 0 {
+		price = lastPositivePrice
 	}
 
 	if assetType == "" {
@@ -166,8 +193,6 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 		}
 	case "DIVIDEND_OR_INTEREST":
 		switch {
-		case strings.Contains(lowDesc, "margin interest") || strings.Contains(lowDesc, "debit interest") || (sym == "" && netAmt < 0 && !strings.Contains(lowDesc, "tax") && !strings.Contains(lowDesc, "adr")):
-			normType = "INTEREST"
 		case strings.Contains(lowDesc, "adr fee") || strings.Contains(lowDesc, "adr pass") || strings.Contains(lowDesc, "custody fee"):
 			normType = "TAX"
 			subTag = "ADR_FEE|" + rawType + "/" + subType
@@ -177,6 +202,11 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 		case strings.Contains(lowDesc, "reinvest") && qty > 0:
 			normType = "DIVIDEND"
 			side = "REINVEST"
+		case strings.Contains(lowDesc, "reinvest") && qty == 0 && netAmt < 0:
+			normType = "JOURNAL"
+			subTag = "DRIP_CASH_DEBIT|" + rawType + "/" + subType
+		case strings.Contains(lowDesc, "margin interest") || strings.Contains(lowDesc, "debit interest") || (sym == "" && netAmt < 0 && !strings.Contains(lowDesc, "tax") && !strings.Contains(lowDesc, "adr")):
+			normType = "INTEREST"
 		default:
 			normType = "DIVIDEND"
 		}

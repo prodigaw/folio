@@ -1,4 +1,4 @@
--- Folio Workstation Normalized Relational Schema (v7)
+-- Folio Workstation Normalized Relational Schema (v8)
 -- 28 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, multi-channel alerts, TOTP MFA, persistent daily K-line cache, and revocable read-only AI access tokens.
 
 PRAGMA foreign_keys = ON;
@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 
 CREATE INDEX IF NOT EXISTS idx_trade_orders_mode_entered ON trade_orders(mode, entered_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_acct_entered ON trade_orders(account_id, entered_at DESC);
-CREATE INDEX IF NOT EXISTS idx_trade_orders_idem ON trade_orders(idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_trade_orders_idem ON trade_orders(idempotency_key) WHERE idempotency_key <> '';
 
 CREATE TABLE IF NOT EXISTS order_audit_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -273,6 +273,8 @@ CREATE TABLE IF NOT EXISTS broker_transactions (
 
 CREATE INDEX IF NOT EXISTS idx_broker_tx_acct_sym_time ON broker_transactions(account_id, symbol, tx_time);
 CREATE INDEX IF NOT EXISTS idx_broker_tx_type_time ON broker_transactions(tx_type, tx_time DESC);
+CREATE INDEX IF NOT EXISTS idx_broker_tx_sym_time ON broker_transactions(symbol, tx_time DESC);
+CREATE INDEX IF NOT EXISTS idx_broker_tx_time ON broker_transactions(tx_time DESC);
 
 CREATE TABLE IF NOT EXISTS margin_snapshots (
     account_id TEXT PRIMARY KEY,
@@ -311,6 +313,7 @@ CREATE TABLE IF NOT EXISTS benchmark_bars (
 );
 
 CREATE INDEX IF NOT EXISTS idx_benchmark_bars_lookup ON benchmark_bars(symbol, granularity, ts ASC);
+CREATE INDEX IF NOT EXISTS idx_benchmark_bars_gran_ts ON benchmark_bars(granularity, ts);
 
 CREATE TABLE IF NOT EXISTS research_cache (
     symbol TEXT NOT NULL,

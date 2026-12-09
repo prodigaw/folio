@@ -196,7 +196,7 @@ try {
         }
         Write-Host "    CSV export ($($csv.RawContentLength) bytes), template & column-mapping preview OK"
 
-        # Verify X-Ray health score & ETF fee summary + IBKR Flex metadata
+        # Verify X-Ray health score & ETF fee summary + IBKR Flex metadata + AI discovery endpoints
         $xray = Invoke-RestMethod -Uri "$base/api/v1/xray"
         if (-not $xray.ok -or $null -eq $xray.data.health_check -or $null -eq $xray.data.fee_summary) {
             throw "X-Ray payload missing health_check or fee_summary"
@@ -205,7 +205,23 @@ try {
         if (-not $ibkrSt.ok -or $null -eq $ibkrSt.data.flex) {
             throw "IBKR status missing flex metadata"
         }
-        Write-Host "    X-Ray health ($($xray.data.health_check.score)/100 $($xray.data.health_check.grade)) + ETF fee summary + IBKR Flex status OK"
+        $llms = Invoke-WebRequest -Uri "$base/llms.txt" -UseBasicParsing
+        if ($llms.StatusCode -ne 200 -or $llms.Content -notmatch 'Folio') {
+            throw "/llms.txt check failed"
+        }
+        $oa = Invoke-RestMethod -Uri "$base/api/ai/v1/openapi.json"
+        if (-not $oa.openapi) {
+            throw "/api/ai/v1/openapi.json missing openapi version"
+        }
+        $cat = Invoke-RestMethod -Uri "$base/api/ai/v1/catalog"
+        if (-not $cat.ok -or $cat.data.endpoints.Count -lt 8) {
+            throw "/api/ai/v1/catalog missing expected 8 endpoints"
+        }
+        $divs = Invoke-RestMethod -Uri "$base/api/v1/ledger/dividends"
+        if (-not $divs.ok -or $divs.data.tax_profile -ne "CN_NRA_W8BEN") {
+            throw "/api/v1/ledger/dividends missing CN_NRA_W8BEN tax_profile"
+        }
+        Write-Host "    X-Ray health ($($xray.data.health_check.score)/100 $($xray.data.health_check.grade)) + ETF fee summary + IBKR Flex + AI discovery + CN_NRA_W8BEN dividends OK"
 
         # Verify Multi-Broker Capabilities: Schwab whole-share vs IBKR fractional LIMIT
         $accts = Invoke-RestMethod -Uri "$base/api/v1/trade/accounts"

@@ -323,6 +323,20 @@ export interface PersistedDrawing {
 }
 
 const DRAWINGS_LS_PREFIX = 'folio.klineDrawings.v1.';
+const ALLOWED_DRAWING_TOOLS = new Set(DRAWING_TOOLS.map((t) => t.id));
+
+function isValidDrawingPoint(pt: unknown): pt is { timestamp?: number; value?: number } {
+  if (!pt || typeof pt !== 'object') return false;
+  const { timestamp, value } = pt as { timestamp?: unknown; value?: unknown };
+  if (timestamp === undefined && value === undefined) return false;
+  if (timestamp !== undefined && (typeof timestamp !== 'number' || !Number.isFinite(timestamp))) {
+    return false;
+  }
+  if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
+    return false;
+  }
+  return true;
+}
 
 export function loadPersistedDrawings(symbol: string): PersistedDrawing[] {
   if (!symbol || typeof localStorage === 'undefined') return [];
@@ -331,10 +345,28 @@ export function loadPersistedDrawings(symbol: string): PersistedDrawing[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (d): d is PersistedDrawing =>
-        Boolean(d) && typeof d.name === 'string' && Array.isArray(d.points) && d.points.length > 0
-    );
+    const valid: PersistedDrawing[] = [];
+    for (const d of parsed) {
+      if (
+        !d ||
+        typeof d !== 'object' ||
+        typeof d.name !== 'string' ||
+        !ALLOWED_DRAWING_TOOLS.has(d.name) ||
+        !Array.isArray(d.points) ||
+        d.points.length === 0
+      ) {
+        continue;
+      }
+      if (!d.points.every(isValidDrawingPoint)) continue;
+      valid.push({
+        name: d.name,
+        points: d.points.map((pt: { timestamp?: number; value?: number }) => ({
+          ...(pt.timestamp !== undefined ? { timestamp: pt.timestamp } : {}),
+          ...(pt.value !== undefined ? { value: pt.value } : {}),
+        })),
+      });
+    }
+    return valid;
   } catch {
     return [];
   }

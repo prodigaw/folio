@@ -297,3 +297,37 @@ func TestComputeTaxLots_PartialWindowFeeProrationAndLeapYearTerm(t *testing.T) {
 			rep.Summary.ShortTermPL, rep.Summary.LongTermPL, rep.Summary.TotalRealizedPL)
 	}
 }
+
+func TestComputeTaxLots_IBKRFlexSplitDeltaFSAndRS(t *testing.T) {
+	txs := []domain.BrokerTransaction{
+		{
+			TxID: "ibkr:buy:1", Broker: "ibkr", AccountID: "U1234567", AccountLabel: "IBKR",
+			TxType: "TRADE", Symbol: "NVDA", Side: "BUY", Quantity: 2.5, Price: 1000, NetAmount: -2500,
+			TradeDate: "2024-05-01", TxTime: "2024-05-01T14:00:00Z",
+		},
+		// 10-for-1 forward split: IBKR Flex reports delta +22.5 shares (2.5 -> 25.0 shares, $100 unit cost)
+		{
+			TxID: "ibkr:ca:fs1", Broker: "ibkr", AccountID: "U1234567", AccountLabel: "IBKR",
+			TxType: "SPLIT", SubType: "FS", Symbol: "NVDA", Quantity: 22.5,
+			TradeDate: "2024-06-10", TxTime: "2024-06-10T04:00:00Z",
+		},
+		// 1-for-5 reverse split: delta -20.0 shares (25.0 -> 5.0 shares, $500 unit cost)
+		{
+			TxID: "ibkr:ca:rs1", Broker: "ibkr", AccountID: "U1234567", AccountLabel: "IBKR",
+			TxType: "SPLIT", SubType: "RS", Symbol: "NVDA", Quantity: -20.0,
+			TradeDate: "2024-07-10", TxTime: "2024-07-10T04:00:00Z",
+		},
+	}
+
+	rep := domain.ComputeTaxLots(txs, "hifo")
+	if len(rep.OpenLots) != 1 {
+		t.Fatalf("expected 1 open lot after FS+RS, got %d (%+v)", len(rep.OpenLots), rep.OpenLots)
+	}
+	lot := rep.OpenLots[0]
+	if math.Abs(lot.Quantity-5.0) > 1e-4 {
+		t.Fatalf("expected final split-adjusted quantity 5.0 (not multiplier 56.25), got %.6f", lot.Quantity)
+	}
+	if math.Abs(lot.UnitCost-500.0) > 0.01 || math.Abs(lot.TotalCost-2500.0) > 0.01 {
+		t.Fatalf("expected preserved total cost $2500 and $500/sh unit cost, got unit=%.2f total=%.2f", lot.UnitCost, lot.TotalCost)
+	}
+}

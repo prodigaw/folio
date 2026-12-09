@@ -161,7 +161,7 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
 
   return (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-5 lg:sticky lg:top-[calc(var(--topbar-h)+16px)]">
+          <div className="lg:col-span-5 lg:sticky lg:top-[calc(var(--topbar-h)+16px)] lg:max-h-[calc(100dvh-var(--topbar-h)-32px)] lg:overflow-y-auto">
             <Card
               icon={<Scale className="h-4 w-4" />}
               title="目标权重与新入金设定（占总资产口径）"
@@ -328,14 +328,21 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
                 )}
 
                 <div className="max-h-[380px] overflow-y-auto divide-y pr-1">
-                  {filteredRebalPositions.map((p, idx) => {
-                    const curAssetW = assetWeightPct(p, totalAssets);
-                    const rawTgt = targetWeightTexts[p.symbol] ?? '';
-                    const parsedTgt = parseStrictNumber(rawTgt) ?? 0;
-                    const deltaW = parsedTgt - curAssetW;
-                    const isBad = weightValidation.badSymbols.includes(p.symbol);
-                    const dotColor = symbolColorMap.get(p.symbol) ?? REBAL_BAR_COLORS[idx % REBAL_BAR_COLORS.length];
-                    const sliderMax = Math.max(50, Math.min(100, Math.ceil(Math.max(curAssetW, parsedTgt) / 10) * 10 + 10));
+                  {filteredRebalPositions.length === 0 && rebalSearch.trim() ? (
+                    <EmptyState
+                      compact
+                      title={`未找到匹配「${rebalSearch.trim()}」的持仓标的`}
+                      description="可清空筛选条件或输入其他代码/中文名重试"
+                    />
+                  ) : (
+                    filteredRebalPositions.map((p, idx) => {
+                      const curAssetW = assetWeightPct(p, totalAssets);
+                      const rawTgt = targetWeightTexts[p.symbol] ?? '';
+                      const parsedTgt = parseStrictNumber(rawTgt) ?? 0;
+                      const deltaW = parsedTgt - curAssetW;
+                      const isBad = weightValidation.badSymbols.includes(p.symbol);
+                      const dotColor = symbolColorMap.get(p.symbol) ?? REBAL_BAR_COLORS[idx % REBAL_BAR_COLORS.length];
+                      const sliderMax = Math.min(100, Math.max(50, Math.ceil(curAssetW / 10) * 10 + 20));
                     return (
                       <div key={p.symbol} className="py-3 first:pt-1 space-y-2">
                         <div className="flex items-center justify-between gap-3">
@@ -420,7 +427,8 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
                         </div>
                       </div>
                     );
-                  })}
+                    })
+                  )}
                 </div>
               </div>
             </Card>

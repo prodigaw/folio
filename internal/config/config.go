@@ -253,6 +253,9 @@ func applyEnv(cfg *Config) {
 	if v, ok := envInt("APP_PORT"); ok {
 		cfg.App.Port = v
 	}
+	if v := envStr("APP_LOG_LEVEL"); v != "" {
+		cfg.App.LogLevel = v
+	}
 	if v := envStr("APP_DATA_DIR"); v != "" {
 		cfg.App.DataDir = v
 	}
@@ -382,6 +385,15 @@ func normalize(cfg *Config, mockMode bool) {
 	if !cfg.Schwab.Enabled {
 		cfg.Schwab.Mode = "csv"
 	}
+	if cfg.Schwab.PollSecondsMarket <= 0 {
+		cfg.Schwab.PollSecondsMarket = 30
+	}
+	if cfg.Schwab.PollSecondsOffhours <= 0 {
+		cfg.Schwab.PollSecondsOffhours = 300
+	}
+	if cfg.Schwab.OrdersPollSeconds <= 0 {
+		cfg.Schwab.OrdersPollSeconds = 20
+	}
 	cfg.IBKR.Mode = strings.ToLower(strings.TrimSpace(cfg.IBKR.Mode))
 	if cfg.IBKR.Mode != "mcp" && cfg.IBKR.Mode != "gateway" {
 		cfg.IBKR.Mode = "mcp"
@@ -418,8 +430,22 @@ func normalize(cfg *Config, mockMode bool) {
 	if cfg.Moomoo.PruneScope != "ours" && cfg.Moomoo.PruneScope != "all" {
 		cfg.Moomoo.PruneScope = "ours"
 	}
+	if cfg.Moomoo.QuoteSeconds <= 0 {
+		cfg.Moomoo.QuoteSeconds = 20
+	}
+	if cfg.Sync.ReconcileSeconds <= 0 {
+		cfg.Sync.ReconcileSeconds = 600
+	}
+	if cfg.Sync.DebounceSeconds <= 0 {
+		cfg.Sync.DebounceSeconds = 45
+	}
+	if cfg.Web.RefreshSeconds <= 0 {
+		cfg.Web.RefreshSeconds = 5
+	}
 	cfg.Quotes.Provider = strings.ToLower(strings.TrimSpace(cfg.Quotes.Provider))
-	if cfg.Quotes.Provider == "" || cfg.Quotes.Provider == "sina" {
+	switch cfg.Quotes.Provider {
+	case "auto", "moomoo", "schwab", "none":
+	default:
 		cfg.Quotes.Provider = "auto"
 	}
 	cfg.Ledger.CostBasisMethod = strings.ToLower(strings.TrimSpace(cfg.Ledger.CostBasisMethod))

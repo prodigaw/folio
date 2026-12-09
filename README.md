@@ -95,7 +95,7 @@ cd web && npm install && npm run dev
 - **Charles Schwab**：Trader API v1 + Market Data API，`refresh_token` AES-256-GCM 加密落盘与 Web 端重授权保活；60 天分段流水同步、64 位订单 ID 精确保真、保证金健康快照；WSS `LEVELONE_EQUITIES` / `ACCT_ACTIVITY` 实时推送。
 - **Interactive Brokers**：官方**远程 MCP**（OAuth 2.1，免本地网关）、本地 **Client Portal Gateway** 与 **Flex Query** 历史账单三通道协同；多币种过滤、碎股持仓、按金额下单（`cashQty`）及历史成交 / 股息 / 预扣税 / 拆股回补。
 - **moomoo OpenAPI REST**：Ed25519 签名接入财报、营收拆分、主力筹码 / Form 4 / ARK、形态信号与十档盘口，并镜像同步自选分组。
-- **SEC EDGAR**：零 Key 直连官方接口，展示 10-K / 10-Q / 8-K / Form 4 原始公告。
+- **SEC EDGAR & Form NPORT-P**：零 Key 直连官方接口，展示 10-K / 10-Q / 8-K / Form 4 原始公告，并流式解析最新 Form NPORT-P 全量 ETF 底层持仓穿透（含券商误标 ETF 自动识别与衍生品策略基金归类）。
 - **通用 CSV**：嘉信导出 CSV 与任意券商 CSV 交互式列映射导入（表头自动探测、预览校验、模板下载）。
 
 </details>
@@ -146,7 +146,7 @@ flowchart LR
     QT["Quotes Coalescer & Insights"]
     LD["HIFO / FIFO / AVG Ledger & Lab"]
     TR["Guarded Trading Engine"]
-    DB[("SQLite WAL<br/>Schema v7")]
+    DB[("SQLite WAL<br/>Schema v8")]
     API["HTTP API · SSE · /mcp · /api/ai/v1"]
   end
 
@@ -166,8 +166,8 @@ flowchart LR
 | 层级 | 技术选型 | 职责 |
 | :--- | :--- | :--- |
 | 后端 / CLI | Go 1.26 · `net/http` · `shopspring/decimal` · `gorilla/websocket` | 单静态二进制（内嵌 tzdata 与 Schema）、同步调度、风控委托、SSE、只读 MCP |
-| 存储 | SQLite（WAL）via `modernc.org/sqlite` | 28 张规范化表（Schema v7）、4 路只读连接池 + 串行写连接、券商 / 账户隔离 |
-| 前端 | React 19 · TypeScript strict · Vite 6 · Tailwind v4 · TanStack Query v5 · KLineChart v10 | 日夜双主题 Bento 工作台、bootstrap 预取、ETag / 预压缩、Network-First Service Worker |
+| 存储 | SQLite（WAL）via `modernc.org/sqlite` | 28 张规范化表（Schema v8）、4 路只读连接池 + 串行写连接、券商 / 账户隔离 |
+| 前端 | React 19 · TypeScript strict · Vite 6 · Tailwind v4 · TanStack Query v5 · KLineChart v10 | Meridian 私行极简设计系统（4 套表面皮肤 × 4 套强调色）、bootstrap 预取、ETag / 预压缩、Network-First Service Worker v4.20 |
 | 安全 | Argon2id · AES-256-GCM · TOTP · CSRF · SSRF 防护 · 分级限流 | 单用户强认证、密钥加密落盘、可吊销会话 |
 
 > [!TIP]
@@ -196,7 +196,7 @@ cp config.example.yaml config.yaml   # config.yaml 已被 .gitignore 忽略
 
 | 分组 | 变量 |
 | :--- | :--- |
-| 基础运行 | `APP_HOST` `APP_PORT` `APP_DATA_DIR` `APP_DISPLAY_TIMEZONE` `APP_PUBLIC_URL` `APP_SECURITY_CONTACT` `LEDGER_COST_BASIS_METHOD` |
+| 基础运行 | `APP_HOST` `APP_PORT` `APP_LOG_LEVEL` `APP_DATA_DIR` `APP_DISPLAY_TIMEZONE` `APP_PUBLIC_URL` `APP_SECURITY_CONTACT` `LEDGER_COST_BASIS_METHOD` |
 | Schwab | `SCHWAB_MODE` `SCHWAB_CLIENT_ID` `SCHWAB_CLIENT_SECRET` `SCHWAB_REDIRECT_URI` `SCHWAB_PROXY` |
 | IBKR | `IBKR_ENABLED` `IBKR_MODE` `IBKR_BASE_URL` `IBKR_MCP_URL` `IBKR_OAUTH_REDIRECT_URI` `IBKR_OAUTH_SCOPE` `IBKR_KEEPALIVE_SECONDS` `IBKR_ACCOUNT_IDS` `IBKR_VERIFY_SSL` `IBKR_FRACTIONAL_ENABLED` `IBKR_AUTO_CONFIRM_WARNINGS` `IBKR_FLEX_TOKEN` `IBKR_FLEX_QUERY_ID` |
 | moomoo | `MOOMOO_ENABLED` `MOOMOO_APPKEY_ID` `MOOMOO_APPKEY_PEM` `MOOMOO_GROUP` |

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -36,18 +38,22 @@ func (e *APIError) Error() string { return e.Message }
 // - mode="mcp": Official IBKR Remote MCP (OAuth 2.1 DCR + PKCE + rotating refresh keepalive, zero local gateway)
 // - mode="gateway": Legacy local Client Portal Web API (/v1/api) with fractional & cashQty order support.
 type Client struct {
-	cfgMgr       *config.Manager
-	store        *sqlite.Store
-	keys         *security.KeyRing
-	tokenMu      sync.Mutex
-	oauthMu      sync.Mutex
-	pendingOAuth map[string]pendingMCPOAuth
-	eventMu      sync.Mutex
-	lastWarnAt   time.Time
-	httpMu       sync.Mutex
-	httpCli      *http.Client
-	conidMu      sync.RWMutex
-	conids       map[string]int64
+	cfgMgr           *config.Manager
+	store            *sqlite.Store
+	keys             *security.KeyRing
+	tokenMu          sync.Mutex
+	oauthMu          sync.Mutex
+	pendingOAuth     map[string]pendingMCPOAuth
+	eventMu          sync.Mutex
+	lastWarnAt       time.Time
+	httpMu           sync.Mutex
+	httpCli          *http.Client
+	httpCliBaseURL   string
+	httpCliVerifySSL bool
+	httpCliMCPMode   bool
+	secureHTTPCli    *http.Client
+	conidMu          sync.RWMutex
+	conids           map[string]int64
 }
 
 var _ broker.Adapter = (*Client)(nil)
@@ -136,19 +142,38 @@ func (c *Client) Status(ctx context.Context) map[string]any {
 	return out
 }
 
+func isLoopbackURL(rawURL string) bool {
+	pu, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(pu.Hostname())
+	if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+// httpClient returns the HTTP client for local Client Portal Gateway requests,
+// allowing InsecureSkipVerify ONLY for loopback hosts when !VerifySSL && !IsMCPMode().
+// Automatically rebuilds if Gateway baseURL, VerifySSL, or Mode changed via hot config reload.
 func (c *Client) httpClient() *http.Client {
+	ic := c.cfgMgr.Current().IBKR
+	base := c.baseURL()
+	verify := ic.VerifySSL
+	isMCP := c.IsMCPMode()
+
 	c.httpMu.Lock()
 	defer c.httpMu.Unlock()
-	if c.httpCli != nil {
+	if c.httpCli != nil && c.httpCliBaseURL == base && c.httpCliVerifySSL == verify && c.httpCliMCPMode == isMCP {
 		return c.httpCli
 	}
-	ic := c.cfgMgr.Current().IBKR
-	insecure := false
-	if !ic.VerifySSL && !c.IsMCPMode() {
-		if pu, err := url.Parse(c.baseURL()); err == nil {
-			h := strings.ToLower(pu.Hostname())
-			insecure = h == "127.0.0.1" || h == "localhost" || h == "::1"
-		}
+	insecure := !verify && !isMCP && isLoopbackURL(base)
+	if c.httpCli != nil {
+		c.httpCli.CloseIdleConnections()
 	}
 	c.httpCli = &http.Client{
 		Timeout: 25 * time.Second,
@@ -163,7 +188,34 @@ func (c *Client) httpClient() *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
+	c.httpCliBaseURL = base
+	c.httpCliVerifySSL = verify
+	c.httpCliMCPMode = isMCP
 	return c.httpCli
+}
+
+// secureHTTPClient ALWAYS enforces strict TLS 1.2+ certificate verification (InsecureSkipVerify: false)
+// for public-internet IBKR Flex Web Service and Remote MCP OAuth/RPC traffic, independent of Gateway VerifySSL.
+func (c *Client) secureHTTPClient() *http.Client {
+	c.httpMu.Lock()
+	defer c.httpMu.Unlock()
+	if c.secureHTTPCli != nil {
+		return c.secureHTTPCli
+	}
+	c.secureHTTPCli = &http.Client{
+		Timeout: 25 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: false,
+			},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return c.secureHTTPCli
 }
 
 func (c *Client) baseURL() string {
@@ -257,10 +309,17 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 	if err := json.Unmarshal(b, &accts); err != nil {
 		return res, err
 	}
-	filter := c.cfgMgr.Current().IBKR.AccountIDs
+	icfg := c.cfgMgr.Current().IBKR
+	filter := icfg.AccountIDs
 	allowed := map[string]bool{}
 	for _, f := range filter {
 		allowed[strings.ToUpper(strings.TrimSpace(f))] = true
+	}
+	curFilter := map[string]bool{}
+	for _, cur := range icfg.Currencies {
+		if u := strings.ToUpper(strings.TrimSpace(cur)); u != "" {
+			curFilter[u] = true
+		}
 	}
 
 	for _, a := range accts {
@@ -333,7 +392,7 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 		})
 
 		// Positions (paginated across /positions/0, /1, ..., supports fractional share quantities)
-		const maxPositionPages = 20
+		const maxPositionPages = 50
 		for page := 0; page < maxPositionPages; page++ {
 			pb, pErr := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/portfolio/%s/positions/%d", url.PathEscape(id), page), nil)
 			if pErr != nil {
@@ -358,6 +417,10 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 				if sym == "" {
 					continue
 				}
+				cur := defaultCur(strOr(p, "currency"))
+				if len(curFilter) > 0 && !curFilter[cur] {
+					continue
+				}
 				qty := domain.Q4(domain.D(p["position"]))
 				if qty.LessThanOrEqual(domain.Zero) {
 					continue
@@ -368,7 +431,7 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 				}
 				normType := "EQUITY"
 				desc := strOr(p, "name")
-				if at == "ETF" || strings.Contains(strings.ToUpper(desc), "ETF") {
+				if at == "ETF" || domain.IsETFDescription(desc) {
 					normType = "ETF"
 				}
 				res.Positions = append(res.Positions, domain.AccountPosition{
@@ -380,7 +443,7 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 					Description:  desc,
 					Quantity:     qty,
 					AvgCost:      avg,
-					Currency:     defaultCur(strOr(p, "currency")),
+					Currency:     cur,
 					Source:       "ibkr-api",
 				})
 			}
@@ -390,10 +453,20 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 }
 
 func (c *Client) FetchTransactions(ctx context.Context, accountID string, start, end time.Time) ([]domain.BrokerTransaction, error) {
+	isMCPPrimary := c.IsMCPMode() && strings.EqualFold(strings.TrimSpace(accountID), MCPPrimaryAccountID)
+
 	var flexTxs []domain.BrokerTransaction
 	var flexErr error
 	if c.FlexConfigured() {
-		flexTxs, flexErr = c.FetchFlexTransactions(ctx, accountID)
+		flexAcctFilter := accountID
+		if isMCPPrimary {
+			// MCP uses synthetic account ID "ibkr:mcp:primary", whereas Flex XML carries physical IBKR accountId (e.g. "U1234567").
+			flexAcctFilter = ""
+		}
+		flexTxs, flexErr = c.FetchFlexTransactions(ctx, flexAcctFilter)
+		if isMCPPrimary && len(flexTxs) > 0 {
+			flexTxs = remapFlexTransactionsForMCP(flexTxs, c.cfgMgr.Current().IBKR.AccountIDs)
+		}
 	}
 
 	var liveTxs []domain.BrokerTransaction
@@ -413,26 +486,103 @@ func (c *Client) FetchTransactions(ctx context.Context, accountID string, start,
 		}
 		return nil, flexErr
 	}
+	if flexErr != nil && len(liveTxs) > 0 {
+		slog.Warn("IBKR Flex 历史流水拉取失败，已降级返回实时成交记录", "account_id", accountID, "err", flexErr)
+	}
+	if liveErr != nil && len(flexTxs) > 0 {
+		slog.Warn("IBKR 实时成交拉取失败，已返回 Flex 历史流水", "account_id", accountID, "err", liveErr)
+	}
 
+	return mergeIBKRTransactions(flexTxs, liveTxs), nil
+}
+
+// remapFlexTransactionsForMCP optionally filters Flex rows by configured ibkr.account_ids and,
+// when a single distinct IBKR account remains, remaps AccountID to MCPPrimaryAccountID while preserving masked labels.
+func remapFlexTransactionsForMCP(flexTxs []domain.BrokerTransaction, configuredAccountIDs []string) []domain.BrokerTransaction {
+	allowed := map[string]bool{}
+	for _, a := range configuredAccountIDs {
+		if u := strings.ToUpper(strings.TrimSpace(a)); u != "" {
+			allowed[u] = true
+		}
+	}
+	kept := make([]domain.BrokerTransaction, 0, len(flexTxs))
+	for _, tx := range flexTxs {
+		if len(allowed) > 0 {
+			acct := strings.ToUpper(strings.TrimSpace(tx.AccountID))
+			if acct != "" && !allowed[acct] {
+				continue
+			}
+		}
+		kept = append(kept, tx)
+	}
+	if len(kept) == 0 {
+		return kept
+	}
+	distinct := map[string]struct{}{}
+	for _, tx := range kept {
+		if a := strings.ToUpper(strings.TrimSpace(tx.AccountID)); a != "" {
+			distinct[a] = struct{}{}
+		}
+	}
+	if len(distinct) > 1 {
+		slog.Warn("IBKR Flex XML 包含多个账户且未通过 ibkr.account_ids 指定单账户，跳过 MCP 主账户映射以避免合并多账户税务批次", "distinct_accounts", len(distinct))
+		return kept
+	}
+	for i := range kept {
+		origAcct := strings.TrimSpace(kept[i].AccountID)
+		kept[i].AccountID = MCPPrimaryAccountID
+		if strings.TrimSpace(kept[i].AccountLabel) == "" {
+			if origAcct != "" {
+				kept[i].AccountLabel = maskIBKR(origAcct)
+			} else {
+				kept[i].AccountLabel = MCPPrimaryAccountLbl
+			}
+		}
+	}
+	return kept
+}
+
+func extractIBKRRawExecID(tx domain.BrokerTransaction) string {
+	if tx.TxType != "TRADE" {
+		return ""
+	}
+	id := strings.TrimSpace(tx.TxID)
+	for _, pref := range []string{"ibkr-flex:trade:", "ibkr-mcp:", "ibkr:"} {
+		if strings.HasPrefix(id, pref) {
+			tail := strings.TrimSpace(strings.TrimPrefix(id, pref))
+			if tail != "" {
+				return tx.AccountID + "|" + tail
+			}
+		}
+	}
+	return ""
+}
+
+func mergeIBKRTransactions(flexTxs, liveTxs []domain.BrokerTransaction) []domain.BrokerTransaction {
 	// Merge Flex (authoritative full history: trades, dividends, withholding tax, splits)
-	// with live recent executions, deduplicating by OrderID + Symbol + Side + Date or TxID.
+	// with live recent executions, deduplicating by TxID, raw execution ID, or TradeDate+OrderID+Qty signature
+	// so multi-day partial fills under the same GTC OrderID are preserved.
 	out := make([]domain.BrokerTransaction, 0, len(flexTxs)+len(liveTxs))
 	seenTx := map[string]bool{}
+	seenRawExec := map[string]bool{}
 	seenExecSig := map[string]bool{}
 	execSig := func(tx domain.BrokerTransaction) string {
 		if tx.TxType != "TRADE" {
 			return ""
 		}
 		if tx.OrderID != "" {
-			return tx.AccountID + "|" + tx.OrderID + "|" + tx.Symbol + "|" + tx.Side
+			return fmt.Sprintf("%s|%s|%s|%s|%s|%.4f", tx.AccountID, tx.OrderID, tx.TradeDate, tx.Symbol, tx.Side, math.Abs(tx.Quantity))
 		}
-		return fmt.Sprintf("%s|%s|%s|%s|%.4f|%.2f", tx.AccountID, tx.TradeDate, tx.Symbol, tx.Side, tx.Quantity, tx.Price)
+		return fmt.Sprintf("%s|%s|%s|%s|%.4f|%.2f", tx.AccountID, tx.TradeDate, tx.Symbol, tx.Side, math.Abs(tx.Quantity), tx.Price)
 	}
 	for _, tx := range flexTxs {
 		if seenTx[tx.TxID] {
 			continue
 		}
 		seenTx[tx.TxID] = true
+		if rawExec := extractIBKRRawExecID(tx); rawExec != "" {
+			seenRawExec[rawExec] = true
+		}
 		if sig := execSig(tx); sig != "" {
 			seenExecSig[sig] = true
 		}
@@ -442,13 +592,16 @@ func (c *Client) FetchTransactions(ctx context.Context, accountID string, start,
 		if seenTx[tx.TxID] {
 			continue
 		}
+		if rawExec := extractIBKRRawExecID(tx); rawExec != "" && seenRawExec[rawExec] {
+			continue
+		}
 		if sig := execSig(tx); sig != "" && seenExecSig[sig] {
 			continue
 		}
 		seenTx[tx.TxID] = true
 		out = append(out, tx)
 	}
-	return out, nil
+	return out
 }
 
 func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string) ([]domain.BrokerTransaction, error) {
@@ -460,28 +613,22 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 	if err := decodeJSONUseNumber(b, &rows); err != nil {
 		return nil, err
 	}
-	label := maskIBKR(accountID)
 	out := make([]domain.BrokerTransaction, 0, len(rows))
 	for _, r := range rows {
 		acct := strOr(r, "account")
 		if accountID != "" && acct != "" && acct != accountID {
 			continue
 		}
+		effAcct := accountID
+		if effAcct == "" {
+			effAcct = acct
+		}
+		effLabel := maskIBKR(effAcct)
 		execID := strOr(r, "execution_id")
 		if execID == "" {
 			continue
 		}
-		at := strings.ToUpper(strOr(r, "asset_class"))
-		if at == "" {
-			at = strings.ToUpper(strOr(r, "assetClass"))
-		}
-		if at == "" {
-			at = strings.ToUpper(strOr(r, "sec_type"))
-		}
-		if at == "" {
-			at = strings.ToUpper(strOr(r, "secType"))
-		}
-		if at != "" && at != "STK" && at != "ETF" && at != "EQUITY" {
+		if !isAllowedEquityAssetClass(extractAssetClass(r)) {
 			continue
 		}
 		side := strings.ToUpper(strOr(r, "side"))
@@ -508,11 +655,12 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 		if len(td) >= 10 {
 			td = td[:10]
 		}
+		orderID := firstNonEmptyStr(strOr(r, "order_id"), strOr(r, "orderId"), strOr(r, "order_ref"))
 		out = append(out, domain.BrokerTransaction{
 			TxID:         "ibkr:" + execID,
 			Broker:       "ibkr",
-			AccountID:    accountID,
-			AccountLabel: label,
+			AccountID:    effAcct,
+			AccountLabel: effLabel,
 			TxType:       "TRADE",
 			SubType:      "IBKR_EXEC",
 			Symbol:       strings.ToUpper(strOr(r, "symbol")),
@@ -522,8 +670,8 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 			Price:        px,
 			NetAmount:    math.Round(net*100) / 100,
 			Fees:         math.Round(fees*100) / 100,
-			Currency:     "USD",
-			OrderID:      strOr(r, "order_ref"),
+			Currency:     defaultCur(strOr(r, "currency")),
+			OrderID:      orderID,
 			TradeDate:    td,
 			TxTime:       txTime,
 			Description:  strOr(r, "company_name"),
@@ -546,14 +694,24 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 	if err := decodeJSONUseNumber(b, &payload); err != nil {
 		return nil, err
 	}
-	label := maskIBKR(accountID)
 	wantStatus := strings.ToUpper(strings.TrimSpace(status))
 	out := make([]domain.TradeOrder, 0, len(payload.Orders))
 	for _, r := range payload.Orders {
 		acct := strOr(r, "acct")
+		if acct == "" {
+			acct = strOr(r, "account")
+		}
 		if accountID != "" && acct != "" && acct != accountID {
 			continue
 		}
+		if !isAllowedEquityAssetClass(extractAssetClass(r)) {
+			continue
+		}
+		effAcct := acct
+		if effAcct == "" {
+			effAcct = accountID
+		}
+		effLabel := maskIBKR(effAcct)
 		st := mapIBKRStatus(strOr(r, "status"))
 		if wantStatus != "" && !strings.EqualFold(st, wantStatus) {
 			continue
@@ -574,8 +732,8 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 			OrderID:           strOr(r, "orderId"),
 			BrokerOrderID:     strOr(r, "orderId"),
 			Broker:            "ibkr",
-			AccountID:         acct,
-			Account:           label,
+			AccountID:         effAcct,
+			Account:           effLabel,
 			Symbol:            strings.ToUpper(strOr(r, "ticker")),
 			AssetType:         "EQUITY",
 			Side:              strings.ToUpper(strOr(r, "side")),
@@ -598,10 +756,58 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 	return out, nil
 }
 
+// normalizeIBKRSymbol canonicalizes ticker class separators (e.g. "BRK B", "BRK-B", "BRK/B" -> "BRK.B")
+// for exact case-insensitive contract matching.
+func normalizeIBKRSymbol(sym string) string {
+	u := strings.ToUpper(strings.TrimSpace(sym))
+	if u == "" {
+		return ""
+	}
+	u = strings.ReplaceAll(u, "-", ".")
+	u = strings.ReplaceAll(u, "/", ".")
+	parts := strings.Fields(u)
+	return strings.Join(parts, ".")
+}
+
+func extractAssetClass(m map[string]any) string {
+	ac := firstNonEmptyStr(
+		strOr(m, "assetClass"),
+		strOr(m, "asset_class"),
+		strOr(m, "secType"),
+		strOr(m, "sec_type"),
+		strOr(m, "securityType"),
+		strOr(m, "security_type"),
+		strOr(m, "assetCategory"),
+		strOr(m, "asset_category"),
+	)
+	if ac == "" {
+		if ct, ok := m["contract"].(map[string]any); ok {
+			ac = firstNonEmptyStr(
+				strOr(ct, "assetClass"),
+				strOr(ct, "asset_class"),
+				strOr(ct, "secType"),
+				strOr(ct, "sec_type"),
+				strOr(ct, "securityType"),
+				strOr(ct, "security_type"),
+			)
+		}
+	}
+	return strings.ToUpper(strings.TrimSpace(ac))
+}
+
+func isAllowedEquityAssetClass(ac string) bool {
+	ac = strings.ToUpper(strings.TrimSpace(ac))
+	return ac == "" || ac == "STK" || ac == "ETF" || ac == "EQUITY"
+}
+
 func (c *Client) resolveConid(ctx context.Context, symbol string) (int64, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	normSym := normalizeIBKRSymbol(sym)
+	if normSym == "" {
+		return 0, &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("无效的美股标的代码 %q", symbol)}
+	}
 	c.conidMu.RLock()
-	if id, ok := c.conids[sym]; ok {
+	if id, ok := c.conids[normSym]; ok {
 		c.conidMu.RUnlock()
 		return id, nil
 	}
@@ -624,19 +830,18 @@ func (c *Client) resolveConid(ctx context.Context, symbol string) (int64, error)
 		} `json:"sections"`
 	}
 	if err := decodeJSONUseNumber(b, &rows); err != nil || len(rows) == 0 {
-		return 0, fmt.Errorf("未在 IBKR 合约库找到美股标的 %s", sym)
+		return 0, &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("未在 IBKR 合约库找到美股标的 %s", sym)}
 	}
 	bestScore := -1
 	var bestID int64
 	for _, r := range rows {
+		if normalizeIBKRSymbol(r.Symbol) != normSym {
+			continue
+		}
 		rawID := strings.TrimSpace(fmt.Sprint(r.Conid))
 		id, err := strconv.ParseInt(rawID, 10, 64)
 		if err != nil || id <= 0 {
 			continue
-		}
-		score := 0
-		if strings.EqualFold(strings.TrimSpace(r.Symbol), sym) {
-			score += 100
 		}
 		hasSTK := false
 		hasUSExch := false
@@ -650,6 +855,10 @@ func (c *Client) resolveConid(ctx context.Context, symbol string) (int64, error)
 				}
 			}
 		}
+		if len(r.Sections) > 0 && !hasSTK {
+			continue
+		}
+		score := 100
 		if hasSTK || len(r.Sections) == 0 {
 			score += 40
 		}
@@ -662,10 +871,10 @@ func (c *Client) resolveConid(ctx context.Context, symbol string) (int64, error)
 		}
 	}
 	if bestID <= 0 {
-		return 0, fmt.Errorf("IBKR 返回无效 conid for %s", sym)
+		return 0, &APIError{Status: http.StatusBadRequest, Message: fmt.Sprintf("IBKR 合约库未找到与 %s 精确匹配的现货美股合约（已拒绝模糊匹配）", sym)}
 	}
 	c.conidMu.Lock()
-	c.conids[sym] = bestID
+	c.conids[normSym] = bestID
 	c.conidMu.Unlock()
 	return bestID, nil
 }

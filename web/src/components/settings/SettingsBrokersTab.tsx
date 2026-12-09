@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   Calculator,
@@ -33,6 +33,17 @@ import {
 } from '../ui/Primitives';
 import { SettingRow, SettingsGroup } from './SettingsAppearanceSection';
 import type { SettingsResponse } from '../../types/api';
+
+const CADENCE_FIELDS = [
+  ['poll_seconds_market', '盘中持仓轮询 (s)'],
+  ['poll_seconds_offhours', '休市持仓轮询 (s)'],
+  ['orders_poll_seconds', '成交轮询间隔 (s)'],
+  ['quote_seconds', '行情轮询间隔 (s)'],
+  ['reconcile_seconds', '自选校准间隔 (s)'],
+  ['debounce_seconds', '持仓防抖 (s)'],
+] as const;
+
+type CadenceKey = (typeof CADENCE_FIELDS)[number][0];
 
 export interface SettingsBrokersTabProps {
   state?: StateResponse;
@@ -80,6 +91,17 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
     is_loopback_callback: boolean;
   } | null>(null);
   const [schwabCallbackInput, setSchwabCallbackInput] = useState('');
+  const [cadenceDrafts, setCadenceDrafts] = useState<Partial<Record<CadenceKey, string>>>({});
+  const localCadenceEditRef = useRef(false);
+
+  useEffect(() => {
+    if (localCadenceEditRef.current) {
+      localCadenceEditRef.current = false;
+      return;
+    }
+    setCadenceDrafts({});
+  }, [form]);
+
   const trading = state?.status?.trading;
 
   return (
@@ -732,17 +754,17 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
                 <div className="p-4 sm:p-5 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>
                   <div className="eyebrow">后台轮询与防抖节拍 (秒)</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {(
-                      [
-                        ['poll_seconds_market', '盘中持仓轮询 (s)'],
-                        ['poll_seconds_offhours', '休市持仓轮询 (s)'],
-                        ['orders_poll_seconds', '成交轮询间隔 (s)'],
-                        ['quote_seconds', '行情轮询间隔 (s)'],
-                        ['reconcile_seconds', '自选校准间隔 (s)'],
-                        ['debounce_seconds', '持仓防抖 (s)'],
-                      ] as const
-                    ).map(([key, label]) => {
+                    {CADENCE_FIELDS.map(([key, label]) => {
                       const lim = settingsData.limits[key];
+                      const draftVal = cadenceDrafts[key];
+                      const displayVal = draftVal !== undefined ? draftVal : String(form[key]);
+                      const trimmed = displayVal.trim();
+                      const isPositiveInt = /^\d+$/.test(trimmed) && Number(trimmed) > 0;
+                      const outOfBounds =
+                        isPositiveInt &&
+                        lim !== undefined &&
+                        (Number(trimmed) < lim.min || Number(trimmed) > lim.max);
+                      const isInvalid = draftVal !== undefined && (!isPositiveInt || outOfBounds);
                       return (
                         <FieldBlock
                           key={key}
@@ -752,19 +774,34 @@ export const SettingsBrokersTab: React.FC<SettingsBrokersTabProps> = ({
                         >
                           <input
                             type="number"
+                            inputMode="numeric"
+                            step={1}
                             disabled={isDemo}
-                            min={lim?.min}
+                            min={lim?.min ?? 1}
                             max={lim?.max}
-                            value={form[key]}
+                            aria-invalid={isInvalid}
+                            value={displayVal}
                             onChange={(e) => {
                               const raw = e.target.value;
-                              if (raw === '') return;
-                              const parsed = Number(raw);
-                              if (Number.isFinite(parsed)) {
-                                setForm({ ...form, [key]: parsed });
+                              setCadenceDrafts((prev) => ({ ...prev, [key]: raw }));
+                              const clean = raw.trim();
+                              if (!/^\d+$/.test(clean)) return;
+                              const parsed = Number(clean);
+                              if (Number.isInteger(parsed) && parsed > 0) {
+                                localCadenceEditRef.current = true;
+                                setForm((prev) => (prev ? { ...prev, [key]: parsed } : prev));
                               }
                             }}
+                            onBlur={() => {
+                              setCadenceDrafts((prev) => {
+                                if (!(key in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[key];
+                                return next;
+                              });
+                            }}
                             className="field num disabled:opacity-50"
+                            style={isInvalid ? { borderColor: 'var(--status-danger)' } : undefined}
                           />
                         </FieldBlock>
                       );

@@ -234,9 +234,22 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 			},
 		},
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := conn.WriteJSON(map[string]any{"requests": subReqs}); err != nil {
+	var writeMu sync.Mutex
+	writeJSON := func(payload any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteJSON(payload)
+	}
+	if err := writeJSON(map[string]any{"requests": subReqs}); err != nil {
 		return fmt.Errorf("wss subs: %w", err)
+	}
+
+	subscribed := make(map[string]bool, len(syms))
+	for _, sym := range syms {
+		if u := strings.ToUpper(strings.TrimSpace(sym)); u != "" {
+			subscribed[u] = true
+		}
 	}
 
 	doneCh := make(chan struct{})
@@ -248,6 +261,66 @@ func (s *Streamer) connectOnce(ctx context.Context) error {
 		case <-doneCh:
 		}
 	}()
+
+	// Periodically reconcile newly added holdings/symbols via LEVELONE_EQUITIES ADD
+	// so newly opened positions start receiving live ticks without waiting for a reconnect.
+	if s.cb.Symbols != nil {
+		go func() {
+			ticker := time.NewTicker(60 * time.Second)
+			defer ticker.Stop()
+			reqSeq := 10
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-doneCh:
+					return
+				case <-ticker.C:
+					if len(subscribed) >= 80 {
+						continue
+					}
+					nextSyms := s.cb.Symbols(ctx)
+					var toAdd []string
+					for _, rawSym := range nextSyms {
+						u := strings.ToUpper(strings.TrimSpace(rawSym))
+						if u == "" || subscribed[u] {
+							continue
+						}
+						if len(subscribed)+len(toAdd) >= 80 {
+							break
+						}
+						toAdd = append(toAdd, u)
+					}
+					if len(toAdd) == 0 {
+						continue
+					}
+					reqSeq++
+					addReq := map[string]any{
+						"requests": []map[string]any{
+							{
+								"service":                "LEVELONE_EQUITIES",
+								"requestid":              fmt.Sprintf("%d", reqSeq),
+								"command":                "ADD",
+								"SchwabClientCustomerId": pref.CustomerID,
+								"SchwabClientCorrelId":   pref.CorrelID,
+								"parameters": map[string]any{
+									"keys":   strings.Join(toAdd, ","),
+									"fields": "0,1,2,3,8,12",
+								},
+							},
+						},
+					}
+					if err := writeJSON(addReq); err != nil {
+						slog.Debug("schwab streamer dynamic ADD failed", "err", err)
+						return
+					}
+					for _, u := range toAdd {
+						subscribed[u] = true
+					}
+				}
+			}
+		}()
+	}
 
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))

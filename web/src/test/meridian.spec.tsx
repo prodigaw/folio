@@ -402,7 +402,75 @@ describe('Meridian Private Bank UI upgrades', () => {
 
     expect(screen.getByRole('tab', { name: '税损收割' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('tax-harvest-panel')).toBeInTheDocument();
+    expect((screen.getByLabelText('短期税率') as HTMLInputElement).value).toBe('20');
+    expect((screen.getByLabelText('长期税率') as HTMLInputElement).value).toBe('20');
     expect(await screen.findByText('已确认：暂无需要收割的浮亏税批')).toBeInTheDocument();
+
+    unmount();
+    vi.restoreAllMocks();
+  });
+
+  it('renders CN_NRA_W8BEN dividend tax breakdown and tax_warnings in LedgerPage dividends tab', async () => {
+    vi.spyOn(api, 'ledgerTaxLots').mockResolvedValue({
+      method: 'hifo',
+      open_lots: [],
+      realized_trades: [],
+      summary: {
+        method: 'hifo',
+        total_realized_pl: 0,
+        short_term_pl: 0,
+        long_term_pl: 0,
+        total_trades: 0,
+        win_count: 0,
+        loss_count: 0,
+        win_rate_pct: null,
+        profit_factor: null,
+        avg_win: 0,
+        avg_loss: 0,
+        total_fees: 0,
+        net_deposits: 0,
+        dividends_cash: 0,
+        margin_interest: 0,
+        monthly: [],
+        by_symbol: [],
+      },
+    });
+    vi.spyOn(api, 'ledgerDividends').mockResolvedValue({
+      received_total: 900,
+      projected_annual: 1000,
+      projected_45d: 150,
+      portfolio_yield: 2.5,
+      tax_profile: 'CN_NRA_W8BEN',
+      est_us_withholding: 100,
+      est_cn_top_up_tax: 100,
+      est_net_annual_after_tax: 800,
+      est_net_yield_pct: 2.0,
+      tax_warnings: ['检测到 MLP/PTP 标的 EPD 可能触发 37% 预扣税与 10% 卖出预扣'],
+      monthly: [],
+      received: [],
+      upcoming_45d: [],
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/ledger?tab=dividends']}>
+          <PreferencesProvider>
+            <WorkspaceLayoutProvider>
+              <LedgerPage isDemo={true} canTrade={false} />
+            </WorkspaceLayoutProvider>
+          </PreferencesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const breakdown = await screen.findByTestId('dividend-tax-breakdown');
+    expect(breakdown).toHaveTextContent('CN NRA / W-8BEN (综合 20%)');
+    expect(breakdown).toHaveTextContent('-$100.00');
+    expect(breakdown).toHaveTextContent('$800.00');
+    expect(breakdown).toHaveTextContent('税后净股息率 2.00%');
+    expect(screen.getByText('异常税负预警')).toBeInTheDocument();
+    expect(screen.getByText(/检测到 MLP\/PTP 标的 EPD/)).toBeInTheDocument();
 
     unmount();
     vi.restoreAllMocks();

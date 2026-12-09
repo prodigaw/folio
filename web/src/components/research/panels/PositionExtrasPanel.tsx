@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type { SymbolExecutionsResponse } from '../../../types/api';
 import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../../utils/format';
-import { Badge, Card, EmptyState } from '../../ui/Primitives';
+import { Badge, Card, EmptyState, QueryErrorPanel, Skeleton } from '../../ui/Primitives';
 
 /* -------------------------------------------------------------------------- */
 /*  Tab: 持仓 — Open HIFO Tax Lots & Historical Executions                     */
@@ -10,9 +10,13 @@ import { Badge, Card, EmptyState } from '../../ui/Primitives';
 export const PositionExtrasPanel: React.FC<{
   symbol: string;
   execData?: SymbolExecutionsResponse;
+  execLoading?: boolean;
+  execError?: boolean;
+  execErrObj?: unknown;
+  onRetryExec?: () => void;
   lastPx: number | null;
   privacy: boolean;
-}> = ({ symbol, execData, lastPx, privacy }) => {
+}> = ({ symbol, execData, execLoading = false, execError = false, execErrObj, onRetryExec, lastPx, privacy }) => {
   const openLots = execData?.open_lots ?? [];
   const markers = useMemo(() => {
     const raw = execData?.markers ?? [];
@@ -36,7 +40,11 @@ export const PositionExtrasPanel: React.FC<{
           ) : undefined
         }
       >
-        {openLots.length === 0 ? (
+        {execError && !execData ? (
+          <QueryErrorPanel title="税批明细加载失败" error={execErrObj} onRetry={onRetryExec} compact />
+        ) : execLoading ? (
+          <Skeleton className="h-36" />
+        ) : openLots.length === 0 ? (
           <EmptyState compact title="当前无未平仓税务批次" />
         ) : (
           <div className="divide-y border-t text-xs">
@@ -85,7 +93,11 @@ export const PositionExtrasPanel: React.FC<{
         title={`${symbol} 历史买卖成交记录`}
         subtitle="已自动同步标注至行情 K 线图 B/S 信号点"
       >
-        {markers.length === 0 ? (
+        {execError && !execData ? (
+          <QueryErrorPanel title="成交记录加载失败" error={execErrObj} onRetry={onRetryExec} compact />
+        ) : execLoading ? (
+          <Skeleton className="h-36" />
+        ) : markers.length === 0 ? (
           <EmptyState compact title="暂无该标的的历史买卖成交记录" />
         ) : (
           <div className="divide-y border-t text-xs">

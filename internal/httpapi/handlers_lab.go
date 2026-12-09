@@ -71,11 +71,7 @@ func (s *Server) handleSaveWorkspaceLayout(w http.ResponseWriter, r *http.Reques
 		Layout json.RawMessage `json:"layout"`
 	}
 	if err := DecodeJSON(r, maxLayoutBytes+4096, &body); err != nil {
-		status := http.StatusBadRequest
-		if err == ErrBodyTooLarge {
-			status = http.StatusRequestEntityTooLarge
-		}
-		WriteError(w, status, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	trimmed := strings.TrimSpace(string(body.Layout))
@@ -142,7 +138,7 @@ func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	var req domain.RebalanceRequest
 	if err := DecodeJSON(r, 64*1024, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	if req.Account == "" {
@@ -193,7 +189,7 @@ func (s *Server) handleLabStressTest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLabOptionOverlay(w http.ResponseWriter, r *http.Request) {
 	var req domain.OptionOverlayRequest
 	if err := DecodeJSON(r, 16*1024, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	strat := strings.ToUpper(strings.TrimSpace(req.Strategy))
@@ -266,7 +262,7 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSaveAlert(w http.ResponseWriter, r *http.Request) {
 	var rec sqlite.AlertRuleRecord
 	if err := DecodeJSON(r, 32*1024, &rec); err != nil {
-		WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		WriteDecodeJSONError(w, err)
 		return
 	}
 	saved, err := s.alertSvc.SaveRule(r.Context(), rec)

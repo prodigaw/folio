@@ -39,7 +39,7 @@ func (s *Store) RecordEquitySnapshots(ctx context.Context, snap domain.EquitySna
 				priced_count = excluded.priced_count,
 				total_count = excluded.total_count,
 				coverage_ratio = excluded.coverage_ratio,
-				net_cash_flow = excluded.net_cash_flow,
+				net_cash_flow = CASE WHEN CAST(excluded.net_cash_flow AS REAL) <> 0 THEN excluded.net_cash_flow ELSE equity_snapshots.net_cash_flow END,
 				updated_at = excluded.updated_at
 		`
 		mv := fmt.Sprintf("%.2f", snap.MarketValue)
@@ -163,6 +163,9 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 	case "1y":
 		gran = "daily"
 		sinceDay = now.AddDate(-1, 0, 0).Format("2006-01-02")
+	case "all":
+		gran = "daily"
+		sinceDay = ""
 	default:
 		gran = "daily"
 		if daysFallback <= 0 {
@@ -225,6 +228,14 @@ func (s *Store) querySnapshotsWindow(ctx context.Context, gran string, sinceTS i
 			WHERE granularity = 'intraday' AND ts >= ?
 			ORDER BY ts ASC
 		`, sinceTS)
+	} else if sinceDay == "" {
+		rows, err = s.reader.QueryContext(ctx, `
+			SELECT granularity, bucket_key, day, ts, market_value, cost_basis, unrealized_pl,
+			       day_change, cash_total, total_nav, priced_count, total_count, coverage_ratio, net_cash_flow
+			FROM equity_snapshots
+			WHERE granularity = 'daily'
+			ORDER BY day ASC
+		`)
 	} else {
 		rows, err = s.reader.QueryContext(ctx, `
 			SELECT granularity, bucket_key, day, ts, market_value, cost_basis, unrealized_pl,

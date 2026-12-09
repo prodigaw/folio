@@ -559,10 +559,12 @@ export const OrderTicketDrawer: React.FC<{
                             setQuantity(String(qPreset));
                             invalidatePrev();
                           }}
-                          className="press num rounded-full h-7 px-2.5 text-[11.5px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                          className={`press num rounded-full h-7 px-2.5 text-[11.5px] font-semibold cursor-pointer transition-colors ${
+                            Number(quantity) === qPreset
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--surface-hover)]'
+                              : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                          }`}
                           style={{
-                            backgroundColor: Number(quantity) === qPreset ? 'var(--accent-soft)' : 'var(--surface)',
-                            color: Number(quantity) === qPreset ? 'var(--accent)' : 'var(--text-secondary)',
                             boxShadow:
                               Number(quantity) === qPreset
                                 ? 'inset 0 0 0 1px var(--accent-border)'
@@ -586,10 +588,8 @@ export const OrderTicketDrawer: React.FC<{
                                 invalidatePrev();
                               }}
                               title="按当前账户购买力测算最大可买股数"
-                              className="press num rounded-full h-7 px-2.5 text-[11.5px] font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                              className="press num rounded-full h-7 px-2.5 text-[11.5px] font-semibold cursor-pointer bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                               style={{
-                                backgroundColor: 'var(--surface-subtle)',
-                                color: 'var(--text-secondary)',
                                 boxShadow: 'inset 0 0 0 1px var(--border)',
                               }}
                             >
@@ -619,9 +619,8 @@ export const OrderTicketDrawer: React.FC<{
                               setQuantity(String(qVal));
                               invalidatePrev();
                             }}
-                            className="press rounded-full h-8 px-3.5 text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                            className="press rounded-full h-8 px-3.5 text-xs font-semibold cursor-pointer bg-[var(--surface)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
                             style={{
-                              backgroundColor: 'var(--surface)',
                               boxShadow: 'inset 0 0 0 1px var(--border)',
                             }}
                           >
@@ -705,8 +704,8 @@ export const OrderTicketDrawer: React.FC<{
                           setCashAmount(String(amt));
                           invalidatePrev();
                         }}
-                        className="press num rounded-full h-8 px-3.5 text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
-                        style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}
+                        className="press num rounded-full h-8 px-3.5 text-xs font-semibold cursor-pointer bg-[var(--surface)] hover:bg-[var(--surface-hover)]"
+                        style={{ boxShadow: 'inset 0 0 0 1px var(--border)' }}
                       >
                         ${amt.toLocaleString('en-US')}
                       </button>

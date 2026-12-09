@@ -423,16 +423,12 @@ export const EquityCurveChart: React.FC<{
                   type="button"
                   onClick={() => onRangeChange(r.key)}
                   title={r.desc}
-                  style={
+                  style={active ? { boxShadow: 'var(--shadow-thumb)' } : undefined}
+                  className={`press rounded-[7.5px] px-3.5 sm:px-4 min-w-[50px] h-7.5 text-[12.5px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
                     active
-                      ? {
-                          backgroundColor: 'var(--surface-raised)',
-                          color: 'var(--text)',
-                          boxShadow: 'var(--shadow-thumb)',
-                        }
-                      : { color: 'var(--text-muted)' }
-                  }
-                  className="press rounded-[7.5px] px-3.5 sm:px-4 min-w-[50px] h-7.5 text-[12.5px] font-semibold transition-all cursor-pointer whitespace-nowrap hover:text-[var(--text)]"
+                      ? 'bg-[var(--surface-raised)] text-[var(--text)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
                 >
                   {r.label}
                 </button>
@@ -464,14 +460,14 @@ export const EquityCurveChart: React.FC<{
                     onClick={() => setShowComposition(!showComposition)}
                     style={
                       showComposition
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : {
-                            backgroundColor: 'var(--surface-subtle)',
-                            color: 'var(--text-muted)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }
+                        ? undefined
+                        : { boxShadow: 'inset 0 0 0 1px var(--border)' }
                     }
-                    className="press inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
+                    className={`press inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer ${
+                      showComposition
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] hover:brightness-105'
+                        : 'bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                    }`}
                     title="叠加展示持仓市值曲线与现金安全垫分层"
                   >
                     <Layers className="h-3.5 w-3.5" />
@@ -483,14 +479,14 @@ export const EquityCurveChart: React.FC<{
                     onClick={() => setShowCostLine(!showCostLine)}
                     style={
                       showCostLine
-                        ? { backgroundColor: 'var(--status-warning-soft)', color: 'var(--status-warning)' }
-                        : {
-                            backgroundColor: 'var(--surface-subtle)',
-                            color: 'var(--text-muted)',
-                            boxShadow: 'inset 0 0 0 1px var(--border)',
-                          }
+                        ? undefined
+                        : { boxShadow: 'inset 0 0 0 1px var(--border)' }
                     }
-                    className="press inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
+                    className={`press inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer ${
+                      showCostLine
+                        ? 'bg-[var(--status-warning-soft)] text-[var(--status-warning)] hover:brightness-105'
+                        : 'bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                    }`}
                     title="叠加展示含现金总成本基准线"
                   >
                     <span>成本线</span>
@@ -501,20 +497,16 @@ export const EquityCurveChart: React.FC<{
               <button
                 type="button"
                 onClick={() => setShowExtrema(!showExtrema)}
-                style={
+                style={{
+                  boxShadow: showExtrema
+                    ? 'inset 0 0 0 1px var(--border-strong)'
+                    : 'inset 0 0 0 1px var(--border)',
+                }}
+                className={`press hidden sm:inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer ${
                   showExtrema
-                    ? {
-                        backgroundColor: 'var(--surface-raised)',
-                        color: 'var(--text)',
-                        boxShadow: 'inset 0 0 0 1px var(--border-strong)',
-                      }
-                    : {
-                        backgroundColor: 'var(--surface-subtle)',
-                        color: 'var(--text-muted)',
-                        boxShadow: 'inset 0 0 0 1px var(--border)',
-                      }
-                }
-                className="press hidden sm:inline-flex items-center gap-1 rounded-full px-3 h-8 text-xs font-semibold transition-colors cursor-pointer hover:text-[var(--text)]"
+                    ? 'bg-[var(--surface-raised)] text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                    : 'bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                }`}
                 title="显示区间最高与最低净值标记"
               >
                 <span>极值</span>

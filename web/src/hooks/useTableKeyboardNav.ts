@@ -13,6 +13,13 @@ function isTypingTarget(el: EventTarget | null): boolean {
   );
 }
 
+function isInsideInteractiveControl(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const matched = el.closest('button, a[href], [role="button"], [role="menuitem"], [role="option"], summary');
+  if (!matched) return false;
+  return matched.tagName !== 'TR';
+}
+
 export interface UseTableKeyboardNavOptions<T> {
   items: T[];
   getKey: (item: T) => string;
@@ -121,6 +128,10 @@ export function useTableKeyboardNav<T>({
       const activeItem = activeIndex >= 0 ? items[activeIndex] : undefined;
       if (!activeItem) return;
 
+      if ((e.key === ' ' || e.key === 'Enter') && isInsideInteractiveControl(e.target)) {
+        return;
+      }
+
       if (e.key === ' ' && onQuickPeek) {
         e.preventDefault();
         onQuickPeek(activeItem);
@@ -139,7 +150,11 @@ export function useTableKeyboardNav<T>({
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      if (gTimerRef.current) window.clearTimeout(gTimerRef.current);
+      gChordRef.current = false;
+      if (gTimerRef.current) {
+        window.clearTimeout(gTimerRef.current);
+        gTimerRef.current = null;
+      }
     };
   }, [enabled, items, activeIndex, onQuickPeek, onOpenResearch, onBuy, onSell, scrollIndexIntoView]);
 

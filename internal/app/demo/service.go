@@ -2,6 +2,7 @@ package demo
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"sort"
 	"strconv"
@@ -35,15 +36,39 @@ type Service struct {
 	quoteCacheAt time.Time
 	failUntil    time.Time
 	refreshing   bool
+
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 func NewService(cfgMgr *config.Manager, clock *domain.MarketClock, mm *moomoo.RestClient) *Service {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Service{
 		cfgMgr:     cfgMgr,
 		clock:      clock,
 		moomooCli:  mm,
 		quoteCache: map[string]domain.Quote{},
+		bgCtx:      bgCtx,
+		bgCancel:   bgCancel,
 	}
+}
+
+// Close cancels and waits for all detached background quote refresh goroutines.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.bgMu.Lock()
+	s.bgClosed = true
+	cancel := s.bgCancel
+	s.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.bgWG.Wait()
 }
 
 // BasePositions returns multi-broker (Schwab whole-share + IBKR fractional) US holdings.
@@ -310,24 +335,39 @@ func (s *Service) triggerBackgroundRefresh(parentCtx context.Context) {
 	if s.cfgMgr.IsMock() || s.moomooCli == nil || !s.moomooCli.Enabled() {
 		return
 	}
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return
+	}
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		return
+	}
+	baseCtx := s.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	s.mu.Lock()
 	if s.refreshing || time.Now().Before(s.failUntil) {
 		s.mu.Unlock()
+		s.bgMu.Unlock()
 		return
 	}
 	s.refreshing = true
 	s.mu.Unlock()
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
 
 	go func() {
+		defer s.bgWG.Done()
 		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("demo quote refresh panicked", "panic", rec)
+			}
 			s.mu.Lock()
 			s.refreshing = false
 			s.mu.Unlock()
 		}()
-		baseCtx := parentCtx
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
 		fetchCtx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
 		defer cancel()
 
@@ -508,7 +548,11 @@ func (s *Service) EquityCurve(ctx context.Context, rangeKey, benchmarkSym string
 		if rangeKey == "1d" || rangeKey == "1w" {
 			benchBars = quotes.GenerateMockIntradayBenchmarkBars(benchmarkSym, rangeKey, rows)
 		} else {
-			benchBars = quotes.GenerateMockBenchmarkBars(benchmarkSym, 260)
+			benchDays := 260
+			if rangeKey == "all" {
+				benchDays = 400
+			}
+			benchBars = quotes.GenerateMockBenchmarkBars(benchmarkSym, benchDays)
 		}
 	}
 	metrics := domain.ComputeEquityMetricsWithBenchmark(rangeKey, rows, benchmarkSym, benchBars)
@@ -556,6 +600,9 @@ func BuildSyntheticCurve(rangeKey string, curMV, curCost, curCash float64, nowET
 		step = 24 * time.Hour
 	case "1y":
 		count = 252
+		step = 24 * time.Hour
+	case "all":
+		count = 365
 		step = 24 * time.Hour
 	default:
 		count = 90

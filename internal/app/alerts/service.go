@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -162,6 +163,9 @@ func (s *Service) SaveRule(ctx context.Context, r sqlite.AlertRuleRecord) (sqlit
 	if math.IsNaN(r.Threshold) || math.IsInf(r.Threshold, 0) {
 		return sqlite.AlertRuleRecord{}, fmt.Errorf("告警阈值必须为有效数字")
 	}
+	if (r.Kind == "PRICE_ABOVE" || r.Kind == "PRICE_BELOW") && r.Threshold <= 0 {
+		return sqlite.AlertRuleRecord{}, fmt.Errorf("价格告警阈值必须大于 0")
+	}
 	r.Symbol = strings.ToUpper(strings.TrimSpace(r.Symbol))
 	if r.Kind != "DRAWDOWN_EXCEEDS" && r.Kind != "MARGIN_BUFFER_BELOW" {
 		if r.Symbol == "" {
@@ -292,7 +296,9 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 		}
 
 		// Record cooldown timestamp under evalMu before releasing the lock for external webhook I/O.
-		_ = s.store.MarkAlertTriggered(ctx, r.ID, nowISO)
+		if err := s.store.MarkAlertTriggered(ctx, r.ID, nowISO); err != nil {
+			slog.Warn("mark alert triggered failed", "rule_id", r.ID, "err", err)
+		}
 		pending = append(pending, pendingFire{rule: r, val: val, msg: msg})
 	}
 	s.evalMu.Unlock()
@@ -339,17 +345,23 @@ func evaluateSingleRule(
 ) (bool, float64, string) {
 	sym := strings.ToUpper(r.Symbol)
 	var price, dayPct float64
+	hasDayPct := false
 	if pos, ok := posBySym[sym]; ok {
-		if pos.LastPrice != nil {
+		if pos.LastPrice != nil && *pos.LastPrice > 0 {
 			price = *pos.LastPrice
 		}
 		if pos.DayChangePct != nil {
 			dayPct = *pos.DayChangePct
+			hasDayPct = true
 		}
-	} else if q, ok := quotes[sym]; ok && q.LastPrice != nil {
-		price = domain.Float64(*q.LastPrice, 4)
-		if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
+	}
+	if q, ok := quotes[sym]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+		if price <= 0 {
+			price = domain.Float64(*q.LastPrice, 4)
+		}
+		if !hasDayPct && q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
 			dayPct = domain.Float64(q.LastPrice.Sub(*q.PrevClose).Div(*q.PrevClose).Mul(domain.Hundred), 2)
+			hasDayPct = true
 		}
 	}
 
@@ -363,11 +375,11 @@ func evaluateSingleRule(
 			return true, price, fmt.Sprintf("价格下破告警：%s 现价 $%.2f ≤ 阈值 $%.2f", sym, price, r.Threshold)
 		}
 	case "DAY_CHG_ABOVE":
-		if price > 0 && dayPct >= r.Threshold {
+		if price > 0 && hasDayPct && dayPct >= r.Threshold {
 			return true, dayPct, fmt.Sprintf("单日涨幅异动：%s 今日 %+.2f%% ≥ 阈值 +%.2f%%", sym, dayPct, r.Threshold)
 		}
 	case "DAY_CHG_BELOW":
-		if price > 0 && dayPct <= -absFloat(r.Threshold) {
+		if price > 0 && hasDayPct && dayPct <= -absFloat(r.Threshold) {
 			return true, dayPct, fmt.Sprintf("单日跌幅告警：%s 今日 %.2f%% ≤ 阈值 -%.2f%%", sym, dayPct, absFloat(r.Threshold))
 		}
 	case "DRAWDOWN_EXCEEDS":

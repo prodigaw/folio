@@ -27,6 +27,13 @@ export interface ScopedPortfolioView {
   portfolio: PortfolioSummary;
 }
 
+function formatScopedQuantityText(qty: number): string {
+  if (!Number.isFinite(qty)) return '0';
+  const rounded = Math.round(qty * 1e6) / 1e6;
+  if (Object.is(rounded, -0) || rounded === 0) return '0';
+  return rounded.toFixed(6).replace(/\.?0+$/, '');
+}
+
 export function computeWeightedBeta(positions: AggregatedPosition[]): number | null {
   let num = 0;
   let den = 0;
@@ -36,7 +43,8 @@ export function computeWeightedBeta(positions: AggregatedPosition[]): number | n
     if (
       typeof beta === 'number' &&
       Number.isFinite(beta) &&
-      beta > 0 &&
+      beta > -5 &&
+      beta < 5 &&
       typeof mv === 'number' &&
       Number.isFinite(mv) &&
       mv > 0
@@ -163,7 +171,10 @@ export function scopePortfolio(
       account: lotAccounts || p.account,
       brokers: lotBrokers.length > 0 ? lotBrokers : p.brokers,
       quantity: qty,
-      quantity_text: matchingLots.length === 1 ? matchingLots[0].quantity_text || String(qty) : String(qty),
+      quantity_text:
+        matchingLots.length === 1
+          ? matchingLots[0].quantity_text || formatScopedQuantityText(qty)
+          : formatScopedQuantityText(qty),
       avg_cost: avgCost,
       cost_basis: cost,
       market_value: mv,
@@ -187,12 +198,48 @@ export function scopePortfolio(
 
   let cash = 0;
   const details = portfolio.account_details ?? [];
+  const matchedDetails =
+    details.length > 0
+      ? details.filter((d) => {
+          if (acctQuery && d.account_label !== acctQuery && d.account_id !== acctQuery) return false;
+          if (brokerQuery && (d.broker || '').toLowerCase() !== brokerQuery) return false;
+          return true;
+        })
+      : [];
+
+  const allowedAccountKeys = new Set<string>();
+  for (const d of matchedDetails) {
+    if (d.account_label) allowedAccountKeys.add(d.account_label);
+    if (d.account_id) allowedAccountKeys.add(d.account_id);
+  }
+  if (details.length === 0) {
+    if (acctQuery && !brokerQuery) {
+      allowedAccountKeys.add(acctQuery);
+    } else {
+      for (const p of positions) {
+        for (const lot of p.lots ?? []) {
+          if (lot.account) allowedAccountKeys.add(lot.account);
+          if (lot.account_id) allowedAccountKeys.add(lot.account_id);
+        }
+      }
+    }
+  } else if (matchedDetails.length === 0 && acctQuery && !brokerQuery) {
+    allowedAccountKeys.add(acctQuery);
+  }
+
+  const scopedByAccount: Record<string, number> = {};
+  for (const [acctKey, amt] of Object.entries(portfolio.cash_detail?.by_account ?? {})) {
+    if (allowedAccountKeys.has(acctKey)) {
+      scopedByAccount[acctKey] = amt;
+    }
+  }
+  const hasScopedByAccount = Object.keys(scopedByAccount).length > 0;
+  const scopedByAccountTotal = Object.values(scopedByAccount).reduce(
+    (acc, v) => acc + (Number.isFinite(v) ? v : 0),
+    0
+  );
+
   if (details.length > 0) {
-    const matchedDetails = details.filter((d) => {
-      if (acctQuery && d.account_label !== acctQuery && d.account_id !== acctQuery) return false;
-      if (brokerQuery && (d.broker || '').toLowerCase() !== brokerQuery) return false;
-      return true;
-    });
     if (matchedDetails.length > 0) {
       cash = matchedDetails.reduce((acc, d) => acc + (d.cash ?? 0), 0);
     } else if (acctQuery && !brokerQuery) {
@@ -200,7 +247,19 @@ export function scopePortfolio(
     }
   } else if (acctQuery && !brokerQuery) {
     cash = portfolio.cash_detail?.by_account?.[acctQuery] ?? 0;
+  } else if (hasScopedByAccount) {
+    cash = scopedByAccountTotal;
   }
+
+  const scopedCashDetail = portfolio.cash_detail
+    ? {
+        ...portfolio.cash_detail,
+        total: hasScopedByAccount ? scopedByAccountTotal : cash,
+        by_account: scopedByAccount,
+      }
+    : portfolio.cash_detail;
+
+  const scopedAccounts = (portfolio.accounts ?? []).filter((name) => allowedAccountKeys.has(name));
 
   const total = mvSum + cash;
   const dayChg = positions.reduce((acc, p) => acc + (p.day_change ?? 0), 0);
@@ -233,12 +292,15 @@ export function scopePortfolio(
     day_change: dayChg,
     day_change_pct: dayPct,
     cash,
+    cash_detail: scopedCashDetail,
     total_assets: total,
     annual_dividend: annualDiv,
     monthly_dividend: monthlyDiv,
     portfolio_yield: yieldPct,
     top5_concentration: top5,
     portfolio_beta: weightedBeta,
+    accounts: scopedAccounts,
+    account_details: portfolio.account_details ? matchedDetails : undefined,
     positions,
   };
 

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Coins,
+  Download,
   FileSpreadsheet,
   ListOrdered,
   RefreshCw,
@@ -25,11 +26,13 @@ import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } f
 import { scopePortfolio } from '../utils/portfolioScope';
 import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
+import { buildAnnualTaxSummaryCsv, DividendTaxBreakdownBar } from '../components/tax/DividendTaxBreakdownBar';
 import { TaxHarvestPanel } from '../components/tax/TaxHarvestPanel';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -99,7 +102,7 @@ export const LedgerPage: React.FC<{
     ledgerMethod,
     accountScope,
     days,
-    tab === 'tax_lots' || editMode
+    true
   );
   const {
     data: txData,
@@ -121,6 +124,30 @@ export const LedgerPage: React.FC<{
     accountScope,
     tab === 'dividends' || editMode
   );
+
+  const curMonth = new Date().getMonth() + 1;
+  const inCnFilingWindow = curMonth >= 3 && curMonth <= 6;
+  const prevTaxYear = new Date().getFullYear() - 1;
+
+  const handleExportTaxCsv = () => {
+    const csv = buildAnnualTaxSummaryCsv({
+      summary: lotsData?.summary,
+      divData,
+      method: ledgerMethod,
+      accountScope,
+      year: inCnFilingWindow ? prevTaxYear : new Date().getFullYear(),
+    });
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `folio-cn-tax-summary-${inCnFilingWindow ? prevTaxYear : new Date().getFullYear()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 3000);
+    toast('已导出 CN 年度报税汇总 CSV（含 20% 利得税与 10% 预扣/补缴估算）', 'success');
+  };
 
   const handleSyncTx = async () => {
     setSyncingTx(true);
@@ -179,6 +206,8 @@ export const LedgerPage: React.FC<{
       case 'ledger_kpis': {
         const winRate =
           summary?.win_rate_pct !== null && summary?.win_rate_pct !== undefined ? summary.win_rate_pct : null;
+        const totalRealized = summary?.total_realized_pl ?? 0;
+        const estCnCapGainsTax = Math.max(0, totalRealized) * 0.2;
         return (
           <section className="metric-ribbon grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 overflow-hidden">
             {/* Hero Realized P&L */}
@@ -191,15 +220,20 @@ export const LedgerPage: React.FC<{
                 className="num text-[28px] sm:text-[32px] font-semibold tracking-tight leading-none"
                 style={{ color: directionColor(summary?.total_realized_pl) }}
               >
-                {fmtMoney(summary?.total_realized_pl ?? 0, privacy, true)}
+                {fmtMoney(totalRealized, privacy, true)}
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                <span className="num">已平仓 {summary?.total_trades ?? 0} 笔</span>
-                {summary && summary.total_trades > 0 && (
-                  <span className="num">
-                    · {summary.win_count} 盈 / {summary.loss_count} 亏
-                  </span>
-                )}
+              <div className="space-y-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="num">已平仓 {summary?.total_trades ?? 0} 笔</span>
+                  {summary && summary.total_trades > 0 && (
+                    <span className="num">
+                      · {summary.win_count} 盈 / {summary.loss_count} 亏
+                    </span>
+                  )}
+                </div>
+                <div className="num text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  CN 20% 预计利得税参考：{fmtMoney(estCnCapGainsTax, privacy)}
+                </div>
               </div>
             </div>
 
@@ -314,6 +348,7 @@ export const LedgerPage: React.FC<{
                               tabIndex={0}
                               onClick={() => setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }))}
                               onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
                                   setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }));
@@ -370,6 +405,7 @@ export const LedgerPage: React.FC<{
                               tr.matched_lots.map((ml) => (
                                 <tr
                                   key={`${tr.tx_id}-${ml.lot_id}`}
+                                  data-expanded-sub="true"
                                   style={{ backgroundColor: 'var(--surface-subtle)' }}
                                 >
                                   <td
@@ -476,10 +512,8 @@ export const LedgerPage: React.FC<{
                             <button
                               type="button"
                               onClick={() => setExpandedTrade((p) => ({ ...p, [tr.tx_id]: !p[tr.tx_id] }))}
-                              className="press w-full flex items-center justify-between h-8 px-3 rounded-[var(--radius-control)] text-xs font-semibold cursor-pointer hover:bg-[var(--surface-hover)]"
+                              className="press w-full flex items-center justify-between h-8 px-3 rounded-[var(--radius-control)] text-xs font-semibold cursor-pointer bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors"
                               style={{
-                                backgroundColor: 'var(--surface-subtle)',
-                                color: 'var(--text-secondary)',
                                 boxShadow: 'inset 0 0 0 1px var(--border)',
                               }}
                             >
@@ -546,7 +580,9 @@ export const LedgerPage: React.FC<{
               </Button>
             }
           >
-            {lotsLoading ? (
+            {lotsError && !lotsData ? (
+              <QueryErrorPanel title="未平仓税务批次加载失败" error={lotsErrObj} onRetry={refetchLots} />
+            ) : lotsLoading ? (
               <Skeleton className="h-56" />
             ) : openLots.length === 0 ? (
               <EmptyState title="暂无未平仓税务批次" />
@@ -571,6 +607,7 @@ export const LedgerPage: React.FC<{
                           onClick={() => navigate(`/research/${encodeURIComponent(l.symbol)}`)}
                           tabIndex={0}
                           onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
                               navigate(`/research/${encodeURIComponent(l.symbol)}`);
@@ -825,7 +862,7 @@ export const LedgerPage: React.FC<{
           <Card
             icon={<Coins className="h-4 w-4" />}
             title={widget.title || '股息入账与未来 45 天预计派息'}
-            subtitle={widget.subtitle || '真实到账现金分红与持仓除息日程跟踪'}
+            subtitle={widget.subtitle || '真实到账现金分红、税后净到手拆解与持仓除息日程跟踪'}
           >
             <div className="space-y-5">
               {/* De-cardified 4-Column Hairline Dividend KPI Strip */}
@@ -842,7 +879,7 @@ export const LedgerPage: React.FC<{
                 <div className="px-3 py-1.5 border-l">
                   <StatTile
                     size="lg"
-                    label="未来 45 天预计派息"
+                    label="未来 45 天税前预计"
                     value={fmtMoney(divData?.projected_45d ?? 0, privacy)}
                     valueColor="var(--accent)"
                     hint={`${upcoming.length} 笔除息预告`}
@@ -851,7 +888,7 @@ export const LedgerPage: React.FC<{
                 <div className="pr-3 lg:px-3 py-1.5 border-t lg:border-t-0 lg:border-l">
                   <StatTile
                     size="lg"
-                    label="预估年化现金股息"
+                    label="预估年化税前股息"
                     value={fmtMoney(divData?.projected_annual ?? 0, privacy)}
                     hint="按当前持股推算"
                   />
@@ -859,12 +896,18 @@ export const LedgerPage: React.FC<{
                 <div className="px-3 py-1.5 border-t lg:border-t-0 border-l">
                   <StatTile
                     size="lg"
-                    label="组合综合股息率"
+                    label="组合税前股息率"
                     value={`${(divData?.portfolio_yield ?? 0).toFixed(2)}%`}
-                    hint="TTM 加权股息率"
+                    hint={
+                      divData?.est_net_yield_pct != null
+                        ? `税后净 ≈ ${divData.est_net_yield_pct.toFixed(2)}%`
+                        : 'TTM 加权股息率'
+                    }
                   />
                 </div>
               </div>
+
+              <DividendTaxBreakdownBar data={divData} privacy={privacy} />
 
               {divError && !divData ? (
                 <QueryErrorPanel title="股息账本加载失败" error={divErrObj} onRetry={refetchDiv} />
@@ -954,8 +997,21 @@ export const LedgerPage: React.FC<{
                               <div
                                 key={d.tx_id}
                                 {...(sym ? getPrefetchHandlers(sym) : {})}
+                                role={sym ? 'button' : undefined}
+                                tabIndex={sym ? 0 : undefined}
                                 onClick={sym ? () => navigate(`/research/${encodeURIComponent(sym)}`) : undefined}
-                                className={`rounded-xl p-3 flex items-center justify-between gap-2 ${sym ? 'cursor-pointer' : ''}`}
+                                onKeyDown={
+                                  sym
+                                    ? (e) => {
+                                        if (e.target !== e.currentTarget) return;
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          navigate(`/research/${encodeURIComponent(sym)}`);
+                                        }
+                                      }
+                                    : undefined
+                                }
+                                className={`rounded-xl p-3 flex items-center justify-between gap-2 ${sym ? 'row-hover cursor-pointer' : ''}`}
                                 style={{
                                   backgroundColor: 'var(--surface)',
                                   boxShadow: 'inset 0 0 0 1px var(--border)',
@@ -1007,7 +1063,7 @@ export const LedgerPage: React.FC<{
                                 <th>标的</th>
                                 <th className="text-right">持股数</th>
                                 <th className="text-right">每股派息</th>
-                                <th className="text-right">预计到账</th>
+                                <th className="text-right">税前预计</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -1029,8 +1085,14 @@ export const LedgerPage: React.FC<{
                                   </td>
                                   <td className="num text-right font-medium">{fmtQty(u.shares_held, privacy)}</td>
                                   <td className="num text-right">{fmtPrice(u.per_share)}</td>
-                                  <td className="num text-right font-semibold" style={{ color: 'var(--accent)' }}>
-                                    {fmtMoney(u.projected_cash, privacy)}
+                                  <td className="num text-right">
+                                    <div className="font-semibold" style={{ color: 'var(--accent)' }}>
+                                      {fmtMoney(u.projected_cash, privacy)}
+                                    </div>
+                                    <div className="text-[10.5px] whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                                      券商实收 ≈ {fmtMoney(u.projected_cash * 0.9, privacy)} · 税后净 ≈{' '}
+                                      {fmtMoney(u.projected_cash * 0.8, privacy)}
+                                    </div>
                                   </td>
                                 </tr>
                               ))}
@@ -1043,8 +1105,17 @@ export const LedgerPage: React.FC<{
                             <div
                               key={`${u.symbol}-${u.ex_date}-${idx}`}
                               {...getPrefetchHandlers(u.symbol)}
+                              role="button"
+                              tabIndex={0}
                               onClick={() => navigate(`/research/${encodeURIComponent(u.symbol)}`)}
-                              className="rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
+                              onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  navigate(`/research/${encodeURIComponent(u.symbol)}`);
+                                }
+                              }}
+                              className="row-hover rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
                               style={{
                                 backgroundColor: 'var(--surface)',
                                 boxShadow: 'inset 0 0 0 1px var(--border)',
@@ -1060,10 +1131,19 @@ export const LedgerPage: React.FC<{
                                   <div className="num text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                                     除息 {u.ex_date} · {fmtQty(u.shares_held, privacy)} 股 × {fmtPrice(u.per_share)}
                                   </div>
+                                  <div className="num text-[10.5px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                    券商实收 ≈ {fmtMoney(u.projected_cash * 0.9, privacy)} · 税后净 ≈{' '}
+                                    {fmtMoney(u.projected_cash * 0.8, privacy)}
+                                  </div>
                                 </div>
                               </div>
-                              <div className="num text-[15px] font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
-                                {fmtMoney(u.projected_cash, privacy)}
+                              <div className="text-right shrink-0">
+                                <div className="num text-[15px] font-semibold" style={{ color: 'var(--accent)' }}>
+                                  {fmtMoney(u.projected_cash, privacy)}
+                                </div>
+                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                  税前预计
+                                </div>
                               </div>
                             </div>
                           ))}
@@ -1098,7 +1178,10 @@ export const LedgerPage: React.FC<{
     }
   };
 
+  const showBasisAndDays = tab !== 'dividends' && tab !== 'harvest';
+
   const headerNode = (
+    <div className="space-y-3">
     <PageHeaderCard<LedgerTab>
       title="账本与分红"
       badge={
@@ -1133,30 +1216,39 @@ export const LedgerPage: React.FC<{
       }
       action={
         <div className="flex flex-wrap items-center gap-2">
-          <SegmentedControl<CostBasisMethod>
-            size="sm"
-            value={ledgerMethod}
-            onChange={setLedgerMethod}
-            options={[
-              { value: 'hifo', label: 'HIFO' },
-              { value: 'fifo', label: 'FIFO' },
-              { value: 'avg', label: '均价' },
-            ]}
-          />
-          <SelectPopover<string>
-            ariaLabel="统计时间窗口"
-            size="sm"
-            align="right"
-            popoverMinWidth={140}
-            value={String(days)}
-            onChange={(v) => setDays(Number(v))}
-            options={[
-              { value: '0', label: '全部历史' },
-              { value: '30', label: '近 30 天' },
-              { value: '90', label: '近 90 天' },
-              { value: '365', label: '近 1 年' },
-            ]}
-          />
+          {showBasisAndDays && (
+            <>
+              <SegmentedControl<CostBasisMethod>
+                size="sm"
+                value={ledgerMethod}
+                onChange={setLedgerMethod}
+                options={[
+                  { value: 'hifo', label: 'HIFO' },
+                  { value: 'fifo', label: 'FIFO' },
+                  { value: 'avg', label: '均价' },
+                ]}
+              />
+              <SelectPopover<string>
+                ariaLabel="统计时间窗口"
+                size="sm"
+                align="right"
+                popoverMinWidth={140}
+                value={String(days)}
+                onChange={(v) => setDays(Number(v))}
+                options={[
+                  { value: '0', label: '全部历史' },
+                  { value: '30', label: '近 30 天' },
+                  { value: '90', label: '近 90 天' },
+                  { value: '365', label: '近 1 年' },
+                ]}
+              />
+            </>
+          )}
+          {(tab === 'tax_lots' || tab === 'dividends') && (
+            <Button variant="secondary" size="sm" className="h-9 px-3" onClick={handleExportTaxCsv}>
+              <Download className="h-3.5 w-3.5" /> 导出年度报税汇总 CSV
+            </Button>
+          )}
           {!isDemo && (
             <Button variant="secondary" size="sm" className="h-9 px-3.5" loading={syncingTx} onClick={handleSyncTx}>
               <RefreshCw className="h-3.5 w-3.5" /> 同步流水
@@ -1194,6 +1286,17 @@ export const LedgerPage: React.FC<{
         },
       ]}
     />
+    {inCnFilingWindow && (
+      <AlertBanner tone="info" title={`境外所得申报窗口提醒（3 月 1 日 – 6 月 30 日）`}>
+        当前处于 {prevTaxYear} 年度中国大陆境外所得自行申报期，建议提前导出券商 Activity Statement 与 Form 1042-S 税单，并核对股息 10% 预扣抵免与 20% 资本利得税。
+      </AlertBanner>
+    )}
+    {tab === 'harvest' && editMode && (
+      <AlertBanner tone="accent">
+        「税损收割」为内置全宽扫描工具视图，不参与卡片拖拽；你仍可在下方编辑其余账本标签页的卡片布局，退出编辑模式后将自动恢复税损收割面板。
+      </AlertBanner>
+    )}
+    </div>
   );
 
   if (tab === 'harvest' && !editMode) {

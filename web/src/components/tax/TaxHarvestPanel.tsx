@@ -7,6 +7,7 @@ import { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
 import { fmtMoney, fmtPct, fmtPrice, fmtQty } from '../../utils/format';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import {
+  AlertBanner,
   Badge,
   Button,
   Card,
@@ -17,13 +18,13 @@ import {
   StatTile,
 } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
+import { parseStrictNumber } from '../lab/labUtils';
 
-function parseStrictNumber(raw: string): number | null {
-  const s = raw.trim();
-  if (!s) return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : null;
-}
+const TAX_RATE_PRESETS = [
+  { key: 'cn_w8ben', label: 'CN 居民 / W-8BEN (20%)', st: '20', lt: '20' },
+  { key: 'nra_us', label: 'NRA 美端 (0%)', st: '0', lt: '0' },
+  { key: 'us_resident', label: 'US 居民 (35%/15%)', st: '35', lt: '15' },
+] as const;
 
 function formatAccountBrokerSubtitle(accountLabel: string, broker: string): string {
   const bUp = (broker || '').toUpperCase();
@@ -40,10 +41,19 @@ export const TaxHarvestPanel: React.FC<{
   const { privacy, accountScope } = usePreferences();
   const { getPrefetchHandlers } = useSymbolPrefetch(hasPortfolio, canTrade);
 
-  const [stRateText, setStRateText] = useState('35');
-  const [ltRateText, setLtRateText] = useState('15');
-  const [appliedStRate, setAppliedStRate] = useState(35);
-  const [appliedLtRate, setAppliedLtRate] = useState(15);
+  const [stRateText, setStRateText] = useState('20');
+  const [ltRateText, setLtRateText] = useState('20');
+  const [appliedStRate, setAppliedStRate] = useState(20);
+  const [appliedLtRate, setAppliedLtRate] = useState(20);
+
+  const applyTaxPreset = (st: string, lt: string) => {
+    setStRateText(st);
+    setLtRateText(lt);
+    const stN = Number(st);
+    const ltN = Number(lt);
+    if (Number.isFinite(stN)) setAppliedStRate(stN);
+    if (Number.isFinite(ltN)) setAppliedLtRate(ltN);
+  };
 
   const stRateNum = parseStrictNumber(stRateText);
   const ltRateNum = parseStrictNumber(ltRateText);
@@ -115,7 +125,7 @@ export const TaxHarvestPanel: React.FC<{
         >
           <StatTile
             size="lg"
-            label="IRS 30天洗售风险"
+            label="IRS 30天洗售参考"
             value={harvestError ? '—' : `${washFlagged} 笔`}
             valueColor={
               harvestError
@@ -128,8 +138,8 @@ export const TaxHarvestPanel: React.FC<{
               harvestError
                 ? '数据加载失败，请重试'
                 : washFlagged > 0
-                ? '存在近期同标的买入'
-                : '已确认：全部批次均可安全收割'
+                ? '存在近期同标的买入（NRA 仅供参考）'
+                : '已确认：近 30 天无同标的买入'
             }
           />
         </div>
@@ -138,10 +148,30 @@ export const TaxHarvestPanel: React.FC<{
       <Card
         icon={<Scissors className="h-4 w-4" />}
         title="HIFO 浮亏税批扫描器 & 替代 ETF 建议"
-        subtitle={harvest?.note || '扫描各券商账户开放税批，自动标识 30 天洗售（Wash Sale）风险并推荐替代 ETF'}
+        subtitle={
+          harvest?.note ||
+          '扫描各券商账户开放税批，支持切换税务身份预设并标注 IRS §1091 30 天洗售参考提示'
+        }
         headerDivider
         action={
-          <div className="flex flex-col items-end gap-1">
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-1.5" role="group" aria-label="税务身份预设">
+              {TAX_RATE_PRESETS.map((preset) => {
+                const active = stRateText.trim() === preset.st && ltRateText.trim() === preset.lt;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    aria-pressed={active}
+                    data-active={active ? 'true' : undefined}
+                    onClick={() => applyTaxPreset(preset.st, preset.lt)}
+                    className="filter-chip"
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <label
                 className="field-group inline-flex items-center gap-2 rounded-[var(--radius-control)] px-3 h-9"
@@ -192,6 +222,10 @@ export const TaxHarvestPanel: React.FC<{
           </div>
         }
       >
+        <AlertBanner tone="info" className="mb-4 text-[12px]">
+          IRS §1091 30 天洗售规则对非美国税务居民（NRA / W-8BEN）账户仅为参考提示；中国大陆税务居民境外股票买卖价差适用{' '}
+          <strong>20% 统一税率</strong>（不区分长短期），须于次年 <strong>3 月 1 日 – 6 月 30 日</strong> 凭券商年度结单及 Form 1042-S 自行申报。
+        </AlertBanner>
         {harvestLoading ? (
           <div className="space-y-3 py-2">
             <Skeleton className="h-16" />

@@ -43,7 +43,11 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
   privacy,
   handlePointer,
   setHoverIdx,
-}) => (
+}) => {
+  const effectiveSubMode: SubChartMode =
+    subMode === 'monthly' && monthlyList.length === 0 ? 'underwater' : subMode;
+
+  return (
             <div
               className="rounded-2xl p-3 sm:p-3.5 space-y-2.5"
               style={{
@@ -55,7 +59,7 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                 <SegmentedControl<SubChartMode>
                   size="xs"
                   ariaLabel="子图分析指标"
-                  value={subMode}
+                  value={effectiveSubMode}
                   onChange={setSubMode}
                   options={[
                     { value: 'underwater', label: '回撤深度' },
@@ -66,14 +70,14 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                 />
 
                 <div className="num text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {subMode === 'underwater' && (
+                  {effectiveSubMode === 'underwater' && (
                     <span>
                       {isHovering && activePt ? `该点 ${fmtPct(activePt.drawdownPct)} · ` : ''}
                       当前 <strong style={{ color: 'var(--text-secondary)' }}>{fmtPct(metrics?.current_drawdown_pct ?? computed.lastPt.drawdownPct)}</strong>
                       {' · '}最大回撤 <strong style={{ color: 'var(--market-down)' }}>{fmtPct(metrics?.max_drawdown_pct ?? computed.minDD)}</strong>
                     </span>
                   )}
-                  {subMode === 'delta' && activePt && (
+                  {effectiveSubMode === 'delta' && activePt && (
                     <span>
                       {isHovering ? `${activePt.shortLabel} ` : '最新 '}
                       <strong style={{ color: directionColor(activePt.stepDeltaAmt) }}>
@@ -81,13 +85,13 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                       </strong>
                     </span>
                   )}
-                  {subMode === 'cash' && activePt && (
+                  {effectiveSubMode === 'cash' && activePt && (
                     <span>
                       现金占比 <strong style={{ color: 'var(--accent)' }}>{activePt.cashRatioPct.toFixed(1)}%</strong>
                       {' · '}均值 <strong style={{ color: 'var(--text-secondary)' }}>{computed.avgCashPct.toFixed(1)}%</strong>
                     </span>
                   )}
-                  {subMode === 'monthly' && monthlyList.length > 0 && (
+                  {effectiveSubMode === 'monthly' && monthlyList.length > 0 && (
                     <span>
                       近 <strong style={{ color: 'var(--text-secondary)' }}>{Math.min(12, monthlyList.length)}</strong> 个月收益
                     </span>
@@ -95,7 +99,7 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                 </div>
               </div>
 
-              {subMode === 'monthly' && monthlyList.length > 0 ? (
+              {effectiveSubMode === 'monthly' && monthlyList.length > 0 ? (
                 <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-1.5 pt-0.5">
                   {monthlyList.slice(-12).map((m) => (
                     <div
@@ -135,7 +139,7 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                   onTouchEnd={() => setHoverIdx(null)}
                   onTouchCancel={() => setHoverIdx(null)}
                 >
-                  {subMode === 'underwater' &&
+                  {effectiveSubMode === 'underwater' &&
                     (() => {
                       const subPlotH = subHeight - 10;
                       const safeMinDD = computed.minDD < -1e-6 ? computed.minDD : -1;
@@ -160,7 +164,7 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                       );
                     })()}
 
-                  {subMode === 'delta' &&
+                  {effectiveSubMode === 'delta' &&
                     (() => {
                       const midY = subHeight / 2;
                       const halfH = (subHeight - 10) / 2;
@@ -192,7 +196,7 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                       );
                     })()}
 
-                  {subMode === 'cash' &&
+                  {effectiveSubMode === 'cash' &&
                     (() => {
                       const subPlotH = subHeight - 10;
                       const span = Math.max(5, computed.maxCashPct - computed.minCashPct + 4);
@@ -231,7 +235,8 @@ export const EquityCurveSubChartPanel: React.FC<EquityCurveSubChartProps> = ({
                 </svg>
               )}
             </div>
-);
+  );
+};
 
 export interface EquityCurveAttributionCardsProps {
   computed: ComputedEquityCurve;
