@@ -11,8 +11,20 @@ import (
 )
 
 // RecordEquitySnapshots persists both the 10-minute intraday bucket (40d retention)
-// and the display-timezone daily snapshot (450d retention).
+// and the display-timezone daily snapshot (full multi-year retention for range=all).
+// snap.NetCashFlow is treated as an incremental per-bucket external cashflow delta.
 func (s *Store) RecordEquitySnapshots(ctx context.Context, snap domain.EquitySnapshot) error {
+	return s.recordEquitySnapshotsInternal(ctx, snap, nil)
+}
+
+// RecordEquitySnapshotWithDailyCashFlow atomically computes the incremental bucket delta from
+// the authoritative full-day external cashflow total so intraday buckets never duplicate daily
+// cashflow across multiple 10-minute intervals while keeping daily and intraday totals in sync.
+func (s *Store) RecordEquitySnapshotWithDailyCashFlow(ctx context.Context, snap domain.EquitySnapshot, dailyTotalCashFlow float64) error {
+	return s.recordEquitySnapshotsInternal(ctx, snap, &dailyTotalCashFlow)
+}
+
+func (s *Store) recordEquitySnapshotsInternal(ctx context.Context, snap domain.EquitySnapshot, dailyTotalCF *float64) error {
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	bucketTS := (snap.Timestamp / 600) * 600
 	intradayKey := strconv.FormatInt(bucketTS, 10)
@@ -22,7 +34,25 @@ func (s *Store) RecordEquitySnapshots(ctx context.Context, snap domain.EquitySna
 	}
 
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		upsertSQL := `
+		bucketCF := snap.NetCashFlow
+		dailyCFVal := snap.NetCashFlow
+		setDailyExact := false
+
+		if dailyTotalCF != nil {
+			var prevDailyCFS string
+			var prevDailyCF float64
+			if err := tx.QueryRowContext(ctx, `
+				SELECT net_cash_flow FROM equity_snapshots
+				WHERE granularity = 'daily' AND bucket_key = ?
+			`, dailyKey).Scan(&prevDailyCFS); err == nil {
+				prevDailyCF = domain.Float64(domain.D(prevDailyCFS), 2)
+			}
+			dailyCFVal = domain.Float64(domain.D(*dailyTotalCF), 2)
+			bucketCF = domain.Float64(domain.D(dailyCFVal-prevDailyCF), 2)
+			setDailyExact = true
+		}
+
+		intradayUpsertSQL := `
 			INSERT INTO equity_snapshots
 				(granularity, bucket_key, day, ts, market_value, cost_basis, unrealized_pl,
 				 day_change, cash_total, total_nav, priced_count, total_count, coverage_ratio, net_cash_flow, updated_at)
@@ -39,35 +69,59 @@ func (s *Store) RecordEquitySnapshots(ctx context.Context, snap domain.EquitySna
 				priced_count = excluded.priced_count,
 				total_count = excluded.total_count,
 				coverage_ratio = excluded.coverage_ratio,
-				net_cash_flow = CASE WHEN CAST(excluded.net_cash_flow AS REAL) <> 0 THEN excluded.net_cash_flow ELSE equity_snapshots.net_cash_flow END,
+				net_cash_flow = printf('%.2f', CAST(equity_snapshots.net_cash_flow AS REAL) + CAST(excluded.net_cash_flow AS REAL)),
 				updated_at = excluded.updated_at
 		`
+		dailyNetFlowExpr := `printf('%.2f', CAST(equity_snapshots.net_cash_flow AS REAL) + CAST(excluded.net_cash_flow AS REAL))`
+		if setDailyExact {
+			dailyNetFlowExpr = `excluded.net_cash_flow`
+		}
+		dailyUpsertSQL := fmt.Sprintf(`
+			INSERT INTO equity_snapshots
+				(granularity, bucket_key, day, ts, market_value, cost_basis, unrealized_pl,
+				 day_change, cash_total, total_nav, priced_count, total_count, coverage_ratio, net_cash_flow, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(granularity, bucket_key) DO UPDATE SET
+				day = excluded.day,
+				ts = excluded.ts,
+				market_value = excluded.market_value,
+				cost_basis = excluded.cost_basis,
+				unrealized_pl = excluded.unrealized_pl,
+				day_change = excluded.day_change,
+				cash_total = excluded.cash_total,
+				total_nav = excluded.total_nav,
+				priced_count = excluded.priced_count,
+				total_count = excluded.total_count,
+				coverage_ratio = excluded.coverage_ratio,
+				net_cash_flow = %s,
+				updated_at = excluded.updated_at
+		`, dailyNetFlowExpr)
+
 		mv := fmt.Sprintf("%.2f", snap.MarketValue)
 		cb := fmt.Sprintf("%.2f", snap.CostBasis)
 		pl := fmt.Sprintf("%.2f", snap.UnrealizedPL)
 		dc := fmt.Sprintf("%.2f", snap.DayChange)
 		cash := fmt.Sprintf("%.2f", snap.Cash)
 		tot := fmt.Sprintf("%.2f", snap.Total)
-		cf := fmt.Sprintf("%.2f", snap.NetCashFlow)
+		bCFStr := fmt.Sprintf("%.2f", bucketCF)
+		dCFStr := fmt.Sprintf("%.2f", dailyCFVal)
 
-		if _, err := tx.ExecContext(ctx, upsertSQL,
+		if _, err := tx.ExecContext(ctx, intradayUpsertSQL,
 			"intraday", intradayKey, dailyKey, bucketTS, mv, cb, pl, dc, cash, tot,
-			snap.PricedCount, snap.TotalCount, snap.CoverageRatio, cf, nowISO,
+			snap.PricedCount, snap.TotalCount, snap.CoverageRatio, bCFStr, nowISO,
 		); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, upsertSQL,
+		if _, err := tx.ExecContext(ctx, dailyUpsertSQL,
 			"daily", dailyKey, dailyKey, snap.Timestamp, mv, cb, pl, dc, cash, tot,
-			snap.PricedCount, snap.TotalCount, snap.CoverageRatio, cf, nowISO,
+			snap.PricedCount, snap.TotalCount, snap.CoverageRatio, dCFStr, nowISO,
 		); err != nil {
 			return err
 		}
 
-		// Retention pruning: intraday 40 days, daily 450 days
+		// Retention pruning: intraday 40 days; daily snapshots are retained for range=all.
 		cutoffIntraday := snap.Timestamp - 40*86400
 		_, _ = tx.ExecContext(ctx, `DELETE FROM equity_snapshots WHERE granularity = 'intraday' AND ts < ?`, cutoffIntraday)
-		cutoffDay := time.Unix(snap.Timestamp, 0).UTC().AddDate(0, 0, -450).Format("2006-01-02")
-		_, _ = tx.ExecContext(ctx, `DELETE FROM equity_snapshots WHERE granularity = 'daily' AND day < ?`, cutoffDay)
 		return nil
 	})
 }

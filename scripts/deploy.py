@@ -471,44 +471,52 @@ def cmd_deploy(args) -> int:
     proxy = scp(bundle, remote_tgz, proxy=proxy, allow_fallback=(args.proxy == "auto"))
     print(f"[ OK ] Uploaded bundle to {remote_tgz}", flush=True)
 
+    q_dir = shlex.quote(REMOTE_DIR)
+    q_legacy = shlex.quote(LEGACY_DIR)
+    q_tag = shlex.quote(tag)
+    q_tgz = shlex.quote(remote_tgz)
     setup_script = f"""
 set -euo pipefail
-sudo mkdir -p {REMOTE_DIR}/releases/{tag} {REMOTE_DIR}/data/downloads {REMOTE_DIR}/backups
-sudo chown -R $(id -un):$(id -gn) {REMOTE_DIR}
+export DIR={q_dir}
+export LEGACY={q_legacy}
+export TAG={q_tag}
+export TGZ={q_tgz}
+sudo mkdir -p "$DIR/releases/$TAG" "$DIR/data/downloads" "$DIR/backups"
+sudo chown -R $(id -un):$(id -gn) "$DIR"
 
 # 0. Record current release before making any changes (for atomic rollback)
-PREV_RELEASE="$(readlink -f {REMOTE_DIR}/current 2>/dev/null || true)"
+PREV_RELEASE="$(readlink -f "$DIR/current" 2>/dev/null || true)"
 echo "PREV_RELEASE=${{PREV_RELEASE:-none}}"
 
 # 1. Unpack new release cleanly into immutable version directory & prune stale /tmp bundles
-tar xzf {remote_tgz} -C {REMOTE_DIR}/releases/{tag}
-chmod +x {REMOTE_DIR}/releases/{tag}/folio
-rm -f {remote_tgz} {remote_tgz}.part
+tar xzf "$TGZ" -C "$DIR/releases/$TAG"
+chmod +x "$DIR/releases/$TAG/folio"
+rm -f "$TGZ" "$TGZ.part"
 find /tmp -maxdepth 1 -name 'folio-v4-*.tgz*' -mmin +30 -delete 2>/dev/null || true
 
 # 2a. Hot-backup existing live folio.db BEFORE atomic release upgrade (umask 077 prevents transient exposure)
-if [ -f {REMOTE_DIR}/data/folio.db ]; then
-  (umask 077 && python3 -c "import sqlite3; s=sqlite3.connect('{REMOTE_DIR}/data/folio.db', timeout=15); d=sqlite3.connect('{REMOTE_DIR}/backups/folio-db-pre-{tag}.db'); s.backup(d); d.close(); s.close()")
-  chmod 600 {REMOTE_DIR}/backups/folio-db-pre-{tag}.db
-  echo "[ OK ] Hot-backed up production folio.db -> {REMOTE_DIR}/backups/folio-db-pre-{tag}.db"
+if [ -f "$DIR/data/folio.db" ]; then
+  (umask 077 && python3 -c "import os, sqlite3; s=sqlite3.connect(os.environ['DIR']+'/data/folio.db', timeout=15); d=sqlite3.connect(os.environ['DIR']+'/backups/folio-db-pre-'+os.environ['TAG']+'.db'); s.backup(d); d.close(); s.close()")
+  chmod 600 "$DIR/backups/folio-db-pre-$TAG.db"
+  echo "[ OK ] Hot-backed up production folio.db -> $DIR/backups/folio-db-pre-$TAG.db"
 fi
 
 # 2b. Hot-backup legacy SQLite DB if present (read-only, never touches original state.db!)
-if [ -f {LEGACY_DIR}/data/state.db ] && [ ! -f {REMOTE_DIR}/data/folio.db ]; then
-  (umask 077 && {LEGACY_DIR}/.venv/bin/python -c "import sqlite3; s=sqlite3.connect('file:{LEGACY_DIR}/data/state.db?mode=ro', uri=True); d=sqlite3.connect('{REMOTE_DIR}/backups/legacy-state-{tag}.db'); s.backup(d); d.close(); s.close()")
-  chmod 600 {REMOTE_DIR}/backups/legacy-state-{tag}.db
+if [ -f "$LEGACY/data/state.db" ] && [ ! -f "$DIR/data/folio.db" ]; then
+  (umask 077 && "$LEGACY/.venv/bin/python" -c "import os, sqlite3; s=sqlite3.connect('file:'+os.environ['LEGACY']+'/data/state.db?mode=ro', uri=True); d=sqlite3.connect(os.environ['DIR']+'/backups/legacy-state-'+os.environ['TAG']+'.db'); s.backup(d); d.close(); s.close()")
+  chmod 600 "$DIR/backups/legacy-state-$TAG.db"
   echo "[ OK ] Hot-backed up legacy state.db"
 fi
 
 # 3. Preserve Android APK downloads (only seed from legacy if not yet present, never overwrite newer APKs!)
-if [ ! -f {REMOTE_DIR}/data/downloads/latest.json ] && [ -d {LEGACY_DIR}/schwab_sync/web/static/download ]; then
-  cp -a {LEGACY_DIR}/schwab_sync/web/static/download/. {REMOTE_DIR}/data/downloads/
+if [ ! -f "$DIR/data/downloads/latest.json" ] && [ -d "$LEGACY/schwab_sync/web/static/download" ]; then
+  cp -a "$LEGACY/schwab_sync/web/static/download/." "$DIR/data/downloads/"
   echo "[ OK ] Seeded Android download assets from legacy"
 fi
 
-# 4. Generate {REMOTE_DIR}/config.yaml from legacy config.yaml if not yet created (preserves auth, moomoo AppKey, schwab mode!)
-if [ ! -f {REMOTE_DIR}/config.yaml ]; then
-  {LEGACY_DIR}/.venv/bin/python - << 'PYEOF'
+# 4. Generate $DIR/config.yaml from legacy config.yaml if not yet created (preserves auth, moomoo AppKey, schwab mode!)
+if [ ! -f "$DIR/config.yaml" ]; then
+  (umask 077 && "$LEGACY/.venv/bin/python" - << 'PYEOF'
 import yaml
 src = yaml.safe_load(open("{LEGACY_DIR}/config.yaml")) or {{}}
 def sec(name):
@@ -603,12 +611,13 @@ out = {{
 with open("{REMOTE_DIR}/config.yaml", "w", encoding="utf-8") as f:
     yaml.safe_dump(out, f, allow_unicode=True, sort_keys=False)
 PYEOF
-  chmod 600 {REMOTE_DIR}/config.yaml
-  echo "[ OK ] Created {REMOTE_DIR}/config.yaml (chmod 600)"
+  )
+  chmod 600 "$DIR/config.yaml"
+  echo "[ OK ] Created $DIR/config.yaml (chmod 600)"
 fi
 
 # 5. Atomic symlink flip to new release
-ln -sfn {REMOTE_DIR}/releases/{tag} {REMOTE_DIR}/current
+ln -sfn "$DIR/releases/$TAG" "$DIR/current"
 
 # 6. Install/update dedicated folio-v3 systemd unit (leaves stockpanel.service intact)
 sudo tee /etc/systemd/system/folio-v3.service > /dev/null << 'UNIT'
@@ -654,12 +663,12 @@ sudo systemctl stop stockpanel 2>/dev/null || true
 sudo systemctl disable stockpanel 2>/dev/null || true
 
 # 8. First-time read-only migration of legacy state.db + encrypted import of live schwab_tokens.json
-if [ ! -f {REMOTE_DIR}/data/folio.db ] && [ -f {LEGACY_DIR}/data/state.db ]; then
-  TOK_ARG=""
-  if [ -f {LEGACY_DIR}/data/schwab_tokens.json ]; then
-    TOK_ARG="--tokens {LEGACY_DIR}/data/schwab_tokens.json"
+if [ ! -f "$DIR/data/folio.db" ] && [ -f "$LEGACY/data/state.db" ]; then
+  if [ -f "$LEGACY/data/schwab_tokens.json" ]; then
+    "$DIR/current/folio" migrate-legacy --config "$DIR/config.yaml" --tokens "$LEGACY/data/schwab_tokens.json" "$LEGACY/data/state.db"
+  else
+    "$DIR/current/folio" migrate-legacy --config "$DIR/config.yaml" "$LEGACY/data/state.db"
   fi
-  {REMOTE_DIR}/current/folio migrate-legacy --config {REMOTE_DIR}/config.yaml $TOK_ARG {LEGACY_DIR}/data/state.db
   echo "[ OK ] Migrated legacy production database & encrypted Schwab OAuth tokens"
 fi
 
@@ -680,14 +689,14 @@ done
 if [ "$HEALTHY" != "1" ]; then
   echo "[FAIL] folio-v3 failed health check! Rolling back..." >&2
   journalctl -u folio-v3 -n 50 --no-pager >&2 || true
-  if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE" ] && [ "$PREV_RELEASE" != "{REMOTE_DIR}/releases/{tag}" ]; then
+  if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE" ] && [ "$PREV_RELEASE" != "$DIR/releases/$TAG" ]; then
     echo "[ROLLBACK] Restoring previous release $PREV_RELEASE" >&2
     sudo systemctl stop folio-v3 || true
-    ln -sfn "$PREV_RELEASE" {REMOTE_DIR}/current
-    if [ -f {REMOTE_DIR}/backups/folio-db-pre-{tag}.db ]; then
-      cp -f {REMOTE_DIR}/backups/folio-db-pre-{tag}.db {REMOTE_DIR}/data/folio.db
-      rm -f {REMOTE_DIR}/data/folio.db-wal {REMOTE_DIR}/data/folio.db-shm
-      chmod 600 {REMOTE_DIR}/data/folio.db
+    ln -sfn "$PREV_RELEASE" "$DIR/current"
+    if [ -f "$DIR/backups/folio-db-pre-$TAG.db" ]; then
+      cp -f "$DIR/backups/folio-db-pre-$TAG.db" "$DIR/data/folio.db"
+      rm -f "$DIR/data/folio.db-wal" "$DIR/data/folio.db-shm"
+      chmod 600 "$DIR/data/folio.db"
       echo "[ROLLBACK] Restored pre-upgrade folio.db snapshot" >&2
     fi
     sudo systemctl start folio-v3 || true
@@ -701,7 +710,7 @@ if [ "$HEALTHY" != "1" ]; then
   exit 1
 fi
 
-echo "{tag}" > {REMOTE_DIR}/VERSION
+echo "$TAG" > "$DIR/VERSION"
 echo "[ OK ] Folio Workstation v4 (folio-v3.service) is LIVE and HEALTHY on 127.0.0.1:8787"
 
 # 10. Prune old releases & DB backups to prevent VPS disk exhaustion
@@ -783,7 +792,11 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
     out_text = pub.stdout.strip()
     print(out_text)
     if pub.returncode != 0:
-        print(f"[FAIL] Public HTTPS verification command exited {pub.returncode}", file=sys.stderr)
+        print(f"[FAIL] Public HTTPS verification command exited {pub.returncode} — rolling back...", file=sys.stderr)
+        try:
+            _rollback_with_backup(proxy=proxy, tag=tag)
+        except Exception as rb_exc:
+            print(f"[WARN] Automatic rollback error: {rb_exc}", file=sys.stderr)
         return pub.returncode
     kv = {}
     for line in out_text.splitlines():
@@ -836,17 +849,19 @@ def _rollback_with_backup(*, proxy: str, tag: str) -> None:
 
 def cmd_rollback_prev(args) -> int:
     proxy = pick_channel(args.proxy)
+    q_dir = shlex.quote(REMOTE_DIR)
     r = ssh(
-        f"CUR=$(readlink -f {REMOTE_DIR}/current 2>/dev/null || true); "
-        f"PREV=$(ls -1dt {REMOTE_DIR}/releases/* | grep -vxF \"$CUR\" | head -n 1 || true); "
-        f"if [ -z \"$PREV\" ]; then echo '[FAIL] No previous release found' >&2; exit 1; fi; "
-        f"echo \"Rolling back $CUR -> $PREV\"; "
-        f"ln -sfn \"$PREV\" {REMOTE_DIR}/current; "
-        f"basename \"$PREV\" > {REMOTE_DIR}/VERSION; "
-        f"sudo systemctl restart folio-v3; sleep 2; "
-        f"echo ACTIVE=$(systemctl is-active folio-v3); "
-        f"echo VERSION=$(cat {REMOTE_DIR}/VERSION); "
-        f"echo HEALTH=$(curl -s http://127.0.0.1:8787/api/v1/health)",
+        f"DIR={q_dir}; "
+        "CUR=$(readlink -f \"$DIR/current\" 2>/dev/null || true); "
+        "PREV=$(ls -1dt \"$DIR\"/releases/* | grep -vxF \"$CUR\" | head -n 1 || true); "
+        "if [ -z \"$PREV\" ]; then echo '[FAIL] No previous release found' >&2; exit 1; fi; "
+        "echo \"Rolling back $CUR -> $PREV\"; "
+        "ln -sfn \"$PREV\" \"$DIR/current\"; "
+        "basename \"$PREV\" > \"$DIR/VERSION\"; "
+        "sudo systemctl restart folio-v3; sleep 2; "
+        "echo ACTIVE=$(systemctl is-active folio-v3); "
+        "echo VERSION=$(cat \"$DIR/VERSION\"); "
+        "echo HEALTH=$(curl -s http://127.0.0.1:8787/api/v1/health)",
         proxy=proxy,
     )
     print(r.stdout.strip())
@@ -869,13 +884,15 @@ def cmd_rollback_legacy(args) -> int:
 
 def cmd_status(args) -> int:
     proxy = pick_channel(args.proxy)
+    q_dir = shlex.quote(REMOTE_DIR)
     r = ssh(
-        f"echo FOLIO_V3=$(systemctl is-active folio-v3 2>/dev/null || true); "
-        f"echo LEGACY=$(systemctl is-active stockpanel 2>/dev/null || true); "
-        f"echo VERSION=$(cat {REMOTE_DIR}/VERSION 2>/dev/null || echo none); "
-        f"echo HEALTH=$(curl -s http://127.0.0.1:8787/api/v1/health); "
-        f"echo SESSION=$(curl -s http://127.0.0.1:8787/api/v1/auth/session); "
-        f"journalctl -u folio-v3 -n 15 --no-pager 2>/dev/null || true",
+        f"DIR={q_dir}; "
+        "echo FOLIO_V3=$(systemctl is-active folio-v3 2>/dev/null || true); "
+        "echo LEGACY=$(systemctl is-active stockpanel 2>/dev/null || true); "
+        "echo VERSION=$(cat \"$DIR/VERSION\" 2>/dev/null || echo none); "
+        "echo HEALTH=$(curl -s http://127.0.0.1:8787/api/v1/health); "
+        "echo SESSION=$(curl -s http://127.0.0.1:8787/api/v1/auth/session); "
+        "journalctl -u folio-v3 -n 15 --no-pager 2>/dev/null || true",
         proxy=proxy,
         check=False,
     )

@@ -331,3 +331,46 @@ func TestComputeTaxLots_IBKRFlexSplitDeltaFSAndRS(t *testing.T) {
 		t.Fatalf("expected preserved total cost $2500 and $500/sh unit cost, got unit=%.2f total=%.2f", lot.UnitCost, lot.TotalCost)
 	}
 }
+
+func TestComputeTaxLots_ExcludesIBKRWithholdingFromDividendsCash(t *testing.T) {
+	txs := []domain.BrokerTransaction{
+		{
+			TxID: "ibkr:div:1", Broker: "ibkr", AccountID: "U1234567",
+			TxType: "DIVIDEND", SubType: "DIVIDEND", Symbol: "SCHD", NetAmount: 100.0,
+			TradeDate: "2026-03-15", TxTime: "2026-03-15T12:00:00Z",
+		},
+		{
+			TxID: "ibkr:wht:1", Broker: "ibkr", AccountID: "U1234567",
+			TxType: "DIVIDEND", SubType: "WITHHOLDING_TAX", Symbol: "SCHD", NetAmount: -10.0,
+			TradeDate: "2026-03-15", TxTime: "2026-03-15T12:00:01Z",
+		},
+		{
+			TxID: "schwab:div:1", Broker: "schwab", AccountID: "S1",
+			TxType: "DIVIDEND", SubType: "QUALIFIED_DIVIDEND", Symbol: "VOO", NetAmount: 50.0,
+			TradeDate: "2026-03-16", TxTime: "2026-03-16T12:00:00Z",
+		},
+		{
+			TxID: "schwab:tax:1", Broker: "schwab", AccountID: "S1",
+			TxType: "TAX", SubType: "NRA_WITHHOLDING", Symbol: "VOO", NetAmount: -5.0,
+			TradeDate: "2026-03-16", TxTime: "2026-03-16T12:00:01Z",
+		},
+	}
+	rep := domain.ComputeTaxLots(txs, "hifo")
+	if math.Abs(rep.Summary.DividendsCash-150.0) > 0.01 {
+		t.Fatalf("expected consistent gross DividendsCash 150.00 across Schwab+IBKR, got %.2f", rep.Summary.DividendsCash)
+	}
+}
+
+func TestGICSREITPriorityOverCyclicalAndHealthcare(t *testing.T) {
+	cases := []string{
+		"REIT - Retail",
+		"REIT - Hotel & Motel",
+		"REIT - Healthcare Facilities",
+		"Real Estate Investment Trust - Mortgage",
+	}
+	for _, ind := range cases {
+		if got := domain.ToGICS(ind); got != "Real Estate" {
+			t.Fatalf("ToGICS(%q) = %q, want Real Estate", ind, got)
+		}
+	}
+}

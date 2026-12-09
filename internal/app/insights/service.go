@@ -539,7 +539,29 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 	if len(updated) > 0 {
 		_ = s.store.UpsertFundamentals(ctx, updated)
 	}
-	_ = s.store.PruneFundamentals(ctx, symSet)
+	// Preserve cached fundamentals for penetrated ETF constituents so X-Ray sector
+	// look-through does not lose GICS classifications on non-held constituent tickers.
+	keepSet := make(map[string]struct{}, len(symSet)+64)
+	for sym := range symSet {
+		keepSet[sym] = struct{}{}
+	}
+	addConstituents := func(holdings []domain.ETFHolding) {
+		for _, h := range holdings {
+			cs := strings.ToUpper(strings.TrimSpace(h.Code))
+			if cs != "" && !strings.Contains(cs, ":") {
+				keepSet[cs] = struct{}{}
+			}
+		}
+	}
+	for _, f := range updated {
+		addConstituents(f.Holdings)
+	}
+	for sym := range symSet {
+		if ex, ok := existing[sym]; ok {
+			addConstituents(ex.Holdings)
+		}
+	}
+	_ = s.store.PruneFundamentals(ctx, keepSet)
 
 	nowISO := now.Format(time.RFC3339)
 	if len(errs) > 8 {

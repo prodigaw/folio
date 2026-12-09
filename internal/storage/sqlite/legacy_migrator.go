@@ -53,6 +53,7 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		return rep, fmt.Errorf("query legacy positions: %w", err)
 	}
 	if err == nil {
+		defer posRows.Close()
 		var incoming []domain.AccountPosition
 		for posRows.Next() {
 			var acct, sym, at, desc, qtyS, costS, cur, src, asOf, lotsS string
@@ -96,6 +97,9 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 				})
 			}
 		}
+		if err := posRows.Err(); err != nil {
+			return rep, fmt.Errorf("iterate legacy positions: %w", err)
+		}
 		posRows.Close()
 		if len(incoming) > 0 {
 			if _, err := s.ReplacePositions(ctx, incoming); err != nil {
@@ -111,6 +115,7 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		return rep, fmt.Errorf("query legacy quotes: %w", err)
 	}
 	if err == nil {
+		defer qRows.Close()
 		var qs []domain.Quote
 		for qRows.Next() {
 			var sym, src, asOf, qErr string
@@ -130,6 +135,9 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 				_ = json.Unmarshal([]byte(extraS.String), &q.Metrics)
 			}
 			qs = append(qs, q)
+		}
+		if err := qRows.Err(); err != nil {
+			return rep, fmt.Errorf("iterate legacy quotes: %w", err)
 		}
 		qRows.Close()
 		if err := s.UpsertQuotes(ctx, qs); err != nil {
@@ -178,6 +186,9 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 			}
 			rep.WatchlistImported++
 		}
+		if err := wRows.Err(); err != nil {
+			return rep, fmt.Errorf("iterate legacy watch_state: %w", err)
+		}
 		wRows.Close()
 	}
 
@@ -188,6 +199,7 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		return rep, fmt.Errorf("query legacy snapshots: %w", err)
 	}
 	if err == nil {
+		defer dRows.Close()
 		for dRows.Next() {
 			var day, mv, cb, pl, dc, cash, tot string
 			if err := dRows.Scan(&day, &mv, &cb, &pl, &dc, &cash, &tot); err != nil {
@@ -214,6 +226,9 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 				CoverageRatio: 1.0,
 			})
 		}
+		if err := dRows.Err(); err != nil {
+			return rep, fmt.Errorf("iterate legacy snapshots: %w", err)
+		}
 		dRows.Close()
 	}
 	iRows, err := oldDB.QueryContext(ctx, `SELECT ts, COALESCE(market_value, '0'), COALESCE(cost_basis, '0'), COALESCE(unrealized_pl, '0'), COALESCE(day_change, '0'), COALESCE(cash, '0'), COALESCE(total, '0') FROM snapshots_intraday`)
@@ -221,6 +236,7 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		return rep, fmt.Errorf("query legacy intraday snapshots: %w", err)
 	}
 	if err == nil {
+		defer iRows.Close()
 		for iRows.Next() {
 			var ts int64
 			var mv, cb, pl, dc, cash, tot string
@@ -247,6 +263,9 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 				CoverageRatio: 1.0,
 			})
 		}
+		if err := iRows.Err(); err != nil {
+			return rep, fmt.Errorf("iterate legacy intraday snapshots: %w", err)
+		}
 		iRows.Close()
 	}
 	if len(snaps) > 0 {
@@ -262,6 +281,7 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 		return rep, fmt.Errorf("query legacy fundamentals: %w", err)
 	}
 	if err == nil {
+		defer fRows.Close()
 		var fItems []domain.FundamentalData
 		for fRows.Next() {
 			var sym, dataS, updAt string
@@ -303,6 +323,9 @@ func (s *Store) MigrateFromLegacySQLite(ctx context.Context, legacyDBPath string
 			remarshalField(raw["splits"], &fd.Splits)
 			remarshalField(raw["buybacks"], &fd.Buybacks)
 			fItems = append(fItems, fd)
+		}
+		if err := fRows.Err(); err != nil {
+			return rep, fmt.Errorf("iterate legacy fundamentals: %w", err)
 		}
 		fRows.Close()
 		if len(fItems) > 0 {

@@ -234,7 +234,7 @@ export const SettingsPage: React.FC<{
 
       {/* Floating Unsaved Dirty Bar (clears mobile dock cleanly) */}
       {isDirty && !isDemo && (
-        <div className="anim-pop fixed bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+18px)] md:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-dock flex items-center gap-3 rounded-full pl-4 pr-2.5 py-2 text-[13px] max-w-[calc(100vw-1.5rem)]">
+        <div className="anim-pop fixed bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+18px+var(--update-banner-offset))] md:bottom-[calc(1.5rem+var(--update-banner-offset))] left-1/2 -translate-x-1/2 z-40 glass-dock flex items-center gap-3 rounded-full pl-4 pr-2.5 py-2 text-[13px] max-w-[calc(100vw-1.5rem)]">
           <span className="inline-flex items-center gap-2 font-medium whitespace-nowrap">
             <span className="h-2 w-2 rounded-full pulse-dot" style={{ backgroundColor: 'var(--accent)' }} />
             有未保存的热配置修改

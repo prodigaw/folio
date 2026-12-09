@@ -293,9 +293,12 @@ export const DividendTimelinePanel: React.FC<{
 
                 const dayNum = Number(dk.slice(8, 10));
                 const list = eventsByDay.get(dk) ?? [];
-                const hasReceived = list.some((x) => x.kind === 'received');
-                const hasUpcoming = list.some((x) => x.kind === 'upcoming');
-                const dayTotal = list.reduce((s, x) => s + x.amount, 0);
+                const receivedList = list.filter((x) => x.kind === 'received');
+                const upcomingList = list.filter((x) => x.kind === 'upcoming');
+                const hasReceived = receivedList.length > 0;
+                const hasUpcoming = upcomingList.length > 0;
+                const dayReceived = receivedList.reduce((s, x) => s + x.amount, 0);
+                const dayUpcoming = upcomingList.reduce((s, x) => s + x.amount, 0);
                 const isToday = dk === todayKey;
                 const isSelected = dk === selectedDay;
 
@@ -356,19 +359,28 @@ export const DividendTimelinePanel: React.FC<{
                             ? list[0].symbol || '派息'
                             : `${list[0].symbol || '派息'}+${list.length - 1}`}
                         </div>
-                        <div
-                          className="num text-[10px] font-semibold truncate"
-                          style={{
-                            color:
-                              dayTotal < 0
-                                ? 'var(--status-danger)'
-                                : hasReceived
-                                  ? 'var(--status-success)'
-                                  : 'var(--accent)',
-                          }}
-                        >
-                          {privacy ? '•••' : fmtMoney(dayTotal, false, true)}
-                        </div>
+                        {hasReceived && (
+                          <div
+                            className="num text-[10px] font-semibold truncate"
+                            style={{
+                              color: dayReceived < 0 ? 'var(--status-danger)' : 'var(--status-success)',
+                            }}
+                          >
+                            {hasUpcoming ? '实 ' : ''}
+                            {privacy ? '•••' : fmtMoney(dayReceived, false, true)}
+                          </div>
+                        )}
+                        {hasUpcoming && (
+                          <div
+                            className="num text-[10px] font-semibold truncate"
+                            style={{
+                              color: dayUpcoming < 0 ? 'var(--status-danger)' : 'var(--accent)',
+                            }}
+                          >
+                            {hasReceived ? '预 ' : ''}
+                            {privacy ? '•••' : fmtMoney(dayUpcoming, false, true)}
+                          </div>
+                        )}
                       </div>
                     )}
                   </button>
@@ -430,7 +442,14 @@ export const DividendTimelinePanel: React.FC<{
                     </div>
                     <span
                       className="num text-[13.5px] font-bold shrink-0"
-                      style={{ color: ev.kind === 'received' ? 'var(--status-success)' : 'var(--accent)' }}
+                      style={{
+                        color:
+                          ev.amount < 0
+                            ? 'var(--status-danger)'
+                            : ev.kind === 'received'
+                              ? 'var(--status-success)'
+                              : 'var(--accent)',
+                      }}
                     >
                       {fmtMoney(ev.amount, privacy, true)}
                     </span>
@@ -521,7 +540,14 @@ export const DividendTimelinePanel: React.FC<{
                       </div>
                       <span
                         className="num text-[13.5px] font-bold shrink-0"
-                        style={{ color: ev.kind === 'received' ? 'var(--status-success)' : 'var(--accent)' }}
+                        style={{
+                          color:
+                            ev.amount < 0
+                              ? 'var(--status-danger)'
+                              : ev.kind === 'received'
+                                ? 'var(--status-success)'
+                                : 'var(--accent)',
+                        }}
                       >
                         {fmtMoney(ev.amount, privacy, true)}
                       </span>

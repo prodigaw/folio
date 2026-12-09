@@ -586,12 +586,70 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 	sort.Slice(monthly, func(i, j int) bool { return monthly[i].Month < monthly[j].Month })
 
 	projAnnual := math.Round(effSummary.AnnualDividend*100) / 100
-	estUSWithholding := math.Round(projAnnual*0.10*100) / 100
-	estCNTopUp := math.Round(projAnnual*0.10*100) / 100
-	estNetAnnual := math.Round((projAnnual-estUSWithholding-estCNTopUp)*100) / 100
-	estNetYield := math.Round(effSummary.PortfolioYield*0.80*100) / 100
+	// Per-holding multi-country WHT model (CN NRA with W-8BEN):
+	// Foreign WHT depends on issuer domicile; CN top-up = max(0, 20% - foreignWHT);
+	// when foreign WHT > 20%, excess is non-refundable so effective tax = foreignWHT.
+	foreignWHTRate := func(sym string) float64 {
+		switch sym {
+		// UK / Singapore / HK origin: 0% foreign dividend WHT -> 20% CN declaration
+		case "HSBC", "BP", "SHEL", "UL", "AZN", "ARM", "SE", "GRAB", "BTI", "RIO", "GSK", "DEO", "NGG", "VOD", "ES3":
+			return 0.0
+		// >20% high-WHT jurisdictions (Taiwan 21%, Denmark 27%, Germany 26.375%, Switzerland 35%, France 25%)
+		case "TSM":
+			return 0.21
+		case "NVO":
+			return 0.27
+		case "SAP":
+			return 0.26375
+		case "UBS", "NSRGY":
+			return 0.35
+		case "TTE", "SNY", "LVMUY":
+			return 0.25
+		// 15% treaty/statutory jurisdictions (NL, JP, CA)
+		case "ASML", "RY", "TD", "BNS", "BMO", "CM", "SONY", "TM", "SHOP":
+			return 0.15
+		// Default US domestic stock / ETF under W-8BEN US-CN treaty: 10%
+		default:
+			return 0.10
+		}
+	}
+
+	var estForeignWHT, estCNTopUp, divSumCheck float64
+	var highWHTHits []string
+	for _, p := range effSummary.Positions {
+		if p.Quantity <= 0 || p.AnnualDividend <= 0 {
+			continue
+		}
+		sym := strings.ToUpper(strings.TrimSpace(p.Symbol))
+		rate := foreignWHTRate(sym)
+		if rate > 0.20 {
+			highWHTHits = append(highWHTHits, fmt.Sprintf("%s(%.1f%%)", sym, rate*100))
+		}
+		divSumCheck += p.AnnualDividend
+		estForeignWHT += p.AnnualDividend * rate
+		if rate < 0.20 {
+			estCNTopUp += p.AnnualDividend * (0.20 - rate)
+		}
+	}
+	if divSumCheck <= 0 && projAnnual > 0 {
+		estForeignWHT = projAnnual * 0.10
+		estCNTopUp = projAnnual * 0.10
+	}
+	estUSWithholding := math.Round(estForeignWHT*100) / 100
+	estCNTopUp = math.Round(estCNTopUp*100) / 100
+	estNetAnnual := math.Round(math.Max(0, projAnnual-estUSWithholding-estCNTopUp-adrFeeTotal)*100) / 100
+	estNetYield := 0.0
+	if projAnnual > 0 && effSummary.PortfolioYield > 0 {
+		estNetYield = math.Round(effSummary.PortfolioYield*(estNetAnnual/projAnnual)*100) / 100
+	} else if effSummary.MarketValue > 0 && estNetAnnual > 0 {
+		estNetYield = math.Round((estNetAnnual/effSummary.MarketValue)*10000) / 100
+	}
 
 	var warnings []string
+	if len(highWHTHits) > 0 {
+		sort.Strings(highWHTHits)
+		warnings = append(warnings, fmt.Sprintf("高来源国预扣税（>20%% 不可退税）预警（%s）：来源国股息预扣率已超中国大陆 20%% 抵免上限，超额税款无法在国内退税，实际股息税负等于来源国税率", strings.Join(highWHTHits, ", ")))
+	}
 	if len(k1Hits) > 0 {
 		sort.Strings(k1Hits)
 		warnings = append(warnings, fmt.Sprintf("K-1 合伙企业/MLP/PTP/商品信托预警（%s）：可能面临高达 37%% ECI 预扣税、IRC §1446(f) 10%% 卖出总金额预扣税与复杂 K-1 税务申报", strings.Join(k1Hits, ", ")))
@@ -606,9 +664,14 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 	}
 	if len(adrHits) > 0 || adrFeeTotal > 0 {
 		sort.Strings(adrHits)
-		msg := fmt.Sprintf("ADR 托管费与高预扣预警（%s）：存托银行每年通常收取 $0.01–$0.05/股 ADR 托管费", strings.Join(adrHits, ", "))
-		if len(adrHits) == 0 {
-			msg = fmt.Sprintf("近一年账单检测到 $%.2f ADR 托管/外国预扣费用，评估净股息率时请扣除该隐性成本", adrFeeTotal)
+		var msg string
+		switch {
+		case len(adrHits) > 0 && adrFeeTotal > 0:
+			msg = fmt.Sprintf("ADR 托管费与高预扣预警（%s）：近一年账单已实扣 $%.2f ADR 托管/外国费用（已从税后预计净分红中扣减），存托银行每年通常收取 $0.01–$0.05/股", strings.Join(adrHits, ", "), adrFeeTotal)
+		case len(adrHits) > 0:
+			msg = fmt.Sprintf("ADR 托管费与高预扣预警（%s）：存托银行每年通常收取 $0.01–$0.05/股 ADR 托管费", strings.Join(adrHits, ", "))
+		default:
+			msg = fmt.Sprintf("近一年账单检测到 $%.2f ADR 托管/外国预扣费用，已从税后预计净分红中扣减", adrFeeTotal)
 		}
 		warnings = append(warnings, msg)
 	}

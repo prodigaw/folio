@@ -651,6 +651,11 @@ export const PortfolioPage: React.FC<{
               setSearch={setSearch}
               brokerFilter={brokerFilter}
               setBrokerFilter={setBrokerFilter}
+              quickFilter={quickFilter}
+              setQuickFilter={setQuickFilter}
+              quickFilterCounts={quickFilterCounts}
+              compareSymbols={compareSymbols}
+              toggleCompareSymbol={toggleCompareSymbol}
               colOrderOpen={colOrderOpen}
               setColOrderOpen={setColOrderOpen}
               mobileColGroup={mobileColGroup}
@@ -715,8 +720,8 @@ export const PortfolioPage: React.FC<{
             title={widget.title || '资产与账户分布占比'}
             subtitle={widget.subtitle || '按标的、资产类型与多券商账户透视仓位'}
           >
-            {scopedView?.portfolio ? (
-              <AllocationDonut portfolio={scopedView.portfolio} privacy={privacy} />
+            {acctScopedView?.portfolio ? (
+              <AllocationDonut portfolio={acctScopedView.portfolio} privacy={privacy} />
             ) : (
               <Skeleton className="h-44" />
             )}
@@ -898,8 +903,8 @@ export const PortfolioPage: React.FC<{
 
       case 'portfolio_pulse': {
         const nextCat = calData?.days?.[0]?.items?.[0] ?? null;
-        const cashVal = scopedView?.cash ?? 0;
-        const totalVal = scopedView?.total ?? 0;
+        const cashVal = acctScopedView?.cash ?? 0;
+        const totalVal = acctScopedView?.total ?? 0;
         const cashRatio = totalVal > 0 ? (cashVal / totalVal) * 100 : 0;
         const allMargins = state?.margin_snapshots ?? [];
         const margins = acctQuery
@@ -910,14 +915,14 @@ export const PortfolioPage: React.FC<{
           <PortfolioPulseCard
             title={widget.title}
             subtitle={widget.subtitle}
-            top5Pct={scopedView?.top5 ?? 0}
+            top5Pct={acctScopedView?.top5 ?? 0}
             cashRatioPct={cashRatio}
             cash={cashVal}
             buyingPower={bp > 0 ? bp : cashVal}
-            monthlyDiv={scopedView?.monthlyDiv ?? 0}
-            annualDiv={scopedView?.annualDiv ?? 0}
-            yieldPct={scopedView?.yieldPct ?? 0}
-            weightedBeta={scopedView?.weightedBeta ?? null}
+            monthlyDiv={acctScopedView?.monthlyDiv ?? 0}
+            annualDiv={acctScopedView?.annualDiv ?? 0}
+            yieldPct={acctScopedView?.yieldPct ?? 0}
+            weightedBeta={acctScopedView?.weightedBeta ?? null}
             nextCatalyst={nextCat}
             privacy={privacy}
             onQuickPeek={onQuickPeek}
@@ -930,8 +935,10 @@ export const PortfolioPage: React.FC<{
     }
   };
 
-  const headerUnPl = scopedView?.unPl ?? null;
-  const headerUnPct = scopedView?.unPct ?? null;
+  const headerView = tab === 'holdings' ? scopedView : acctScopedView;
+  const headerPositions = tab === 'holdings' ? scopedPositions : acctScopedPositions;
+  const headerUnPl = headerView?.unPl ?? null;
+  const headerUnPct = headerView?.unPct ?? null;
 
   return (
     <>
@@ -950,14 +957,14 @@ export const PortfolioPage: React.FC<{
                 {acctQuery}
               </Badge>
             ) : (
-              <Badge tone="neutral">{scopedPositions.length} 只标的</Badge>
+              <Badge tone="neutral">{headerPositions.length} 只标的</Badge>
             )
           }
           metrics={
             tab === 'holdings'
               ? undefined
               : [
-                  { label: '持仓市值', value: fmtMoney(scopedView?.mv ?? 0, privacy) },
+                  { label: '持仓市值', value: fmtMoney(headerView?.mv ?? 0, privacy) },
                   {
                     label: '累计浮盈',
                     value: `${fmtMoney(headerUnPl, privacy, true)}${
@@ -970,10 +977,10 @@ export const PortfolioPage: React.FC<{
                           ? 'down'
                           : 'default',
                   },
-                  { label: '预计年化股息', value: fmtMoney(scopedView?.annualDiv ?? 0, privacy), tone: 'accent' },
+                  { label: '预计年化股息', value: fmtMoney(headerView?.annualDiv ?? 0, privacy), tone: 'accent' },
                   {
                     label: '组合股息率',
-                    value: scopedView?.yieldPct ? `${scopedView.yieldPct.toFixed(2)}%` : '0.00%',
+                    value: headerView?.yieldPct ? `${headerView.yieldPct.toFixed(2)}%` : '0.00%',
                   },
                 ]
           }

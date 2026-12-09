@@ -673,6 +673,12 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				stat.Holdings = merged
 				stat.HoldingsSource = src
 				stat.HoldingsAsOf = asOf
+				stat.HoldingsUpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				if s.store != nil && stat.Symbol != "" {
+					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(callCtx), 3*time.Second)
+					_ = s.store.UpsertFundamentals(persistCtx, []domain.FundamentalData{stat})
+					persistCancel()
+				}
 			}
 		}
 

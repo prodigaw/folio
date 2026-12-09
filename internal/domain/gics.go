@@ -42,6 +42,13 @@ type gicsRule struct {
 // were misclassified as "Utilities"!
 var gicsRules = []gicsRule{
 	{
+		// Evaluate Real Estate before Consumer Cyclical/Healthcare/Financial Services
+		// so "REIT - Retail", "REIT - Hotel & Motel", "REIT - Healthcare Facilities",
+		// and "REIT - Mortgage" all classify cleanly as Real Estate.
+		Sector:   "Real Estate",
+		Patterns: compilePatterns(`\breit\b`, `\breal estate`, `\bproperty\b`, `\brealty\b`),
+	},
+	{
 		Sector: "Consumer Cyclical",
 		Patterns: compilePatterns(
 			`\belectric vehicle`, `\bev\b`, `\bauto\b`, `\bautos\b`, `\bautomobil`, `\bautomotiv`, `\bautomaker`,
@@ -58,10 +65,6 @@ var gicsRules = []gicsRule{
 			`\bbiotech`, `\bmedical\b`, `\bdrug`, `\bpharma`, `\bhealth`, `\bdiagnostic`,
 			`\btherapeutic`, `\bhospital`, `\blife science`,
 		),
-	},
-	{
-		Sector:   "Real Estate",
-		Patterns: compilePatterns(`\breit\b`, `\breal estate`, `\bproperty\b`, `\brealty\b`),
 	},
 	{
 		Sector: "Financial Services",

@@ -678,3 +678,73 @@ func TestListAllBrokerTransactionsNoTruncationAndUniqueIdemKey(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordEquitySnapshotWithDailyCashFlowNoIntradayDuplication(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC()
+	baseTS := (now.Unix()/3600)*3600 - 3600
+	day := time.Unix(baseTS, 0).UTC().Format("2006-01-02")
+
+	// Seed an old daily snapshot (>500d ago) to ensure daily retention is NOT pruned at 450d.
+	oldDay := now.AddDate(0, 0, -520).Format("2006-01-02")
+	if err := st.BulkInsertSnapshots(ctx, []domain.EquitySnapshot{{
+		Granularity: "daily", BucketKey: oldDay, Day: oldDay,
+		Timestamp: now.AddDate(0, 0, -520).Unix(), MarketValue: 5000, Total: 5000, CoverageRatio: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate 4 intraday buckets on the same day with cumulative day cashflow:
+	// t+0m: $0 -> t+10m: +$10,000 deposit -> t+20m: still +$10,000 -> t+30m: -$10,000 withdrawal (net $0).
+	steps := []struct {
+		offset  int64
+		total   float64
+		dailyCF float64
+	}{
+		{0, 10000, 0},
+		{600, 20000, 10000},
+		{1200, 20050, 10000},
+		{1800, 10050, 0},
+	}
+	for _, sp := range steps {
+		if err := st.RecordEquitySnapshotWithDailyCashFlow(ctx, domain.EquitySnapshot{
+			Day: day, Timestamp: baseTS + sp.offset,
+			MarketValue: sp.total, Total: sp.total,
+			PricedCount: 1, TotalCount: 1, CoverageRatio: 1,
+		}, sp.dailyCF); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows1d, err := st.QueryEquityCurve(ctx, "1d", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows1d) != 4 {
+		t.Fatalf("expected 4 intraday buckets, got %d", len(rows1d))
+	}
+	wantBucketCF := []float64{0, 10000, 0, -10000}
+	for i, want := range wantBucketCF {
+		if rows1d[i].NetCashFlow != want {
+			t.Fatalf("bucket[%d] NetCashFlow=%.2f want %.2f", i, rows1d[i].NetCashFlow, want)
+		}
+	}
+
+	rowsAll, err := st.QueryEquityCurve(ctx, "all", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rowsAll) < 2 || rowsAll[0].Day != oldDay {
+		t.Fatalf("expected >450d daily row %s preserved in range=all, got %+v", oldDay, rowsAll)
+	}
+	lastDaily := rowsAll[len(rowsAll)-1]
+	if lastDaily.Day != day || lastDaily.NetCashFlow != 0 {
+		t.Fatalf("expected daily NetCashFlow reset cleanly to 0.00 after matching withdrawal, got %+v", lastDaily)
+	}
+}

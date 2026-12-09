@@ -501,7 +501,7 @@ func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]doma
 }
 
 // UpsertDailyKlineCache persists daily OHLCV bars for symbol. When replaceAll is true (e.g. split adjustment),
-// existing cached bars for that symbol are replaced atomically. Evicts oldest symbols past maxCachedSymbols.
+// existing cached bars for that symbol are replaced atomically.
 func (s *Store) UpsertDailyKlineCache(ctx context.Context, symbol string, bars []domain.KlineBar, source string, replaceAll bool) error {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	if sym == "" || len(bars) == 0 {
@@ -511,7 +511,6 @@ func (s *Store) UpsertDailyKlineCache(ctx context.Context, symbol string, bars [
 		source = "schwab"
 	}
 	nowISO := time.Now().UTC().Format(time.RFC3339)
-	const maxCachedSymbols = 120
 
 	normalized := domain.NormalizeKlineBars(bars, 2)
 	if len(normalized) == 0 {
@@ -567,37 +566,8 @@ func (s *Store) UpsertDailyKlineCache(ctx context.Context, symbol string, bars [
 				return err
 			}
 		}
-
-		// Bound cache symbol cardinality to protect VPS disk usage (gated behind a fast bounded
-		// count so hot-path daily K-line writes skip full-table GROUP BY + MAX(updated_at) sort).
-		var symCount int
-		if cErr := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM (SELECT 1 FROM kline_daily_cache GROUP BY symbol LIMIT ?)
-		`, maxCachedSymbols+1).Scan(&symCount); cErr == nil && symCount > maxCachedSymbols {
-			rows, err := tx.QueryContext(ctx, `
-				SELECT symbol
-				FROM kline_daily_cache
-				GROUP BY symbol
-				ORDER BY MAX(updated_at) DESC
-				LIMIT -1 OFFSET ?
-			`, maxCachedSymbols)
-			if err == nil {
-				var staleSyms []string
-				for rows.Next() {
-					var oldSym string
-					if rows.Scan(&oldSym) == nil && oldSym != "" && oldSym != sym {
-						staleSyms = append(staleSyms, oldSym)
-					}
-				}
-				rErr := rows.Err()
-				rows.Close()
-				if rErr == nil {
-					for _, oldSym := range staleSyms {
-						_, _ = tx.ExecContext(ctx, `DELETE FROM kline_daily_cache WHERE symbol = ?`, oldSym)
-					}
-				}
-			}
-		}
+		// Symbol cardinality eviction is executed periodically in PurgeExpiredCaches
+		// to keep hot-path daily K-line writes fast under BEGIN IMMEDIATE.
 		return nil
 	})
 }

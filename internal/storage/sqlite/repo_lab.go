@@ -155,16 +155,11 @@ func (s *Store) RecordAlertEvent(ctx context.Context, ev AlertEventRecord) error
 		deliv = 1
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
+		_, err := tx.ExecContext(ctx, `
 			INSERT INTO alert_events (rule_id, symbol, kind, message, triggered_value, delivered, error, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`, ev.RuleID, ev.Symbol, ev.Kind, ev.Message, ev.TriggeredValue, deliv, ev.Error, ev.CreatedAt); err != nil {
-			return err
-		}
-		_, _ = tx.ExecContext(ctx, `
-			DELETE FROM alert_events WHERE id NOT IN (SELECT id FROM alert_events ORDER BY id DESC LIMIT 500)
-		`)
-		return nil
+		`, ev.RuleID, ev.Symbol, ev.Kind, ev.Message, ev.TriggeredValue, deliv, ev.Error, ev.CreatedAt)
+		return err
 	})
 }
 
@@ -245,6 +240,41 @@ func (s *Store) PurgeExpiredCaches(ctx context.Context) (HousekeepingStats, erro
 			return fmt.Errorf("purge stale quotes: %w", err)
 		}
 		st.StaleQuotes, _ = res.RowsAffected()
+
+		// Periodic bounded-table pruning (moved out of hot-path per-insert transactions)
+		_, _ = tx.ExecContext(ctx, `
+			DELETE FROM cash_ledger
+			WHERE flow_type = 'snapshot'
+			  AND id NOT IN (SELECT id FROM cash_ledger WHERE flow_type = 'snapshot' ORDER BY id DESC LIMIT 500)
+		`)
+		_, _ = tx.ExecContext(ctx, `DELETE FROM system_events WHERE id NOT IN (SELECT id FROM system_events ORDER BY id DESC LIMIT 2000)`)
+		_, _ = tx.ExecContext(ctx, `DELETE FROM alert_events WHERE id NOT IN (SELECT id FROM alert_events ORDER BY id DESC LIMIT 500)`)
+		_, _ = tx.ExecContext(ctx, `DELETE FROM seen_fills WHERE order_id NOT IN (SELECT order_id FROM seen_fills ORDER BY updated_at DESC LIMIT 2000)`)
+
+		// Evict oldest symbols from kline_daily_cache when exceeding 120 symbols
+		const maxCachedKlineSymbols = 120
+		if kRows, kErr := tx.QueryContext(ctx, `
+			SELECT symbol
+			FROM kline_daily_cache
+			GROUP BY symbol
+			ORDER BY MAX(updated_at) DESC
+			LIMIT -1 OFFSET ?
+		`, maxCachedKlineSymbols); kErr == nil {
+			var staleSyms []string
+			for kRows.Next() {
+				var oldSym string
+				if kRows.Scan(&oldSym) == nil && oldSym != "" {
+					staleSyms = append(staleSyms, oldSym)
+				}
+			}
+			rErr := kRows.Err()
+			kRows.Close()
+			if rErr == nil {
+				for _, oldSym := range staleSyms {
+					_, _ = tx.ExecContext(ctx, `DELETE FROM kline_daily_cache WHERE symbol = ?`, oldSym)
+				}
+			}
+		}
 
 		if _, err := tx.ExecContext(ctx, `PRAGMA optimize`); err != nil {
 			return fmt.Errorf("pragma optimize: %w", err)

@@ -392,8 +392,11 @@ func (s *Service) triggerBackgroundRefresh(parentCtx context.Context) {
 			return
 		}
 		for code, sym := range codeToSym {
-			if liveQ, ok := snap[code]; ok && liveQ.LastPrice != nil {
+			if liveQ, ok := snap[code]; ok && liveQ.LastPrice != nil && liveQ.LastPrice.GreaterThan(domain.Zero) {
 				picked, srcLabel := quotes.PickSessionPrice(liveQ, session)
+				if picked == nil || !picked.GreaterThan(domain.Zero) {
+					continue
+				}
 				liveQ.Symbol = sym
 				liveQ.LastPrice = picked
 				liveQ.Session = session

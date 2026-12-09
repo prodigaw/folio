@@ -386,6 +386,24 @@ export function savePersistedDrawings(symbol: string, drawings: PersistedDrawing
   }
 }
 
+export function clearPersistedDrawings() {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(DRAWINGS_LS_PREFIX)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const CANDLE_PANE_ID = 'candle_pane';
 export const VOL_PANE_ID = 'folio_vol_pane';
 export const SUB_PANE_ID = 'folio_sub_pane';

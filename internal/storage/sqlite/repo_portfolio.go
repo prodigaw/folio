@@ -501,11 +501,6 @@ func (s *Store) saveCashBalancesInternal(ctx context.Context, brokerFilter strin
 			`, now.Unix(), totalStr, string(byAcctBytes), delta.StringFixed(2), source); err != nil {
 				return err
 			}
-			_, _ = tx.ExecContext(ctx, `
-				DELETE FROM cash_ledger
-				WHERE flow_type = 'snapshot'
-				  AND id NOT IN (SELECT id FROM cash_ledger WHERE flow_type = 'snapshot' ORDER BY id DESC LIMIT 500)
-			`)
 		}
 		return nil
 	})

@@ -286,12 +286,15 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
 }
 
 export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled = true) {
+  const qc = useQueryClient();
   const normBench = benchmark || 'SPY';
   return useQuery({
     queryKey: ['equity-curve', range, normBench],
     enabled,
     placeholderData: (previousData) => {
-      const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
+      const boot = qc.getQueryData<BootstrapResponse>(['bootstrap']);
+      const sess = boot?.session ?? qc.getQueryData<SessionInfo>(['session']);
+      const snap = sess ? readStoredSnapshot(Boolean(sess.is_demo)) : readStoredSnapshot(false) ?? readStoredSnapshot(true);
       if (snap?.equityCurve && snap.equityCurve.range === range && snap.equityCurve.benchmark === normBench) {
         return snap.equityCurve.data;
       }

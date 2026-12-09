@@ -345,16 +345,11 @@ func (s *Store) AddSystemEvent(ctx context.Context, level, category, message str
 		}
 	}
 	_ = s.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
+		_, err := tx.ExecContext(ctx, `
 			INSERT INTO system_events (ts, level, category, message, payload_json)
 			VALUES (?, ?, ?, ?, ?)
-		`, nowISO, level, category, message, pb); err != nil {
-			return err
-		}
-		_, _ = tx.ExecContext(ctx, `
-			DELETE FROM system_events WHERE id NOT IN (SELECT id FROM system_events ORDER BY id DESC LIMIT 2000)
-		`)
-		return nil
+		`, nowISO, level, category, message, pb)
+		return err
 	})
 }
 

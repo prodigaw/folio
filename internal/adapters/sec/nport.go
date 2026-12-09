@@ -451,6 +451,7 @@ func (c *Client) parseNPortXMLReader(r io.Reader, fi fundIdentity, filingDate, r
 		matchedEq     float64
 		totalCov      float64
 		derivativePct float64
+		shortDerivPct float64
 	)
 
 	// Snapshot title index once under lock so decoding stays lock-free.
@@ -504,15 +505,20 @@ func (c *Client) parseNPortXMLReader(r io.Reader, fi fundIdentity, filingDate, r
 			}
 			rawCount++
 			pct, err := strconv.ParseFloat(strings.TrimSpace(secItem.PctVal), 64)
-			if err != nil || math.IsNaN(pct) || math.IsInf(pct, 0) || pct <= nportMinWeightPct {
-				continue
-			}
-			if strings.EqualFold(strings.TrimSpace(secItem.PayoffProfile), "Short") {
+			if err != nil || math.IsNaN(pct) || math.IsInf(pct, 0) {
 				continue
 			}
 			assetCat := strings.ToUpper(strings.TrimSpace(secItem.AssetCat))
 			issuerCat := strings.ToUpper(strings.TrimSpace(secItem.IssuerCat))
 			country := strings.ToUpper(strings.TrimSpace(secItem.InvCountry))
+			payoff := strings.TrimSpace(secItem.PayoffProfile)
+			isDeriv := assetCat == "DE" || strings.HasPrefix(assetCat, "DER")
+			if strings.EqualFold(payoff, "Short") || pct <= nportMinWeightPct {
+				if isDeriv && math.Abs(pct) > nportMinWeightPct {
+					shortDerivPct += math.Abs(pct)
+				}
+				continue
+			}
 			name := strings.TrimSpace(secItem.Name)
 			title := strings.TrimSpace(secItem.Title)
 			if name == "" {
@@ -520,8 +526,8 @@ func (c *Client) parseNPortXMLReader(r io.Reader, fi fundIdentity, filingDate, r
 			}
 
 			// Track positive-weight derivatives separately; equity/bond ETFs skip small hedging futures,
-			// while derivative-centric strategy ETFs (e.g. CAOS box-spread/tail-risk) surface them as a strategy bucket.
-			if assetCat == "DE" || strings.HasPrefix(assetCat, "DER") {
+			// while derivative-centric strategy ETFs (e.g. CAOS/SQQQ/TQQQ/NTSX) surface them as a strategy bucket.
+			if isDeriv {
 				derivativePct += pct
 				continue
 			}
@@ -536,8 +542,12 @@ func (c *Client) parseNPortXMLReader(r io.Reader, fi fundIdentity, filingDate, r
 				addAgg(BucketCorpBond, "债券与固定收益证券", "bond", country, pct)
 				totalCov += pct
 				continue
-			case assetCat == "STIV" || assetCat == "RA" || assetCat == "RP" || (assetCat == "RE" && issuerCat == "RF"):
+			case assetCat == "STIV" || (assetCat == "RE" && issuerCat == "RF" && looksLikeMoneyMarketFund(name, title)):
 				addAgg(BucketCashMMF, "现金与货币市场基金", "cash", country, pct)
+				totalCov += pct
+				continue
+			case assetCat == "RA" || assetCat == "RP":
+				addAgg(BucketOtherAssets, "回购协议与其他资产", "other", country, pct)
 				totalCov += pct
 				continue
 			}
@@ -572,13 +582,21 @@ func (c *Client) parseNPortXMLReader(r io.Reader, fi fundIdentity, filingDate, r
 				totalCov += pct
 				continue
 			}
+
+			// Unmatched US equities / preferreds / other non-derivative assets fall into BucketOtherAssets instead of being dropped.
+			if (assetCat == "EC" || assetCat == "EP" || assetCat == "") && (country == "US" || country == "") {
+				addAgg(BucketOtherAssets, "其他美股与未匹配资产", "other", "US", pct)
+				totalCov += pct
+				continue
+			}
 		}
 	}
 
-	if (totalCov < 30.0 && derivativePct >= 30.0) || (totalCov >= 30.0 && totalCov < 100.0 && derivativePct >= 50.0) {
-		capped := math.Min(derivativePct, 100.0-totalCov)
+	effDerivPct := derivativePct + shortDerivPct
+	if (totalCov < 30.0 && effDerivPct >= 30.0) || (totalCov >= 30.0 && totalCov < 100.0 && effDerivPct >= 30.0) {
+		capped := math.Min(effDerivPct, 100.0-totalCov)
 		if capped > nportMinWeightPct {
-			addAgg(BucketDerivative, "衍生品与策略合约（期权/期货）", "derivative", "US", capped)
+			addAgg(BucketDerivative, "衍生品与策略合约（期权/期货/互换）", "derivative", "US", capped)
 			totalCov += capped
 		}
 	}
@@ -863,11 +881,18 @@ func matchEquityTicker(name, title string, exactIdx, normIdx, sortedIdx map[stri
 	return ""
 }
 
+func hasShareClassToken(s, cls string) bool {
+	return strings.Contains(" "+s+" ", " CLASS "+cls+" ") ||
+		strings.Contains(" "+s+" ", " CL "+cls+" ") ||
+		strings.Contains(" "+s+" ", " CL."+cls+" ")
+}
+
 func applyShareClassOverride(ticker, name, title string) string {
 	combined := strings.ToUpper(name + " " + title)
-	isClassA := strings.Contains(combined, "CLASS A") || strings.Contains(combined, "CL A") || strings.HasSuffix(strings.ToUpper(strings.TrimSpace(title)), "-A")
-	isClassB := strings.Contains(combined, "CLASS B") || strings.Contains(combined, "CL B") || strings.HasSuffix(strings.ToUpper(strings.TrimSpace(title)), "-B")
-	isClassC := strings.Contains(combined, "CLASS C") || strings.Contains(combined, "CL C") || strings.HasSuffix(strings.ToUpper(strings.TrimSpace(title)), "-C")
+	trimmedTitle := strings.ToUpper(strings.TrimSpace(title))
+	isClassA := hasShareClassToken(combined, "A") || strings.HasSuffix(trimmedTitle, "-A")
+	isClassB := hasShareClassToken(combined, "B") || strings.HasSuffix(trimmedTitle, "-B")
+	isClassC := hasShareClassToken(combined, "C") || strings.HasSuffix(trimmedTitle, "-C")
 
 	switch ticker {
 	case "GOOGL", "GOOG":

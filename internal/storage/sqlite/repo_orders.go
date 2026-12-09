@@ -214,11 +214,6 @@ func (s *Store) RecordSeenFill(ctx context.Context, orderID, status, filledQty s
 			if err != nil {
 				return err
 			}
-			_, _ = tx.ExecContext(ctx, `
-				DELETE FROM seen_fills WHERE order_id NOT IN (
-					SELECT order_id FROM seen_fills ORDER BY updated_at DESC LIMIT 2000
-				)
-			`)
 		}
 		return nil
 	})

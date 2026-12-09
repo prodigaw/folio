@@ -265,4 +265,32 @@ func TestFetchETFHoldings_EquityAndDualClassAndTreasury(t *testing.T) {
 	if caosRep.Holdings[0].Code != BucketDerivative || caosRep.Holdings[0].AssetClass != "derivative" {
 		t.Fatalf("expected DERIV:STRAT bucket first, got %+v", caosRep.Holdings)
 	}
+
+	// 6. Inverse/leveraged ETF with short swaps + repos + unmatched US equity
+	sqqqXML := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/nport">
+  <formData>
+    <genInfo><seriesId>S000099999</seriesId><repPdDate>2026-09-30</repPdDate></genInfo>
+    <invstOrSecs>
+      <invstOrSec><name>US Treasury Bill</name><pctVal>45.0</pctVal><assetCat>STIV</assetCat><issuerCat>UST</issuerCat><invCountry>US</invCountry><payoffProfile>Long</payoffProfile></invstOrSec>
+      <invstOrSec><name>Tri-Party Repo</name><pctVal>10.0</pctVal><assetCat>RA</assetCat><issuerCat>CORP</issuerCat><invCountry>US</invCountry><payoffProfile>Long</payoffProfile></invstOrSec>
+      <invstOrSec><name>Private Unlisted US Equity</name><pctVal>5.0</pctVal><assetCat>EC</assetCat><issuerCat>CORP</issuerCat><invCountry>US</invCountry><payoffProfile>Long</payoffProfile></invstOrSec>
+      <invstOrSec><name>Nasdaq 100 Total Return Swap</name><pctVal>120.0</pctVal><assetCat>DE</assetCat><payoffProfile>Short</payoffProfile></invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>`)
+	sqqqRep, err := cli.parseNPortXML(sqqqXML, fundIdentity{Symbol: "SQQQ", CIK: "0001174610", SeriesID: "S000099999"}, "2026-11-24", "")
+	if err != nil || sqqqRep == nil {
+		t.Fatalf("parseNPortXML(SQQQ) failed: %v", err)
+	}
+	sqqqMap := map[string]NPortHolding{}
+	for _, h := range sqqqRep.Holdings {
+		sqqqMap[h.Code] = h
+	}
+	if _, ok := sqqqMap[BucketDerivative]; !ok {
+		t.Fatalf("expected DERIV:STRAT bucket for short-swap inverse ETF, got %+v", sqqqRep.Holdings)
+	}
+	if other, ok := sqqqMap[BucketOtherAssets]; !ok || other.Pct < 14.9 {
+		t.Fatalf("expected RA repo + unmatched US equity (15%%) in OTHER:ASSETS, got %+v", sqqqRep.Holdings)
+	}
 }

@@ -62,7 +62,11 @@ const PALETTE_SHORTCUT_LABEL = IS_APPLE_PLATFORM ? '⌘K' : 'Ctrl K';
 const sideItemCls = (active: boolean, collapsed: boolean) =>
   `group relative flex items-center gap-3 rounded-[10px] h-9.5 text-[13px] font-medium transition-colors ${
     collapsed ? 'justify-center px-0' : 'px-3'
-  } ${active ? '' : 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'}`;
+  } ${
+    active
+      ? 'bg-[var(--surface)] text-[var(--text)] font-semibold'
+      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+  }`;
 
 const NAV_SHORTCUT_MAP: Record<PageKey, string> = {
   cockpit: 'G C',
@@ -72,15 +76,12 @@ const NAV_SHORTCUT_MAP: Record<PageKey, string> = {
   radar: 'G D',
 };
 
-const sideItemStyle = (active: boolean): React.CSSProperties =>
+const sideItemStyle = (active: boolean): React.CSSProperties | undefined =>
   active
     ? {
-        backgroundColor: 'var(--surface)',
-        color: 'var(--text)',
-        fontWeight: 600,
         boxShadow: 'inset 0 0 0 1px var(--border), var(--shadow-control)',
       }
-    : { color: 'var(--text-secondary)' };
+    : undefined;
 
 const SideLink: React.FC<{
   to: string;

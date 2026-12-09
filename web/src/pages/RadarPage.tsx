@@ -868,13 +868,10 @@ export const RadarPage: React.FC<{
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <IconButton
                                 size="sm"
+                                active={isCompared}
+                                aria-pressed={isCompared}
                                 label={isCompared ? `移出对比 ${it.symbol}` : `加入横向对比 ${it.symbol}`}
                                 onClick={() => toggleCompareSymbol(it.symbol)}
-                                style={
-                                  isCompared
-                                    ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                                    : undefined
-                                }
                               >
                                 <GitCompareArrows className="h-4 w-4" />
                               </IconButton>
@@ -882,7 +879,7 @@ export const RadarPage: React.FC<{
                                 size="sm"
                                 label="深度投研"
                                 onClick={() => navigate(`/research/${encodeURIComponent(it.symbol)}`)}
-                                style={{ color: 'var(--accent)' }}
+                                className="text-[var(--accent)]"
                               >
                                 <CandlestickChart className="h-4 w-4" />
                               </IconButton>

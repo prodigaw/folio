@@ -33,7 +33,11 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 	}
 
 	v, _, _ := s.benchSF.Do("benchmarks", func() (any, error) {
-		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		parentCtx := s.bgCtx
+		if parentCtx == nil {
+			parentCtx = context.WithoutCancel(ctx)
+		}
+		bgCtx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 		defer cancel()
 
 		var pulse []PulseItem
@@ -48,10 +52,10 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 				for _, sp := range specs {
 					if q, ok := qs[sp.reqSym]; ok {
 						pricePtr := q.LastPrice
-						if pricePtr == nil {
+						if pricePtr == nil || !pricePtr.GreaterThan(domain.Zero) {
 							pricePtr = q.PrevClose
 						}
-						if pricePtr == nil {
+						if pricePtr == nil || !pricePtr.GreaterThan(domain.Zero) {
 							continue
 						}
 						p := domain.Float64(*pricePtr, 2)
@@ -80,7 +84,7 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 		// If Schwab returned pulse items without $NDX, supplement .NDX from moomoo US..NDX
 		if len(pulse) > 0 && !hasNDX && s.moomooCli != nil && s.moomooCli.Enabled() {
 			if snap, err := s.moomooCli.Snapshot(bgCtx, []string{"US..NDX"}); err == nil {
-				if q, ok := snap["US..NDX"]; ok && q.LastPrice != nil {
+				if q, ok := snap["US..NDX"]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
 					p := domain.Float64(*q.LastPrice, 2)
 					prev := p
 					if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {
@@ -115,7 +119,7 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 					{"US..SPX", "$SPX", "标普500"},
 					{"US..NDX", ".NDX", "纳指100"},
 				} {
-					if q, ok := snap[spec.code]; ok && q.LastPrice != nil {
+					if q, ok := snap[spec.code]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
 						p := domain.Float64(*q.LastPrice, 2)
 						prev := p
 						if q.PrevClose != nil && q.PrevClose.GreaterThan(domain.Zero) {

@@ -10,6 +10,21 @@ export function hasOpenOverlay(): boolean {
   return overlayStack.length > 0;
 }
 
+export function pushOverlayToken(label = 'popover'): symbol {
+  const token = Symbol(label);
+  overlayStack.push(token);
+  return token;
+}
+
+export function popOverlayToken(token: symbol): void {
+  const idx = overlayStack.lastIndexOf(token);
+  if (idx !== -1) overlayStack.splice(idx, 1);
+}
+
+export function isTopOverlayToken(token: symbol): boolean {
+  return overlayStack[overlayStack.length - 1] === token;
+}
+
 export function acquireBodyScrollLock(): void {
   if (typeof document === 'undefined') return;
   if (scrollLockCount === 0) {

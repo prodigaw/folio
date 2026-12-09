@@ -21,6 +21,7 @@ import { BrandMark } from './components/ui/BrandMark';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { clearLogoMemoryCache } from './components/ui/TickerBadge';
+import { clearPersistedDrawings } from './components/charts/klineUtils';
 import {
   isConstrainedNetwork,
   loadAiConnectPage,
@@ -203,6 +204,7 @@ export const App: React.FC = () => {
     clearCachedState();
     clearOwnerWorkspaceCache();
     clearLogoMemoryCache();
+    clearPersistedDrawings();
     setAccountScope('ALL');
     if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
       void caches.delete('folio-logos-v1').catch(() => {});

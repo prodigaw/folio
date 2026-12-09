@@ -630,14 +630,10 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                                   <div className={isCompared ? 'inline-flex' : 'row-actions inline-flex'}>
                                     <IconButton
                                       size="sm"
+                                      active={isCompared}
                                       label={isCompared ? `移出对比 ${p.symbol}` : `加入横向对比 ${p.symbol}`}
                                       aria-pressed={isCompared}
                                       onClick={() => toggleCompareSymbol(p.symbol)}
-                                      style={
-                                        isCompared
-                                          ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                                          : undefined
-                                      }
                                     >
                                       <GitCompareArrows className="h-3.5 w-3.5" />
                                     </IconButton>

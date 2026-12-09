@@ -1011,9 +1011,8 @@ export const LedgerPage: React.FC<{
                                       }
                                     : undefined
                                 }
-                                className={`rounded-xl p-3 flex items-center justify-between gap-2 ${sym ? 'row-hover cursor-pointer' : ''}`}
+                                className={`bg-[var(--surface)] rounded-xl p-3 flex items-center justify-between gap-2 ${sym ? 'row-hover cursor-pointer' : ''}`}
                                 style={{
-                                  backgroundColor: 'var(--surface)',
                                   boxShadow: 'inset 0 0 0 1px var(--border)',
                                 }}
                               >
@@ -1115,9 +1114,8 @@ export const LedgerPage: React.FC<{
                                   navigate(`/research/${encodeURIComponent(u.symbol)}`);
                                 }
                               }}
-                              className="row-hover rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
+                              className="bg-[var(--surface)] row-hover rounded-xl p-3 flex items-center justify-between gap-2 cursor-pointer"
                               style={{
-                                backgroundColor: 'var(--surface)',
                                 boxShadow: 'inset 0 0 0 1px var(--border)',
                               }}
                             >

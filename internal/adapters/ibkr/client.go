@@ -405,6 +405,9 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 			if len(posRows) == 0 {
 				break
 			}
+			if page == maxPositionPages-1 {
+				slog.Warn("IBKR gateway positions reached pagination cap; remaining pages may be truncated", "account", masked, "max_pages", maxPositionPages)
+			}
 			for _, p := range posRows {
 				at := strings.ToUpper(strOr(p, "assetClass"))
 				if at != "" && at != "STK" && at != "ETF" && at != "EQUITY" {
@@ -453,7 +456,8 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 }
 
 func (c *Client) FetchTransactions(ctx context.Context, accountID string, start, end time.Time) ([]domain.BrokerTransaction, error) {
-	isMCPPrimary := c.IsMCPMode() && strings.EqualFold(strings.TrimSpace(accountID), MCPPrimaryAccountID)
+	acctTrim := strings.TrimSpace(accountID)
+	isMCPPrimary := c.IsMCPMode() && (acctTrim == "" || strings.EqualFold(acctTrim, MCPPrimaryAccountID))
 
 	var flexTxs []domain.BrokerTransaction
 	var flexErr error
@@ -613,6 +617,12 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 	if err := decodeJSONUseNumber(b, &rows); err != nil {
 		return nil, err
 	}
+	curFilter := map[string]bool{}
+	for _, cur := range c.cfgMgr.Current().IBKR.Currencies {
+		if cu := strings.ToUpper(strings.TrimSpace(cur)); cu != "" {
+			curFilter[cu] = true
+		}
+	}
 	out := make([]domain.BrokerTransaction, 0, len(rows))
 	for _, r := range rows {
 		acct := strOr(r, "account")
@@ -623,12 +633,19 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 		if effAcct == "" {
 			effAcct = acct
 		}
+		if effAcct == "" {
+			continue
+		}
 		effLabel := maskIBKR(effAcct)
 		execID := strOr(r, "execution_id")
 		if execID == "" {
 			continue
 		}
 		if !isAllowedEquityAssetClass(extractAssetClass(r)) {
+			continue
+		}
+		cur := defaultCur(strOr(r, "currency"))
+		if len(curFilter) > 0 && !curFilter[cur] {
 			continue
 		}
 		side := strings.ToUpper(strOr(r, "side"))
@@ -670,7 +687,7 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 			Price:        px,
 			NetAmount:    math.Round(net*100) / 100,
 			Fees:         math.Round(fees*100) / 100,
-			Currency:     defaultCur(strOr(r, "currency")),
+			Currency:     cur,
 			OrderID:      orderID,
 			TradeDate:    td,
 			TxTime:       txTime,

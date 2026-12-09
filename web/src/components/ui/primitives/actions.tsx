@@ -30,59 +30,41 @@ export const Button: React.FC<ButtonProps> = ({
       ? `h-11 px-5 text-[14.5px] gap-2 ${pill ? 'rounded-full' : 'rounded-[11px]'}`
       : `h-9.5 px-4 text-[13.5px] gap-2 ${pill ? 'rounded-full' : 'rounded-[10px]'}`;
 
-  const variantStyle: Record<NonNullable<ButtonProps['variant']>, React.CSSProperties> = {
-    primary: {
-      backgroundColor: 'var(--cta-bg)',
-      color: 'var(--cta-text)',
-      border: '1px solid transparent',
-      boxShadow: 'var(--shadow-cta)',
-    },
-    secondary: {
-      backgroundColor: 'var(--surface)',
-      color: 'var(--text)',
-      border: '1px solid var(--border)',
-      boxShadow: 'var(--shadow-control)',
-    },
-    soft: {
-      backgroundColor: 'var(--accent-soft)',
-      color: 'var(--accent)',
-      border: '1px solid color-mix(in srgb, var(--accent) 22%, transparent)',
-    },
-    ghost: { backgroundColor: 'transparent', color: 'var(--text-secondary)', border: '1px solid transparent' },
+  const variantCls: Record<NonNullable<ButtonProps['variant']>, string> = {
+    primary: 'bg-[var(--cta-bg)] text-[var(--cta-text)] border border-transparent hover:opacity-92',
+    secondary:
+      'bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] hover:border-[var(--border-strong)]',
+    soft: 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[color-mix(in_srgb,var(--accent)_22%,transparent)] hover:border-[var(--accent-border)] hover:brightness-105',
+    ghost:
+      'bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--surface-hover)] hover:text-[var(--text)] hover:border-[var(--border-strong)]',
     // System danger ALWAYS crimson — completely decoupled from US/CN updown scheme!
-    danger: {
-      backgroundColor: 'var(--status-danger)',
-      color: 'var(--status-danger-contrast, #ffffff)',
-      border: '1px solid transparent',
-      boxShadow: 'var(--shadow-control)',
-    },
-    'market-buy': {
-      backgroundColor: 'var(--market-up)',
-      color: 'var(--market-up-contrast, #ffffff)',
-      border: '1px solid transparent',
-      boxShadow: 'var(--shadow-control)',
-    },
-    'market-sell': {
-      backgroundColor: 'var(--market-down)',
-      color: 'var(--market-down-contrast, #ffffff)',
-      border: '1px solid transparent',
-      boxShadow: 'var(--shadow-control)',
-    },
+    danger:
+      'bg-[var(--status-danger)] text-[var(--status-danger-contrast,#ffffff)] border border-transparent hover:opacity-92',
+    'market-buy':
+      'bg-[var(--market-up)] text-[var(--market-up-contrast,#ffffff)] border border-transparent hover:opacity-92',
+    'market-sell':
+      'bg-[var(--market-down)] text-[var(--market-down-contrast,#ffffff)] border border-transparent hover:opacity-92',
   };
 
-  const hoverCls =
-    variant === 'secondary' || variant === 'ghost'
-      ? 'hover:bg-[var(--surface-hover)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
-      : variant === 'soft'
-      ? 'hover:border-[var(--accent-border)] hover:brightness-105'
-      : 'hover:opacity-92';
+  const variantShadow: Partial<Record<NonNullable<ButtonProps['variant']>, string>> = {
+    primary: 'var(--shadow-cta)',
+    secondary: 'var(--shadow-control)',
+    danger: 'var(--shadow-control)',
+    'market-buy': 'var(--shadow-control)',
+    'market-sell': 'var(--shadow-control)',
+  };
+
+  const mergedStyle =
+    variantShadow[variant] || rest.style
+      ? { ...(variantShadow[variant] ? { boxShadow: variantShadow[variant] } : {}), ...rest.style }
+      : undefined;
 
   return (
     <button
       {...rest}
       disabled={disabled || loading}
-      style={{ ...variantStyle[variant], ...rest.style }}
-      className={`press inline-flex items-center justify-center font-semibold tracking-tight select-none cursor-pointer whitespace-nowrap transition-[transform,opacity,filter,background-color,color,border-color,box-shadow] disabled:opacity-40 disabled:saturate-50 disabled:cursor-not-allowed disabled:active:scale-100 ${hoverCls} ${sizeCls} ${
+      style={mergedStyle}
+      className={`press inline-flex items-center justify-center font-semibold tracking-tight select-none cursor-pointer whitespace-nowrap transition-[transform,opacity,filter,background-color,color,border-color,box-shadow] disabled:opacity-40 disabled:saturate-50 disabled:cursor-not-allowed disabled:active:scale-100 ${variantCls[variant]} ${sizeCls} ${
         block ? 'w-full' : ''
       } ${className}`}
     >

@@ -514,6 +514,11 @@ func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("warm held klines worker panicked", "symbol", sym, "recover", rec)
+				}
+			}()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():

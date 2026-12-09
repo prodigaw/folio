@@ -7,7 +7,8 @@ import { WorkspaceLayoutProvider, useWorkspaceLayout } from '../context/Workspac
 import { OrderTicketDrawer } from '../components/drawers/OrderTicketDrawer';
 import { TaxHarvestPanel } from '../components/tax/TaxHarvestPanel';
 import { SettingsPage } from '../pages/SettingsPage';
-import { Modal, SelectPopover } from '../components/ui/Primitives';
+import { Button, Modal, SelectPopover, Switch, hasOpenOverlay } from '../components/ui/Primitives';
+import { clearPersistedDrawings, loadPersistedDrawings, savePersistedDrawings } from '../components/charts/klineUtils';
 import { scopePortfolio } from '../utils/portfolioScope';
 import { api } from '../api/client';
 import type { PortfolioSummary, TaxHarvestReport, TradeAccount } from '../types/api';
@@ -389,5 +390,47 @@ describe('Audit Regression Fixes (2026-12-07)', () => {
       expect(screen.getByTestId('preset').textContent).toBe('compact_trader');
     });
     expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  it('Button uses hover-safe classes, Switch avoids bg-white, SelectPopover uses overlayStack, and logout clears drawings', async () => {
+    const { container } = render(
+      <div>
+        <Button variant="secondary" data-testid="sec-btn">
+          次要按钮
+        </Button>
+        <Switch checked={true} onChange={() => {}} label="开关" />
+        <SelectPopover
+          value="a"
+          onChange={() => {}}
+          ariaLabel="独立下拉"
+          testId="stack-select"
+          options={[
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+          ]}
+        />
+      </div>
+    );
+
+    const btn = screen.getByTestId('sec-btn');
+    expect(btn.style.backgroundColor).toBe('');
+    expect(btn.style.color).toBe('');
+    expect(btn.className).toContain('hover:bg-[var(--surface-hover)]');
+
+    const knob = container.querySelector('[role="switch"] span');
+    expect(knob?.className ?? '').not.toContain('bg-white');
+
+    expect(hasOpenOverlay()).toBe(false);
+    fireEvent.click(screen.getByTestId('stack-select'));
+    expect(hasOpenOverlay()).toBe(true);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(hasOpenOverlay()).toBe(false);
+    });
+
+    savePersistedDrawings('NVDA', [{ name: 'segment', points: [{ timestamp: 1700000000000, value: 100 }] }]);
+    expect(loadPersistedDrawings('NVDA')).toHaveLength(1);
+    clearPersistedDrawings();
+    expect(loadPersistedDrawings('NVDA')).toHaveLength(0);
   });
 });

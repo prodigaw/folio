@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CandlestickChart, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import { CandlestickChart, ChevronDown, ChevronUp, GitCompareArrows, SlidersHorizontal } from 'lucide-react';
 import type { AggregatedPosition, SymbolSearchItem } from '../../types/api';
 import { directionColor, fmtCompactMoney, fmtMoney, fmtPct } from '../../utils/format';
 import { AnimatedNumber, Button, EmptyState, SearchInput, SegmentedControl } from '../ui/Primitives';
@@ -10,6 +10,7 @@ import {
   type MobileColGroup,
   type MobileColId,
   type PositionSortKey,
+  type QuickFilterKey,
 } from './portfolioTypes';
 
 export interface PortfolioFilteredStats {
@@ -32,6 +33,11 @@ export interface PortfolioMobileMatrixProps {
   setSearch: (val: string) => void;
   brokerFilter: 'ALL' | 'schwab' | 'ibkr';
   setBrokerFilter: React.Dispatch<React.SetStateAction<'ALL' | 'schwab' | 'ibkr'>>;
+  quickFilter: QuickFilterKey;
+  setQuickFilter: (val: QuickFilterKey) => void;
+  quickFilterCounts: Record<QuickFilterKey, number>;
+  compareSymbols: string[];
+  toggleCompareSymbol: (sym: string) => void;
   colOrderOpen: boolean;
   setColOrderOpen: React.Dispatch<React.SetStateAction<boolean>>;
   mobileColGroup: MobileColGroup;
@@ -57,6 +63,11 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
   setSearch,
   brokerFilter,
   setBrokerFilter,
+  quickFilter,
+  setQuickFilter,
+  quickFilterCounts,
+  compareSymbols,
+  toggleCompareSymbol,
   colOrderOpen,
   setColOrderOpen,
   mobileColGroup,
@@ -174,6 +185,43 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                     { value: 'valuation', label: '估值' },
                   ]}
                 />
+
+                {/* Mobile Quick Filter Chips */}
+                {positions.length > 0 && (
+                  <div
+                    role="group"
+                    aria-label="移动端快捷筛选"
+                    className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5"
+                  >
+                    {(
+                      [
+                        { key: 'ALL', label: '全部' },
+                        { key: 'UP', label: '今日涨' },
+                        { key: 'DOWN', label: '今日跌' },
+                        { key: 'GAIN', label: '盈利' },
+                        { key: 'LOSS', label: '亏损' },
+                        { key: 'DIV', label: '高股息' },
+                        { key: 'ETF', label: 'ETF' },
+                      ] as Array<{ key: QuickFilterKey; label: string }>
+                    ).map((chip) => {
+                      const active = quickFilter === chip.key;
+                      const cnt = quickFilterCounts[chip.key];
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          onClick={() => setQuickFilter(chip.key)}
+                          data-active={active ? 'true' : undefined}
+                          aria-pressed={active}
+                          className="kline-chip-btn press shrink-0 h-7 rounded-full px-2.5 inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <span>{chip.label}</span>
+                          <span className="num opacity-75">{cnt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {colOrderOpen && (
                   <div
@@ -338,6 +386,7 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                     <div>
                       {sortedPositions.map((p) => {
                         const displayName = p.cn_name || p.description || '';
+                        const isCompared = compareSymbols.includes(p.symbol);
                         return (
                           <div
                             key={p.symbol}
@@ -396,8 +445,27 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                                       </span>
                                     ) : null}
                                   </div>
-                                  <div className="text-[11px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                    {displayName || '—'}
+                                  <div className="flex items-center justify-between gap-1 mt-0.5">
+                                    <span className="text-[11px] leading-tight truncate" style={{ color: 'var(--text-muted)' }}>
+                                      {displayName || '—'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label={isCompared ? `移出对比 ${p.symbol}` : `加入横向对比 ${p.symbol}`}
+                                      aria-pressed={isCompared}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleCompareSymbol(p.symbol);
+                                      }}
+                                      className={`press shrink-0 inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] font-semibold cursor-pointer transition-colors ${
+                                        isCompared
+                                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                          : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                                      }`}
+                                    >
+                                      <GitCompareArrows className="h-2.5 w-2.5" />
+                                      <span>PK</span>
+                                    </button>
                                   </div>
                                 </div>
                               </div>

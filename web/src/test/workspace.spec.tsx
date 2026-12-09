@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PreferencesProvider } from '../context/PreferencesContext';
@@ -307,13 +307,16 @@ describe('Modular Workspace Layout & Component Studio', () => {
     expect(screen.getAllByTitle(/52W 区间: \$100\.00/).length).toBeGreaterThan(0);
 
     // Filter to ETF only -> SCHD remains, NVDA hidden
-    fireEvent.click(screen.getByRole('button', { name: /仅 ETF/ }));
+    fireEvent.click(within(chips).getByRole('button', { name: /仅 ETF/ }));
     expect(screen.getAllByText('SCHD').length).toBeGreaterThan(0);
     expect(screen.queryAllByText('NVIDIA Corp').length).toBe(0);
 
-    // Filter to high dividend -> SCHD remains
-    fireEvent.click(screen.getByRole('button', { name: /高股息/ }));
+    // Filter to high dividend -> SCHD remains (desktop & mobile chips both rendered in DOM)
+    fireEvent.click(within(chips).getByRole('button', { name: /高股息/ }));
     expect(screen.getAllByText('SCHD').length).toBeGreaterThan(0);
+    const mobileMatrix = screen.getByTestId('mobile-portfolio-matrix');
+    expect(within(mobileMatrix).getByRole('group', { name: '移动端快捷筛选' })).toBeInTheDocument();
+    expect(within(mobileMatrix).getByRole('button', { name: /加入横向对比 SCHD/ })).toBeInTheDocument();
 
     // Reset filter -> both visible again
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));

@@ -120,7 +120,10 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 		switch txType {
 		case "DIVIDEND":
 			isReinvest := strings.EqualFold(strings.TrimSpace(tx.Side), "REINVEST")
-			if !isReinvest {
+			subUpper := strings.ToUpper(strings.TrimSpace(tx.SubType))
+			isWithholding := strings.Contains(subUpper, "WITHHOLD") || subUpper == "TAX" ||
+				(tx.NetAmount < 0 && strings.Contains(strings.ToLower(tx.Description), "withhold"))
+			if !isReinvest && !isWithholding {
 				dividendsCash = dividendsCash.Add(decimal.NewFromFloat(tx.NetAmount))
 			}
 			if !isReinvest || sym == "" || tx.Quantity <= 0 {
@@ -144,6 +147,8 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 			if len(lots) == 0 {
 				continue
 			}
+			minRatio := decimal.NewFromFloat(0.001)
+			maxRatio := decimal.NewFromInt(1000)
 			sub := strings.ToUpper(strings.TrimSpace(tx.SubType))
 			if strings.Contains(sub, "SPLIT_DELTA") || sub == "FS" || sub == "RS" {
 				curQty := Zero
@@ -156,9 +161,11 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				newQty := curQty.Add(delta)
 				if curQty.GreaterThan(Zero) && newQty.GreaterThan(Zero) {
 					ratio := newQty.Div(curQty)
-					for _, l := range lots {
-						l.qty = Q4(l.qty.Mul(ratio))
-						l.unitCost = Q6(l.unitCost.Div(ratio))
+					if ratio.GreaterThanOrEqual(minRatio) && ratio.LessThanOrEqual(maxRatio) && !ratio.Equal(decimal.NewFromInt(1)) {
+						for _, l := range lots {
+							l.qty = Q4(l.qty.Mul(ratio))
+							l.unitCost = Q6(l.unitCost.Div(ratio))
+						}
 					}
 				}
 				continue
@@ -168,7 +175,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 			}
 			// Quantity represents split multiplier (e.g. 10-for-1 = 10, 1-for-10 = 0.1).
 			ratio := decimal.NewFromFloat(tx.Quantity)
-			if ratio.GreaterThan(Zero) && !ratio.Equal(decimal.NewFromInt(1)) {
+			if ratio.GreaterThanOrEqual(minRatio) && ratio.LessThanOrEqual(maxRatio) && !ratio.Equal(decimal.NewFromInt(1)) {
 				for _, l := range lots {
 					l.qty = Q4(l.qty.Mul(ratio))
 					l.unitCost = Q6(l.unitCost.Div(ratio))

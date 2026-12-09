@@ -62,8 +62,10 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 	cashAmt := decimal.NewFromFloat(sum.TotalCashValue)
 	nlvAmt := decimal.NewFromFloat(sum.NetLiquidation)
 	bpAmt := decimal.NewFromFloat(sum.BuyingPower)
+	maintMargin := sum.MaintenanceMargin
 	baseCur := defaultCur(sum.Currency)
 	cashCur := baseCur
+	foundUSDRow := false
 
 	if balRaw, bErr := c.callMCPTool(ctx, "get_account_balances", nil); bErr == nil {
 		var bal struct {
@@ -87,11 +89,25 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 					}
 					if usdOnly {
 						cashCur = "USD"
+						foundUSDRow = true
 					}
 					break
 				}
 			}
 		}
+	}
+	// Never mix non-USD baseCur BuyingPower / MaintenanceMargin / cash into a USD-only record.
+	if usdOnly && !strings.EqualFold(baseCur, "USD") {
+		if !foundUSDRow {
+			cashAmt = domain.Zero
+			nlvAmt = domain.Zero
+			cashCur = "USD"
+		}
+		bpAmt = cashAmt
+		if bpAmt.IsNegative() {
+			bpAmt = domain.Zero
+		}
+		maintMargin = 0
 	}
 
 	res.Accounts = []domain.Account{{
@@ -118,7 +134,7 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 		marginDebt = cashAmt.Abs()
 	}
 	acctType := "CASH"
-	if sum.MaintenanceMargin > 0 || cashAmt.IsNegative() {
+	if maintMargin > 0 || cashAmt.IsNegative() {
 		acctType = "MARGIN"
 	}
 	res.Margins = []domain.MarginSnapshot{{
@@ -131,7 +147,7 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 		BuyingPower:    domain.Float64(bpAmt, 2),
 		StockBP:        domain.Float64(bpAmt, 2),
 		MarginBalance:  domain.Float64(marginDebt, 2),
-		MaintenanceReq: math.Round(sum.MaintenanceMargin*100) / 100,
+		MaintenanceReq: math.Round(maintMargin*100) / 100,
 		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 	}}
 

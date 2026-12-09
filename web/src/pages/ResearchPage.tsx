@@ -86,9 +86,13 @@ export const ResearchPage: React.FC<{
   const [mobileFullDepth, setMobileFullDepth] = useState(false);
   const [dockTab, setDockTab] = useState<'book' | 'position' | 'valuation' | 'watchlist'>('book');
   const [railSource, setRailSource] = useState<'held' | 'watch'>('held');
-  const { data: railWatchlist, isLoading: railWatchLoading } = useUSWatchlistQuery(
-    dockTab === 'watchlist' && railSource === 'watch'
-  );
+  const {
+    data: railWatchlist,
+    isLoading: railWatchLoading,
+    isError: railWatchError,
+    error: railWatchErrObj,
+    refetch: refetchRailWatch,
+  } = useUSWatchlistQuery(dockTab === 'watchlist' && railSource === 'watch');
 
   const changeSection = useCallback(
     (next: ResearchSection) => {
@@ -186,7 +190,13 @@ export const ResearchPage: React.FC<{
   }, [overview?.is_etf, fund?.holdings, fund?.style, fund?.aum, heldPos?.asset_type, symbol]);
 
   // Stage 1: Instant recent K-line slice (or full series for already-compact intraday/monthly timeframes)
-  const { data: stage1KlinesData, isLoading: klineLoading } = useKlinesQuery(
+  const {
+    data: stage1KlinesData,
+    isLoading: klineLoading,
+    isError: klineError,
+    error: klineErrObj,
+    refetch: refetchKlines,
+  } = useKlinesQuery(
     symbol,
     ktype,
     klineEnabled,
@@ -509,6 +519,13 @@ export const ResearchPage: React.FC<{
         return (
           <Card>
             {/* Chart FIRST — immediately visible above the fold on mobile & desktop */}
+            {klineError && !(klinesData?.bars?.length) ? (
+              <QueryErrorPanel
+                title={`${symbol} K 线行情加载失败`}
+                error={klineErrObj}
+                onRetry={() => void refetchKlines()}
+              />
+            ) : (
             <KlineChart
               title={widget.title || '交互 K 线与盘中动量'}
               subtitle={widget.subtitle}
@@ -532,6 +549,7 @@ export const ResearchPage: React.FC<{
               mainHeight={klineH}
               timezone={state?.server?.display_tz || 'Asia/Shanghai'}
             />
+            )}
 
             {/* Cleanly organized Robinhood-style Key Stats & Momentum BELOW the chart */}
             {hasQuoteSummary && (
@@ -1032,6 +1050,13 @@ export const ResearchPage: React.FC<{
                     <Skeleton className="h-11" />
                     <Skeleton className="h-11" />
                   </div>
+                ) : railSource === 'watch' && railWatchError ? (
+                  <QueryErrorPanel
+                    compact
+                    title="美股自选池加载失败"
+                    error={railWatchErrObj}
+                    onRetry={() => void refetchRailWatch()}
+                  />
                 ) : (() => {
                   const railItems =
                     railSource === 'held'
@@ -1520,7 +1545,7 @@ export const ResearchPage: React.FC<{
       {canTrade && (
         <div
           data-testid="mobile-research-tradebar"
-          className="md:hidden fixed left-3 right-3 bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+18px)] z-20 glass-dock rounded-2xl p-1.5 grid grid-cols-2 gap-2"
+          className="md:hidden fixed left-3 right-3 bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+18px+var(--update-banner-offset))] z-20 glass-dock rounded-2xl p-1.5 grid grid-cols-2 gap-2"
         >
           <Button
             variant="market-buy"

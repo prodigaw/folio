@@ -22,6 +22,7 @@ import { clearCachedState } from '../hooks/useAppQueries';
 import { AlertBanner, Badge, Button, IconButton } from '../components/ui/Primitives';
 import { BrandMark } from '../components/ui/BrandMark';
 import { clearLogoMemoryCache } from '../components/ui/TickerBadge';
+import { clearPersistedDrawings } from '../components/charts/klineUtils';
 
 export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = true }) => {
   const navigate = useNavigate();
@@ -108,9 +109,8 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
           size="md"
           label={resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'}
           onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-          className="rounded-full"
+          className="rounded-full bg-[var(--surface)]"
           style={{
-            backgroundColor: 'var(--surface)',
             boxShadow: 'inset 0 0 0 1px var(--border), var(--shadow-control)',
           }}
         >
@@ -385,6 +385,7 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
                   clearCachedState();
                   clearOwnerWorkspaceCache();
                   clearLogoMemoryCache();
+                  clearPersistedDrawings();
                   setAccountScope('ALL');
                   try {
                     window.localStorage.removeItem('folio.accountScope');

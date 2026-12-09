@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { X, Check, ChevronDown, Search } from 'lucide-react';
-import { renderPortal } from './overlayCore';
+import { isTopOverlayToken, popOverlayToken, pushOverlayToken, renderPortal } from './overlayCore';
 import { Badge } from './actions';
 
 // --- Segmented Control (semantically a radiogroup of mutually-exclusive choices) ---
@@ -201,22 +201,30 @@ export function SelectPopover<T extends string = string>({
   }, [align, options.length, popoverMinWidth]);
 
   const prevOpenRef = useRef(false);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const focusIdxRef = useRef(focusIdx);
+  focusIdxRef.current = focusIdx;
 
   useLayoutEffect(() => {
     const justOpened = open && !prevOpenRef.current;
     prevOpenRef.current = open;
     if (!open) return;
     updatePosition();
+    const opts = optionsRef.current;
     if (justOpened) {
-      const selIdx = Math.max(0, options.findIndex((o) => o.value === value && !o.disabled));
+      const selIdx = Math.max(0, opts.findIndex((o) => o.value === value && !o.disabled));
       setFocusIdx(selIdx);
-    } else if (options.length > 0) {
-      setFocusIdx((prev) => (prev >= options.length ? Math.max(0, options.length - 1) : prev));
+    } else if (opts.length > 0) {
+      setFocusIdx((prev) => (prev >= opts.length ? Math.max(0, opts.length - 1) : prev));
     }
-  }, [open, updatePosition, options, value]);
+  }, [open, updatePosition, options.length, value]);
 
   useEffect(() => {
     if (!open) return;
+    const token = pushOverlayToken('select-popover');
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -225,6 +233,8 @@ export function SelectPopover<T extends string = string>({
     };
     const onScrollOrResize = () => updatePosition();
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isTopOverlayToken(token)) return;
+      const opts = optionsRef.current;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -234,26 +244,26 @@ export function SelectPopover<T extends string = string>({
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setFocusIdx((i) => {
-          for (let step = 1; step <= options.length; step++) {
-            const next = (i + step) % options.length;
-            if (!options[next]?.disabled) return next;
+          for (let step = 1; step <= opts.length; step++) {
+            const next = (i + step) % opts.length;
+            if (!opts[next]?.disabled) return next;
           }
           return i;
         });
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setFocusIdx((i) => {
-          for (let step = 1; step <= options.length; step++) {
-            const next = (i - step + options.length) % options.length;
-            if (!options[next]?.disabled) return next;
+          for (let step = 1; step <= opts.length; step++) {
+            const next = (i - step + opts.length) % opts.length;
+            if (!opts[next]?.disabled) return next;
           }
           return i;
         });
       } else if (e.key === 'Enter' || e.key === ' ') {
-        const picked = options[focusIdx];
+        const picked = opts[focusIdxRef.current];
         if (picked && !picked.disabled) {
           e.preventDefault();
-          onChange(picked.value);
+          onChangeRef.current(picked.value);
           setOpen(false);
           triggerRef.current?.focus();
         }
@@ -264,12 +274,13 @@ export function SelectPopover<T extends string = string>({
     window.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
+      popOverlayToken(token);
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open, options, focusIdx, onChange, updatePosition]);
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open || !menuRef.current) return;
@@ -407,10 +418,13 @@ export const Switch: React.FC<{
     className="relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
   >
     <span
-      className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform duration-200 ${
+      className={`inline-block h-5 w-5 transform rounded-full transition-transform duration-200 ${
         checked ? 'translate-x-[21px]' : 'translate-x-[3px]'
       }`}
-      style={{ boxShadow: '0 1px 4px rgba(0,0,0,0.28), inset 0 0 0 1px rgba(0,0,0,0.08)' }}
+      style={{
+        backgroundColor: checked ? 'var(--accent-contrast)' : 'var(--surface-raised)',
+        boxShadow: '0 1px 4px rgba(0,0,0,0.28), inset 0 0 0 1px rgba(0,0,0,0.08)',
+      }}
     />
   </button>
 );

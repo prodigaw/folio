@@ -817,7 +817,7 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 	if pf.UnrealizedPL != nil {
 		pl = *pf.UnrealizedPL
 	}
-	_ = e.store.RecordEquitySnapshots(ctx, domain.EquitySnapshot{
+	_ = e.store.RecordEquitySnapshotWithDailyCashFlow(ctx, domain.EquitySnapshot{
 		Day:           dayStr,
 		Timestamp:     now.UTC().Unix(),
 		MarketValue:   pf.MarketValue,
@@ -829,8 +829,7 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 		PricedCount:   pf.PricedCount,
 		TotalCount:    pf.Count,
 		CoverageRatio: pf.CoverageRatio,
-		NetCashFlow:   netCashFlow,
-	})
+	}, netCashFlow)
 }
 
 func (e *Engine) todayNetExternalCashFlow(ctx context.Context, dayStr string) float64 {

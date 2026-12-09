@@ -804,12 +804,27 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		defer persistCancel()
 
 		if err != nil {
-			pendingOrder.Status = "REJECTED"
-			pendingOrder.StatusLabel = domain.OrderStatusLabel("REJECTED")
-			pendingOrder.StatusDescription = truncateStatusDesc(err.Error(), 300)
-			pendingOrder.CloseTime = time.Now().UTC().Format(time.RFC3339)
-			if rejErr := s.store.SaveTradeOrder(persistCtx, pendingOrder, idem, fp, "rejected_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker, "error": err.Error()}); rejErr != nil {
-				slog.Error("update rejected pending live order failed", "order_id", pendingOID, "err", rejErr)
+			if isDefiniteBrokerRejection(err) {
+				pendingOrder.Status = "REJECTED"
+				pendingOrder.StatusLabel = domain.OrderStatusLabel("REJECTED")
+				pendingOrder.StatusDescription = truncateStatusDesc(err.Error(), 300)
+				pendingOrder.CloseTime = time.Now().UTC().Format(time.RFC3339)
+				if rejErr := s.store.SaveTradeOrder(persistCtx, pendingOrder, idem, fp, "rejected_live", map[string]any{"replace": replaceOrderID, "broker": acct.Broker, "error": err.Error()}); rejErr != nil {
+					slog.Error("update rejected pending live order failed", "order_id", pendingOID, "err", rejErr)
+				}
+			} else {
+				// Ambiguous broker failure (timeout, network drop, 408/429/5xx):
+				// the broker may have accepted the order, so keep it as SUBMIT_UNKNOWN
+				// to block automatic idempotent duplicate submission until reconciled.
+				pendingOrder.Status = "SUBMIT_UNKNOWN"
+				pendingOrder.StatusLabel = domain.OrderStatusLabel("SUBMIT_UNKNOWN")
+				pendingOrder.StatusDescription = truncateStatusDesc("ambiguous broker submit error: "+err.Error(), 300)
+				if unkErr := s.store.SaveTradeOrder(persistCtx, pendingOrder, idem, fp, "submit_unknown", map[string]any{"replace": replaceOrderID, "broker": acct.Broker, "error": err.Error()}); unkErr != nil {
+					slog.Error("update submit_unknown pending live order failed", "order_id", pendingOID, "err", unkErr)
+				}
+				s.store.AddSystemEvent(persistCtx, "error", "trade",
+					fmt.Sprintf("实盘委托 %s 提交响应状态不明（%s），已锁定幂等键防重，请先核对券商在途订单", pendingOID, truncateStatusDesc(err.Error(), 120)),
+					map[string]any{"pending_order_id": pendingOID, "broker": acct.Broker, "symbol": spec.Symbol})
 			}
 			return SubmitResult{}, mapBrokerErr(acct.Broker, err)
 		}
@@ -960,6 +975,12 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		if mode == "mock" && status == "FILLED" {
 			if fillErr := s.applyMockFillToLedger(ctx, acct, spec, estShares, refPrice, order.OrderID); fillErr != nil {
 				slog.Error("apply mock fill to ledger failed", "order_id", order.OrderID, "err", fillErr)
+				s.invalidateAccountCache()
+				return SubmitResult{}, &TradeError{
+					Status:  500,
+					Code:    "mock_fill_failed",
+					Message: "模拟成交写入本地账本失败：" + fillErr.Error(),
+				}
 			}
 		}
 		s.invalidateAccountCache()
@@ -1391,106 +1412,129 @@ func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAc
 	s.mockLedgerMu.Lock()
 	defer s.mockLedgerMu.Unlock()
 
-	positions, err := s.store.GetAccountPositions(ctx)
-	if err != nil {
-		return fmt.Errorf("get account positions: %w", err)
-	}
 	qtyD := decimal.NewFromFloat(fillShares)
 	pxD := decimal.NewFromFloat(fillPrice)
-	found := false
-	nextPos := make([]domain.AccountPosition, 0, len(positions)+1)
-
-	for _, p := range positions {
-		if p.AccountID == acct.AccountID && p.Symbol == spec.Symbol {
-			found = true
-			if spec.Side == "BUY" {
-				newQ := p.Quantity.Add(qtyD)
-				newCost := p.Quantity.Mul(p.AvgCost).Add(qtyD.Mul(pxD)).Div(newQ)
-				p.Quantity = domain.Q4(newQ)
-				p.AvgCost = domain.Q4(newCost)
-				nextPos = append(nextPos, p)
-			} else {
-				rem := p.Quantity.Sub(qtyD)
-				if rem.GreaterThan(domain.Zero) {
-					p.Quantity = domain.Q4(rem)
-					nextPos = append(nextPos, p)
-				}
-			}
-		} else {
-			nextPos = append(nextPos, p)
-		}
-	}
-	if !found && spec.Side == "BUY" {
-		nextPos = append(nextPos, domain.AccountPosition{
-			AccountID:    acct.AccountID,
-			Broker:       acct.Broker,
-			AccountLabel: acct.Account,
-			Symbol:       spec.Symbol,
-			AssetType:    "EQUITY",
-			Description:  spec.Symbol,
-			Quantity:     domain.Q4(qtyD),
-			AvgCost:      domain.Q4(pxD),
-			Currency:     "USD",
-			Source:       "mock",
-		})
-	}
-	if _, err := s.store.ReplacePositions(ctx, nextPos); err != nil {
-		return fmt.Errorf("replace positions: %w", err)
-	}
-
-	// Record matching fill into broker_transactions so HIFO tax lots & K-line B/S markers reflect the fill!
 	now := time.Now().UTC()
+	nowISO := now.Format(time.RFC3339)
+	sym := strings.ToUpper(strings.TrimSpace(spec.Symbol))
 	net := -math.Round(fillShares*fillPrice*100) / 100
 	if spec.Side == "SELL" {
 		net = math.Round(fillShares*fillPrice*100) / 100
 	}
-	if err := s.store.UpsertBrokerTransactions(ctx, []domain.BrokerTransaction{
-		{
-			TxID:           "mocktx-" + orderID,
-			Broker:         acct.Broker,
-			AccountID:      acct.AccountID,
-			AccountLabel:   acct.Account,
-			TxType:         "TRADE",
-			SubType:        spec.OrderMode,
-			Symbol:         spec.Symbol,
-			AssetType:      "EQUITY",
-			Side:           spec.Side,
-			Quantity:       math.Round(fillShares*10000) / 10000,
-			Price:          math.Round(fillPrice*10000) / 10000,
-			NetAmount:      net,
-			Fees:           0,
-			Currency:       "USD",
-			OrderID:        orderID,
-			TradeDate:      now.Format("2006-01-02"),
-			SettlementDate: now.Format("2006-01-02"),
-			TxTime:         now.Format(time.RFC3339),
-			Description:    fmt.Sprintf("模拟成交：%s %.4g %s @ $%.2f", spec.Side, fillShares, spec.Symbol, fillPrice),
-		},
-	}); err != nil {
-		return fmt.Errorf("upsert mock broker transaction: %w", err)
+	cashDelta := qtyD.Mul(pxD)
+	if spec.Side == "BUY" {
+		cashDelta = cashDelta.Neg()
 	}
 
-	// Adjust mock cash balance
-	balances, err := s.store.ListCashBalances(ctx)
-	if err != nil {
-		return fmt.Errorf("list cash balances: %w", err)
-	}
-	delta := qtyD.Mul(pxD)
-	if spec.Side == "BUY" {
-		delta = delta.Neg()
-	}
-	for i := range balances {
-		if balances[i].AccountID == acct.AccountID {
-			balances[i].Amount = domain.Q2(balances[i].Amount.Add(delta))
-			balances[i].BuyingPower = domain.Q2(balances[i].BuyingPower.Add(delta))
+	return s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		// 1. Update ONLY the target (account_id, symbol) position row atomically
+		var curQtyS, curAvgS string
+		err := tx.QueryRowContext(ctx, `
+			SELECT quantity, avg_cost FROM account_positions
+			WHERE account_id = ? AND symbol = ?
+		`, acct.AccountID, sym).Scan(&curQtyS, &curAvgS)
+		if err != nil && err != sql.ErrNoRows {
+			return fmt.Errorf("query mock position: %w", err)
 		}
-	}
-	if len(balances) > 0 {
-		if err := s.store.SaveCashBalances(ctx, balances, "mock"); err != nil {
-			return fmt.Errorf("save mock cash balances: %w", err)
+		if err == sql.ErrNoRows {
+			if spec.Side == "BUY" {
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO account_positions
+						(account_id, symbol, asset_type, description, quantity, avg_cost, currency, source, position_changed_at, last_verified_at)
+					VALUES (?, ?, 'EQUITY', ?, ?, ?, 'USD', 'mock', ?, ?)
+				`, acct.AccountID, sym, sym, domain.Q4(qtyD).String(), domain.Q4(pxD).String(), nowISO, nowISO); err != nil {
+					return fmt.Errorf("insert mock position: %w", err)
+				}
+			}
+		} else {
+			curQty := domain.D(curQtyS)
+			curAvg := domain.D(curAvgS)
+			if spec.Side == "BUY" {
+				newQ := curQty.Add(qtyD)
+				newCost := curQty.Mul(curAvg).Add(qtyD.Mul(pxD)).Div(newQ)
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE account_positions
+					SET quantity = ?, avg_cost = ?, position_changed_at = ?, last_verified_at = ?
+					WHERE account_id = ? AND symbol = ?
+				`, domain.Q4(newQ).String(), domain.Q4(newCost).String(), nowISO, nowISO, acct.AccountID, sym); err != nil {
+					return fmt.Errorf("update mock buy position: %w", err)
+				}
+			} else {
+				rem := curQty.Sub(qtyD)
+				if rem.GreaterThan(domain.Zero) {
+					if _, err := tx.ExecContext(ctx, `
+						UPDATE account_positions
+						SET quantity = ?, position_changed_at = ?, last_verified_at = ?
+						WHERE account_id = ? AND symbol = ?
+					`, domain.Q4(rem).String(), nowISO, nowISO, acct.AccountID, sym); err != nil {
+						return fmt.Errorf("update mock sell position: %w", err)
+					}
+				} else {
+					if _, err := tx.ExecContext(ctx, `
+						DELETE FROM account_positions WHERE account_id = ? AND symbol = ?
+					`, acct.AccountID, sym); err != nil {
+						return fmt.Errorf("delete closed mock position: %w", err)
+					}
+				}
+			}
 		}
-	}
-	return nil
+
+		// 2. Upsert matching fill into broker_transactions
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO broker_transactions
+				(tx_id, broker, account_id, account_label, tx_type, sub_type, symbol, asset_type, side,
+				 quantity, price, net_amount, fees, currency, order_id, trade_date, settlement_date,
+				 tx_time, description, raw_json, synced_at)
+			VALUES (?, ?, ?, ?, 'TRADE', ?, ?, 'EQUITY', ?, ?, ?, ?, '0.00', 'USD', ?, ?, ?, ?, ?, '{}', ?)
+			ON CONFLICT(tx_id) DO UPDATE SET
+				quantity = excluded.quantity,
+				price = excluded.price,
+				net_amount = excluded.net_amount,
+				synced_at = excluded.synced_at
+		`,
+			"mocktx-"+orderID,
+			strings.ToLower(strings.TrimSpace(acct.Broker)),
+			acct.AccountID,
+			acct.Account,
+			spec.OrderMode,
+			sym,
+			strings.ToUpper(strings.TrimSpace(spec.Side)),
+			fmt.Sprintf("%.4f", math.Round(fillShares*10000)/10000),
+			fmt.Sprintf("%.4f", math.Round(fillPrice*10000)/10000),
+			fmt.Sprintf("%.2f", net),
+			orderID,
+			now.Format("2006-01-02"),
+			now.Format("2006-01-02"),
+			nowISO,
+			fmt.Sprintf("模拟成交：%s %.4g %s @ $%.2f", spec.Side, fillShares, sym, fillPrice),
+			nowISO,
+		); err != nil {
+			return fmt.Errorf("upsert mock broker transaction: %w", err)
+		}
+
+		// 3. Adjust target account cash balance atomically
+		var curAmtS, curBPS string
+		err = tx.QueryRowContext(ctx, `
+			SELECT amount, buying_power FROM cash_balances
+			WHERE account_id = ? AND UPPER(COALESCE(currency, 'USD')) IN ('USD', '')
+			LIMIT 1
+		`, acct.AccountID).Scan(&curAmtS, &curBPS)
+		if err != nil && err != sql.ErrNoRows {
+			return fmt.Errorf("query mock cash balance: %w", err)
+		}
+		if err == nil {
+			newAmt := domain.Q2(domain.D(curAmtS).Add(cashDelta))
+			newBP := domain.Q2(domain.D(curBPS).Add(cashDelta))
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE cash_balances
+				SET amount = ?, buying_power = ?, updated_at = ?
+				WHERE account_id = ? AND UPPER(COALESCE(currency, 'USD')) IN ('USD', '')
+			`, newAmt.StringFixed(2), newBP.StringFixed(2), nowISO, acct.AccountID); err != nil {
+				return fmt.Errorf("update mock cash balance: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Service) activeAdapters() []broker.Adapter {
@@ -1564,6 +1608,28 @@ func (s *Service) invalidateAccountCache() {
 	s.acctCache = nil
 	s.acctCacheAt = time.Time{}
 	s.mu.Unlock()
+}
+
+func isDefiniteBrokerRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, schwab.ErrAuthRequired) || errors.Is(err, ibkr.ErrMCPAuthRequired) {
+		return true
+	}
+	var te *TradeError
+	if errors.As(err, &te) {
+		return te.Status >= 400 && te.Status < 500 && te.Status != 408 && te.Status != 429
+	}
+	var apiErr *schwab.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 408 && apiErr.Status != 429
+	}
+	var ibErr *ibkr.APIError
+	if errors.As(err, &ibErr) {
+		return ibErr.Status >= 400 && ibErr.Status < 500 && ibErr.Status != 408 && ibErr.Status != 429
+	}
+	return false
 }
 
 func mapBrokerErr(brk string, err error) error {
