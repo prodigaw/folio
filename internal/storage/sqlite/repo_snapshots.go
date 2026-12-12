@@ -197,19 +197,11 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 	switch rangeKey {
 	case "1d":
 		gran = "intraday"
-		anchorTS := now.Unix()
-		if latest, ok, lErr := s.LatestIntradaySnapshot(ctx); lErr == nil && ok && latest.Timestamp > 0 && anchorTS-latest.Timestamp > 4*3600 {
-			anchorTS = latest.Timestamp
-		}
-		sinceTS = anchorTS - 24*3600
+		sinceTS = now.Add(-24 * time.Hour).Unix()
 	case "1w":
 		gran = "intraday"
-		anchorTS := now.Unix()
-		if latest, ok, lErr := s.LatestIntradaySnapshot(ctx); lErr == nil && ok && latest.Timestamp > 0 && anchorTS-latest.Timestamp > 4*3600 {
-			anchorTS = latest.Timestamp
-		}
-		sinceTS = anchorTS - 7*86400
-		sinceDay = time.Unix(sinceTS, 0).UTC().Format("2006-01-02")
+		sinceTS = now.AddDate(0, 0, -7).Unix()
+		sinceDay = now.AddDate(0, 0, -7).Format("2006-01-02")
 	case "1m":
 		gran = "daily"
 		sinceDay = now.AddDate(0, 0, -31).Format("2006-01-02")

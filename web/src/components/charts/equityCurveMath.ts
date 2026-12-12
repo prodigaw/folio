@@ -28,7 +28,6 @@ export interface LivePortfolioSummary {
   unPct: number | null;
   accountScope?: string;
   cashByAccount?: Record<string, number>;
-  marketSession?: string;
 }
 
 export interface ChartPoint {
@@ -212,22 +211,15 @@ export function computeEquityCurve({
     if (valid.length < 2) return null;
 
     const series = valid.map((r) => ({ ...r }));
-    const isOffMarket =
-      liveSummary?.marketSession === 'closed' || liveSummary?.marketSession === 'holiday';
     if (liveSummary && liveSummary.total > 0) {
       const last = series[series.length - 1];
       if (!liveSummary.accountScope || liveSummary.accountScope === 'ALL') {
-        // During closed/holiday sessions, liveSummary reflects regular-close settlement prices while
-        // the last recorded snapshot holds the final after-hours close (matching SPY/QQQ extended bars).
-        // Avoid overwriting the tail so the chart never renders a synthetic drop at market close.
-        if (!isOffMarket) {
-          last.total = liveSummary.total;
-          last.market_value = liveSummary.mv;
-          last.cash = liveSummary.cash;
-          if (liveSummary.cost > 0) {
-            last.cost_basis = liveSummary.cost;
-            last.unrealized_pl = liveSummary.mv - liveSummary.cost;
-          }
+        last.total = liveSummary.total;
+        last.market_value = liveSummary.mv;
+        last.cash = liveSummary.cash;
+        if (liveSummary.cost > 0) {
+          last.cost_basis = liveSummary.cost;
+          last.unrealized_pl = liveSummary.mv - liveSummary.cost;
         }
       } else {
         const baseLastMV = last.market_value > 0 ? last.market_value : last.total;

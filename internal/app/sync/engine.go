@@ -784,22 +784,6 @@ func (e *Engine) RefreshQuotes(ctx context.Context) quotes.RefreshResult {
 }
 
 func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
-	e.recordCoverageGuardedSnapshotAt(ctx, time.Now())
-}
-
-func (e *Engine) recordCoverageGuardedSnapshotAt(ctx context.Context, now time.Time) {
-	if e.clock != nil && !e.cfgMgr.IsMock() {
-		sess := e.clock.EffectiveSession(now)
-		if sess == "closed" || sess == "holiday" {
-			// Stop persisting off-market snapshots once post-market closes (Fri 20:00 ET / holidays)
-			// so regular-close quotes never carve a fake cliff after after-hours movement or stretch
-			// a dead flat line across weekends. Allow one bootstrap snapshot if history is empty.
-			if _, hasDaily, err := e.store.LatestDailySnapshot(ctx); err == nil && hasDaily {
-				return
-			}
-		}
-	}
-
 	pf, err := e.PortfolioSummary(ctx)
 	if err != nil || pf.TotalAssets <= 0 {
 		return
@@ -826,6 +810,7 @@ func (e *Engine) recordCoverageGuardedSnapshotAt(ctx context.Context, now time.T
 	if err != nil {
 		loc = time.UTC
 	}
+	now := time.Now()
 	dayStr := now.In(loc).Format("2006-01-02")
 	netCashFlow := e.todayNetExternalCashFlow(ctx, dayStr)
 	pl := 0.0
