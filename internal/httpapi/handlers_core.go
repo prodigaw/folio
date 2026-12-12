@@ -505,32 +505,74 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 	}
 
 	// Anchor tail of the curve with the live PortfolioSummaryLite (Total = MarketValue + Cash)
-	// Lite skips heavy multi-decade fundamentals JSON blobs while preserving exact NAV totals & coverage.
-	if pf, pfErr := s.engine.PortfolioSummaryLite(ctx); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
-		minCov := s.cfgMgr.Current().Sync.MinSnapshotCoverage
-		if pf.Count == 0 || pf.CoverageRatio >= minCov {
-			tzName := s.cfgMgr.Current().App.DisplayTimezone
-			loc, locErr := time.LoadLocation(tzName)
-			if locErr != nil {
-				loc = time.UTC
-			}
-			now := time.Now()
-			today := now.In(loc).Format("2006-01-02")
-			pl := 0.0
-			if pf.UnrealizedPL != nil {
-				pl = *pf.UnrealizedPL
-			}
-			last := &rows[len(rows)-1]
-			if last.Granularity == "intraday" {
-				bucketSec := int64(600)
-				if rangeKey == "1w" {
-					bucketSec = 3600
+	// ONLY during active sessions (pre/regular/post/overnight). During closed/holiday sessions,
+	// PortfolioSummaryLite reflects official 16:00 ET regular-close prices while the final recorded
+	// intraday snapshot reflects the 20:00 ET after-hours close (matching SPY/QQQ extended bars),
+	// so anchoring off-market would overwrite or append a synthetic step-down cliff.
+	if !s.isOffMarketNow() {
+		if pf, pfErr := s.engine.PortfolioSummaryLite(ctx); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
+			minCov := s.cfgMgr.Current().Sync.MinSnapshotCoverage
+			if pf.Count == 0 || pf.CoverageRatio >= minCov {
+				tzName := s.cfgMgr.Current().App.DisplayTimezone
+				loc, locErr := time.LoadLocation(tzName)
+				if locErr != nil {
+					loc = time.UTC
 				}
-				tailTS := (now.UTC().Unix() / bucketSec) * bucketSec
-				if tailTS > last.Timestamp {
+				now := time.Now()
+				today := now.In(loc).Format("2006-01-02")
+				pl := 0.0
+				if pf.UnrealizedPL != nil {
+					pl = *pf.UnrealizedPL
+				}
+				last := &rows[len(rows)-1]
+				if last.Granularity == "intraday" {
+					bucketSec := int64(600)
+					if rangeKey == "1w" {
+						bucketSec = 3600
+					}
+					tailTS := (now.UTC().Unix() / bucketSec) * bucketSec
+					if tailTS > last.Timestamp {
+						rows = append(rows, domain.EquitySnapshot{
+							Granularity:   "intraday",
+							BucketKey:     strconv.FormatInt(tailTS, 10),
+							Day:           today,
+							Timestamp:     tailTS,
+							MarketValue:   pf.MarketValue,
+							CostBasis:     pf.CostBasis,
+							UnrealizedPL:  pl,
+							DayChange:     pf.DayChange,
+							Cash:          pf.Cash,
+							Total:         pf.TotalAssets,
+							PricedCount:   pf.PricedCount,
+							TotalCount:    pf.Count,
+							CoverageRatio: pf.CoverageRatio,
+						})
+					} else {
+						last.MarketValue = pf.MarketValue
+						last.CostBasis = pf.CostBasis
+						last.UnrealizedPL = pl
+						last.DayChange = pf.DayChange
+						last.Cash = pf.Cash
+						last.Total = pf.TotalAssets
+					}
+				} else if last.Day == today {
+					last.MarketValue = pf.MarketValue
+					last.CostBasis = pf.CostBasis
+					last.UnrealizedPL = pl
+					last.DayChange = pf.DayChange
+					last.Cash = pf.Cash
+					last.Total = pf.TotalAssets
+				} else if last.Day < today {
+					// Align tail anchor timestamp to 1-minute bucket
+					// so repeated conditional GETs compute a stable ETag and return 0-byte 304 Not Modified.
+					const anchorBucket = int64(60)
+					tailTS := (now.UTC().Unix() / anchorBucket) * anchorBucket
+					if tailTS <= last.Timestamp {
+						tailTS = last.Timestamp + anchorBucket
+					}
 					rows = append(rows, domain.EquitySnapshot{
-						Granularity:   "intraday",
-						BucketKey:     strconv.FormatInt(tailTS, 10),
+						Granularity:   last.Granularity,
+						BucketKey:     today,
 						Day:           today,
 						Timestamp:     tailTS,
 						MarketValue:   pf.MarketValue,
@@ -543,47 +585,7 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 						TotalCount:    pf.Count,
 						CoverageRatio: pf.CoverageRatio,
 					})
-				} else {
-					last.MarketValue = pf.MarketValue
-					last.CostBasis = pf.CostBasis
-					last.UnrealizedPL = pl
-					last.DayChange = pf.DayChange
-					last.Cash = pf.Cash
-					last.Total = pf.TotalAssets
 				}
-			} else if last.Day == today {
-				last.MarketValue = pf.MarketValue
-				last.CostBasis = pf.CostBasis
-				last.UnrealizedPL = pl
-				last.DayChange = pf.DayChange
-				last.Cash = pf.Cash
-				last.Total = pf.TotalAssets
-			} else if last.Day < today {
-				// Align tail anchor timestamp to 1-minute (active) / 10-minute (off-market) bucket
-				// so repeated conditional GETs compute a stable ETag and return 0-byte 304 Not Modified.
-				anchorBucket := int64(60)
-				if s.isOffMarketNow() {
-					anchorBucket = 600
-				}
-				tailTS := (now.UTC().Unix() / anchorBucket) * anchorBucket
-				if tailTS <= last.Timestamp {
-					tailTS = last.Timestamp + anchorBucket
-				}
-				rows = append(rows, domain.EquitySnapshot{
-					Granularity:   last.Granularity,
-					BucketKey:     today,
-					Day:           today,
-					Timestamp:     tailTS,
-					MarketValue:   pf.MarketValue,
-					CostBasis:     pf.CostBasis,
-					UnrealizedPL:  pl,
-					DayChange:     pf.DayChange,
-					Cash:          pf.Cash,
-					Total:         pf.TotalAssets,
-					PricedCount:   pf.PricedCount,
-					TotalCount:    pf.Count,
-					CoverageRatio: pf.CoverageRatio,
-				})
 			}
 		}
 	}

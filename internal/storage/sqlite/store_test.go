@@ -748,3 +748,46 @@ func TestRecordEquitySnapshotWithDailyCashFlowNoIntradayDuplication(t *testing.T
 		t.Fatalf("expected daily NetCashFlow reset cleanly to 0.00 after matching withdrawal, got %+v", lastDaily)
 	}
 }
+
+func TestQueryEquityCurve1DAnchorsToLatestSessionAcrossWeekend(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Simulate Sunday viewing Friday's last post-market snapshot (28h ago) plus a 24h trading cycle before it.
+	now := time.Now().UTC()
+	lastFriPostTS := ((now.Add(-28 * time.Hour).Unix()) / 600) * 600
+	withinLast24h := lastFriPostTS - 20*3600
+	olderThan24h := lastFriPostTS - 26*3600
+
+	for _, ts := range []int64{olderThan24h, withinLast24h, lastFriPostTS - 600, lastFriPostTS} {
+		if err := st.RecordEquitySnapshots(ctx, domain.EquitySnapshot{
+			Day:           time.Unix(ts, 0).UTC().Format("2006-01-02"),
+			Timestamp:     ts,
+			MarketValue:   166,
+			CostBasis:     150,
+			UnrealizedPL:  16,
+			Cash:          13,
+			Total:         179,
+			PricedCount:   10,
+			TotalCount:    10,
+			CoverageRatio: 1.0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows1d, err := st.QueryEquityCurve(ctx, "1d", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows1d) != 3 {
+		t.Fatalf("expected 1d across weekend to anchor 24h window to latest trading snapshot (3 pts), got %d: %+v", len(rows1d), rows1d)
+	}
+	if rows1d[0].Timestamp != withinLast24h || rows1d[2].Timestamp != lastFriPostTS {
+		t.Fatalf("unexpected weekend-anchored 1d range: %+v", rows1d)
+	}
+}

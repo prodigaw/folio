@@ -238,6 +238,7 @@ export const CockpitPage: React.FC<{
       unPct: scoped.unPct,
       accountScope,
       cashByAccount: portfolio?.cash_detail?.by_account,
+      marketSession: state?.status?.market_session,
     }),
     [
       scoped.total,
@@ -250,6 +251,7 @@ export const CockpitPage: React.FC<{
       scoped.unPct,
       accountScope,
       portfolio?.cash_detail?.by_account,
+      state?.status?.market_session,
     ]
   );
 

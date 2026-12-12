@@ -275,6 +275,95 @@ describe('UI Primitives regression fixes', () => {
     // Dual-zone clip paths split above/below 0.00%
     expect(container.querySelectorAll('clipPath').length).toBe(2);
   });
+
+  it('preserves final post-market snapshot tail when marketSession is closed or holiday (no regular-close cliff)', async () => {
+    const { computeEquityCurve } = await import('../components/charts/equityCurveMath');
+    const intradayRows: EquitySnapshot[] = [
+      {
+        granularity: 'intraday',
+        bucket_key: '1797036000',
+        day: '2026-12-12',
+        ts: 1797036000,
+        market_value: 166.22,
+        cost_basis: 160,
+        unrealized_pl: 6.22,
+        day_change: 2.01,
+        cash: 12.76,
+        total: 178.98,
+        priced_count: 39,
+        total_count: 39,
+        coverage_ratio: 1,
+        net_cash_flow: 0,
+      },
+      {
+        granularity: 'intraday',
+        bucket_key: '1797036600',
+        day: '2026-12-12',
+        ts: 1797036600,
+        market_value: 166.42,
+        cost_basis: 160,
+        unrealized_pl: 6.42,
+        day_change: 2.21,
+        cash: 12.76,
+        total: 179.18,
+        priced_count: 39,
+        total_count: 39,
+        coverage_ratio: 1,
+        net_cash_flow: 0,
+      },
+    ];
+
+    const baseParams = {
+      rows: intradayRows,
+      benchSeries: [],
+      compareMode: false,
+      intradayPctMode: true,
+      isSubAccountScoped: false,
+      range: '1d' as const,
+      showComposition: false,
+      showCostLine: false,
+      padL: 10,
+      padT: 20,
+      plotW: 600,
+      plotH: 200,
+      isMobile: false,
+    };
+
+    const closedCurve = computeEquityCurve({
+      ...baseParams,
+      liveSummary: {
+        total: 178.74,
+        mv: 165.98,
+        cash: 12.76,
+        cost: 160,
+        dayChg: 1.78,
+        dayPct: 1.08,
+        unPl: 5.98,
+        unPct: 3.74,
+        accountScope: 'ALL',
+        marketSession: 'closed',
+      },
+    });
+    expect(closedCurve?.lastPt.total).toBeCloseTo(179.18, 2);
+    expect(closedCurve?.lastPt.marketValue).toBeCloseTo(166.42, 2);
+
+    const activeCurve = computeEquityCurve({
+      ...baseParams,
+      liveSummary: {
+        total: 179.5,
+        mv: 166.74,
+        cash: 12.76,
+        cost: 160,
+        dayChg: 2.54,
+        dayPct: 1.54,
+        unPl: 6.74,
+        unPct: 4.21,
+        accountScope: 'ALL',
+        marketSession: 'post',
+      },
+    });
+    expect(activeCurve?.lastPt.total).toBeCloseTo(179.5, 2);
+  });
 });
 
 describe('Startup waterfall, hover-intent prefetch, and ephemeral session snapshot optimizations', () => {
