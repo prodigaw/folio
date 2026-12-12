@@ -172,6 +172,10 @@ func (s *Service) nowETDate() string {
 }
 
 // PickSessionPrice selects the most realistic execution price for the active market session.
+// During overnight, closed, and holiday sessions, quotes fall back through the most recent
+// extended-hours price (NightPrice -> PostPrice -> LastPrice) so transitioning out of
+// post-market at 20:00 ET keeps the off-market flat line continuous without snapping back
+// to the 16:00 ET regular close.
 func PickSessionPrice(q domain.Quote, session string) (*decimal.Decimal, string) {
 	prefix := "moomoo"
 	if q.Source == "schwab" {
@@ -189,6 +193,13 @@ func PickSessionPrice(q domain.Quote, session string) (*decimal.Decimal, string)
 	case "overnight":
 		if q.NightPrice != nil && q.NightPrice.GreaterThan(domain.Zero) {
 			return q.NightPrice, prefix + "·夜盘"
+		}
+		if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+			return q.PostPrice, prefix + "·盘后"
+		}
+	case "closed", "holiday":
+		if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+			return q.PostPrice, prefix + "·盘后"
 		}
 	}
 	return q.LastPrice, prefix

@@ -877,3 +877,54 @@ func TestDailyKlineIncrementalMergeReplacesPreliminaryESTWithSettledCSTBar(t *te
 		t.Fatalf("expected SQLite kline_daily_cache to contain 22 unique-day rows, got len=%d err=%v", len(persisted), err)
 	}
 }
+
+func TestPickSessionPricePreservesPostMarketContinuityAcrossClose(t *testing.T) {
+	reg := domain.D(100.00)
+	pre := domain.D(99.50)
+	post := domain.D(101.80)
+	night := domain.D(102.40)
+
+	qFull := domain.Quote{
+		Source:     "moomoo",
+		LastPrice:  &reg,
+		PrePrice:   &pre,
+		PostPrice:  &post,
+		NightPrice: &night,
+	}
+	qNoNight := domain.Quote{
+		Source:    "moomoo",
+		LastPrice: &reg,
+		PostPrice: &post,
+	}
+	qRegularOnly := domain.Quote{
+		Source:    "moomoo",
+		LastPrice: &reg,
+	}
+
+	// Regular session uses regular LastPrice
+	if px, src := PickSessionPrice(qFull, "regular"); px == nil || !px.Equal(reg) || src != "moomoo" {
+		t.Fatalf("regular session: got px=%v src=%q", px, src)
+	}
+	// Post-market uses PostPrice
+	if px, src := PickSessionPrice(qFull, "post"); px == nil || !px.Equal(post) || src != "moomoo·盘后" {
+		t.Fatalf("post session: got px=%v src=%q", px, src)
+	}
+	// Overnight prefers NightPrice, then falls back to PostPrice (no snap-back to 16:00 ET regular close)
+	if px, src := PickSessionPrice(qFull, "overnight"); px == nil || !px.Equal(night) || src != "moomoo·夜盘" {
+		t.Fatalf("overnight with night_price: got px=%v src=%q", px, src)
+	}
+	if px, src := PickSessionPrice(qNoNight, "overnight"); px == nil || !px.Equal(post) || src != "moomoo·盘后" {
+		t.Fatalf("overnight without night_price should fall back to post_price: got px=%v src=%q", px, src)
+	}
+	// Closed and holiday keep PostPrice when available so the off-market flat line stays seamless
+	if px, src := PickSessionPrice(qFull, "closed"); px == nil || !px.Equal(post) || src != "moomoo·盘后" {
+		t.Fatalf("closed session should keep PostPrice: got px=%v src=%q", px, src)
+	}
+	if px, src := PickSessionPrice(qFull, "holiday"); px == nil || !px.Equal(post) || src != "moomoo·盘后" {
+		t.Fatalf("holiday session should keep PostPrice: got px=%v src=%q", px, src)
+	}
+	// Symbols without extended-hours price still fall back cleanly to LastPrice
+	if px, src := PickSessionPrice(qRegularOnly, "closed"); px == nil || !px.Equal(reg) || src != "moomoo" {
+		t.Fatalf("closed session without PostPrice should fall back to LastPrice: got px=%v src=%q", px, src)
+	}
+}
