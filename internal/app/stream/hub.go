@@ -2,7 +2,6 @@ package stream
 
 import (
 	"encoding/json"
-	"fmt"
 	"sync"
 	"time"
 )
@@ -12,6 +11,7 @@ type Event struct {
 	Type string `json:"type"`
 	TS   int64  `json:"ts"`
 	Data any    `json:"data"`
+	raw  []byte
 }
 
 type subscriber struct {
@@ -88,6 +88,8 @@ func (h *Hub) fanout(eventType string, data any, ownerOnly bool) {
 		TS:   time.Now().UTC().Unix(),
 		Data: data,
 	}
+	// Pre-encode SSE wire bytes ONCE before acquiring RLock so N subscribers share O(1) serialization.
+	evt.raw = encodeEventWire(evt)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for _, sub := range h.clients {
@@ -141,7 +143,20 @@ func (h *Hub) RoleCounts() (owner, demo int) {
 	return owner, demo
 }
 
-func EncodeSSE(evt Event) []byte {
+func encodeEventWire(evt Event) []byte {
 	b, _ := json.Marshal(evt)
-	return []byte(fmt.Sprintf("event: %s\ndata: %s\n\n", evt.Type, string(b)))
+	out := make([]byte, 0, len(evt.Type)+len(b)+18)
+	out = append(out, "event: "...)
+	out = append(out, evt.Type...)
+	out = append(out, "\ndata: "...)
+	out = append(out, b...)
+	out = append(out, "\n\n"...)
+	return out
+}
+
+func EncodeSSE(evt Event) []byte {
+	if len(evt.raw) > 0 {
+		return evt.raw
+	}
+	return encodeEventWire(evt)
 }

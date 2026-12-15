@@ -23,20 +23,13 @@ const (
 	saltLen      = 16
 )
 
-// Precomputed dummy Argon2id hash executed when username does not match,
-// eliminating the username enumeration timing side-channel found in the legacy app.
-var (
-	dummyHash string
-	// argonSem caps concurrent 64 MiB Argon2id evaluations so burst login floods cannot OOM a 512M host.
-	argonSem = make(chan struct{}, 3)
-)
+// Precomputed dummy Argon2id hash (matching argonTime=3, argonMemory=64MiB, argonThreads=2)
+// executed when username does not match, eliminating the username enumeration timing side-channel
+// without paying a 64 MiB Argon2id startup cost on every binary launch or test run.
+const dummyHash = "$argon2id$v=19$m=65536,t=3,p=2$Zm9saW9kdW1teXNhbHQwMQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
-func init() {
-	h, err := HashPassword("folio-timing-equalizer-dummy-secret")
-	if err == nil {
-		dummyHash = h
-	}
-}
+// argonSem caps concurrent 64 MiB Argon2id evaluations so burst login floods cannot OOM a 512M host.
+var argonSem = make(chan struct{}, 3)
 
 // HashPassword generates a fresh Argon2id PHC string hash.
 func HashPassword(password string) (string, error) {
@@ -122,8 +115,8 @@ func verifyArgon2id(encoded, password string) bool {
 		return false
 	}
 	argonSem <- struct{}{}
+	defer func() { <-argonSem }()
 	dk := argon2.IDKey([]byte(password), salt, t, mem, p, uint32(len(expectedDK)))
-	<-argonSem
 	return subtle.ConstantTimeCompare(dk, expectedDK) == 1
 }
 

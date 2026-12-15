@@ -17,20 +17,26 @@ import (
 )
 
 type Service struct {
-	cfgMgr     *config.Manager
-	store      *sqlite.Store
-	clock      *domain.MarketClock
-	registry   *broker.Registry
-	backfillMu sync.Mutex
-	backfilled bool
+	cfgMgr           *config.Manager
+	store            *sqlite.Store
+	clock            *domain.MarketClock
+	registry         *broker.Registry
+	backfillOnce     sync.Once
+	symResMu         sync.RWMutex
+	symIdx           *symbolNameIndex
+	symIdxAt         time.Time
+	unresolvedLocal  map[string]time.Time
+	unresolvedRemote map[string]time.Time
 }
 
 func NewService(cfgMgr *config.Manager, store *sqlite.Store, clock *domain.MarketClock, reg *broker.Registry) *Service {
 	return &Service{
-		cfgMgr:   cfgMgr,
-		store:    store,
-		clock:    clock,
-		registry: reg,
+		cfgMgr:           cfgMgr,
+		store:            store,
+		clock:            clock,
+		registry:         reg,
+		unresolvedLocal:  map[string]time.Time{},
+		unresolvedRemote: map[string]time.Time{},
 	}
 }
 
@@ -84,10 +90,9 @@ func (s *Service) SyncTransactions(ctx context.Context, days int) map[string]any
 			synced += len(txs)
 		}
 	}
+	s.invalidateSymbolResolverCache()
 	s.backfillEmptySymbols(ctx, true)
-	s.backfillMu.Lock()
-	s.backfilled = true
-	s.backfillMu.Unlock()
+	s.backfillOnce.Do(func() {})
 
 	return map[string]any{
 		"ok":     len(errs) == 0,
@@ -141,7 +146,7 @@ func (s *Service) EffectiveMethod(requested string) string {
 
 func isDividendWithholdingTx(t domain.BrokerTransaction) bool {
 	return strings.EqualFold(strings.TrimSpace(t.TxType), "DIVIDEND") &&
-		strings.Contains(strings.ToUpper(t.SubType), "WITHHOLDING")
+		domain.IsDividendWithholdingTx(t)
 }
 
 // Report computes TaxLotsReport (Realized P&L + Open Lots + Summary) using HIFO by default.
@@ -340,11 +345,21 @@ func (s *Service) Transactions(ctx context.Context, txType, symbol, accountFilte
 }
 
 func (s *Service) OpenLots(ctx context.Context, symbol, accountFilter, method string, isDemo bool) ([]domain.OpenTaxLot, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym != "" && !isDemo {
+		// Fast single-symbol path: replay only this symbol's transactions instead of the full portfolio.
+		s.ensureEmptySymbolsBackfilled(ctx)
+		txs, err := s.store.ListSymbolBrokerTransactions(ctx, accountFilter, sym)
+		if err != nil {
+			return nil, err
+		}
+		rep := domain.ComputeTaxLots(txs, s.EffectiveMethod(method))
+		return rep.OpenLots, nil
+	}
 	rep, err := s.Report(ctx, method, accountFilter, 0, isDemo)
 	if err != nil {
 		return nil, err
 	}
-	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	if sym == "" {
 		return rep.OpenLots, nil
 	}
@@ -355,6 +370,39 @@ func (s *Service) OpenLots(ctx context.Context, symbol, accountFilter, method st
 		}
 	}
 	return out, nil
+}
+
+// OpenLotsAndRecentTxs computes open lots and extracts recent N-day transactions from a single
+// SQLite load (avoiding double full-table reads inside Lab TaxHarvest).
+func (s *Service) OpenLotsAndRecentTxs(ctx context.Context, accountFilter string, recentDays int, isDemo bool) ([]domain.OpenTaxLot, []domain.BrokerTransaction, error) {
+	m := s.EffectiveMethod("")
+	var txs []domain.BrokerTransaction
+	var err error
+	if isDemo {
+		txs, err = s.loadTransactions(ctx, sqlite.TransactionFilter{AccountID: accountFilter, Days: 0}, true)
+	} else {
+		s.ensureEmptySymbolsBackfilled(ctx)
+		txs, err = s.store.ListAllBrokerTransactions(ctx, accountFilter)
+		if err == nil {
+			s.resolveTransactionsSlice(ctx, txs, false, true)
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	rep := domain.ComputeTaxLots(txs, m)
+	cutoff := ""
+	if recentDays > 0 {
+		cutoff = time.Now().UTC().AddDate(0, 0, -recentDays).Format("2006-01-02")
+	}
+	recent := make([]domain.BrokerTransaction, 0, 32)
+	for _, t := range txs {
+		if cutoff != "" && t.TradeDate < cutoff && t.TxTime < cutoff {
+			continue
+		}
+		recent = append(recent, t)
+	}
+	return rep.OpenLots, recent, nil
 }
 
 // SymbolExecutions returns historical B/S trades (for K-line overlay markers) + open HIFO lots for a ticker.

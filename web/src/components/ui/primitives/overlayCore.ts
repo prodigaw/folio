@@ -68,7 +68,10 @@ export function useDialogOverlay(
       raf = window.requestAnimationFrame(() => {
         const el = dialogRef.current;
         if (!el || el.contains(document.activeElement)) return;
-        const first = el.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+        const focusables = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+          (node) => node.offsetParent !== null || node.getClientRects().length > 0
+        );
+        const first = focusables[0];
         if (first) first.focus();
         else el.focus();
       });

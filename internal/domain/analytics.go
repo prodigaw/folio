@@ -865,10 +865,14 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 		return sortedBars[i].Timestamp < sortedBars[j].Timestamp
 	})
 
-	barByDay := map[string]float64{}
+	barByDay := make(map[string]float64, len(sortedBars))
+	validBars := make([]BenchmarkBar, 0, len(sortedBars))
 	for _, b := range sortedBars {
-		if b.Close > 0 && len(b.BarDate) >= 10 {
-			barByDay[b.BarDate[:10]] = b.Close
+		if b.Close > 0 {
+			validBars = append(validBars, b)
+			if len(b.BarDate) >= 10 {
+				barByDay[b.BarDate[:10]] = b.Close
+			}
 		}
 	}
 
@@ -878,21 +882,17 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 				return c, true
 			}
 		}
-		var best float64
-		for _, b := range sortedBars {
-			if b.Close <= 0 {
-				continue
-			}
-			if b.BarDate <= usDay {
-				best = b.Close
-			} else {
-				break
-			}
+		if len(validBars) == 0 {
+			return 0, false
 		}
-		if best > 0 {
-			return best, true
+		// validBars is sorted ascending by BarDate; find first index where BarDate > usDay.
+		idx := sort.Search(len(validBars), func(i int) bool {
+			return validBars[i].BarDate > usDay
+		})
+		if idx > 0 {
+			return validBars[idx-1].Close, true
 		}
-		return sortedBars[0].Close, sortedBars[0].Close > 0
+		return validBars[0].Close, true
 	}
 
 	baseBench, ok := findClose(snapshotUSTradingDay(series[0]))

@@ -313,8 +313,13 @@ def _stream_upload_once(local: Path, remote: str, *, proxy: str, expected_sha256
             raise RuntimeError(f"Upload exceeded max timeout ({int(max_total)}s)")
         time.sleep(0.25)
 
-    wt.join(timeout=5)
-    out_b, err_b = proc.communicate(timeout=10)
+    try:
+        out_b, err_b = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired as exc:
+        _kill_proc_tree(proc)
+        raise RuntimeError("SSH stream upload hung waiting for remote SHA-256 response") from exc
+    finally:
+        wt.join(timeout=5)
     out = out_b.decode("utf-8", errors="replace").strip()
     err = err_b.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0:
@@ -340,6 +345,8 @@ def scp(local: Path, remote: str, *, proxy: str, allow_fallback: bool = True) ->
     candidates = [proxy]
     if allow_fallback:
         for alt in ("jp", "none", "socks5"):
+            if alt == "jp" and not JP_HOST:
+                continue
             if alt not in candidates:
                 candidates.append(alt)
 
@@ -404,7 +411,7 @@ def build_linux_bundle(arch: str, tag: str) -> Path:
     env["GOOS"] = "linux"
     env["GOARCH"] = goarch
     env["CGO_ENABLED"] = "0"
-    r = subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(bin_path), "./cmd/folio"], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(bin_path), "./cmd/folio"], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if r.returncode != 0:
         raise RuntimeError(f"Cross-compile failed:\n{r.stderr}")
     print(f"[ OK ] Built {bin_path} ({bin_path.stat().st_size // 1024} KB)")
@@ -441,25 +448,25 @@ def cmd_deploy(args) -> int:
     if not args.skip_tests:
         print("[INFO] Running frontend lint, CSS check, tests, and production build...")
         for script_name in ("lint", "check:css", "test", "build"):
-            rf = subprocess.run([npm_cmd, "run", script_name], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace")
+            rf = subprocess.run([npm_cmd, "run", script_name], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
             if rf.returncode != 0:
                 raise RuntimeError(f"Frontend npm run {script_name} failed:\n{rf.stdout}\n{rf.stderr}")
         print("[ OK ] Frontend lint + check:css + tests + typecheck/build passed")
 
         print("[INFO] Running gofmt, Go vet & backend tests...")
-        rfmt = subprocess.run(["gofmt", "-l", "cmd", "internal"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        rfmt = subprocess.run(["gofmt", "-l", "cmd", "internal"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         if rfmt.returncode != 0 or rfmt.stdout.strip():
             raise RuntimeError(f"Unformatted Go files:\n{rfmt.stdout}\n{rfmt.stderr}")
-        rv = subprocess.run(["go", "vet", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        rv = subprocess.run(["go", "vet", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         if rv.returncode != 0:
             raise RuntimeError(f"go vet failed:\n{rv.stdout}\n{rv.stderr}")
-        r = subprocess.run(["go", "test", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        r = subprocess.run(["go", "test", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         if r.returncode != 0:
             raise RuntimeError(f"Go tests failed:\n{r.stdout}\n{r.stderr}")
         print("[ OK ] All gofmt, Go vet & tests passed")
     elif not args.skip_build:
         print("[INFO] --skip-tests set; rebuilding frontend production bundle to prevent stale web/dist...")
-        rf = subprocess.run([npm_cmd, "run", "build"], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace")
+        rf = subprocess.run([npm_cmd, "run", "build"], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         if rf.returncode != 0:
             raise RuntimeError(f"Frontend npm run build failed:\n{rf.stdout}\n{rf.stderr}")
         print("[ OK ] Frontend build passed")
@@ -517,8 +524,10 @@ fi
 # 4. Generate $DIR/config.yaml from legacy config.yaml if not yet created (preserves auth, moomoo AppKey, schwab mode!)
 if [ ! -f "$DIR/config.yaml" ]; then
   (umask 077 && "$LEGACY/.venv/bin/python" - << 'PYEOF'
-import yaml
-src = yaml.safe_load(open("{LEGACY_DIR}/config.yaml")) or {{}}
+import os, yaml
+remote_dir = os.environ["DIR"]
+legacy_dir = os.environ["LEGACY"]
+src = yaml.safe_load(open(legacy_dir + "/config.yaml")) or {{}}
 def sec(name):
     return src.get(name) or {{}}
 app_s, schwab_s, moomoo_s, sync_s, quotes_s, trading_s, web_s = (
@@ -531,7 +540,7 @@ out = {{
         "log_level": app_s.get("log_level", "INFO"),
         "display_timezone": app_s.get("display_timezone", "Asia/Shanghai"),
         "market_timezone": app_s.get("market_timezone", "America/New_York"),
-        "data_dir": "{REMOTE_DIR}/data",
+        "data_dir": remote_dir + "/data",
         "cors_origins": [],
         "trusted_proxies": ["127.0.0.1", "::1"],
     }},
@@ -604,11 +613,11 @@ out = {{
         "auth_password_hash": web_s.get("auth_password_sha256", ""),
         "auth_ttl_days": web_s.get("auth_ttl_days", 30),
         "public_demo": True,
-        "static_dist_dir": "{REMOTE_DIR}/current/web/dist",
-        "downloads_dir": "{REMOTE_DIR}/data/downloads",
+        "static_dist_dir": remote_dir + "/current/web/dist",
+        "downloads_dir": remote_dir + "/data/downloads",
     }},
 }}
-with open("{REMOTE_DIR}/config.yaml", "w", encoding="utf-8") as f:
+with open(remote_dir + "/config.yaml", "w", encoding="utf-8") as f:
     yaml.safe_dump(out, f, allow_unicode=True, sort_keys=False)
 PYEOF
   )
@@ -678,7 +687,7 @@ sudo systemctl restart folio-v3
 
 HEALTHY=0
 for i in $(seq 1 25); do
-  code=$(curl -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/api/v1/health 2>/dev/null || echo 000)
+  code=$(curl -s --connect-timeout 3 --max-time 5 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/api/v1/health 2>/dev/null || echo 000)
   if [ "$code" = "200" ]; then
     HEALTHY=1
     break
@@ -693,6 +702,8 @@ if [ "$HEALTHY" != "1" ]; then
     echo "[ROLLBACK] Restoring previous release $PREV_RELEASE" >&2
     sudo systemctl stop folio-v3 || true
     ln -sfn "$PREV_RELEASE" "$DIR/current"
+    mkdir -p "$DIR/failed-releases"
+    mv "$DIR/releases/$TAG" "$DIR/failed-releases/$TAG" 2>/dev/null || rm -rf "$DIR/releases/$TAG" || true
     if [ -f "$DIR/backups/folio-db-pre-$TAG.db" ]; then
       cp -f "$DIR/backups/folio-db-pre-$TAG.db" "$DIR/data/folio.db"
       rm -f "$DIR/data/folio.db-wal" "$DIR/data/folio.db-shm"
@@ -700,10 +711,19 @@ if [ "$HEALTHY" != "1" ]; then
       echo "[ROLLBACK] Restored pre-upgrade folio.db snapshot" >&2
     fi
     sudo systemctl start folio-v3 || true
+    for j in $(seq 1 15); do
+      rb_code=$(curl -s --connect-timeout 2 --max-time 3 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/api/v1/health 2>/dev/null || echo 000)
+      if [ "$rb_code" = "200" ]; then
+        echo "[ROLLBACK] Previous release healthy on 127.0.0.1:8787" >&2
+        break
+      fi
+      sleep 1
+    done
   else
     echo "[ROLLBACK] Falling back to legacy stockpanel..." >&2
     sudo systemctl stop folio-v3 || true
     sudo systemctl disable folio-v3 || true
+    rm -rf "$DIR/releases/$TAG" || true
     sudo systemctl enable stockpanel || true
     sudo systemctl start stockpanel || true
   fi
@@ -714,23 +734,23 @@ echo "$TAG" > "$DIR/VERSION"
 echo "[ OK ] Folio Workstation v4 (folio-v3.service) is LIVE and HEALTHY on 127.0.0.1:8787"
 
 # 10. Prune old releases & DB backups to prevent VPS disk exhaustion
-ls -1dt {REMOTE_DIR}/releases/* 2>/dev/null | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
-ls -1t {REMOTE_DIR}/backups/folio-db-pre-*.db 2>/dev/null | tail -n +{KEEP_BACKUPS + 1} | xargs -r rm -f || true
+ls -1dt "$DIR"/releases/* 2>/dev/null | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
+ls -1t "$DIR"/backups/folio-db-pre-*.db 2>/dev/null | tail -n +{KEEP_BACKUPS + 1} | xargs -r rm -f || true
 echo "[ OK ] Retained latest {KEEP_RELEASES} releases & {KEEP_BACKUPS} DB backups"
 set +eo pipefail
 echo "--- DOCTOR ---"
-{REMOTE_DIR}/current/folio doctor --config {REMOTE_DIR}/config.yaml
+"$DIR/current/folio" doctor --config "$DIR/config.yaml"
 echo "--- LOCAL VERIFY ---"
-echo "HEALTH=$(curl -s http://127.0.0.1:8787/api/v1/health)"
-echo "SESSION=$(curl -s http://127.0.0.1:8787/api/v1/auth/session)"
-echo "SPA_COCKPIT=$(curl -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/cockpit)"
-echo "UNUSUAL_STATUS=$(curl -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/api/v1/unusual)"
-echo "BENCHMARKS=$(curl -s http://127.0.0.1:8787/api/v1/benchmarks/pulse | head -c 160)"
-echo "TAXLOTS=$(curl -s 'http://127.0.0.1:8787/api/v1/ledger/tax-lots?method=hifo' | head -c 160)"
-echo "RESEARCH=$(curl -s http://127.0.0.1:8787/api/v1/research/NVDA/overview | head -c 160)"
-echo "RADAR=$(curl -s http://127.0.0.1:8787/api/v1/radar/feed | head -c 160)"
-echo "WATCHLIST=$(curl -s http://127.0.0.1:8787/api/v1/watchlist/us | head -c 160)"
-echo "DOWNLOAD_STATUS=$(curl -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/static/download/latest.json)"
+echo "HEALTH=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/health)"
+echo "SESSION=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/auth/session)"
+echo "SPA_COCKPIT=$(curl -s --connect-timeout 3 --max-time 10 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/cockpit)"
+echo "UNUSUAL_STATUS=$(curl -s --connect-timeout 3 --max-time 10 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/api/v1/unusual)"
+echo "BENCHMARKS=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/benchmarks/pulse | head -c 160)"
+echo "TAXLOTS=$(curl -s --connect-timeout 3 --max-time 10 'http://127.0.0.1:8787/api/v1/ledger/tax-lots?method=hifo' | head -c 160)"
+echo "RESEARCH=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/research/NVDA/overview | head -c 160)"
+echo "RADAR=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/radar/feed | head -c 160)"
+echo "WATCHLIST=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/watchlist/us | head -c 160)"
+echo "DOWNLOAD_STATUS=$(curl -s --connect-timeout 3 --max-time 10 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/static/download/latest.json)"
 echo "SSE_LOCAL_FIRST=$(curl -sN --max-time 3 http://127.0.0.1:8787/api/v1/stream 2>/dev/null | head -n 4 | tr '\\n' ' ')"
 echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/dev/null || echo ?)"
 """
@@ -783,65 +803,91 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
         "echo '--- PUB_SSE_RAW ---'; "
         "curl -sNi --max-time 4 \"$PUB/api/v1/stream\" 2>/dev/null | head -n 25 || true"
     )
-    pub = ssh(
-        pub_cmd,
-        proxy=proxy,
-        check=False,
-        timeout=90,
-    )
-    out_text = pub.stdout.strip()
-    print(out_text)
-    if pub.returncode != 0:
-        print(f"[FAIL] Public HTTPS verification command exited {pub.returncode} — rolling back...", file=sys.stderr)
-        try:
-            _rollback_with_backup(proxy=proxy, tag=tag)
-        except Exception as rb_exc:
-            print(f"[WARN] Automatic rollback error: {rb_exc}", file=sys.stderr)
-        return pub.returncode
-    kv = {}
-    for line in out_text.splitlines():
-        if line.startswith("---"):
-            break
-        if "=" in line:
-            k, v = line.split("=", 1)
-            kv[k.strip()] = v.strip()
-    pub_failures = []
-    if kv.get("PUB_COCKPIT") != "200":
-        pub_failures.append(f"PUB_COCKPIT={kv.get('PUB_COCKPIT')!r} (expected '200')")
-    if '"ok":true' not in kv.get("PUB_HEALTH", ""):
-        pub_failures.append(f"PUB_HEALTH missing '\"ok\":true': {kv.get('PUB_HEALTH')!r}")
-    if kv.get("PUB_UNUSUAL") != "404":
-        pub_failures.append(f"PUB_UNUSUAL={kv.get('PUB_UNUSUAL')!r} (expected '404')")
-    if pub_failures:
-        print("[FAIL] Public HTTPS verification failed: " + "; ".join(pub_failures) + " — rolling back...", file=sys.stderr)
-        try:
-            _rollback_with_backup(proxy=proxy, tag=tag)
-        except Exception as rb_exc:
-            print(f"[WARN] Automatic rollback error: {rb_exc}", file=sys.stderr)
-        return 1
-    print("[ OK ] Public HTTPS verification passed (cockpit=200, health=ok, unusual=404)", flush=True)
-    return 0
+    last_rc = 0
+    pub_failures: list[str] = []
+    for attempt in range(1, 4):
+        pub = ssh(
+            pub_cmd,
+            proxy=proxy,
+            check=False,
+            timeout=90,
+        )
+        out_text = pub.stdout.strip()
+        last_rc = pub.returncode
+        kv = {}
+        for line in out_text.splitlines():
+            if line.startswith("---"):
+                break
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv[k.strip()] = v.strip()
+        pub_failures = []
+        if pub.returncode != 0:
+            pub_failures.append(f"ssh_rc={pub.returncode}")
+        if kv.get("PUB_COCKPIT") != "200":
+            pub_failures.append(f"PUB_COCKPIT={kv.get('PUB_COCKPIT')!r} (expected '200')")
+        if '"ok":true' not in kv.get("PUB_HEALTH", ""):
+            pub_failures.append(f"PUB_HEALTH missing '\"ok\":true': {kv.get('PUB_HEALTH')!r}")
+        if kv.get("PUB_UNUSUAL") != "404":
+            pub_failures.append(f"PUB_UNUSUAL={kv.get('PUB_UNUSUAL')!r} (expected '404')")
+        if not pub_failures:
+            print(out_text)
+            print("[ OK ] Public HTTPS verification passed (cockpit=200, health=ok, unusual=404)", flush=True)
+            return 0
+        if attempt < 3:
+            print(f"[WARN] Public HTTPS check attempt {attempt}/3 failed ({'; '.join(pub_failures)}); retrying in 3s...", flush=True)
+            time.sleep(3)
+        else:
+            print(out_text)
+
+    print("[FAIL] Public HTTPS verification failed after 3 attempts: " + "; ".join(pub_failures) + " — rolling back binary (preserving live DB)...", file=sys.stderr)
+    try:
+        _rollback_with_backup(proxy=proxy, tag=tag, restore_db=False)
+    except Exception as rb_exc:
+        print(f"[WARN] Automatic rollback error: {rb_exc}", file=sys.stderr)
+    return last_rc or 1
 
 
-def _rollback_with_backup(*, proxy: str, tag: str) -> None:
+def _rollback_with_backup(*, proxy: str, tag: str, restore_db: bool = True) -> None:
     q_dir = shlex.quote(REMOTE_DIR)
     q_tag = shlex.quote(tag)
-    r = ssh(
-        f"DIR={q_dir}; TAG={q_tag}; "
-        "CUR=$(readlink -f \"$DIR/current\" 2>/dev/null || true); "
-        "PREV=$(ls -1dt \"$DIR\"/releases/* | grep -vxF \"$CUR\" | head -n 1 || true); "
-        "if [ -z \"$PREV\" ]; then echo '[FAIL] No previous release found' >&2; exit 1; fi; "
-        "sudo systemctl stop folio-v3 || true; "
-        "ln -sfn \"$PREV\" \"$DIR/current\"; "
-        "basename \"$PREV\" > \"$DIR/VERSION\"; "
+    db_restore_cmd = (
         "if [ -f \"$DIR/backups/folio-db-pre-$TAG.db\" ]; then "
         "  cp -f \"$DIR/backups/folio-db-pre-$TAG.db\" \"$DIR/data/folio.db\"; "
         "  rm -f \"$DIR/data/folio.db-wal\" \"$DIR/data/folio.db-shm\"; "
         "  chmod 600 \"$DIR/data/folio.db\"; "
         "fi; "
-        "sudo systemctl start folio-v3; sleep 2; "
+        if restore_db
+        else ""
+    )
+    r = ssh(
+        f"DIR={q_dir}; TAG={q_tag}; "
+        "CUR=$(readlink -f \"$DIR/current\" 2>/dev/null || true); "
+        "PREV=$(ls -1dt \"$DIR\"/releases/* 2>/dev/null | grep -vxF \"$CUR\" | head -n 1 || true); "
+        "if [ -z \"$PREV\" ]; then "
+        "  echo '[WARN] No previous release found; falling back to legacy stockpanel' >&2; "
+        "  sudo systemctl stop folio-v3 2>/dev/null || true; "
+        "  sudo systemctl disable folio-v3 2>/dev/null || true; "
+        "  sudo systemctl enable stockpanel 2>/dev/null || true; "
+        "  sudo systemctl start stockpanel 2>/dev/null || true; "
+        "  exit 0; "
+        "fi; "
+        "sudo systemctl stop folio-v3 || true; "
+        "ln -sfn \"$PREV\" \"$DIR/current\"; "
+        "mkdir -p \"$DIR/failed-releases\"; "
+        "if [ -d \"$DIR/releases/$TAG\" ] && [ \"$DIR/releases/$TAG\" != \"$PREV\" ]; then "
+        "  mv \"$DIR/releases/$TAG\" \"$DIR/failed-releases/$TAG\" 2>/dev/null || rm -rf \"$DIR/releases/$TAG\" || true; "
+        "fi; "
+        "basename \"$PREV\" > \"$DIR/VERSION\"; "
+        + db_restore_cmd
+        + "sudo systemctl start folio-v3; "
+        "for j in $(seq 1 15); do "
+        "  c=$(curl -s --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/v1/health 2>/dev/null || echo 000); "
+        "  [ \"$c\" = \"200\" ] && break; sleep 1; "
+        "done; "
         "echo ROLLBACK_ACTIVE=$(systemctl is-active folio-v3); "
-        "echo ROLLBACK_VERSION=$(cat \"$DIR/VERSION\")",
+        "echo ROLLBACK_VERSION=$(cat \"$DIR/VERSION\"); "
+        "echo ROLLBACK_HEALTH=$(curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:8787/api/v1/health)",
         proxy=proxy,
     )
     print(r.stdout.strip(), flush=True)
@@ -858,10 +904,14 @@ def cmd_rollback_prev(args) -> int:
         "echo \"Rolling back $CUR -> $PREV\"; "
         "ln -sfn \"$PREV\" \"$DIR/current\"; "
         "basename \"$PREV\" > \"$DIR/VERSION\"; "
-        "sudo systemctl restart folio-v3; sleep 2; "
+        "sudo systemctl restart folio-v3; "
+        "for j in $(seq 1 15); do "
+        "  c=$(curl -s --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/v1/health 2>/dev/null || echo 000); "
+        "  [ \"$c\" = \"200\" ] && break; sleep 1; "
+        "done; "
         "echo ACTIVE=$(systemctl is-active folio-v3); "
         "echo VERSION=$(cat \"$DIR/VERSION\"); "
-        "echo HEALTH=$(curl -s http://127.0.0.1:8787/api/v1/health)",
+        "echo HEALTH=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/health)",
         proxy=proxy,
     )
     print(r.stdout.strip())
@@ -890,8 +940,8 @@ def cmd_status(args) -> int:
         "echo FOLIO_V3=$(systemctl is-active folio-v3 2>/dev/null || true); "
         "echo LEGACY=$(systemctl is-active stockpanel 2>/dev/null || true); "
         "echo VERSION=$(cat \"$DIR/VERSION\" 2>/dev/null || echo none); "
-        "echo HEALTH=$(curl -s http://127.0.0.1:8787/api/v1/health); "
-        "echo SESSION=$(curl -s http://127.0.0.1:8787/api/v1/auth/session); "
+        "echo HEALTH=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/health); "
+        "echo SESSION=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/auth/session); "
         "journalctl -u folio-v3 -n 15 --no-pager 2>/dev/null || true",
         proxy=proxy,
         check=False,

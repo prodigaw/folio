@@ -32,6 +32,10 @@ func PreviewGenericCSV(text string) (*CSVPreviewResult, error) {
 	}
 
 	rows := readTolerantCSVRows(cleaned)
+	return previewGenericCSVFromRows(rows)
+}
+
+func previewGenericCSVFromRows(rows [][]string) (*CSVPreviewResult, error) {
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("未读取到有效 CSV 行")
 	}
@@ -130,7 +134,12 @@ func ParseMappedPositionsCSV(
 	brokerKey string,
 	accountLabel string,
 ) (CSVParseResult, error) {
-	preview, err := PreviewGenericCSV(text)
+	cleaned := strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\ufeff")
+	if strings.TrimSpace(cleaned) == "" {
+		return CSVParseResult{}, fmt.Errorf("CSV 内容为空")
+	}
+	rows := readTolerantCSVRows(cleaned)
+	preview, err := previewGenericCSVFromRows(rows)
 	if err != nil {
 		return CSVParseResult{}, err
 	}
@@ -152,8 +161,6 @@ func ParseMappedPositionsCSV(
 		accountLabel = "手动导入账户"
 	}
 
-	cleaned := strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\ufeff")
-	rows := readTolerantCSVRows(cleaned)
 	res := CSVParseResult{
 		Positions: make([]domain.AccountPosition, 0),
 		Cash:      make([]domain.CashBalance, 0),
@@ -306,6 +313,7 @@ func ParseMappedPositionsCSV(
 
 func readTolerantCSVRows(cleaned string) [][]string {
 	r := csv.NewReader(strings.NewReader(cleaned))
+	r.Comma = detectDelimiter(cleaned)
 	r.FieldsPerRecord = -1
 	r.LazyQuotes = true
 	rows := make([][]string, 0)

@@ -370,24 +370,7 @@ func (s *Service) ResearchNews(ctx context.Context, symbol string, force, isDemo
 				slog.Error("research news fetch panicked", "symbol", sym, "panic", rec)
 			}
 		}()
-		news = s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func(callCtx context.Context) (map[string]any, bool) {
-			cfg := s.cfgMgr.Current()
-			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-			items := []map[string]any{}
-			ok := false
-			if s.moomooCli != nil && s.moomooCli.Enabled() {
-				if raw, err := s.moomooCli.NewsBySecurity(callCtx, code, 20); err == nil {
-					items = normalizeNewsItems(sym, raw["items"])
-					ok = true
-				}
-			}
-			return map[string]any{
-				"symbol":     sym,
-				"items":      items,
-				"source":     "live",
-				"updated_at": time.Now().UTC().Format(time.RFC3339),
-			}, callCtx.Err() == nil && ok
-		})
+		news = s.researchNewsItemsOnly(ctx, sym, force)
 	}()
 	go func() {
 		defer wg.Done()
@@ -416,6 +399,29 @@ func (s *Service) ResearchNews(ctx context.Context, symbol string, force, isDemo
 	}
 	out["sec_filings"] = filings
 	return out, nil
+}
+
+// researchNewsItemsOnly fetches cached symbol news headlines WITHOUT triggering SEC EDGAR filings lookups
+// (used by RadarFeed which only consumes news headlines and discards sec_filings).
+func (s *Service) researchNewsItemsOnly(ctx context.Context, sym string, force bool) map[string]any {
+	return s.cachedResearch(ctx, sym, "news", researchNewsTTL, force, func(callCtx context.Context) (map[string]any, bool) {
+		cfg := s.cfgMgr.Snapshot()
+		code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+		items := []map[string]any{}
+		ok := false
+		if s.moomooCli != nil && s.moomooCli.Enabled() {
+			if raw, err := s.moomooCli.NewsBySecurity(callCtx, code, 20); err == nil {
+				items = normalizeNewsItems(sym, raw["items"])
+				ok = true
+			}
+		}
+		return map[string]any{
+			"symbol":     sym,
+			"items":      items,
+			"source":     "live",
+			"updated_at": time.Now().UTC().Format(time.RFC3339),
+		}, callCtx.Err() == nil && ok
+	})
 }
 
 // ResearchSECFilings returns recent official SEC EDGAR filings (10-K/10-Q/8-K/Form 4) cached for 6 hours.
@@ -459,6 +465,12 @@ func (s *Service) ResearchSECFilings(ctx context.Context, symbol string, force, 
 			"updated_at": time.Now().UTC().Format(time.RFC3339),
 		}, cacheable
 	})
+	if list, ok := cached["filings"].([]sec.Filing); ok {
+		if list == nil {
+			return []sec.Filing{}
+		}
+		return list
+	}
 	rawBytes, err := json.Marshal(cached["filings"])
 	if err != nil {
 		return []sec.Filing{}
@@ -472,6 +484,7 @@ func (s *Service) ResearchSECFilings(ctx context.Context, symbol string, force, 
 
 func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl time.Duration, force bool, build func(context.Context) (map[string]any, bool)) map[string]any {
 	const swrMaxAge = 24 * time.Hour
+	baseSFKey := sym + ":" + section
 	if !force && s.store != nil {
 		if raw, upd, expired, ok := s.store.LoadResearchCache(ctx, sym, section); ok {
 			var cached map[string]any
@@ -480,9 +493,10 @@ func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl t
 					return cached
 				}
 				// Stale-While-Revalidate: serve recently-expired SQLite cache immediately while refreshing in background.
+				// Shares baseSFKey with foreground misses so SWR and foreground never duplicate upstream fetches.
 				if !upd.IsZero() && time.Since(upd) < swrMaxAge {
-					s.goBackground("research-swr:"+sym+":"+section, func(baseCtx context.Context) {
-						_, _, _ = s.researchSF.Do(fmt.Sprintf("%s:%s:swr", sym, section), func() (any, error) {
+					s.goBackground("research-swr:"+baseSFKey, func(baseCtx context.Context) {
+						_, _, _ = s.researchSF.Do(baseSFKey, func() (any, error) {
 							bgCtx, cancel := context.WithTimeout(baseCtx, 20*time.Second)
 							defer cancel()
 							res, cacheable := build(bgCtx)
@@ -497,8 +511,11 @@ func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl t
 			}
 		}
 	}
-	sfKey := fmt.Sprintf("%s:%s:%v", sym, section, force)
-	v, _, _ := s.researchSF.Do(sfKey, func() (any, error) {
+	sfKey := baseSFKey
+	if force {
+		sfKey = baseSFKey + ":force"
+	}
+	ch := s.researchSF.DoChan(sfKey, func() (any, error) {
 		if !force && s.store != nil {
 			if raw, _, expired, ok := s.store.LoadResearchCache(ctx, sym, section); ok && !expired {
 				var cached map[string]any
@@ -515,8 +532,13 @@ func (s *Service) cachedResearch(ctx context.Context, sym, section string, ttl t
 		}
 		return res, nil
 	})
-	if res, ok := v.(map[string]any); ok {
-		return res
+	select {
+	case res := <-ch:
+		if m, ok := res.Val.(map[string]any); ok {
+			return m
+		}
+	case <-ctx.Done():
+		return map[string]any{"symbol": sym, "source": "canceled"}
 	}
 	res, _ := build(ctx)
 	return res

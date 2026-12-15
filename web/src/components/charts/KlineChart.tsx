@@ -190,8 +190,8 @@ export const KlineChart: React.FC<{
   const [drawingsHidden, setDrawingsHidden] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [scrolledAway, setScrolledAway] = useState(false);
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1280
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 640 : false
   );
 
   const isIntraday = isIntradayKlineRange(klineRange);
@@ -224,36 +224,6 @@ export const KlineChart: React.FC<{
   );
   barsRef.current = klineData;
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let raf: number | null = null;
-    const onResize = () => {
-      if (raf !== null) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = null;
-        setViewportWidth(containerRef.current?.clientWidth || window.innerWidth);
-      });
-    };
-    const el = containerRef.current;
-    if (el && typeof ResizeObserver !== 'undefined') {
-      if (el.clientWidth > 0) {
-        setViewportWidth(el.clientWidth);
-      }
-      const ro = new ResizeObserver(onResize);
-      ro.observe(el);
-      return () => {
-        ro.disconnect();
-        if (raf !== null) window.cancelAnimationFrame(raf);
-      };
-    }
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => {
-      window.removeEventListener('resize', onResize);
-      if (raf !== null) window.cancelAnimationFrame(raf);
-    };
-  }, []);
-
-  const isMobileViewport = viewportWidth <= 640;
   const latestClose = bars[bars.length - 1]?.c ?? 100;
   // Lock Y-axis width so tick label length changes never shake candles horizontally
   const fixedYAxisWidth =
@@ -478,8 +448,13 @@ export const KlineChart: React.FC<{
     }
   };
 
-  // Helper: deterministic Folio "Nova" palette synced with index.css tokens
-  const readPalette = () => readNovaChartPalette(resolvedTheme, updown);
+  // Helper: deterministic Folio "Nova" palette synced with index.css tokens (memoized per theme/skin/accent/updown)
+  const palette = useMemo(
+    () => readNovaChartPalette(resolvedTheme, updown),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [resolvedTheme, activeSkin, accentPreset, updown]
+  );
+  const readPalette = () => palette;
 
   const buildStyles = () =>
     buildKlineChartStyles({
@@ -588,7 +563,14 @@ export const KlineChart: React.FC<{
     };
 
     // Hide right-side crosshair % badge immediately when cursor leaves candle plot area (e.g. moves to Y-axis or outside chart)
+    let cachedRect: DOMRect | null = null;
+
+    const onContainerMouseEnter = () => {
+      cachedRect = el.getBoundingClientRect();
+    };
+
     const onContainerMouseLeave = () => {
+      cachedRect = null;
       syncCrosshairPctBadge(null);
     };
 
@@ -600,7 +582,8 @@ export const KlineChart: React.FC<{
           syncCrosshairPctBadge(null);
           return;
         }
-        const rect = el.getBoundingClientRect();
+        const rect = cachedRect ?? el.getBoundingClientRect();
+        cachedRect = rect;
         const rootTop = chart.getSize(CANDLE_PANE_ID, 'root')?.top ?? 0;
         const relX = e.clientX - rect.left;
         const relY = e.clientY - rect.top - rootTop;
@@ -643,18 +626,30 @@ export const KlineChart: React.FC<{
     chart.subscribeAction('onCrosshairChange', onCrosshair);
     chart.subscribeAction('onVisibleRangeChange', onRangeChange);
     chart.subscribeAction('onZoom', onZoom);
+    el.addEventListener('mouseenter', onContainerMouseEnter, { passive: true });
     el.addEventListener('mouseleave', onContainerMouseLeave, { passive: true });
     el.addEventListener('mousemove', onContainerMouseMove, { passive: true });
     window.addEventListener('pagehide', flushPendingZoomSave);
 
-    // ResizeObserver for sidebar collapse, window resize, workspace card span change, orientation change
+    // Single ResizeObserver handles both chart resize and mobile viewport breakpoint (<= 640px)
+    const syncViewportBreakpoint = () => {
+      const w = el.clientWidth || window.innerWidth;
+      if (w > 0) setIsMobileViewport(w <= 640);
+    };
+    syncViewportBreakpoint();
     let roRaf: number | null = null;
     let ro: ResizeObserver | null = null;
+    const onWindowResizeFallback = () => {
+      cachedRect = null;
+      syncViewportBreakpoint();
+    };
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
+        cachedRect = null;
         if (roRaf !== null) return;
         roRaf = window.requestAnimationFrame(() => {
           roRaf = null;
+          syncViewportBreakpoint();
           if (chartRef.current === chart) {
             chart.resize();
             scheduleCrosshairPctRefresh();
@@ -662,6 +657,8 @@ export const KlineChart: React.FC<{
         });
       });
       ro.observe(el);
+    } else {
+      window.addEventListener('resize', onWindowResizeFallback, { passive: true });
     }
 
     // Smooth, jitter-free mobile pinch-zoom interception (capture phase on container)
@@ -795,7 +792,9 @@ export const KlineChart: React.FC<{
       chart.unsubscribeAction('onVisibleRangeChange', onRangeChange);
       chart.unsubscribeAction('onZoom', onZoom);
       if (ro) ro.disconnect();
+      else window.removeEventListener('resize', onWindowResizeFallback);
       if (roRaf !== null) window.cancelAnimationFrame(roRaf);
+      el.removeEventListener('mouseenter', onContainerMouseEnter);
       el.removeEventListener('mouseleave', onContainerMouseLeave);
       el.removeEventListener('mousemove', onContainerMouseMove);
       el.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
@@ -1004,9 +1003,8 @@ export const KlineChart: React.FC<{
         high: Math.max(last.high, px),
         low: last.low > 0 ? Math.min(last.low, px) : px,
       };
-      const nextList = list.slice();
-      nextList[nextList.length - 1] = updated;
-      barsRef.current = nextList;
+      // Mutate tail element in-place on our private klineData array (O(1) per SSE tick vs O(N) slice copy)
+      list[list.length - 1] = updated;
       cb(updated);
       if (activeCrosshairYRef.current !== null) {
         syncCrosshairPctBadge(activeCrosshairYRef.current);
@@ -1206,7 +1204,17 @@ export const KlineChart: React.FC<{
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    klineSettings,
+    klineSettings.ma5,
+    klineSettings.ma10,
+    klineSettings.ma20,
+    klineSettings.ma50,
+    klineSettings.ma120,
+    klineSettings.ma200,
+    klineSettings.ema12,
+    klineSettings.ema26,
+    klineSettings.boll,
+    klineSettings.vwap,
+    klineSettings.volume,
     klineParams,
     subInd,
     effectiveSubInd2,

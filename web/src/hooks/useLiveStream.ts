@@ -1,12 +1,38 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { usePreferences } from '../context/PreferencesContext';
+import { usePreferencesActions } from '../context/PreferencesContext';
+import { invalidatePortfolioQueries } from './useAppQueries';
 import type { AlertEvent, PulseItem, StateResponse } from '../types/api';
 
 interface LiveStreamState {
   connected: boolean;
-  livePulse: PulseItem[] | null;
+}
+
+// Isolated external store for live market pulse ticks so SSE pulse frames only re-render
+// the small MarketPulseStrip instead of the entire App/WorkstationShell/Page tree.
+let livePulseSnapshot: PulseItem[] | null = null;
+const livePulseListeners = new Set<() => void>();
+
+function setLivePulseStore(next: PulseItem[] | null): void {
+  if (livePulseSnapshot === next) return;
+  livePulseSnapshot = next;
+  for (const fn of livePulseListeners) fn();
+}
+
+function subscribeLivePulse(fn: () => void): () => void {
+  livePulseListeners.add(fn);
+  return () => {
+    livePulseListeners.delete(fn);
+  };
+}
+
+function getLivePulseSnapshot(): PulseItem[] | null {
+  return livePulseSnapshot;
+}
+
+export function useLivePulseStore(): PulseItem[] | null {
+  return useSyncExternalStore(subscribeLivePulse, getLivePulseSnapshot, getLivePulseSnapshot);
 }
 
 interface QuoteUpdate {
@@ -133,11 +159,12 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
   const totalUnPct = effCost > 0 ? Math.round((totalUnPL / effCost) * 10000) / 100 : old.portfolio.unrealized_pct;
   const totalDayPct = prevDayMV > 0 ? Math.round((totalDayChg / prevDayMV) * 10000) / 100 : old.portfolio.day_change_pct;
 
-  // Recompute weights against updated totalMV
-  const weightedPositions = nextPositions.map((p) => ({
-    ...p,
-    weight: totalMV > 0 && p.market_value != null ? Math.round((p.market_value / totalMV) * 10000) / 100 : p.weight,
-  }));
+  // Recompute weights against updated totalMV, preserving object identity for unchanged rows
+  const weightedPositions = nextPositions.map((p) => {
+    const nextWeight =
+      totalMV > 0 && p.market_value != null ? Math.round((p.market_value / totalMV) * 10000) / 100 : p.weight;
+    return nextWeight === p.weight ? p : { ...p, weight: nextWeight };
+  });
 
   return {
     ...old,
@@ -157,12 +184,11 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
 
 export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamState {
   const qc = useQueryClient();
-  const { toast } = usePreferences();
+  const { toast } = usePreferencesActions();
   const [connected, setConnected] = useState(false);
-  const [livePulse, setLivePulse] = useState<PulseItem[] | null>(null);
 
   useEffect(() => {
-    setLivePulse(null);
+    setLivePulseStore(null);
   }, [enabled, isDemo]);
 
   useEffect(() => {
@@ -200,7 +226,7 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
       try {
         const parsed = JSON.parse(e.data) as { data?: PulseItem[] };
         if (Array.isArray(parsed.data)) {
-          setLivePulse(parsed.data);
+          setLivePulseStore(parsed.data);
           qc.setQueryData(pulseKey, (prev: { items?: PulseItem[]; is_demo?: boolean } | undefined) => ({
             items: parsed.data!,
             is_demo: prev?.is_demo ?? isDemo,
@@ -252,20 +278,7 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
     };
 
     const onSyncComplete = () => {
-      void qc.invalidateQueries({ queryKey: ['state'] });
-      void qc.invalidateQueries({ queryKey: ['equity-curve'] });
-      void qc.invalidateQueries({ queryKey: ['xray'] });
-      void qc.invalidateQueries({ queryKey: ['research-executions'] });
-      void qc.invalidateQueries({ queryKey: ['ledger-summary'] });
-      void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
-      void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
-      void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });
-      void qc.invalidateQueries({ queryKey: ['trade-accounts'] });
-      void qc.invalidateQueries({ queryKey: ['trade-orders'] });
-      void qc.invalidateQueries({ queryKey: ['lab-tax-harvest'] });
-      void qc.invalidateQueries({ queryKey: ['lab-stress-test'] });
-      void qc.invalidateQueries({ queryKey: ['lab-briefing'] });
-      void qc.invalidateQueries({ queryKey: ['alerts'] });
+      invalidatePortfolioQueries(qc);
     };
 
     const onAlertTriggered = (e: MessageEvent) => {
@@ -338,15 +351,16 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
               })
               .catch(() => {});
           }
-          // Close permanent CLOSED handle and schedule exponential backoff reconnect while tab is visible
+          // Close permanent CLOSED handle and schedule jittered exponential backoff reconnect while tab is visible
           closeStream();
           if (typeof document === 'undefined' || !document.hidden) {
-            const delay = Math.min(30_000, 3_000 * Math.pow(2, Math.min(4, reconnectAttempt)));
+            const baseDelay = Math.min(30_000, 3_000 * Math.pow(2, Math.min(4, reconnectAttempt)));
+            const jitter = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
             reconnectAttempt += 1;
             reconnectTimer = window.setTimeout(() => {
               reconnectTimer = null;
               openStream();
-            }, delay);
+            }, jitter);
           }
         }
       };
@@ -361,24 +375,43 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
 
     openStream();
 
+    let hiddenAt = 0;
     const onVisibility = () => {
       if (document.hidden) {
+        hiddenAt = Date.now();
         closeStream();
       } else {
+        reconnectAttempt = 0;
         openStream();
+        if (hiddenAt > 0 && Date.now() - hiddenAt > 30_000) {
+          void qc.invalidateQueries({ queryKey: stateKey });
+        }
+        hiddenAt = 0;
       }
+    };
+    const onOnline = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      reconnectAttempt = 0;
+      openStream();
+      void qc.invalidateQueries({ queryKey: stateKey });
     };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', onOnline);
     }
 
     return () => {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility);
       }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', onOnline);
+      }
       closeStream();
     };
   }, [enabled, isDemo, qc, toast]);
 
-  return { connected, livePulse };
+  return { connected };
 }

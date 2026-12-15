@@ -75,6 +75,7 @@ export interface NovaChartPalette {
   upColor: string;
   downColor: string;
   lastBadgeText: string;
+  downBadgeText: string;
   textColor: string;
   textMuted: string;
   textSecondary: string;
@@ -144,19 +145,19 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
       ? window.getComputedStyle(document.documentElement)
       : null;
 
-  const fallbackGreen = isDark ? '#22d39a' : '#0b8756';
-  const fallbackRed = isDark ? '#ff5c6c' : '#d9383e';
+  const fallbackGreen = isDark ? '#22d39a' : '#087046';
+  const fallbackRed = isDark ? '#ff5c6c' : '#c2272d';
   const fallbackUp = isCN ? fallbackRed : fallbackGreen;
   const fallbackDown = isCN ? fallbackGreen : fallbackRed;
 
   const upColor = readCssToken(rootStyles, '--market-up', fallbackUp);
   const downColor = readCssToken(rootStyles, '--market-down', fallbackDown);
   const accentColor = readCssToken(rootStyles, '--accent', isDark ? '#d9a760' : '#8a5d24');
-  const warningColor = readCssToken(rootStyles, '--status-warning', isDark ? '#ffb224' : '#b26a00');
+  const warningColor = readCssToken(rootStyles, '--status-warning', isDark ? '#ffb224' : '#8f5400');
   const infoColor = readCssToken(rootStyles, '--status-info', isDark ? '#6ca6d9' : '#2457a6');
   const textColor = readCssToken(rootStyles, '--text', isDark ? '#f4f1ea' : '#181715');
   const textSecondary = readCssToken(rootStyles, '--text-secondary', isDark ? '#b7b1a6' : '#4e4a44');
-  const textMuted = readCssToken(rootStyles, '--text-muted', isDark ? '#878177' : '#78736a');
+  const textMuted = readCssToken(rootStyles, '--text-muted', isDark ? '#878177' : '#635e55');
   const surfaceRaised = readCssToken(rootStyles, '--surface-raised', isDark ? '#1b1a17' : '#ffffff');
   const surfaceHover = readCssToken(rootStyles, '--surface-hover', isDark ? '#25231f' : '#eae6dc');
   const ctaBg = readCssToken(rootStyles, '--cta-bg', isDark ? '#f4f1ea' : '#1c1917');
@@ -177,6 +178,7 @@ export function readNovaChartPalette(resolvedTheme: 'light' | 'dark', updown: Up
     upColor,
     downColor,
     lastBadgeText: readCssToken(rootStyles, '--market-up-contrast', isDark ? '#061b12' : '#ffffff'),
+    downBadgeText: readCssToken(rootStyles, '--market-down-contrast', isDark ? '#14120f' : '#ffffff'),
     textColor,
     textMuted,
     textSecondary,

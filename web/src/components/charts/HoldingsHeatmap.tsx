@@ -37,6 +37,8 @@ export const HoldingsHeatmap: React.FC<{
     [positions]
   );
 
+  const hasPriced = pricedCount > 0;
+
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
@@ -46,7 +48,7 @@ export const HoldingsHeatmap: React.FC<{
       const w = measured > 0 ? Math.max(260, measured) : 640;
       const bpW = measured > 0 ? measured : typeof window !== 'undefined' ? window.innerWidth : 1024;
       const h = height ? Math.max(180, Math.min(720, height)) : bpW <= 859 ? 256 : 324;
-      setSize({ w, h });
+      setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
     };
     update();
     if (typeof ResizeObserver === 'undefined') return;
@@ -62,7 +64,7 @@ export const HoldingsHeatmap: React.FC<{
       ro.disconnect();
       if (raf !== null) window.cancelAnimationFrame(raf);
     };
-  }, [height, pricedCount]);
+  }, [height, hasPriced]);
 
   const rects = useMemo(() => {
     const priced = positions

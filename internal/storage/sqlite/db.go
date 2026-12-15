@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +18,7 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const CurrentSchemaVersion = 8
+const CurrentSchemaVersion = 9
 
 // Store manages a normalized WAL SQLite database with concurrent read connections
 // and a serialized writer handle (preventing SQLITE_BUSY under WAL without blocking reads!).
@@ -27,7 +26,7 @@ type Store struct {
 	path        string
 	writer      *sql.DB
 	reader      *sql.DB
-	writeMu     sync.Mutex
+	writeSem    chan struct{}
 	writeCount  atomic.Int64
 	writeErrors atomic.Int64
 	writeNanos  atomic.Int64
@@ -46,11 +45,11 @@ func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		escaped := escapeSQLiteURIPath(dbPath)
 		writerDSN = fmt.Sprintf(
-			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_txlock=immediate",
+			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_pragma=auto_vacuum(INCREMENTAL)&_txlock=immediate",
 			escaped,
 		)
 		readerDSN = fmt.Sprintf(
-			"file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=query_only(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)",
+			"file:%s?_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=query_only(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)",
 			escaped,
 		)
 	} else {
@@ -78,9 +77,10 @@ func Open(dbPath string) (*Store, error) {
 	}
 
 	s := &Store{
-		path:   dbPath,
-		writer: writer,
-		reader: reader,
+		path:     dbPath,
+		writer:   writer,
+		reader:   reader,
+		writeSem: make(chan struct{}, 1),
 	}
 	if err := s.migrate(); err != nil {
 		_ = s.Close()
@@ -118,12 +118,29 @@ func (s *Store) WriteMetrics() (count, errs, totalNanos int64) {
 	return s.writeCount.Load(), s.writeErrors.Load(), s.writeNanos.Load()
 }
 
+func (s *Store) lockWrite(ctx context.Context) error {
+	if ctx == nil {
+		s.writeSem <- struct{}{}
+		return nil
+	}
+	select {
+	case s.writeSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Store) unlockWrite() {
+	<-s.writeSem
+}
+
 func (s *Store) Close() error {
 	var err1, err2 error
 	if s.writer != nil {
-		s.writeMu.Lock()
+		s.writeSem <- struct{}{}
 		_, _ = s.writer.Exec("PRAGMA optimize")
-		s.writeMu.Unlock()
+		s.unlockWrite()
 	}
 	if s.reader != nil {
 		err1 = s.reader.Close()
@@ -138,8 +155,8 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) migrate() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.writeSem <- struct{}{}
+	defer s.unlockWrite()
 
 	var curVersion int
 	_ = s.writer.QueryRow("PRAGMA user_version").Scan(&curVersion)
@@ -385,11 +402,14 @@ func (s *Store) tableColumns(table string) (map[string]bool, error) {
 }
 
 // WithTx executes fn inside a serialized BEGIN IMMEDIATE transaction.
+// Waiting for the writer lock respects ctx cancellation so stalled writes never pile up indefinitely.
 func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	started := time.Now()
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	if err := s.lockWrite(ctx); err != nil {
+		return err
+	}
+	defer s.unlockWrite()
 
+	started := time.Now()
 	sqlTx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		s.writeErrors.Add(1)
@@ -423,8 +443,10 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 	if s.writer == nil {
 		return nil
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	if err := s.lockWrite(ctx); err != nil {
+		return err
+	}
+	defer s.unlockWrite()
 	_, err := s.writer.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	restrictSQLiteFileModes(s.path)
 	return err

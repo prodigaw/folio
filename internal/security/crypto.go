@@ -15,8 +15,22 @@ import (
 
 // KeyRing encrypts and decrypts sensitive blobs (such as Schwab OAuth tokens) at rest
 // using AES-256-GCM with a dedicated 32-byte key stored with 0600 permissions.
+// The cipher.AEAD instance is precomputed once and reused safely across goroutines.
 type KeyRing struct {
 	key []byte
+	gcm cipher.AEAD
+}
+
+func newKeyRing(raw []byte) (*KeyRing, error) {
+	block, err := aes.NewCipher(raw)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &KeyRing{key: raw, gcm: gcm}, nil
 }
 
 // LoadOrCreateKeyRing loads or atomically creates a 32-byte master key file under dataDir.
@@ -26,7 +40,7 @@ func LoadOrCreateKeyRing(dataDir string) (*KeyRing, error) {
 		if err != nil || len(raw) != 32 {
 			return nil, fmt.Errorf("FOLIO_MASTER_KEY must be 64 hex chars (32 bytes)")
 		}
-		return &KeyRing{key: raw}, nil
+		return newKeyRing(raw)
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir data dir: %w", err)
@@ -42,7 +56,7 @@ func LoadOrCreateKeyRing(dataDir string) (*KeyRing, error) {
 			return nil, fmt.Errorf("invalid master key in %s: refusing to overwrite existing key", keyPath)
 		}
 		_ = os.Chmod(keyPath, 0o600)
-		return &KeyRing{key: raw}, nil
+		return newKeyRing(raw)
 	}
 
 	if kr, err := readKey(); err == nil {
@@ -74,7 +88,7 @@ func LoadOrCreateKeyRing(dataDir string) (*KeyRing, error) {
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("close master key: %w", err)
 	}
-	return &KeyRing{key: raw}, nil
+	return newKeyRing(raw)
 }
 
 // NewEphemeralKeyRing creates an in-memory key ring for unit tests.
@@ -83,15 +97,26 @@ func NewEphemeralKeyRing() *KeyRing {
 	if _, err := rand.Read(raw); err != nil {
 		panic(fmt.Sprintf("rand.Read failed: %v", err))
 	}
-	return &KeyRing{key: raw}
+	kr, err := newKeyRing(raw)
+	if err != nil {
+		panic(fmt.Sprintf("newKeyRing failed: %v", err))
+	}
+	return kr
 }
 
-func (k *KeyRing) Encrypt(plaintext []byte) ([]byte, error) {
+func (k *KeyRing) aead() (cipher.AEAD, error) {
+	if k.gcm != nil {
+		return k.gcm, nil
+	}
 	block, err := aes.NewCipher(k.key)
 	if err != nil {
 		return nil, err
 	}
-	gcm, err := cipher.NewGCM(block)
+	return cipher.NewGCM(block)
+}
+
+func (k *KeyRing) Encrypt(plaintext []byte) ([]byte, error) {
+	gcm, err := k.aead()
 	if err != nil {
 		return nil, err
 	}
@@ -103,11 +128,7 @@ func (k *KeyRing) Encrypt(plaintext []byte) ([]byte, error) {
 }
 
 func (k *KeyRing) Decrypt(ciphertext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(k.key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := k.aead()
 	if err != nil {
 		return nil, err
 	}

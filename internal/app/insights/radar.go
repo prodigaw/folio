@@ -56,17 +56,6 @@ var spxBellwethers = []struct {
 	{"PLTR", "PALANTIR TECHNOLOGIES"},
 }
 
-var (
-	watchMembersMu    sync.RWMutex
-	watchMembersCache map[string]struct {
-		at      time.Time
-		members []string
-	} = map[string]struct {
-		at      time.Time
-		members []string
-	}{}
-)
-
 // RadarFeed aggregates holding news, insider/ARK smart-money signals, and US macro focus.
 func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary, watchlist []string, force, isDemo bool) map[string]any {
 	if isDemo || s.cfgMgr.IsMock() {
@@ -82,27 +71,44 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		}
 	}
 
-	symbols := pickRadarSymbols(summary, watchlist, 6)
-	news := make([]map[string]any, 0, 24)
-	smartAlerts := make([]map[string]any, 0, 12)
-	macroFocus := []map[string]any{}
+	sfKey := radarCacheKey
+	if force {
+		sfKey += ":force"
+	}
+	ch := s.radarSF.DoChan(sfKey, func() (any, error) {
+		if !force {
+			if raw, _, expired, ok := s.store.LoadInsightCache(ctx, radarCacheKey); ok && !expired {
+				var cached map[string]any
+				if json.Unmarshal(raw, &cached) == nil {
+					return cached, nil
+				}
+			}
+		}
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
 
-	cfg := s.cfgMgr.Current()
-	var dataMu sync.Mutex
-	seenNews := map[string]bool{}
-	var movers map[string]any
-	var spxGainers, spxLosers []map[string]any
-	upstreamSucceeded := 0
+		symbols := pickRadarSymbols(summary, watchlist, 6)
+		news := make([]map[string]any, 0, 24)
+		smartAlerts := make([]map[string]any, 0, 12)
+		macroFocus := []map[string]any{}
 
-	var g errgroup.Group
-	g.SetLimit(4)
+		cfg := s.cfgMgr.Snapshot()
+		var dataMu sync.Mutex
+		seenNews := map[string]bool{}
+		var movers map[string]any
+		var spxGainers, spxLosers []map[string]any
+		upstreamSucceeded := 0
 
-	if s.moomooCli != nil && s.moomooCli.Enabled() {
-		for _, sym := range symbols {
-			sym := sym
-			code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
-			g.Go(func() error {
-				if nr, err := s.ResearchNews(ctx, sym, force, false); err == nil {
+		var g errgroup.Group
+		g.SetLimit(4)
+
+		if s.moomooCli != nil && s.moomooCli.Enabled() {
+			for _, sym := range symbols {
+				sym := sym
+				code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+				g.Go(func() error {
+					// Fetch headlines only (skips 6 wasted SEC EDGAR filings lookups discarded by RadarFeed).
+					nr := s.researchNewsItemsOnly(callCtx, sym, force)
 					var extracted []map[string]any
 					if rows, ok := nr["items"].([]map[string]any); ok {
 						extracted = rows
@@ -128,125 +134,137 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 						}
 					}
 					dataMu.Unlock()
-				}
-				return nil
-			})
+					return nil
+				})
+				g.Go(func() error {
+					if it, err := s.moomooCli.InsiderTrades(callCtx, code); err == nil {
+						norm := normalizeInsiders(it)
+						dataMu.Lock()
+						upstreamSucceeded++
+						for _, ins := range norm {
+							if len(smartAlerts) >= 12 {
+								break
+							}
+							ins["symbol"] = sym
+							ins["kind"] = "INSIDER"
+							smartAlerts = append(smartAlerts, ins)
+						}
+						dataMu.Unlock()
+					}
+					return nil
+				})
+			}
 			g.Go(func() error {
-				if it, err := s.moomooCli.InsiderTrades(ctx, code); err == nil {
-					norm := normalizeInsiders(it)
+				if mf, err := s.moomooCli.MacroFocus(callCtx); err == nil {
 					dataMu.Lock()
 					upstreamSucceeded++
-					for _, ins := range norm {
-						if len(smartAlerts) >= 12 {
-							break
+					if rows, ok := mf["items"].([]any); ok {
+						var local []map[string]any
+						for _, r := range rows {
+							if m, ok := r.(map[string]any); ok {
+								local = append(local, m)
+							}
+							if len(local) >= 6 {
+								break
+							}
 						}
-						ins["symbol"] = sym
-						ins["kind"] = "INSIDER"
-						smartAlerts = append(smartAlerts, ins)
+						macroFocus = local
 					}
 					dataMu.Unlock()
 				}
 				return nil
 			})
 		}
+
 		g.Go(func() error {
-			if mf, err := s.moomooCli.MacroFocus(ctx); err == nil {
-				dataMu.Lock()
-				upstreamSucceeded++
-				if rows, ok := mf["items"].([]any); ok {
-					var local []map[string]any
-					for _, r := range rows {
-						if m, ok := r.(map[string]any); ok {
-							local = append(local, m)
-						}
-						if len(local) >= 6 {
-							break
-						}
+			m := s.Movers(callCtx, summary, force, false)
+			dataMu.Lock()
+			movers = m
+			dataMu.Unlock()
+			return nil
+		})
+
+		if s.schwabCli != nil && s.schwabCli.Enabled() {
+			g.Go(func() error {
+				if gUp, err := s.schwabCli.GetMarketMovers(callCtx, "$SPX", "up"); err == nil {
+					dataMu.Lock()
+					upstreamSucceeded++
+					spxGainers = gUp
+					dataMu.Unlock()
+				}
+				return nil
+			})
+			g.Go(func() error {
+				if gDn, err := s.schwabCli.GetMarketMovers(callCtx, "$SPX", "down"); err == nil {
+					dataMu.Lock()
+					upstreamSucceeded++
+					spxLosers = gDn
+					dataMu.Unlock()
+				}
+				return nil
+			})
+		}
+		_ = g.Wait()
+
+		if movers == nil {
+			movers = map[string]any{}
+		}
+		if len(spxGainers) > 0 || len(spxLosers) > 0 || (s.schwabCli != nil && s.schwabCli.Enabled()) {
+			gainers, losers := partitionSPXMovers(normalizeSchwabScreener(spxGainers), normalizeSchwabScreener(spxLosers), nil)
+			note := "Schwab Market Data API 实时筛选"
+			if (len(gainers) < 4 || len(losers) < 4) && s.schwabCli != nil && s.schwabCli.Enabled() {
+				bellSyms := make([]string, 0, len(spxBellwethers))
+				bellNames := make(map[string]string, len(spxBellwethers))
+				for _, b := range spxBellwethers {
+					bellSyms = append(bellSyms, b.Symbol)
+					bellNames[b.Symbol] = b.Name
+				}
+				if qs, err := s.schwabCli.GetMarketQuotes(callCtx, bellSyms); err == nil && len(qs) > 0 {
+					upstreamSucceeded++
+					supp := buildSPXQuoteSupplement(qs, bellNames)
+					if len(supp) > 0 {
+						gainers, losers = partitionSPXMovers(gainers, losers, supp)
+						note = "Schwab S&P 500 实时广度（盘前/盘后含核心权重股补充）"
 					}
-					macroFocus = local
 				}
-				dataMu.Unlock()
 			}
-			return nil
-		})
-	}
+			if len(gainers) > 0 || len(losers) > 0 {
+				movers["spx_movers"] = map[string]any{
+					"gainers": gainers,
+					"losers":  losers,
+					"note":    note,
+				}
+			}
+		}
 
-	g.Go(func() error {
-		m := s.Movers(ctx, summary, force, false)
-		dataMu.Lock()
-		movers = m
-		dataMu.Unlock()
-		return nil
+		payload := map[string]any{
+			"news":        news,
+			"smart_money": smartAlerts,
+			"macro_focus": macroFocus,
+			"movers":      movers,
+			"symbols":     symbols,
+			"updated_at":  time.Now().UTC().Format(time.RFC3339),
+		}
+		if callCtx.Err() == nil && upstreamSucceeded > 0 {
+			_ = s.store.SaveInsightCache(callCtx, radarCacheKey, payload, radarCacheTTL)
+		}
+		return payload, nil
 	})
-
-	if s.schwabCli != nil && s.schwabCli.Enabled() {
-		g.Go(func() error {
-			if gUp, err := s.schwabCli.GetMarketMovers(ctx, "$SPX", "up"); err == nil {
-				dataMu.Lock()
-				upstreamSucceeded++
-				spxGainers = gUp
-				dataMu.Unlock()
-			}
-			return nil
-		})
-		g.Go(func() error {
-			if gDn, err := s.schwabCli.GetMarketMovers(ctx, "$SPX", "down"); err == nil {
-				dataMu.Lock()
-				upstreamSucceeded++
-				spxLosers = gDn
-				dataMu.Unlock()
-			}
-			return nil
-		})
-	}
-	_ = g.Wait()
-
-	if movers == nil {
-		movers = map[string]any{}
-	}
-	if len(spxGainers) > 0 || len(spxLosers) > 0 || (s.schwabCli != nil && s.schwabCli.Enabled()) {
-		gainers, losers := partitionSPXMovers(normalizeSchwabScreener(spxGainers), normalizeSchwabScreener(spxLosers), nil)
-		note := "Schwab Market Data API 实时筛选"
-		// During pre-market / after-hours, Schwab's /movers/$SPX often falls back to volume-sorted actives
-		// (returning identical lists for UP & DOWN or only one side). Supplement missing gainers/losers from
-		// live Schwab quotes of major S&P 500 constituents so both sides remain authentic & strictly disjoint.
-		if (len(gainers) < 4 || len(losers) < 4) && s.schwabCli != nil && s.schwabCli.Enabled() {
-			bellSyms := make([]string, 0, len(spxBellwethers))
-			bellNames := make(map[string]string, len(spxBellwethers))
-			for _, b := range spxBellwethers {
-				bellSyms = append(bellSyms, b.Symbol)
-				bellNames[b.Symbol] = b.Name
-			}
-			if qs, err := s.schwabCli.GetMarketQuotes(ctx, bellSyms); err == nil && len(qs) > 0 {
-				upstreamSucceeded++
-				supp := buildSPXQuoteSupplement(qs, bellNames)
-				if len(supp) > 0 {
-					gainers, losers = partitionSPXMovers(gainers, losers, supp)
-					note = "Schwab S&P 500 实时广度（盘前/盘后含核心权重股补充）"
-				}
-			}
+	select {
+	case res := <-ch:
+		if p, ok := res.Val.(map[string]any); ok {
+			return p
 		}
-		if len(gainers) > 0 || len(losers) > 0 {
-			movers["spx_movers"] = map[string]any{
-				"gainers": gainers,
-				"losers":  losers,
-				"note":    note,
-			}
-		}
+	case <-ctx.Done():
 	}
-
-	payload := map[string]any{
-		"news":        news,
-		"smart_money": smartAlerts,
-		"macro_focus": macroFocus,
-		"movers":      movers,
-		"symbols":     symbols,
+	return map[string]any{
+		"news":        []map[string]any{},
+		"smart_money": []map[string]any{},
+		"macro_focus": []map[string]any{},
+		"movers":      map[string]any{},
+		"symbols":     []string{},
 		"updated_at":  time.Now().UTC().Format(time.RFC3339),
 	}
-	if ctx.Err() == nil && upstreamSucceeded > 0 {
-		_ = s.store.SaveInsightCache(ctx, radarCacheKey, payload, radarCacheTTL)
-	}
-	return payload
 }
 
 // USWatchlist returns strictly US.* watchlist tickers merged with held positions + momentum.
@@ -287,22 +305,35 @@ func (s *Service) USWatchlist(ctx context.Context, summary domain.PortfolioSumma
 			var members []string
 			cacheHit := false
 			if !force {
-				watchMembersMu.RLock()
-				if ent, ok := watchMembersCache[cfg.Moomoo.Group]; ok && time.Since(ent.at) < 3*time.Minute {
+				s.mu.RLock()
+				if ent, ok := s.watchMembersCache[cfg.Moomoo.Group]; ok && time.Since(ent.at) < 3*time.Minute {
 					members = ent.members
 					cacheHit = true
 				}
-				watchMembersMu.RUnlock()
+				s.mu.RUnlock()
 			}
 			if !cacheHit {
 				if fetched, err := s.moomooCli.GetUSGroupMembers(ctx, cfg.Moomoo.Group); err == nil {
 					members = fetched
-					watchMembersMu.Lock()
-					watchMembersCache[cfg.Moomoo.Group] = struct {
-						at      time.Time
-						members []string
-					}{at: time.Now(), members: fetched}
-					watchMembersMu.Unlock()
+					s.mu.Lock()
+					if s.watchMembersCache == nil {
+						s.watchMembersCache = map[string]watchMembersEntry{}
+					}
+					if _, exists := s.watchMembersCache[cfg.Moomoo.Group]; !exists && len(s.watchMembersCache) >= watchMembersCacheMax {
+						var oldestKey string
+						var oldestAt time.Time
+						for k, v := range s.watchMembersCache {
+							if oldestKey == "" || v.at.Before(oldestAt) {
+								oldestKey = k
+								oldestAt = v.at
+							}
+						}
+						if oldestKey != "" {
+							delete(s.watchMembersCache, oldestKey)
+						}
+					}
+					s.watchMembersCache[cfg.Moomoo.Group] = watchMembersEntry{at: time.Now(), members: fetched}
+					s.mu.Unlock()
 				}
 			}
 			for _, code := range members {
@@ -315,7 +346,7 @@ func (s *Service) USWatchlist(ctx context.Context, summary domain.PortfolioSumma
 	if isDemo || s.cfgMgr.IsMock() {
 		qMap = demoQuotes
 	} else {
-		qMap, _ = s.store.GetQuotes(ctx)
+		qMap, _ = s.store.GetQuotesBySymbols(ctx, syms, false)
 		if qMap == nil {
 			qMap = map[string]domain.Quote{}
 		}
@@ -608,26 +639,26 @@ func partitionSPXMovers(rawGainers, rawLosers, supplement []map[string]any) ([]m
 	}
 
 	sort.Slice(gainers, func(i, j int) bool {
-		pi, _ := domain.D(gainers[i]["pct"]).Float64()
-		pj, _ := domain.D(gainers[j]["pct"]).Float64()
+		pi := fastAnyFloat(gainers[i]["pct"])
+		pj := fastAnyFloat(gainers[j]["pct"])
 		if pi != pj {
 			return pi > pj
 		}
-		vi, _ := domain.D(gainers[i]["volume"]).Float64()
-		vj, _ := domain.D(gainers[j]["volume"]).Float64()
+		vi := fastAnyFloat(gainers[i]["volume"])
+		vj := fastAnyFloat(gainers[j]["volume"])
 		if vi != vj {
 			return vi > vj
 		}
 		return cleanStr(gainers[i]["symbol"]) < cleanStr(gainers[j]["symbol"])
 	})
 	sort.Slice(losers, func(i, j int) bool {
-		pi, _ := domain.D(losers[i]["pct"]).Float64()
-		pj, _ := domain.D(losers[j]["pct"]).Float64()
+		pi := fastAnyFloat(losers[i]["pct"])
+		pj := fastAnyFloat(losers[j]["pct"])
 		if pi != pj {
 			return pi < pj
 		}
-		vi, _ := domain.D(losers[i]["volume"]).Float64()
-		vj, _ := domain.D(losers[j]["volume"]).Float64()
+		vi := fastAnyFloat(losers[i]["volume"])
+		vj := fastAnyFloat(losers[j]["volume"])
 		if vi != vj {
 			return vi > vj
 		}
@@ -641,4 +672,18 @@ func partitionSPXMovers(rawGainers, rawLosers, supplement []map[string]any) ([]m
 		losers = losers[:8]
 	}
 	return gainers, losers
+}
+
+func fastAnyFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	default:
+		f, _ := domain.D(v).Float64()
+		return f
+	}
 }

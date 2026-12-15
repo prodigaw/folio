@@ -135,7 +135,10 @@ func (c *Client) registerOAuthClient(ctx context.Context, redirectURI, scope str
 		return "", fmt.Errorf("IBKR OAuth 动态客户端注册失败: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if readErr != nil {
+		return "", fmt.Errorf("IBKR OAuth DCR 读取响应失败: %w", readErr)
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return "", fmt.Errorf("IBKR OAuth DCR HTTP %d: %s", resp.StatusCode, trimBody(raw, 240))
 	}
@@ -286,7 +289,10 @@ func (c *Client) exchangeTokenLocked(ctx context.Context, form url.Values, base 
 		return MCPTokenSet{}, fmt.Errorf("IBKR OAuth Token 请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if readErr != nil {
+		return MCPTokenSet{}, fmt.Errorf("IBKR OAuth Token 读取响应失败: %w", readErr)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		msg := trimBody(raw, 240)
@@ -365,7 +371,7 @@ func (c *Client) RefreshMCP(ctx context.Context, expectedOldAccess string) (MCPT
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 
-	cur, err := c.LoadMCPTokens(ctx)
+	cur, err := c.loadMCPTokensUncached(ctx)
 	if err != nil {
 		return MCPTokenSet{}, err
 	}

@@ -27,7 +27,7 @@ import {
   type WidgetSpan,
   type WidgetType,
 } from '../../context/WorkspaceLayoutContext';
-import { usePreferences } from '../../context/PreferencesContext';
+import { usePreferencesActions } from '../../context/PreferencesContext';
 import { Badge, Button, EmptyState, SegmentedControl } from '../ui/Primitives';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 
@@ -121,7 +121,7 @@ export const WorkspaceGrid: React.FC<{
     resetPageLayout,
     updateAppearance,
   } = useWorkspaceLayout();
-  const { toast } = usePreferences();
+  const { toast } = usePreferencesActions();
 
   const allWidgets = layout.pages[page] ?? [];
   const widgets = editMode || !filterWidget ? allWidgets : allWidgets.filter(filterWidget);

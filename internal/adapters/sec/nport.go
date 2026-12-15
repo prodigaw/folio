@@ -147,7 +147,7 @@ func (c *Client) resolveFundIdentity(ctx context.Context, sym string) (fundIdent
 	}
 	c.mu.Unlock()
 
-	_, err, _ := c.sf.Do("mf_tickers", func() (any, error) {
+	ch := c.sf.DoChan("mf_tickers", func() (any, error) {
 		c.mu.Lock()
 		if len(c.mfBySymbol) > 0 && time.Since(c.mfLoadedAt) < tickerMapTTL {
 			c.mu.Unlock()
@@ -163,7 +163,9 @@ func (c *Client) resolveFundIdentity(ctx context.Context, sym string) (fundIdent
 		}
 		c.mu.Unlock()
 
-		body, err := c.getJSON(ctx, c.mfTickersURL)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
+		body, err := c.getJSON(fetchCtx, c.mfTickersURL)
 		if err != nil {
 			c.mu.Lock()
 			hasStale := len(c.mfBySymbol) > 0
@@ -242,8 +244,13 @@ func (c *Client) resolveFundIdentity(ctx context.Context, sym string) (fundIdent
 		c.mu.Unlock()
 		return nil, nil
 	})
-	if err != nil {
-		return fundIdentity{}, err
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return fundIdentity{}, res.Err
+		}
+	case <-ctx.Done():
+		return fundIdentity{}, ctx.Err()
 	}
 	c.mu.Lock()
 	fi := c.mfBySymbol[sym]
@@ -593,7 +600,7 @@ func (c *Client) parseNPortXMLReader(r io.Reader, fi fundIdentity, filingDate, r
 	}
 
 	effDerivPct := derivativePct + shortDerivPct
-	if (totalCov < 30.0 && effDerivPct >= 30.0) || (totalCov >= 30.0 && totalCov < 100.0 && effDerivPct >= 30.0) {
+	if totalCov < 100.0 && effDerivPct >= 30.0 {
 		capped := math.Min(effDerivPct, 100.0-totalCov)
 		if capped > nportMinWeightPct {
 			addAgg(BucketDerivative, "衍生品与策略合约（期权/期货/互换）", "derivative", "US", capped)
@@ -838,6 +845,9 @@ func normalizeCompanyNameKeys(s string) (ordered string, sorted string) {
 		return "", ""
 	}
 	ordered = strings.Join(toks, " ")
+	if len(toks) == 1 {
+		return ordered, ordered
+	}
 	cp := append([]string(nil), toks...)
 	sort.Strings(cp)
 	sorted = strings.Join(cp, " ")
@@ -865,7 +875,7 @@ func matchEquityTicker(name, title string, exactIdx, normIdx, sortedIdx map[stri
 				return tk
 			}
 		}
-		if sk != "" && len(strings.Fields(sk)) >= 2 {
+		if sk != "" && strings.Contains(sk, " ") {
 			if tk, ok := sortedIdx[sk]; ok {
 				return tk
 			}

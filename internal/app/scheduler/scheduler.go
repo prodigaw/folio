@@ -111,13 +111,13 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 	}
 
 	// Spawn broker session keepalive jobs immediately so slow startup warmup never stalls token refresh.
-	s.spawn(ctx, "oauth_keepalive", 3*time.Hour, s.runKeepalive, func() time.Duration {
+	s.spawn(ctx, "oauth_keepalive", 3*time.Hour, 45*time.Second, s.runKeepalive, func() time.Duration {
 		return 3 * time.Hour
 	})
 
-	s.spawn(ctx, "ibkr_tickle", 12*time.Second, s.runIBKRTickle, func() time.Duration {
+	s.spawn(ctx, "ibkr_tickle", 12*time.Second, 45*time.Second, s.runIBKRTickle, func() time.Duration {
 		if s.ibkrCli != nil && s.ibkrCli.IsMCPMode() {
-			sec := s.cfgMgr.Current().IBKR.KeepaliveSeconds
+			sec := s.cfgMgr.Snapshot().IBKR.KeepaliveSeconds
 			if sec < 45 {
 				sec = 180
 			}
@@ -144,35 +144,35 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 		}
 		slog.Info("scheduler warmup complete")
 
-		s.spawn(ctx, "positions", 45*time.Second, s.runPositions, func() time.Duration {
-			c := s.cfgMgr.Current().Schwab
+		s.spawn(ctx, "positions", 45*time.Second, 60*time.Second, s.runPositions, func() time.Duration {
+			c := s.cfgMgr.Snapshot().Schwab
 			if s.clock.IsActiveHours(time.Now()) {
 				return time.Duration(c.PollSecondsMarket) * time.Second
 			}
 			return time.Duration(c.PollSecondsOffhours) * time.Second
 		})
 
-		s.spawn(ctx, "orders_fills", 15*time.Second, s.runFills, func() time.Duration {
-			c := s.cfgMgr.Current().Schwab
+		s.spawn(ctx, "orders_fills", 15*time.Second, 45*time.Second, s.runFills, func() time.Duration {
+			c := s.cfgMgr.Snapshot().Schwab
 			if s.clock.IsActiveHours(time.Now()) {
 				return time.Duration(c.OrdersPollSeconds) * time.Second
 			}
 			return 60 * time.Second
 		})
 
-		s.spawn(ctx, "transactions", 5*time.Minute, s.runTransactions, func() time.Duration {
+		s.spawn(ctx, "transactions", 5*time.Minute, 2*time.Minute, s.runTransactions, func() time.Duration {
 			if s.clock.IsActiveHours(time.Now()) {
 				return 15 * time.Minute
 			}
 			return 2 * time.Hour
 		})
 
-		s.spawn(ctx, "watchlist", 45*time.Second, s.runWatchlist, func() time.Duration {
+		s.spawn(ctx, "watchlist", 45*time.Second, 45*time.Second, s.runWatchlist, func() time.Duration {
 			return 15 * time.Second
 		})
 
-		s.spawn(ctx, "quotes", 20*time.Second, s.runQuotes, func() time.Duration {
-			c := s.cfgMgr.Current()
+		s.spawn(ctx, "quotes", 20*time.Second, 45*time.Second, s.runQuotes, func() time.Duration {
+			c := s.cfgMgr.Snapshot()
 			sess := s.clock.EffectiveSession(time.Now())
 			if sess == "pre" || sess == "regular" || sess == "post" || sess == "overnight" {
 				return time.Duration(c.Moomoo.QuoteSeconds) * time.Second
@@ -180,37 +180,40 @@ func (s *Scheduler) Start(parentCtx context.Context) {
 			return 300 * time.Second
 		})
 
-		s.spawn(ctx, "benchmarks", 60*time.Second, s.runBenchmarks, func() time.Duration {
+		s.spawn(ctx, "benchmarks", 60*time.Second, 45*time.Second, s.runBenchmarks, func() time.Duration {
 			if s.clock.IsActiveHours(time.Now()) {
 				return 60 * time.Second
 			}
 			return 15 * time.Minute
 		})
 
-		s.spawn(ctx, "fundamentals", 45*time.Second, s.runFundamentals, func() time.Duration {
+		s.spawn(ctx, "fundamentals", 45*time.Second, 5*time.Minute, s.runFundamentals, func() time.Duration {
 			return 30 * time.Minute
 		})
 
-		s.spawn(ctx, "insights", 60*time.Second, s.runInsights, func() time.Duration {
-			return 3 * time.Minute
+		s.spawn(ctx, "insights", 60*time.Second, 2*time.Minute, s.runInsights, func() time.Duration {
+			if s.clock.IsActiveHours(time.Now()) {
+				return 3 * time.Minute
+			}
+			return 25 * time.Minute
 		})
 
-		s.spawn(ctx, "trading_calendar", 25*time.Second, s.runTradingDays, func() time.Duration {
+		s.spawn(ctx, "trading_calendar", 25*time.Second, 60*time.Second, s.runTradingDays, func() time.Duration {
 			return 6 * time.Hour
 		})
 
-		s.spawn(ctx, "alerts_eval", 20*time.Second, s.runAlertsEval, func() time.Duration {
+		s.spawn(ctx, "alerts_eval", 20*time.Second, 45*time.Second, s.runAlertsEval, func() time.Duration {
 			if s.clock.IsActiveHours(time.Now()) {
 				return 30 * time.Second
 			}
 			return 3 * time.Minute
 		})
 
-		s.spawn(ctx, "db_housekeeping", 5*time.Minute, s.runHousekeeping, func() time.Duration {
+		s.spawn(ctx, "db_housekeeping", 5*time.Minute, 2*time.Minute, s.runHousekeeping, func() time.Duration {
 			return 6 * time.Hour
 		})
 
-		s.spawn(ctx, "kline_warmup", 8*time.Second, s.runKlineWarmup, func() time.Duration {
+		s.spawn(ctx, "kline_warmup", 8*time.Second, 2*time.Minute, s.runKlineWarmup, func() time.Duration {
 			if s.clock.IsActiveHours(time.Now()) {
 				return 4 * time.Minute
 			}
@@ -260,7 +263,7 @@ func (s *Scheduler) Status() map[string]any {
 	}
 }
 
-func (s *Scheduler) spawn(ctx context.Context, name string, initialDelay time.Duration, fn func(context.Context) error, nextInterval func() time.Duration) {
+func (s *Scheduler) spawn(ctx context.Context, name string, initialDelay, runTimeout time.Duration, fn func(context.Context) error, nextInterval func() time.Duration) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -312,7 +315,13 @@ func (s *Scheduler) spawn(ctx context.Context, name string, initialDelay time.Du
 						runErr = fmt.Errorf("panic recovered: %v", rec)
 					}
 				}()
-				return fn(ctx)
+				runCtx := ctx
+				var cancel context.CancelFunc
+				if runTimeout > 0 {
+					runCtx, cancel = context.WithTimeout(ctx, runTimeout)
+					defer cancel()
+				}
+				return fn(runCtx)
 			}()
 			s.mu.Lock()
 			st := s.statuses[name]
@@ -352,6 +361,9 @@ func (s *Scheduler) runFills(ctx context.Context) error {
 func (s *Scheduler) runTransactions(ctx context.Context) error {
 	if s.ledgerSvc != nil {
 		res := s.ledgerSvc.SyncTransactions(ctx, 90)
+		if s.engine != nil {
+			s.engine.InvalidateLedger()
+		}
 		if errs, ok := res["errors"].([]string); ok && len(errs) > 0 {
 			return fmt.Errorf("%s", errs[0])
 		}
@@ -444,11 +456,16 @@ func (s *Scheduler) runAlertsEval(ctx context.Context) error {
 	if s.alertSvc == nil {
 		return nil
 	}
+	if s.store != nil {
+		if has, err := s.store.HasEnabledAlertRules(ctx); err == nil && !has {
+			return nil
+		}
+	}
 	pf, err := s.engine.PortfolioSummaryLite(ctx)
 	if err != nil {
 		return err
 	}
-	qMap, _ := s.store.GetQuotes(ctx)
+	qMap, _ := s.store.GetQuotesLite(ctx)
 	margins, _ := s.store.ListMarginSnapshots(ctx)
 	_, err = s.alertSvc.Evaluate(ctx, pf, qMap, margins)
 	return err

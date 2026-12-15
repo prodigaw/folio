@@ -54,6 +54,25 @@ export function useTableKeyboardNav<T>({
   const gChordRef = useRef<boolean>(false);
   const gTimerRef = useRef<number | null>(null);
 
+  const latestRef = useRef({
+    items,
+    getKey,
+    activeIndex,
+    onQuickPeek,
+    onOpenResearch,
+    onBuy,
+    onSell,
+  });
+  latestRef.current = {
+    items,
+    getKey,
+    activeIndex,
+    onQuickPeek,
+    onOpenResearch,
+    onBuy,
+    onSell,
+  };
+
   useEffect(() => {
     setActiveIndex((prev) => {
       if (prev < 0) return -1;
@@ -62,20 +81,18 @@ export function useTableKeyboardNav<T>({
     });
   }, [items.length]);
 
-  const scrollIndexIntoView = useCallback(
-    (idx: number) => {
-      const item = items[idx];
+  useEffect(() => {
+    if (!enabled) return;
+
+    const scrollIndexIntoView = (idx: number) => {
+      const { items: curItems, getKey: curGetKey } = latestRef.current;
+      const item = curItems[idx];
       if (!item) return;
-      const el = rowRefs.current.get(getKey(item));
+      const el = rowRefs.current.get(curGetKey(item));
       if (el && typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
-    },
-    [items, getKey]
-  );
-
-  useEffect(() => {
-    if (!enabled) return;
+    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -98,12 +115,21 @@ export function useTableKeyboardNav<T>({
         return;
       }
 
-      if (items.length === 0) return;
+      const {
+        items: curItems,
+        activeIndex: curActiveIdx,
+        onQuickPeek: curQuickPeek,
+        onOpenResearch: curOpenResearch,
+        onBuy: curBuy,
+        onSell: curSell,
+      } = latestRef.current;
+
+      if (curItems.length === 0) return;
 
       if (lower === 'j') {
         e.preventDefault();
         setActiveIndex((prev) => {
-          const next = prev < 0 ? 0 : Math.min(items.length - 1, prev + 1);
+          const next = prev < 0 ? 0 : Math.min(curItems.length - 1, prev + 1);
           queueMicrotask(() => scrollIndexIntoView(next));
           return next;
         });
@@ -113,37 +139,37 @@ export function useTableKeyboardNav<T>({
       if (lower === 'k') {
         e.preventDefault();
         setActiveIndex((prev) => {
-          const next = prev < 0 ? items.length - 1 : Math.max(0, prev - 1);
+          const next = prev < 0 ? curItems.length - 1 : Math.max(0, prev - 1);
           queueMicrotask(() => scrollIndexIntoView(next));
           return next;
         });
         return;
       }
 
-      if (e.key === 'Escape' && activeIndex >= 0) {
+      if (e.key === 'Escape' && curActiveIdx >= 0) {
         setActiveIndex(-1);
         return;
       }
 
-      const activeItem = activeIndex >= 0 ? items[activeIndex] : undefined;
+      const activeItem = curActiveIdx >= 0 ? curItems[curActiveIdx] : undefined;
       if (!activeItem) return;
 
       if ((e.key === ' ' || e.key === 'Enter') && isInsideInteractiveControl(e.target)) {
         return;
       }
 
-      if (e.key === ' ' && onQuickPeek) {
+      if (e.key === ' ' && curQuickPeek) {
         e.preventDefault();
-        onQuickPeek(activeItem);
-      } else if (e.key === 'Enter' && onOpenResearch) {
+        curQuickPeek(activeItem);
+      } else if (e.key === 'Enter' && curOpenResearch) {
         e.preventDefault();
-        onOpenResearch(activeItem);
-      } else if (lower === 'b' && onBuy) {
+        curOpenResearch(activeItem);
+      } else if (lower === 'b' && curBuy) {
         e.preventDefault();
-        onBuy(activeItem);
-      } else if (lower === 's' && onSell) {
+        curBuy(activeItem);
+      } else if (lower === 's' && curSell) {
         e.preventDefault();
-        onSell(activeItem);
+        curSell(activeItem);
       }
     };
 
@@ -156,7 +182,7 @@ export function useTableKeyboardNav<T>({
         gTimerRef.current = null;
       }
     };
-  }, [enabled, items, activeIndex, onQuickPeek, onOpenResearch, onBuy, onSell, scrollIndexIntoView]);
+  }, [enabled]);
 
   const registerRowRef = useCallback((key: string, el: HTMLTableRowElement | null) => {
     if (el) rowRefs.current.set(key, el);

@@ -33,6 +33,7 @@ import {
 import type { PulseItem, SessionInfo, StateResponse } from '../../types/api';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
+import { useLivePulseStore } from '../../hooks/useLiveStream';
 import { directionColor, fmtCompactMoney, fmtPct } from '../../utils/format';
 import { isValidTickerSyntax } from '../../utils/fuzzySearch';
 import {
@@ -83,6 +84,87 @@ const sideItemStyle = (active: boolean): React.CSSProperties | undefined =>
       }
     : undefined;
 
+const INDEX_PRICE_FMT = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const DesktopMarketPulseStrip: React.FC<{
+  overridePulse?: PulseItem[] | null;
+  fallbackPulse?: PulseItem[];
+  onNavigateSymbol: (sym: string) => void;
+}> = React.memo(({ overridePulse, fallbackPulse, onNavigateSymbol }) => {
+  const storePulse = useLivePulseStore();
+  const pulseItems = overridePulse ?? storePulse ?? fallbackPulse ?? [];
+  if (pulseItems.length === 0) return null;
+  return (
+    <div className="hidden lg:flex items-center min-w-0 overflow-x-auto no-scrollbar">
+      {pulseItems.map((pt, idx) => {
+        const hideOnCompactDesktop = idx >= 3;
+        const symUpper = (pt.symbol || '').trim().toUpperCase();
+        const clickable = isValidTickerSyntax(symUpper);
+        const inner = (
+          <>
+            <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
+              {pt.label || pt.symbol}
+            </span>
+            <PriceTick value={pt.price} className="num font-medium">
+              {INDEX_PRICE_FMT.format(pt.price)}
+            </PriceTick>
+            <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
+              {fmtPct(pt.change_pct)}
+            </span>
+          </>
+        );
+        const wrapCls = `${hideOnCompactDesktop ? 'hidden 2xl:flex' : 'flex'} items-center gap-1.5 px-2.5 h-6 text-[11.5px] shrink-0`;
+        const wrapStyle = { borderLeft: idx > 0 ? '1px solid var(--border)' : undefined };
+        return clickable ? (
+          <button
+            key={pt.symbol}
+            type="button"
+            onClick={() => onNavigateSymbol(symUpper)}
+            title={`查看 ${pt.label || symUpper} 深度投研`}
+            className={`${wrapCls} rounded-md cursor-pointer transition-colors hover:bg-[var(--surface-hover)]`}
+            style={wrapStyle}
+          >
+            {inner}
+          </button>
+        ) : (
+          <div key={pt.symbol} className={wrapCls} style={wrapStyle}>
+            {inner}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+DesktopMarketPulseStrip.displayName = 'DesktopMarketPulseStrip';
+
+const MobileMarketPulseStrip: React.FC<{
+  overridePulse?: PulseItem[] | null;
+  fallbackPulse?: PulseItem[];
+}> = React.memo(({ overridePulse, fallbackPulse }) => {
+  const storePulse = useLivePulseStore();
+  const pulseItems = overridePulse ?? storePulse ?? fallbackPulse ?? [];
+  if (pulseItems.length === 0) return null;
+  return (
+    <div className="lg:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3.5 pb-1.5 -mt-0.5">
+      {pulseItems.map((pt) => (
+        <div key={pt.symbol} className="flex items-center gap-1.5 text-[11px] shrink-0">
+          <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
+            {pt.label || pt.symbol}
+          </span>
+          <span className="num font-medium">{INDEX_PRICE_FMT.format(pt.price)}</span>
+          <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
+            {fmtPct(pt.change_pct)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+});
+MobileMarketPulseStrip.displayName = 'MobileMarketPulseStrip';
+
 const SideLink: React.FC<{
   to: string;
   active: boolean;
@@ -94,6 +176,8 @@ const SideLink: React.FC<{
 }> = React.memo(({ to, active, collapsed, icon: Icon, label, shortcut, prefetchCtx }) => (
   <NavLink
     to={to}
+    aria-label={collapsed ? label : undefined}
+    aria-current={active ? 'page' : undefined}
     title={collapsed ? (shortcut ? `${label} (${shortcut})` : label) : shortcut ? `${label} · 快捷键 ${shortcut}` : undefined}
     style={sideItemStyle(active)}
     className={sideItemCls(active, collapsed)}
@@ -205,11 +289,14 @@ export const WorkstationShell: React.FC<{
     };
   }, []);
 
-  const pulseItems = livePulse ?? state?.pulse ?? [];
   const marketLabel = state?.status?.market_label || 'US Markets';
   const sessionKey = state?.status?.market_session || 'closed';
   const canTrade = Boolean(state?.status?.trading?.can_trade);
   const topHoldingSym = state?.portfolio?.positions?.[0]?.symbol || 'NVDA';
+  const handleNavigatePulseSymbol = useMemo(
+    () => (symUpper: string) => navigate(`/research/${encodeURIComponent(symUpper)}`),
+    [navigate]
+  );
 
   const hasState = Boolean(state);
   const prefetchCtx = useMemo<RoutePrefetchContext | null>(
@@ -381,6 +468,13 @@ export const WorkstationShell: React.FC<{
       className="min-h-dvh flex flex-col md:flex-row"
       style={{ color: 'var(--text)' }}
     >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[90] focus:px-3 focus:py-2 focus:rounded-xl focus:text-xs focus:font-semibold"
+        style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-text)' }}
+      >
+        跳至主内容
+      </a>
       {/* ================= Desktop Sidebar ================= */}
       <aside
         className={`hidden md:flex flex-col shrink-0 sticky top-0 h-dvh z-30 ${
@@ -428,7 +522,7 @@ export const WorkstationShell: React.FC<{
           )}
         </div>
 
-        <nav className="flex-1 px-3 pt-2 pb-3 space-y-0.5 overflow-y-auto no-scrollbar">
+        <nav aria-label="主导航" className="flex-1 px-3 pt-2 pb-3 space-y-0.5 overflow-y-auto no-scrollbar">
           {!sidebarCollapsed && <div className="eyebrow px-3 pt-1.5 pb-2">财富工作台</div>}
           {activeNavItems.map((item) => (
             <SideLink
@@ -558,12 +652,28 @@ export const WorkstationShell: React.FC<{
         {!sidebarCollapsed && (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label="调整侧边栏宽度"
+            aria-valuemin={200}
+            aria-valuemax={300}
+            aria-valuenow={sidebarW}
             onPointerDown={startSidebarResize}
             onDoubleClick={() => updateAppearance({ sidebarWidth: 216 })}
-            title="拖拽调整侧边栏宽度（双击恢复默认）"
-            className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize hover:bg-[var(--accent-soft)] transition-colors z-40"
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                updateAppearance({ sidebarWidth: Math.max(200, sidebarW - 12) });
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                updateAppearance({ sidebarWidth: Math.min(300, sidebarW + 12) });
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                updateAppearance({ sidebarWidth: 216 });
+              }
+            }}
+            title="拖拽调整侧边栏宽度（双击或按 Home 恢复默认）"
+            className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize hover:bg-[var(--accent-soft)] focus-visible:bg-[var(--accent-soft)] transition-colors z-40"
           />
         )}
       </aside>
@@ -620,45 +730,12 @@ export const WorkstationShell: React.FC<{
                 )}
               </span>
 
-              {topBar.showMarketIndices && pulseItems.length > 0 && (
-                <div className="hidden lg:flex items-center min-w-0 overflow-x-auto no-scrollbar">
-                  {pulseItems.map((pt, idx) => {
-                    const hideOnCompactDesktop = idx >= 3;
-                    const symUpper = (pt.symbol || '').trim().toUpperCase();
-                    const clickable = isValidTickerSyntax(symUpper);
-                    const inner = (
-                      <>
-                        <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
-                          {pt.label || pt.symbol}
-                        </span>
-                        <PriceTick value={pt.price} className="num font-medium">
-                          {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </PriceTick>
-                        <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
-                          {fmtPct(pt.change_pct)}
-                        </span>
-                      </>
-                    );
-                    const wrapCls = `${hideOnCompactDesktop ? 'hidden 2xl:flex' : 'flex'} items-center gap-1.5 px-2.5 h-6 text-[11.5px] shrink-0`;
-                    const wrapStyle = { borderLeft: idx > 0 ? '1px solid var(--border)' : undefined };
-                    return clickable ? (
-                      <button
-                        key={pt.symbol}
-                        type="button"
-                        onClick={() => navigate(`/research/${encodeURIComponent(symUpper)}`)}
-                        title={`查看 ${pt.label || symUpper} 深度投研`}
-                        className={`${wrapCls} rounded-md cursor-pointer transition-colors hover:bg-[var(--surface-hover)]`}
-                        style={wrapStyle}
-                      >
-                        {inner}
-                      </button>
-                    ) : (
-                      <div key={pt.symbol} className={wrapCls} style={wrapStyle}>
-                        {inner}
-                      </div>
-                    );
-                  })}
-                </div>
+              {topBar.showMarketIndices && (
+                <DesktopMarketPulseStrip
+                  overridePulse={livePulse}
+                  fallbackPulse={state?.pulse}
+                  onNavigateSymbol={handleNavigatePulseSymbol}
+                />
               )}
             </div>
 
@@ -750,22 +827,8 @@ export const WorkstationShell: React.FC<{
           </div>
 
           {/* Mobile ticker strip (hidden on Portfolio & Research to keep first fold focused) */}
-          {topBar.showMarketIndices && pulseItems.length > 0 && !hideMobileTickerStrip && (
-            <div className="lg:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3.5 pb-1.5 -mt-0.5">
-              {pulseItems.map((pt) => (
-                  <div key={pt.symbol} className="flex items-center gap-1.5 text-[11px] shrink-0">
-                    <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
-                      {pt.label || pt.symbol}
-                    </span>
-                    <span className="num font-medium">
-                      {pt.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                    <span className="num font-semibold" style={{ color: directionColor(pt.change_pct) }}>
-                      {fmtPct(pt.change_pct)}
-                    </span>
-                  </div>
-              ))}
-            </div>
+          {topBar.showMarketIndices && !hideMobileTickerStrip && (
+            <MobileMarketPulseStrip overridePulse={livePulse} fallbackPulse={state?.pulse} />
           )}
         </header>
 
@@ -806,9 +869,11 @@ export const WorkstationShell: React.FC<{
 
         {/* Workspace Canvas */}
         <main
+          id="main-content"
+          tabIndex={-1}
           className={`anim-page flex-1 px-3 sm:px-5 lg:px-6 ${
             showMobileTopbar ? 'pt-2.5' : 'pt-0'
-          } md:pt-5 pb-[calc(var(--dock-h)+env(safe-area-inset-bottom)+28px)] md:pb-10 ${canvasMaxWClass} w-full mx-auto`}
+          } md:pt-5 pb-[calc(var(--dock-h)+env(safe-area-inset-bottom)+28px)] md:pb-10 ${canvasMaxWClass} w-full mx-auto outline-none`}
         >
           {children}
         </main>
@@ -958,6 +1023,31 @@ export const WorkstationShell: React.FC<{
               <div className="eyebrow px-1 pb-2">快捷操作</div>
               <div className="rounded-2xl overflow-hidden" style={{ backgroundColor: 'var(--surface-subtle)' }}>
                 {[
+                  {
+                    key: 'search',
+                    icon: Search,
+                    label: '搜索股票 / 命令面板',
+                    onClick: () => {
+                      setMoreOpen(false);
+                      onOpenPalette();
+                    },
+                  },
+                  showTrade && {
+                    key: 'trade',
+                    icon: Plus,
+                    label: '快速委托下单',
+                    onClick: () => {
+                      setMoreOpen(false);
+                      onOpenTrade();
+                    },
+                    tone: 'var(--accent)',
+                  },
+                  {
+                    key: 'privacy',
+                    icon: privacy ? EyeOff : Eye,
+                    label: privacy ? '关闭隐私遮罩（显示金额）' : '开启隐私遮罩（隐藏金额）',
+                    onClick: togglePrivacy,
+                  },
                   isCustomizableRoute && {
                     key: 'edit',
                     icon: editMode ? Check : LayoutGrid,

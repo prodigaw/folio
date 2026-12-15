@@ -4,11 +4,31 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"folio/internal/domain"
 )
+
+func parseFastFloat(s string, scale float64) float64 {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || trimmed == "0" || trimmed == "0.00" || trimmed == "0.0000" {
+		return 0
+	}
+	if v, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+		return math.Round(v*scale) / scale
+	}
+	places := int32(2)
+	if scale >= 10000 {
+		places = 4
+	}
+	return domain.Float64(domain.D(trimmed), places)
+}
+
+func parseFastFloat2(s string) float64 { return parseFastFloat(s, 100) }
+func parseFastFloat4(s string) float64 { return parseFastFloat(s, 10000) }
 
 // RecordEquitySnapshots persists both the 10-minute intraday bucket (40d retention)
 // and the display-timezone daily snapshot (full multi-year retention for range=all).
@@ -118,10 +138,8 @@ func (s *Store) recordEquitySnapshotsInternal(ctx context.Context, snap domain.E
 		); err != nil {
 			return err
 		}
-
-		// Retention pruning: intraday 40 days; daily snapshots are retained for range=all.
-		cutoffIntraday := snap.Timestamp - 40*86400
-		_, _ = tx.ExecContext(ctx, `DELETE FROM equity_snapshots WHERE granularity = 'intraday' AND ts < ?`, cutoffIntraday)
+		// Intraday 40-day retention pruning runs during periodic PurgeExpiredCaches housekeeping
+		// instead of every 20-second snapshot write.
 		return nil
 	})
 }
@@ -344,15 +362,15 @@ func scanEquitySnapshotRows(rows *sql.Rows) ([]domain.EquitySnapshot, error) {
 		); err != nil {
 			return nil, err
 		}
-		r.MarketValue = domain.Float64(domain.D(mvS), 2)
-		r.CostBasis = domain.Float64(domain.D(cbS), 2)
-		r.UnrealizedPL = domain.Float64(domain.D(plS), 2)
-		r.DayChange = domain.Float64(domain.D(dcS), 2)
-		r.Cash = domain.Float64(domain.D(cashS), 2)
-		r.Total = domain.Float64(domain.D(totS), 2)
-		r.NetCashFlow = domain.Float64(domain.D(cfS), 2)
+		r.MarketValue = parseFastFloat2(mvS)
+		r.CostBasis = parseFastFloat2(cbS)
+		r.UnrealizedPL = parseFastFloat2(plS)
+		r.DayChange = parseFastFloat2(dcS)
+		r.Cash = parseFastFloat2(cashS)
+		r.Total = parseFastFloat2(totS)
+		r.NetCashFlow = parseFastFloat2(cfS)
 		if r.Total <= 0 && (r.MarketValue > 0 || r.Cash != 0) {
-			r.Total = domain.Float64(domain.D(r.MarketValue+r.Cash), 2)
+			r.Total = math.Round((r.MarketValue+r.Cash)*100) / 100
 		}
 		out = append(out, r)
 	}

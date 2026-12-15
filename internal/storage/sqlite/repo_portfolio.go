@@ -246,6 +246,40 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 		updatedSyms := map[string]struct{}{}
 		removedSyms := map[string]struct{}{}
 
+		// Prepare upsert statements once per sync transaction.
+		posStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO account_positions
+				(account_id, symbol, asset_type, description, quantity, avg_cost, currency, source, position_changed_at, last_verified_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(account_id, symbol) DO UPDATE SET
+				asset_type = excluded.asset_type,
+				description = excluded.description,
+				quantity = excluded.quantity,
+				avg_cost = excluded.avg_cost,
+				currency = excluded.currency,
+				source = excluded.source,
+				position_changed_at = excluded.position_changed_at,
+				last_verified_at = excluded.last_verified_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer posStmt.Close()
+
+		instStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO instruments (symbol, asset_type, name, currency, updated_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(symbol) DO UPDATE SET
+				asset_type = excluded.asset_type,
+				name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE instruments.name END,
+				currency = excluded.currency,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer instStmt.Close()
+
 		// Upsert incoming positions
 		for k, p := range merged {
 			qtyStr := p.Quantity.StringFixed(4)
@@ -253,8 +287,9 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 			prev, exists := existing[k]
 
 			changedAt := now
+			same := false
 			if exists {
-				same := prev.assetType == p.AssetType &&
+				same = prev.assetType == p.AssetType &&
 					prev.desc == p.Description &&
 					prev.qty == qtyStr &&
 					prev.avgCost == costStr &&
@@ -268,34 +303,15 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 				addedSyms[k.sym] = struct{}{}
 			}
 
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO account_positions
-					(account_id, symbol, asset_type, description, quantity, avg_cost, currency, source, position_changed_at, last_verified_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(account_id, symbol) DO UPDATE SET
-					asset_type = excluded.asset_type,
-					description = excluded.description,
-					quantity = excluded.quantity,
-					avg_cost = excluded.avg_cost,
-					currency = excluded.currency,
-					source = excluded.source,
-					position_changed_at = excluded.position_changed_at,
-					last_verified_at = excluded.last_verified_at
-			`, k.acct, k.sym, p.AssetType, p.Description, qtyStr, costStr, p.Currency, p.Source, changedAt, now); err != nil {
+			if _, err := posStmt.ExecContext(ctx, k.acct, k.sym, p.AssetType, p.Description, qtyStr, costStr, p.Currency, p.Source, changedAt, now); err != nil {
 				return err
 			}
 
-			// Upsert instrument master row
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO instruments (symbol, asset_type, name, currency, updated_at)
-				VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT(symbol) DO UPDATE SET
-					asset_type = excluded.asset_type,
-					name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE instruments.name END,
-					currency = excluded.currency,
-					updated_at = excluded.updated_at
-			`, k.sym, p.AssetType, p.Description, p.Currency, now); err != nil {
-				return err
+			// Skip redundant instruments upsert when the existing row is completely unchanged.
+			if !same {
+				if _, err := instStmt.ExecContext(ctx, k.sym, p.AssetType, p.Description, p.Currency, now); err != nil {
+					return err
+				}
 			}
 		}
 

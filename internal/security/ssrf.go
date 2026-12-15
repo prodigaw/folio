@@ -117,12 +117,16 @@ func NewSSRFProtectedHTTPClient(timeout time.Duration) *http.Client {
 	}
 	resolver := net.DefaultResolver
 	transport := &http.Transport{
-		Proxy: nil, // Never route untrusted user webhooks through internal proxies
+		Proxy:             nil, // Never route untrusted user webhooks through internal proxies
+		ForceAttemptHTTP2: true,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
-		MaxIdleConns:          8,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
 		ResponseHeaderTimeout: timeout,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)

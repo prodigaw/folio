@@ -33,8 +33,8 @@ func IsETFDescription(desc string) bool {
 }
 
 type gicsRule struct {
-	Sector   string
-	Patterns []*regexp.Regexp
+	Sector  string
+	Pattern *regexp.Regexp
 }
 
 // GICS 11-sector classifier with word-boundary aware patterns!
@@ -45,12 +45,12 @@ var gicsRules = []gicsRule{
 		// Evaluate Real Estate before Consumer Cyclical/Healthcare/Financial Services
 		// so "REIT - Retail", "REIT - Hotel & Motel", "REIT - Healthcare Facilities",
 		// and "REIT - Mortgage" all classify cleanly as Real Estate.
-		Sector:   "Real Estate",
-		Patterns: compilePatterns(`\breit\b`, `\breal estate`, `\bproperty\b`, `\brealty\b`),
+		Sector:  "Real Estate",
+		Pattern: compilePatterns(`\breit\b`, `\breal estate`, `\bproperty\b`, `\brealty\b`),
 	},
 	{
 		Sector: "Consumer Cyclical",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\belectric vehicle`, `\bev\b`, `\bauto\b`, `\bautos\b`, `\bautomobil`, `\bautomotiv`, `\bautomaker`,
 			`\bvehicle`, `\bretail\b`, `\bapparel\b`,
 			`\bhotel`, `\brestaurant`, `\btravel\b`, `\bleisure\b`, `\bfurnishing`, `\bluxury\b`,
@@ -61,14 +61,14 @@ var gicsRules = []gicsRule{
 	},
 	{
 		Sector: "Healthcare",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\bbiotech`, `\bmedical\b`, `\bdrug`, `\bpharma`, `\bhealth`, `\bdiagnostic`,
 			`\btherapeutic`, `\bhospital`, `\blife science`,
 		),
 	},
 	{
 		Sector: "Financial Services",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\bfintech\b`, `\bfinancial`, `\bbank`, `\binsurance`, `\bcapital markets`,
 			`\bcredit\b`, `\bmortgage`, `\basset management`, `\bbrokerage`, `\bexchange\b`,
 			`\bsavings\b`, `\binvestment`,
@@ -76,7 +76,7 @@ var gicsRules = []gicsRule{
 	},
 	{
 		Sector: "Industrials",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\belectrical equipment`, `\baerospace`, `\bdefense\b`, `\bindustrial`, `\bmachinery`,
 			`\btransport`, `\bairline`, `\brailroad`, `\btrucking`, `\blogistics`, `\bconstruction`,
 			`\bengineering`, `\bbuilding\b`, `\bairport`, `\bmarine shipping`, `\bwaste management`,
@@ -85,7 +85,7 @@ var gicsRules = []gicsRule{
 	},
 	{
 		Sector: "Technology",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\bsemiconductor`, `\bsoftware\b`, `\binformation technology`, `\bcomputer`,
 			`\belectronic`, `\bhardware\b`, `\bcommunication equipment`, `\bscientific`,
 			`\btech`, `\bdata storage`, `\bsolar\b`, `\bcloud\b`,
@@ -94,7 +94,7 @@ var gicsRules = []gicsRule{
 	},
 	{
 		Sector: "Utilities",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\butilit`, `\belectric utilit`, `\bwater utilit`, `\bregulated electric`,
 			`\bregulated water`, `\bregulated gas`, `\bpower utilit`, `\bgas distribution`,
 			`\bindependent power producer`, `\brenewable utilit`,
@@ -102,20 +102,20 @@ var gicsRules = []gicsRule{
 	},
 	{
 		Sector: "Energy",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\boil\b`, `\bgas\b`, `\benergy\b`, `\bcoal\b`, `\brefiner`, `\bpetroleum`, `\bdrilling`,
 		),
 	},
 	{
 		Sector: "Basic Materials",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\bchemical`, `\bmetal`, `\bmining\b`, `\bsteel\b`, `\bgold\b`, `\bsilver\b`,
 			`\bcopper\b`, `\blumber\b`, `\bpaper\b`, `\bagricultural input`, `\bmaterials\b`, `建材`,
 		),
 	},
 	{
 		Sector: "Consumer Defensive",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\bbeverage`, `\bfood\b`, `\btobacco`, `\bhousehold`, `\bpersonal product`,
 			`\bgrocery`, `\bdiscount store`, `\bpackaged`, `\bfarm product`, `\bconfection`,
 			`\bbrewer`, `\bdistiller`, `\bconsumer defensive`, `\bconsumer staples`,
@@ -123,7 +123,7 @@ var gicsRules = []gicsRule{
 	},
 	{
 		Sector: "Communication Services",
-		Patterns: compilePatterns(
+		Pattern: compilePatterns(
 			`\btelecom`, `\bmedia\b`, `\bentertainment`, `\badvertising`, `\bbroadcast`,
 			`\bpublishing`, `\binteractive media`, `\binternet content`, `\bgaming\b`, `\bcommunication services`,
 		),
@@ -137,12 +137,8 @@ var GICSNames = map[string]struct{}{
 	"Other": {},
 }
 
-func compilePatterns(exprs ...string) []*regexp.Regexp {
-	out := make([]*regexp.Regexp, 0, len(exprs))
-	for _, e := range exprs {
-		out = append(out, regexp.MustCompile("(?i)"+e))
-	}
-	return out
+func compilePatterns(exprs ...string) *regexp.Regexp {
+	return regexp.MustCompile("(?i)(?:" + strings.Join(exprs, "|") + ")")
 }
 
 // ToGICS maps an industry or ETF sector label to one of the 11 canonical GICS sectors (or "Other").
@@ -155,10 +151,8 @@ func ToGICS(industry string) string {
 		return s
 	}
 	for _, rule := range gicsRules {
-		for _, re := range rule.Patterns {
-			if re.MatchString(s) {
-				return rule.Sector
-			}
+		if rule.Pattern.MatchString(s) {
+			return rule.Sector
 		}
 	}
 	return "Other"

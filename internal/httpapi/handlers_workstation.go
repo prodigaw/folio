@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -121,9 +122,13 @@ func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.LedgerVersion()
+	}
 	cacheKey := fmt.Sprintf("ledger-summary:%s:%s:%s:%d", id.Mode, method, acct, days)
-	s.writeCachedEndpoint(w, r, cacheKey, "ledger-summary:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
-		rep, err := s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-summary:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		rep, err := s.ledgerSvc.Report(ctx, method, acct, days, id.IsDemo)
 		if err != nil {
 			return nil, err
 		}
@@ -151,9 +156,13 @@ func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.LedgerVersion()
+	}
 	cacheKey := fmt.Sprintf("ledger-tax-lots:%s:%s:%s:%d", id.Mode, method, acct, days)
-	s.writeCachedEndpoint(w, r, cacheKey, "ledger-tax-lots:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
-		return s.ledgerSvc.Report(r.Context(), method, acct, days, id.IsDemo)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-tax-lots:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		return s.ledgerSvc.Report(ctx, method, acct, days, id.IsDemo)
 	}, func(err error) {
 		slog.Error("ledger error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "ledger_error", "加载账本数据失败")
@@ -175,9 +184,13 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.LedgerVersion()
+	}
 	cacheKey := fmt.Sprintf("ledger-tx:%s:%s:%s:%s:%d", id.Mode, txType, sym, acct, days)
-	s.writeCachedEndpoint(w, r, cacheKey, "ledger-tx:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
-		txs, err := s.ledgerSvc.Transactions(r.Context(), txType, sym, acct, days, id.IsDemo)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-tx:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		txs, err := s.ledgerSvc.Transactions(ctx, txType, sym, acct, days, id.IsDemo)
 		if err != nil {
 			return nil, err
 		}
@@ -190,14 +203,17 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	ctx := r.Context()
 	acct := clampQueryStr(r.URL.Query().Get("account"), 128)
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.LedgerVersion()
+	}
 	cacheKey := fmt.Sprintf("ledger-div:%s:%s", id.Mode, acct)
-	s.writeCachedEndpoint(w, r, cacheKey, "ledger-div:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-div:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
 		var pf domain.PortfolioSummary
 		var funds map[string]domain.FundamentalData
 		if id.IsDemo {
@@ -257,9 +273,12 @@ func (s *Server) handleResearchOverview(w http.ResponseWriter, r *http.Request) 
 		ttl = 60 * time.Second
 	}
 	cacheKey := fmt.Sprintf("res-ov:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "res-ov:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
-		isDemo, dq := s.demoQuotesIfDemo(r)
-		return s.insightSv.ResearchOverview(r.Context(), sym, force, isDemo, dq)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "res-ov:"+string(id.Mode), ttl, 0, !id.IsDemo, force, func(ctx context.Context) (any, error) {
+		var dq map[string]domain.Quote
+		if id.IsDemo {
+			dq = s.demoSvc.GetQuotes(ctx)
+		}
+		return s.insightSv.ResearchOverview(ctx, sym, force, id.IsDemo, dq)
 	}, func(err error) {
 		slog.Error("research overview error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "research_error", "加载投研总览失败")
@@ -279,9 +298,12 @@ func (s *Server) handleResearchFinancials(w http.ResponseWriter, r *http.Request
 		ttl = 5 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("res-fin:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "res-fin:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
-		isDemo, dq := s.demoQuotesIfDemo(r)
-		return s.insightSv.ResearchFinancials(r.Context(), sym, force, isDemo, dq)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "res-fin:"+string(id.Mode), ttl, 0, !id.IsDemo, force, func(ctx context.Context) (any, error) {
+		var dq map[string]domain.Quote
+		if id.IsDemo {
+			dq = s.demoSvc.GetQuotes(ctx)
+		}
+		return s.insightSv.ResearchFinancials(ctx, sym, force, id.IsDemo, dq)
 	}, func(err error) {
 		slog.Error("research financials error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "research_error", "加载财务数据失败")
@@ -301,8 +323,8 @@ func (s *Server) handleResearchSmartMoney(w http.ResponseWriter, r *http.Request
 		ttl = 5 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("res-sm:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "res-sm:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
-		return s.insightSv.ResearchSmartMoney(r.Context(), sym, force, id.IsDemo)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "res-sm:"+string(id.Mode), ttl, 0, !id.IsDemo, force, func(ctx context.Context) (any, error) {
+		return s.insightSv.ResearchSmartMoney(ctx, sym, force, id.IsDemo)
 	}, func(err error) {
 		slog.Error("research smart money error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "research_error", "加载聪明钱数据失败")
@@ -322,8 +344,8 @@ func (s *Server) handleResearchSignals(w http.ResponseWriter, r *http.Request) {
 		ttl = 5 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("res-sig:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "res-sig:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
-		return s.insightSv.ResearchSignals(r.Context(), sym, force, id.IsDemo)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "res-sig:"+string(id.Mode), ttl, 0, !id.IsDemo, force, func(ctx context.Context) (any, error) {
+		return s.insightSv.ResearchSignals(ctx, sym, force, id.IsDemo)
 	}, func(err error) {
 		slog.Error("research signals error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "research_error", "加载技术信号失败")
@@ -342,9 +364,12 @@ func (s *Server) handleResearchOrderBook(w http.ResponseWriter, r *http.Request)
 		ttl = 30 * time.Second
 	}
 	cacheKey := fmt.Sprintf("res-ob:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "res-ob:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
-		isDemo, dq := s.demoQuotesIfDemo(r)
-		return s.insightSv.ResearchOrderBook(r.Context(), sym, isDemo, dq)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "res-ob:"+string(id.Mode), ttl, 0, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		var dq map[string]domain.Quote
+		if id.IsDemo {
+			dq = s.demoSvc.GetQuotes(ctx)
+		}
+		return s.insightSv.ResearchOrderBook(ctx, sym, id.IsDemo, dq)
 	}, func(err error) {
 		slog.Error("research order book error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "research_error", "加载盘口深度失败")
@@ -364,8 +389,8 @@ func (s *Server) handleResearchNews(w http.ResponseWriter, r *http.Request) {
 		ttl = 3 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("res-news:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "res-news:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
-		return s.insightSv.ResearchNews(r.Context(), sym, force, id.IsDemo)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "res-news:"+string(id.Mode), ttl, 0, !id.IsDemo, force, func(ctx context.Context) (any, error) {
+		return s.insightSv.ResearchNews(ctx, sym, force, id.IsDemo)
 	}, func(err error) {
 		slog.Error("research news error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "research_error", "加载新闻与公告失败")
@@ -383,9 +408,13 @@ func (s *Server) handleResearchExecutions(w http.ResponseWriter, r *http.Request
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.LedgerVersion()
+	}
 	cacheKey := fmt.Sprintf("res-exec:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "res-exec:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
-		return s.ledgerSvc.SymbolExecutions(r.Context(), sym, id.IsDemo)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "res-exec:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		return s.ledgerSvc.SymbolExecutions(ctx, sym, id.IsDemo)
 	}, func(err error) {
 		slog.Error("research executions error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "executions_error", "加载成交记录失败")
@@ -426,23 +455,26 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRadarFeed(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	ctx := r.Context()
 	force := r.URL.Query().Get("refresh") == "1" && !id.IsDemo
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.PositionVersion()
+	}
 	cacheKey := fmt.Sprintf("radar:%s", id.Mode)
-	s.writeCachedEndpoint(w, r, cacheKey, "radar:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "radar:"+string(id.Mode), ttl, ver, !id.IsDemo, force, func(ctx context.Context) (any, error) {
 		var pf domain.PortfolioSummary
 		if id.IsDemo {
 			pf = s.demoSvc.PortfolioSummary(ctx)
 		} else {
-			pf, _ = s.engine.PortfolioSummary(ctx)
+			pf, _ = s.engine.PortfolioSummaryLite(ctx)
 		}
 		var watchSyms []string
 		if !id.IsDemo {
-			cfg := s.cfgMgr.Current()
+			cfg := s.cfgMgr.Snapshot()
 			if items, err := s.store.ListWatchlistItems(ctx, "moomoo", cfg.Moomoo.Group); err == nil {
 				for sym, it := range items {
 					if it.Present {
@@ -457,20 +489,25 @@ func (s *Server) handleRadarFeed(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUSWatchlist(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	isDemo, dq := s.demoQuotesIfDemo(r)
-	ctx := r.Context()
+	isDemo := id.IsDemo
 	force := r.URL.Query().Get("refresh") == "1" && !isDemo
 	ttl := 30 * time.Second
 	if isDemo || s.isOffMarketNow() {
 		ttl = 90 * time.Second
 	}
+	var ver int64
+	if !isDemo && s.engine != nil {
+		ver = s.engine.PositionVersion()
+	}
 	cacheKey := fmt.Sprintf("watchlist:%s", id.Mode)
-	s.writeCachedEndpoint(w, r, cacheKey, "watchlist:"+string(id.Mode), ttl, !isDemo, force, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "watchlist:"+string(id.Mode), ttl, ver, !isDemo, force, func(ctx context.Context) (any, error) {
 		var pf domain.PortfolioSummary
+		var dq map[string]domain.Quote
 		if isDemo {
 			pf = s.demoSvc.PortfolioSummary(ctx)
+			dq = s.demoSvc.GetQuotes(ctx)
 		} else {
-			pf, _ = s.engine.PortfolioSummary(ctx)
+			pf, _ = s.engine.PortfolioSummaryLite(ctx)
 		}
 		return s.insightSv.USWatchlist(ctx, pf, force, isDemo, dq), nil
 	}, nil)

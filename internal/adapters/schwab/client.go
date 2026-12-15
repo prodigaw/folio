@@ -22,6 +22,7 @@ import (
 	"folio/internal/broker"
 	"folio/internal/config"
 	"folio/internal/domain"
+	"folio/internal/netx"
 	"folio/internal/security"
 	"folio/internal/storage/sqlite"
 	"github.com/shopspring/decimal"
@@ -144,6 +145,11 @@ type Client struct {
 	httpCliProxy     string
 	retryBaseDelay   time.Duration
 	nowFunc          func() time.Time
+
+	tokCacheMu  sync.RWMutex
+	tokCache    TokenSet
+	tokCacheSet bool
+	tokCacheAt  time.Time
 }
 
 var _ broker.Adapter = (*Client)(nil)
@@ -229,21 +235,16 @@ func (c *Client) httpClient() *http.Client {
 		return c.httpCli
 	}
 	skipVerify := allowInsecureTLSForURL(base, verify)
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: skipVerify,
-		},
-	}
+	var proxyFunc func(*http.Request) (*url.URL, error)
 	if proxyStr != "" {
 		if pu, err := url.Parse(proxyStr); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-		} else {
-			tr.Proxy = http.ProxyFromEnvironment
+			proxyFunc = http.ProxyURL(pu)
 		}
-	} else {
-		tr.Proxy = http.ProxyFromEnvironment
 	}
+	tr := netx.NewTransport(&tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: skipVerify,
+	}, proxyFunc)
 	if c.httpCli != nil {
 		c.httpCli.CloseIdleConnections()
 	}
@@ -287,9 +288,27 @@ func (c *Client) BuildAuthURL(state string) string {
 	return c.baseURL() + "/v1/oauth/authorize?" + q.Encode()
 }
 
-func (c *Client) LoadTokens(ctx context.Context) (TokenSet, error) {
+const schwabTokenCacheTTL = 15 * time.Second
+
+// InvalidateTokenCache drops the short-lived in-memory decrypted token cache.
+func (c *Client) InvalidateTokenCache() {
+	c.tokCacheMu.Lock()
+	c.tokCache = TokenSet{}
+	c.tokCacheSet = false
+	c.tokCacheAt = time.Time{}
+	c.tokCacheMu.Unlock()
+}
+
+func (c *Client) loadTokensUncached(ctx context.Context) (TokenSet, error) {
 	enc, ok, err := c.store.LoadBrokerToken(ctx, "schwab")
 	if err != nil || !ok {
+		if err == nil && !ok {
+			c.tokCacheMu.Lock()
+			c.tokCache = TokenSet{}
+			c.tokCacheSet = true
+			c.tokCacheAt = time.Now()
+			c.tokCacheMu.Unlock()
+		}
 		return TokenSet{}, err
 	}
 	plain, err := c.keys.Decrypt(enc.EncryptedBlob)
@@ -300,7 +319,23 @@ func (c *Client) LoadTokens(ctx context.Context) (TokenSet, error) {
 	if err := json.Unmarshal(plain, &ts); err != nil {
 		return TokenSet{}, err
 	}
+	c.tokCacheMu.Lock()
+	c.tokCache = ts
+	c.tokCacheSet = true
+	c.tokCacheAt = time.Now()
+	c.tokCacheMu.Unlock()
 	return ts, nil
+}
+
+func (c *Client) LoadTokens(ctx context.Context) (TokenSet, error) {
+	c.tokCacheMu.RLock()
+	if c.tokCacheSet && time.Since(c.tokCacheAt) < schwabTokenCacheTTL {
+		ts := c.tokCache
+		c.tokCacheMu.RUnlock()
+		return ts, nil
+	}
+	c.tokCacheMu.RUnlock()
+	return c.loadTokensUncached(ctx)
 }
 
 func (c *Client) SaveTokens(ctx context.Context, ts TokenSet) error {
@@ -312,12 +347,20 @@ func (c *Client) SaveTokens(ctx context.Context, ts TokenSet) error {
 	if err != nil {
 		return err
 	}
-	return c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
+	if err := c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
 		Broker:           "schwab",
 		EncryptedBlob:    enc,
 		AccessExpiresAt:  ts.AccessExpiresAt,
 		RefreshExpiresAt: ts.RefreshExpiresAt,
-	})
+	}); err != nil {
+		return err
+	}
+	c.tokCacheMu.Lock()
+	c.tokCache = ts
+	c.tokCacheSet = true
+	c.tokCacheAt = time.Now()
+	c.tokCacheMu.Unlock()
+	return nil
 }
 
 func (c *Client) TokenStatus(ctx context.Context) map[string]any {
@@ -343,7 +386,7 @@ func (c *Client) Refresh(ctx context.Context, expectedOldAccess string) (TokenSe
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 
-	cur, err := c.LoadTokens(ctx)
+	cur, err := c.loadTokensUncached(ctx)
 	if err != nil {
 		return TokenSet{}, err
 	}
@@ -369,7 +412,7 @@ func (c *Client) EnsureAccess(ctx context.Context) (string, error) {
 	}
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
-	cur, err = c.LoadTokens(ctx)
+	cur, err = c.loadTokensUncached(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -415,7 +458,10 @@ func (c *Client) tokenRequest(ctx context.Context, form url.Values) (TokenSet, e
 		return TokenSet{}, &APIError{Status: 502, Message: err.Error()}
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return TokenSet{}, &APIError{Status: 502, Message: fmt.Sprintf("读取 Schwab 令牌响应失败: %v", readErr)}
+	}
 
 	if resp.StatusCode >= 400 {
 		if (resp.StatusCode == 400 || resp.StatusCode == 401) && strings.Contains(strings.ToLower(string(body)), "invalid_grant") {
@@ -539,8 +585,16 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 			}
 			return nil, nil, lastErr
 		}
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		resp.Body.Close()
+		if readErr != nil {
+			lastErr = &APIError{Status: 502, Message: fmt.Sprintf("读取 Schwab 响应失败: %v", readErr)}
+			if allowRetry && attempt < maxRetries {
+				sleepCtx(ctx, c.retryDelay(attempt))
+				continue
+			}
+			return nil, nil, lastErr
+		}
 
 		if resp.StatusCode == 401 {
 			if !refreshed401 {

@@ -67,24 +67,43 @@ func txOrderPriority(tx BrokerTransaction) int {
 	}
 }
 
+// IsDividendWithholdingTx reports whether a broker transaction represents dividend tax withholding
+// rather than received cash dividends. Shared between ComputeTaxLots and windowed ledger reports.
+func IsDividendWithholdingTx(tx BrokerTransaction) bool {
+	subUpper := strings.ToUpper(strings.TrimSpace(tx.SubType))
+	if strings.Contains(subUpper, "WITHHOLD") || subUpper == "TAX" {
+		return true
+	}
+	return tx.NetAmount < 0 && strings.Contains(strings.ToLower(tx.Description), "withhold")
+}
+
 func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 	normMethod := NormalizeCostBasisMethod(method)
-	ordered := make([]BrokerTransaction, len(txs))
-	copy(ordered, txs)
+	type indexedTx struct {
+		tx       BrokerTransaction
+		txTime   time.Time
+		priority int
+	}
+	ordered := make([]indexedTx, len(txs))
+	for i, tx := range txs {
+		ordered[i] = indexedTx{
+			tx:       tx,
+			txTime:   parseTxTime(tx.TxTime, tx.TradeDate),
+			priority: txOrderPriority(tx),
+		}
+	}
 	sort.SliceStable(ordered, func(i, j int) bool {
-		ti := parseTxTime(ordered[i].TxTime, ordered[i].TradeDate)
-		tj := parseTxTime(ordered[j].TxTime, ordered[j].TradeDate)
+		ti, tj := ordered[i].txTime, ordered[j].txTime
 		if !ti.Equal(tj) {
 			if ti.IsZero() != tj.IsZero() {
 				return tj.IsZero()
 			}
 			return ti.Before(tj)
 		}
-		pi, pj := txOrderPriority(ordered[i]), txOrderPriority(ordered[j])
-		if pi != pj {
-			return pi < pj
+		if ordered[i].priority != ordered[j].priority {
+			return ordered[i].priority < ordered[j].priority
 		}
-		return ordered[i].TxID < ordered[j].TxID
+		return ordered[i].tx.TxID < ordered[j].tx.TxID
 	})
 
 	type poolKey struct {
@@ -93,7 +112,11 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 	}
 	pools := map[poolKey][]*internalLot{}
 
-	realized := make([]RealizedTrade, 0)
+	type indexedRealized struct {
+		trade  RealizedTrade
+		txTime time.Time
+	}
+	realizedIdx := make([]indexedRealized, 0)
 	totalRealized := Zero
 	shortTermPL := Zero
 	longTermPL := Zero
@@ -105,10 +128,11 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 	now := time.Now().UTC()
 	lotSeq := 0
 
-	for _, tx := range ordered {
+	for _, item := range ordered {
+		tx := item.tx
 		txType := strings.ToUpper(strings.TrimSpace(tx.TxType))
 		sym := strings.ToUpper(strings.TrimSpace(tx.Symbol))
-		txTime := parseTxTime(tx.TxTime, tx.TradeDate)
+		txTime := item.txTime
 		tradeDate := tx.TradeDate
 		if tradeDate == "" && !txTime.IsZero() {
 			tradeDate = txTime.Format("2006-01-02")
@@ -120,9 +144,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 		switch txType {
 		case "DIVIDEND":
 			isReinvest := strings.EqualFold(strings.TrimSpace(tx.Side), "REINVEST")
-			subUpper := strings.ToUpper(strings.TrimSpace(tx.SubType))
-			isWithholding := strings.Contains(subUpper, "WITHHOLD") || subUpper == "TAX" ||
-				(tx.NetAmount < 0 && strings.Contains(strings.ToLower(tx.Description), "withhold"))
+			isWithholding := IsDividendWithholdingTx(tx)
 			if !isReinvest && !isWithholding {
 				dividendsCash = dividendsCash.Add(decimal.NewFromFloat(tx.NetAmount))
 			}
@@ -205,7 +227,7 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 		px := decimal.NewFromFloat(math.Abs(tx.Price))
 		if px.IsZero() && qty.GreaterThan(Zero) && tx.NetAmount != 0 {
 			gross := decimal.NewFromFloat(math.Abs(tx.NetAmount))
-			if side == "BUY" {
+			if side == "BUY" || side == "REINVEST" {
 				gross = gross.Sub(fees)
 			} else {
 				gross = gross.Add(fees)
@@ -432,25 +454,28 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				acctLbl = tx.AccountID
 			}
 
-			realized = append(realized, RealizedTrade{
-				TxID:         tx.TxID,
-				Broker:       tx.Broker,
-				AccountID:    tx.AccountID,
-				AccountLabel: acctLbl,
-				Symbol:       sym,
-				TradeDate:    tradeDate,
-				TxTime:       tx.TxTime,
-				Quantity:     Float64(matchedQty, 4),
-				QuantityText: FmtQty(matchedQty),
-				SellPrice:    Float64(px, 4),
-				AvgCostBasis: Float64(avgCost, 4),
-				Proceeds:     Float64(proceeds, 2),
-				CostBasis:    Float64(matchedCost, 2),
-				Fees:         Float64(matchedFees, 2),
-				RealizedPL:   Float64(pl, 2),
-				RealizedPct:  plPct,
-				Term:         tradeTerm,
-				MatchedLots:  matchedList,
+			realizedIdx = append(realizedIdx, indexedRealized{
+				trade: RealizedTrade{
+					TxID:         tx.TxID,
+					Broker:       tx.Broker,
+					AccountID:    tx.AccountID,
+					AccountLabel: acctLbl,
+					Symbol:       sym,
+					TradeDate:    tradeDate,
+					TxTime:       tx.TxTime,
+					Quantity:     Float64(matchedQty, 4),
+					QuantityText: FmtQty(matchedQty),
+					SellPrice:    Float64(px, 4),
+					AvgCostBasis: Float64(avgCost, 4),
+					Proceeds:     Float64(proceeds, 2),
+					CostBasis:    Float64(matchedCost, 2),
+					Fees:         Float64(matchedFees, 2),
+					RealizedPL:   Float64(pl, 2),
+					RealizedPct:  plPct,
+					Term:         tradeTerm,
+					MatchedLots:  matchedList,
+				},
+				txTime: txTime,
 			})
 		}
 	}
@@ -491,15 +516,18 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 		return openLots[i].OpenDate < openLots[j].OpenDate
 	})
 
-	// Reverse realized trades newest first (by parsed UTC instant)
-	sort.SliceStable(realized, func(i, j int) bool {
-		ti := parseTxTime(realized[i].TxTime, realized[i].TradeDate)
-		tj := parseTxTime(realized[j].TxTime, realized[j].TradeDate)
+	// Reverse realized trades newest first (reusing pre-parsed UTC instant)
+	sort.SliceStable(realizedIdx, func(i, j int) bool {
+		ti, tj := realizedIdx[i].txTime, realizedIdx[j].txTime
 		if !ti.Equal(tj) {
 			return ti.After(tj)
 		}
-		return realized[i].TxID > realized[j].TxID
+		return realizedIdx[i].trade.TxID > realizedIdx[j].trade.TxID
 	})
+	realized := make([]RealizedTrade, len(realizedIdx))
+	for i := range realizedIdx {
+		realized[i] = realizedIdx[i].trade
+	}
 
 	// Aggregate stats
 	winCount, lossCount := 0, 0
@@ -621,26 +649,36 @@ func PreviewHIFOSell(openLots []OpenTaxLot, accountID, symbol string, qty, estPr
 		return cands[i].OpenDate < cands[j].OpenDate
 	})
 
-	rem := qty
-	matchedQty := 0.0
-	matchedCost := 0.0
+	rem := Q4(decimal.NewFromFloat(qty))
+	estPx := decimal.NewFromFloat(estPrice)
+	eps := decimal.NewFromFloat(1e-6)
+	matchedQty := Zero
+	matchedCost := Zero
 	matched := make([]MatchedLotDetail, 0)
 	for _, c := range cands {
-		if rem <= 1e-6 {
+		if rem.LessThanOrEqual(eps) {
 			break
 		}
-		take := math.Min(rem, c.Quantity)
-		rem -= take
-		matchedQty += take
-		costSlice := take * c.UnitCost
-		matchedCost += costSlice
-		plSlice := take*estPrice - costSlice
+		lotQty := Q4(decimal.NewFromFloat(c.Quantity))
+		if lotQty.LessThanOrEqual(Zero) {
+			continue
+		}
+		take := rem
+		if lotQty.LessThan(take) {
+			take = lotQty
+		}
+		rem = rem.Sub(take)
+		matchedQty = matchedQty.Add(take)
+		unitCost := decimal.NewFromFloat(c.UnitCost)
+		costSlice := take.Mul(unitCost)
+		matchedCost = matchedCost.Add(costSlice)
+		plSlice := take.Mul(estPx).Sub(costSlice)
 		matched = append(matched, MatchedLotDetail{
 			LotID:       c.LotID,
 			OpenDate:    c.OpenDate,
-			Quantity:    math.Round(take*10000) / 10000,
+			Quantity:    Float64(take, 4),
 			UnitCost:    c.UnitCost,
-			RealizedPL:  round2(plSlice),
+			RealizedPL:  Float64(plSlice, 2),
 			HoldingDays: c.HoldingDays,
 			Term:        c.Term,
 		})
@@ -648,17 +686,18 @@ func PreviewHIFOSell(openLots []OpenTaxLot, accountID, symbol string, qty, estPr
 	avgCost := 0.0
 	estPL := 0.0
 	estPct := 0.0
-	if matchedQty > 0 {
-		avgCost = math.Round((matchedCost/matchedQty)*10000) / 10000
-		estPL = round2(matchedQty*estPrice - matchedCost)
-		if matchedCost > 0 {
-			estPct = round2((estPL / matchedCost) * 100)
+	if matchedQty.GreaterThan(Zero) {
+		avgCost = Float64(matchedCost.Div(matchedQty), 4)
+		estPLDec := Q2(matchedQty.Mul(estPx).Sub(matchedCost))
+		estPL = Float64(estPLDec, 2)
+		if matchedCost.GreaterThan(Zero) {
+			estPct = Float64(estPLDec.Div(matchedCost).Mul(Hundred), 2)
 		}
 	}
 	return HifoSellPreview{
 		Method:         "hifo",
-		RequestedQty:   math.Round(qty*10000) / 10000,
-		MatchedQty:     math.Round(matchedQty*10000) / 10000,
+		RequestedQty:   Float64(Q4(decimal.NewFromFloat(qty)), 4),
+		MatchedQty:     Float64(matchedQty, 4),
 		AvgMatchedCost: avgCost,
 		EstRealizedPL:  estPL,
 		EstRealizedPct: estPct,

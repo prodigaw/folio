@@ -3,10 +3,10 @@ package syncengine
 import (
 	"context"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"folio/internal/adapters/moomoo"
@@ -23,6 +23,7 @@ import (
 	"folio/internal/storage/sqlite"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -55,17 +56,26 @@ type Engine struct {
 	lastError        string
 	moomooGroups     []string
 
-	cacheMu      sync.RWMutex
-	cacheVersion int64
-	fullCacheVer int64
-	fullCacheAt  time.Time
-	fullCache    domain.PortfolioSummary
-	liteCacheVer int64
-	liteCacheAt  time.Time
-	liteCache    domain.PortfolioSummary
-	hifoHintsVer int64
-	hifoHintsAt  time.Time
-	hifoHints    map[string]float64
+	cacheMu         sync.RWMutex
+	quoteVersion    int64
+	positionVersion int64
+	ledgerVersion   int64
+	fullCacheVer    int64
+	fullCacheAt     time.Time
+	fullCache       domain.PortfolioSummary
+	liteCacheVer    int64
+	liteCacheAt     time.Time
+	liteCache       domain.PortfolioSummary
+	hifoHintsVer    int64
+	hifoHintsAt     time.Time
+	hifoHints       map[string]float64
+	cashFlowDay     string
+	cashFlowVer     int64
+	cashFlowVal     float64
+	summarySF       singleflight.Group
+
+	fillsRunning atomic.Bool
+	fillsDirty   atomic.Bool
 }
 
 func NewEngine(
@@ -108,24 +118,70 @@ func (e *Engine) SetMetrics(m *metrics.Collector) {
 	e.metrics = m
 }
 
-// InvalidateCache bumps the portfolio read-model version so the next read rebuilds from SQLite.
-func (e *Engine) InvalidateCache() {
+// InvalidateQuotes bumps ONLY the quote generation so 3-second WSS quote ticks refresh portfolio
+// mark-to-market views WITHOUT destroying HIFO tax-lot hints or cached ledger/research/K-line payloads.
+func (e *Engine) InvalidateQuotes() {
 	e.cacheMu.Lock()
-	e.cacheVersion++
+	e.quoteVersion++
+	e.fullCacheAt = time.Time{}
+	e.liteCacheAt = time.Time{}
+	e.cacheMu.Unlock()
+}
+
+// InvalidateLedger bumps the ledger/tax-lot generation (called on SyncTransactions & new fills).
+func (e *Engine) InvalidateLedger() {
+	e.cacheMu.Lock()
+	e.ledgerVersion++
 	e.fullCacheAt = time.Time{}
 	e.liteCacheAt = time.Time{}
 	e.hifoHintsAt = time.Time{}
 	e.hifoHints = nil
+	e.cashFlowDay = ""
 	e.cacheMu.Unlock()
 }
 
-// CacheVersion returns the monotonic version of the portfolio read-model cache.
+// InvalidateCache bumps all read-model generations (positions, cash, ledger, quotes) on structural updates.
+func (e *Engine) InvalidateCache() {
+	e.cacheMu.Lock()
+	e.positionVersion++
+	e.ledgerVersion++
+	e.fullCacheAt = time.Time{}
+	e.liteCacheAt = time.Time{}
+	e.hifoHintsAt = time.Time{}
+	e.hifoHints = nil
+	e.cashFlowDay = ""
+	e.cacheMu.Unlock()
+}
+
+// CacheVersion returns the combined monotonic version of portfolio + quote read-model state.
 func (e *Engine) CacheVersion() int64 {
 	if e == nil {
 		return 0
 	}
 	e.cacheMu.RLock()
-	v := e.cacheVersion
+	v := e.quoteVersion + e.positionVersion + e.ledgerVersion
+	e.cacheMu.RUnlock()
+	return v
+}
+
+// PositionVersion returns the structural portfolio version (unaffected by 3s quote ticks).
+func (e *Engine) PositionVersion() int64 {
+	if e == nil {
+		return 0
+	}
+	e.cacheMu.RLock()
+	v := e.positionVersion + e.ledgerVersion
+	e.cacheMu.RUnlock()
+	return v
+}
+
+// LedgerVersion returns the tax-lot / transaction ledger version (unaffected by quote ticks).
+func (e *Engine) LedgerVersion() int64 {
+	if e == nil {
+		return 0
+	}
+	e.cacheMu.RLock()
+	v := e.ledgerVersion
 	e.cacheMu.RUnlock()
 	return v
 }
@@ -166,11 +222,48 @@ func (e *Engine) effectivePortfolioCacheTTL(now time.Time) time.Duration {
 	return portfolioCacheTTLActive
 }
 
+func deriveCashSummary(rows []domain.CashBalance) domain.CashSummary {
+	total := decimal.Zero
+	byAcct := map[string]float64{}
+	source := ""
+	asOf := ""
+	stale := false
+	for _, b := range rows {
+		cur := strings.ToUpper(strings.TrimSpace(b.Currency))
+		if cur != "" && cur != "USD" {
+			continue
+		}
+		lbl := b.AccountLabel
+		if lbl == "" {
+			lbl = b.AccountID
+		}
+		total = total.Add(b.Amount)
+		byAcct[lbl] = domain.Float64(domain.Q2(domain.D(byAcct[lbl]).Add(b.Amount)), 2)
+		if b.Source != "" {
+			source = b.Source
+		}
+		if b.UpdatedAt > asOf {
+			asOf = b.UpdatedAt
+		}
+		if b.IsStale {
+			stale = true
+		}
+	}
+	return domain.CashSummary{
+		Total:     domain.Float64(domain.Q2(total), 2),
+		ByAccount: byAcct,
+		Source:    source,
+		AsOf:      asOf,
+		Stale:     stale,
+	}
+}
+
 func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.PortfolioSummary, error) {
 	now := time.Now()
 	ttl := e.effectivePortfolioCacheTTL(now)
 	e.cacheMu.RLock()
-	ver := e.cacheVersion
+	ver := e.quoteVersion + e.positionVersion + e.ledgerVersion
+	ledgerVer := e.ledgerVersion
 	if lite && e.liteCacheVer == ver && !e.liteCacheAt.IsZero() && now.Sub(e.liteCacheAt) < ttl {
 		cached := clonePortfolioSummary(e.liteCache)
 		e.cacheMu.RUnlock()
@@ -186,126 +279,166 @@ func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.Portfo
 	e.cacheMu.RUnlock()
 	e.metrics.RecordPortfolioCache(false)
 
-	pos, err := e.store.GetAccountPositions(ctx)
-	if err != nil {
-		return domain.PortfolioSummary{}, err
-	}
-	qMap, err := e.store.GetQuotes(ctx)
-	if err != nil {
-		return domain.PortfolioSummary{}, err
-	}
-	var fMap map[string]domain.FundamentalData
-	if lite {
-		fMap, err = e.store.GetFundamentalsLite(ctx)
-	} else {
-		fMap, err = e.store.GetFundamentals(ctx)
-	}
-	if err != nil {
-		return domain.PortfolioSummary{}, err
-	}
-	cash, err := e.store.GetCashSummary(ctx)
-	if err != nil {
-		return domain.PortfolioSummary{}, err
-	}
-	summary := domain.BuildPortfolioSummary(pos, qMap, fMap, cash)
-
-	// Attach AccountDetails (with live adapter Capabilities)
-	capByBroker := map[string]domain.BrokerCapabilities{}
-	if e.registry != nil {
-		for _, ad := range e.registry.All() {
-			capByBroker[strings.ToLower(ad.ID())] = ad.Capabilities()
-		}
-	}
-	accts, _ := e.store.ListAccounts(ctx)
-	cashRows, _ := e.store.ListCashBalances(ctx)
-	cashByAcct := map[string]domain.CashBalance{}
-	for _, cb := range cashRows {
-		cashByAcct[cb.AccountID] = cb
-	}
-	details := make([]domain.AccountSummary, 0, len(accts))
-	for _, a := range accts {
-		if !a.IsActive {
-			continue
-		}
-		brk := strings.ToLower(strings.TrimSpace(a.Broker))
-		if brk == "" {
-			brk = "schwab"
-		}
-		cb, hasCash := cashByAcct[a.ID]
-		if e.cfgMgr.IsMock() && !hasCash {
-			continue
-		}
-		caps, hasCap := capByBroker[brk]
-		if !hasCap {
-			caps = domain.BrokerCapabilitiesFor(brk)
-		}
-		details = append(details, domain.AccountSummary{
-			AccountID:        a.ID,
-			Broker:           brk,
-			BrokerLabel:      domain.BrokerDisplayName(brk),
-			AccountLabel:     a.AccountNumberMasked,
-			DisplayName:      a.DisplayName,
-			Cash:             domain.Float64(cb.Amount, 2),
-			BuyingPower:      domain.Float64(cb.BuyingPower, 2),
-			LiquidationValue: domain.Float64(cb.LiquidationValue, 2),
-			Capabilities:     caps,
-		})
-	}
-	if len(details) == 0 && e.cfgMgr.IsMock() {
-		details = demo.BaseAccountDetails()
-	}
-	summary.AccountDetails = details
-
-	// Attach HIFO next sell cost basis hint per held symbol (cached 30s per cacheVersion to keep slim builds fast)
-	if e.ledgerSvc != nil && len(summary.Positions) > 0 {
-		var nextHifo map[string]float64
+	sfKey := fmt.Sprintf("%v:%d", lite, ver)
+	ch := e.summarySF.DoChan(sfKey, func() (any, error) {
+		// Re-check cache in case a peer just populated it.
 		e.cacheMu.RLock()
-		if e.hifoHints != nil && e.hifoHintsVer == ver && time.Since(e.hifoHintsAt) < 30*time.Second {
-			nextHifo = e.hifoHints
+		curVer := e.quoteVersion + e.positionVersion + e.ledgerVersion
+		if curVer == ver {
+			if lite && e.liteCacheVer == ver && !e.liteCacheAt.IsZero() && time.Since(e.liteCacheAt) < ttl {
+				cached := clonePortfolioSummary(e.liteCache)
+				e.cacheMu.RUnlock()
+				return cached, nil
+			}
+			if !lite && e.fullCacheVer == ver && !e.fullCacheAt.IsZero() && time.Since(e.fullCacheAt) < ttl {
+				cached := clonePortfolioSummary(e.fullCache)
+				e.cacheMu.RUnlock()
+				return cached, nil
+			}
 		}
 		e.cacheMu.RUnlock()
-		if nextHifo == nil {
-			if lots, err := e.ledgerSvc.OpenLots(ctx, "", "", "hifo", false); err == nil && len(lots) > 0 {
-				nextHifo = map[string]float64{}
-				for _, l := range lots {
-					if _, exists := nextHifo[l.Symbol]; !exists || l.UnitCost > nextHifo[l.Symbol] {
-						nextHifo[l.Symbol] = l.UnitCost
+
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+
+		pos, err := e.store.GetAccountPositions(callCtx)
+		if err != nil {
+			return domain.PortfolioSummary{}, err
+		}
+		heldSyms := make([]string, 0, len(pos))
+		for _, p := range pos {
+			if p.Symbol != "" {
+				heldSyms = append(heldSyms, p.Symbol)
+			}
+		}
+		qMap, err := e.store.GetQuotesBySymbols(callCtx, heldSyms, true)
+		if err != nil {
+			return domain.PortfolioSummary{}, err
+		}
+		var fMap map[string]domain.FundamentalData
+		if lite {
+			fMap, err = e.store.GetFundamentalsLiteBySymbols(callCtx, heldSyms)
+		} else {
+			fMap, err = e.store.GetFundamentalsBySymbols(callCtx, heldSyms)
+		}
+		if err != nil {
+			return domain.PortfolioSummary{}, err
+		}
+		cashRows, err := e.store.ListCashBalances(callCtx)
+		if err != nil {
+			return domain.PortfolioSummary{}, err
+		}
+		cash := deriveCashSummary(cashRows)
+		summary := domain.BuildPortfolioSummary(pos, qMap, fMap, cash)
+
+		// Attach AccountDetails (with live adapter Capabilities)
+		capByBroker := map[string]domain.BrokerCapabilities{}
+		if e.registry != nil {
+			for _, ad := range e.registry.All() {
+				capByBroker[strings.ToLower(ad.ID())] = ad.Capabilities()
+			}
+		}
+		accts, _ := e.store.ListAccounts(callCtx)
+		cashByAcct := make(map[string]domain.CashBalance, len(cashRows))
+		for _, cb := range cashRows {
+			cashByAcct[cb.AccountID] = cb
+		}
+		details := make([]domain.AccountSummary, 0, len(accts))
+		for _, a := range accts {
+			if !a.IsActive {
+				continue
+			}
+			brk := strings.ToLower(strings.TrimSpace(a.Broker))
+			if brk == "" {
+				brk = "schwab"
+			}
+			cb, hasCash := cashByAcct[a.ID]
+			if e.cfgMgr.IsMock() && !hasCash {
+				continue
+			}
+			caps, hasCap := capByBroker[brk]
+			if !hasCap {
+				caps = domain.BrokerCapabilitiesFor(brk)
+			}
+			details = append(details, domain.AccountSummary{
+				AccountID:        a.ID,
+				Broker:           brk,
+				BrokerLabel:      domain.BrokerDisplayName(brk),
+				AccountLabel:     a.AccountNumberMasked,
+				DisplayName:      a.DisplayName,
+				Cash:             domain.Float64(cb.Amount, 2),
+				BuyingPower:      domain.Float64(cb.BuyingPower, 2),
+				LiquidationValue: domain.Float64(cb.LiquidationValue, 2),
+				Capabilities:     caps,
+			})
+		}
+		if len(details) == 0 && e.cfgMgr.IsMock() {
+			details = demo.BaseAccountDetails()
+		}
+		summary.AccountDetails = details
+
+		// Attach HIFO next sell cost basis hint per held symbol — keyed strictly on ledgerVersion
+		// so 3-second quote ticks never wipe HIFO tax-lot hints!
+		if e.ledgerSvc != nil && len(summary.Positions) > 0 {
+			var nextHifo map[string]float64
+			e.cacheMu.RLock()
+			if e.hifoHints != nil && e.hifoHintsVer == ledgerVer && time.Since(e.hifoHintsAt) < 5*time.Minute {
+				nextHifo = e.hifoHints
+			}
+			e.cacheMu.RUnlock()
+			if nextHifo == nil {
+				if lots, lErr := e.ledgerSvc.OpenLots(callCtx, "", "", "hifo", false); lErr == nil {
+					// Store non-nil empty map when len(lots)==0 (e.g. CSV-only mode) so we don't re-query every rebuild!
+					nextHifo = make(map[string]float64, len(lots))
+					for _, l := range lots {
+						if _, exists := nextHifo[l.Symbol]; !exists || l.UnitCost > nextHifo[l.Symbol] {
+							nextHifo[l.Symbol] = l.UnitCost
+						}
+					}
+					e.cacheMu.Lock()
+					if e.ledgerVersion == ledgerVer {
+						e.hifoHints = nextHifo
+						e.hifoHintsVer = ledgerVer
+						e.hifoHintsAt = time.Now()
+					}
+					e.cacheMu.Unlock()
+				}
+			}
+			if len(nextHifo) > 0 {
+				for i := range summary.Positions {
+					if v, ok := nextHifo[summary.Positions[i].Symbol]; ok {
+						val := v
+						summary.Positions[i].HifoNextCost = &val
 					}
 				}
-				e.cacheMu.Lock()
-				if e.cacheVersion == ver {
-					e.hifoHints = nextHifo
-					e.hifoHintsVer = ver
-					e.hifoHintsAt = time.Now()
-				}
-				e.cacheMu.Unlock()
 			}
 		}
-		if len(nextHifo) > 0 {
-			for i := range summary.Positions {
-				if v, ok := nextHifo[summary.Positions[i].Symbol]; ok {
-					val := v
-					summary.Positions[i].HifoNextCost = &val
-				}
+
+		e.cacheMu.Lock()
+		if e.quoteVersion+e.positionVersion+e.ledgerVersion == ver {
+			if lite {
+				e.liteCache = clonePortfolioSummary(summary)
+				e.liteCacheVer = ver
+				e.liteCacheAt = time.Now()
+			} else {
+				e.fullCache = clonePortfolioSummary(summary)
+				e.fullCacheVer = ver
+				e.fullCacheAt = time.Now()
 			}
 		}
-	}
+		e.cacheMu.Unlock()
 
-	e.cacheMu.Lock()
-	if e.cacheVersion == ver {
-		if lite {
-			e.liteCache = clonePortfolioSummary(summary)
-			e.liteCacheVer = ver
-			e.liteCacheAt = time.Now()
-		} else {
-			e.fullCache = clonePortfolioSummary(summary)
-			e.fullCacheVer = ver
-			e.fullCacheAt = time.Now()
+		return summary, nil
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return domain.PortfolioSummary{}, res.Err
 		}
+		return clonePortfolioSummary(res.Val.(domain.PortfolioSummary)), nil
+	case <-ctx.Done():
+		return domain.PortfolioSummary{}, ctx.Err()
 	}
-	e.cacheMu.Unlock()
-
-	return summary, nil
 }
 
 func clonePortfolioSummary(src domain.PortfolioSummary) domain.PortfolioSummary {
@@ -778,17 +911,17 @@ func (e *Engine) RefreshQuotes(ctx context.Context) quotes.RefreshResult {
 		syms = append(syms, p.Symbol)
 	}
 	res := e.quoteSvc.Refresh(ctx, syms, false)
-	e.InvalidateCache()
+	e.InvalidateQuotes()
 	e.recordCoverageGuardedSnapshot(ctx)
 	return res
 }
 
 func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
-	pf, err := e.PortfolioSummary(ctx)
+	pf, err := e.PortfolioSummaryLite(ctx)
 	if err != nil || pf.TotalAssets <= 0 {
 		return
 	}
-	minCov := e.cfgMgr.Current().Sync.MinSnapshotCoverage
+	minCov := e.cfgMgr.Snapshot().Sync.MinSnapshotCoverage
 	if pf.Count > 0 && pf.CoverageRatio < minCov {
 		e.mu.Lock()
 		shouldWarn := e.lastLowCovWarnAt.IsZero() || time.Since(e.lastLowCovWarnAt) >= 15*time.Minute
@@ -805,11 +938,8 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 		return
 	}
 
-	tzName := e.cfgMgr.Current().App.DisplayTimezone
-	loc, err := time.LoadLocation(tzName)
-	if err != nil {
-		loc = time.UTC
-	}
+	tzName := e.cfgMgr.Snapshot().App.DisplayTimezone
+	loc := domain.LoadTimezoneCached(tzName)
 	now := time.Now()
 	dayStr := now.In(loc).Format("2006-01-02")
 	netCashFlow := e.todayNetExternalCashFlow(ctx, dayStr)
@@ -836,35 +966,27 @@ func (e *Engine) todayNetExternalCashFlow(ctx context.Context, dayStr string) fl
 	if e.store == nil || dayStr == "" {
 		return 0
 	}
-	var total float64
-	for _, txType := range []string{"DEPOSIT", "WITHDRAWAL"} {
-		rows, err := e.store.ListBrokerTransactions(ctx, sqlite.TransactionFilter{
-			TxType: txType,
-			Days:   3,
-			Limit:  200,
-		})
-		if err != nil {
-			continue
-		}
-		for _, tx := range rows {
-			d := strings.TrimSpace(tx.TradeDate)
-			if len(d) >= 10 {
-				d = d[:10]
-			} else if len(tx.TxTime) >= 10 {
-				d = tx.TxTime[:10]
-			}
-			if d != dayStr {
-				continue
-			}
-			amt := math.Abs(tx.NetAmount)
-			if txType == "DEPOSIT" {
-				total += amt
-			} else {
-				total -= amt
-			}
-		}
+	e.cacheMu.RLock()
+	lVer := e.ledgerVersion
+	if e.cashFlowDay == dayStr && e.cashFlowVer == lVer {
+		v := e.cashFlowVal
+		e.cacheMu.RUnlock()
+		return v
 	}
-	return math.Round(total*100) / 100
+	e.cacheMu.RUnlock()
+
+	total, err := e.store.SumExternalCashFlowSince(ctx, dayStr)
+	if err != nil {
+		return 0
+	}
+	e.cacheMu.Lock()
+	if e.ledgerVersion == lVer {
+		e.cashFlowDay = dayStr
+		e.cashFlowVer = lVer
+		e.cashFlowVal = total
+	}
+	e.cacheMu.Unlock()
+	return total
 }
 
 func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {
@@ -974,9 +1096,14 @@ func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {
 		return res
 	}
 
+	batchUpdates := make([]sqlite.WatchlistActionUpdate, 0, len(toAdd)+len(toRemove)+len(toKeep))
 	for _, code := range toKeep {
 		sym := desiredCodeToSym[code]
-		_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "keep", true, "")
+		if prev, ok := tracked[sym]; !ok || !prev.Present || prev.LastError != "" {
+			batchUpdates = append(batchUpdates, sqlite.WatchlistActionUpdate{
+				Symbol: sym, Action: "keep", Present: true,
+			})
+		}
 	}
 
 	addedOK, removedOK, failedCount := 0, 0, 0
@@ -990,13 +1117,18 @@ func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {
 			sym := desiredCodeToSym[code]
 			if failMap[code] {
 				failedCount++
-				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "add", false, "ADD failed")
+				batchUpdates = append(batchUpdates, sqlite.WatchlistActionUpdate{
+					Symbol: sym, Action: "add", Present: false, LastErr: "ADD failed",
+				})
 			} else {
 				addedOK++
-				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "add", true, "")
+				batchUpdates = append(batchUpdates, sqlite.WatchlistActionUpdate{
+					Symbol: sym, Action: "add", Present: true,
+				})
 			}
 		}
 		if fatal != nil {
+			_ = e.store.RecordWatchlistActionsBatch(ctx, "moomoo", group, batchUpdates)
 			e.tripWatchCooldown(fatal)
 			res := map[string]any{"ok": false, "error": fatal.Error(), "added": addedOK, "failed": failedCount, "at": nowISO}
 			e.setLastWatchSync(res)
@@ -1014,18 +1146,26 @@ func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {
 			sym := moomoo.ToSchwab(code, cfg.Moomoo.SymbolOverrides)
 			if failMap[code] {
 				failedCount++
-				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "remove", true, "MOVE_OUT failed")
+				batchUpdates = append(batchUpdates, sqlite.WatchlistActionUpdate{
+					Symbol: sym, Action: "remove", Present: true, LastErr: "MOVE_OUT failed",
+				})
 			} else {
 				removedOK++
-				_ = e.store.RecordWatchlistAction(ctx, "moomoo", group, sym, "remove", false, "")
+				batchUpdates = append(batchUpdates, sqlite.WatchlistActionUpdate{
+					Symbol: sym, Action: "remove", Present: false,
+				})
 			}
 		}
 		if fatal != nil {
+			_ = e.store.RecordWatchlistActionsBatch(ctx, "moomoo", group, batchUpdates)
 			e.tripWatchCooldown(fatal)
 			res := map[string]any{"ok": false, "error": fatal.Error(), "added": addedOK, "removed": removedOK, "failed": failedCount, "at": nowISO}
 			e.setLastWatchSync(res)
 			return res
 		}
+	}
+	if len(batchUpdates) > 0 {
+		_ = e.store.RecordWatchlistActionsBatch(ctx, "moomoo", group, batchUpdates)
 	}
 
 	e.clearWatchDirty(now)
@@ -1041,16 +1181,36 @@ func (e *Engine) SyncWatchlist(ctx context.Context, force bool) map[string]any {
 }
 
 // CheckFills polls all enabled brokers for recent FILLED orders and refreshes positions + ledger on new fills.
+// Coalesces concurrent calls (e.g. bursts of Schwab ACCT_ACTIVITY events) so broker APIs are never hammered.
 func (e *Engine) CheckFills(ctx context.Context) int {
 	if e.ModeName() != "api" {
 		return 0
 	}
+	if !e.fillsRunning.CompareAndSwap(false, true) {
+		e.fillsDirty.Store(true)
+		return 0
+	}
+	defer e.fillsRunning.Store(false)
+
+	totalNewFills := 0
+	for {
+		e.fillsDirty.Store(false)
+		totalNewFills += e.checkFillsOnce(ctx)
+		if !e.fillsDirty.Load() || ctx.Err() != nil {
+			break
+		}
+	}
+	return totalNewFills
+}
+
+func (e *Engine) checkFillsOnce(ctx context.Context) int {
 	adapters := e.activeAdapters()
 	if len(adapters) == 0 {
 		return 0
 	}
 	accts, _ := e.store.ListAccounts(ctx)
-	newFills := 0
+	var batch []sqlite.SeenFillInput
+	ordersByID := map[string]domain.TradeOrder{}
 	for _, ad := range adapters {
 		for _, a := range accts {
 			if strings.ToLower(a.Broker) != ad.ID() || !a.IsActive {
@@ -1064,14 +1224,28 @@ func (e *Engine) CheckFills(ctx context.Context) int {
 				if o.OrderID == "" {
 					continue
 				}
-				qty := fmt.Sprintf("%.4f", o.FilledQuantity)
-				changed, err := e.store.RecordSeenFill(ctx, o.OrderID, o.Status, qty)
-				if err == nil && changed {
-					newFills++
-					if e.hub != nil {
-						e.hub.Broadcast("order_update", o)
-					}
-				}
+				batch = append(batch, sqlite.SeenFillInput{
+					OrderID:   o.OrderID,
+					Status:    o.Status,
+					FilledQty: fmt.Sprintf("%.4f", o.FilledQuantity),
+				})
+				ordersByID[o.OrderID] = o
+			}
+		}
+	}
+	if len(batch) == 0 {
+		return 0
+	}
+	changedIDs, err := e.store.RecordSeenFillsBatch(ctx, batch)
+	if err != nil || len(changedIDs) == 0 {
+		return 0
+	}
+	newFills := 0
+	for oid := range changedIDs {
+		newFills++
+		if e.hub != nil {
+			if o, ok := ordersByID[oid]; ok {
+				e.hub.Broadcast("order_update", o)
 			}
 		}
 	}
@@ -1081,6 +1255,7 @@ func (e *Engine) CheckFills(ctx context.Context) int {
 		e.RefreshQuotes(ctx)
 		if e.ledgerSvc != nil {
 			e.ledgerSvc.SyncTransactions(ctx, 7)
+			e.InvalidateLedger()
 		}
 	}
 	return newFills
@@ -1130,18 +1305,24 @@ func (e *Engine) StatusPayload(ctx context.Context, tradingStatus map[string]any
 		healthReason = "尚未导入 CSV 持仓快照"
 	}
 
-	schwabStatus := map[string]any{
-		"enabled": cfg.Schwab.Enabled,
-		"mode":    cfg.Schwab.Mode,
-	}
-	if !e.cfgMgr.IsMock() && cfg.Schwab.Mode == "api" && e.schwabCli != nil {
-		schwabStatus["token"] = e.schwabCli.TokenStatus(ctx)
-	}
-
 	brokersStatus := map[string]any{}
 	if e.registry != nil {
 		for _, ad := range e.registry.All() {
 			brokersStatus[ad.ID()] = ad.Status(ctx)
+		}
+	}
+
+	schwabStatus := map[string]any{
+		"enabled": cfg.Schwab.Enabled,
+		"mode":    cfg.Schwab.Mode,
+	}
+	if !e.cfgMgr.IsMock() && cfg.Schwab.Mode == "api" {
+		if sb, ok := brokersStatus["schwab"].(map[string]any); ok {
+			if tok, ok := sb["token"]; ok {
+				schwabStatus["token"] = tok
+			}
+		} else if e.schwabCli != nil {
+			schwabStatus["token"] = e.schwabCli.TokenStatus(ctx)
 		}
 	}
 

@@ -115,7 +115,7 @@ export const CommandPalette: React.FC<{
     };
   }, [open]);
 
-  // Debounced server-side Chinese + fuzzy US symbol search
+  // Debounced server-side Chinese + fuzzy US symbol search with AbortController cancellation
   useEffect(() => {
     if (!open) return;
     const q = query.trim();
@@ -124,23 +124,23 @@ export const CommandPalette: React.FC<{
       setSearching(false);
       return;
     }
-    let cancelled = false;
+    const ac = new AbortController();
     const timer = window.setTimeout(() => {
       setSearching(true);
       void api
-        .searchSymbols(q, 10)
+        .searchSymbols(q, 10, ac.signal)
         .then((res) => {
-          if (!cancelled) setRemoteHits(res.items ?? []);
+          if (!ac.signal.aborted) setRemoteHits(res.items ?? []);
         })
         .catch(() => {
-          if (!cancelled) setRemoteHits([]);
+          if (!ac.signal.aborted) setRemoteHits([]);
         })
         .finally(() => {
-          if (!cancelled) setSearching(false);
+          if (!ac.signal.aborted) setSearching(false);
         });
     }, 160);
     return () => {
-      cancelled = true;
+      ac.abort();
       window.clearTimeout(timer);
     };
   }, [open, query]);
@@ -399,6 +399,13 @@ export const CommandPalette: React.FC<{
   }, [query]);
 
   useEffect(() => {
+    setActiveIdx((prev) => {
+      if (items.length === 0) return 0;
+      return prev >= items.length ? items.length - 1 : prev;
+    });
+  }, [items.length]);
+
+  useEffect(() => {
     if (!open || !listRef.current) return;
     const el = listRef.current.querySelector<HTMLElement>(`[data-palette-idx="${activeIdx}"]`);
     el?.scrollIntoView?.({ block: 'nearest' });
@@ -441,6 +448,11 @@ export const CommandPalette: React.FC<{
         aria-modal="true"
         aria-label="命令面板"
         tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.target !== inputRef.current) {
+            handleKeyDown(e);
+          }
+        }}
         className="anim-pop popover-surface w-full h-dvh sm:h-auto sm:max-h-[76dvh] sm:max-w-[640px] sm:rounded-[22px] flex flex-col overflow-hidden safe-top safe-bottom outline-none"
       >
         {/* Raycast / Linear Top Command Input */}
@@ -456,7 +468,12 @@ export const CommandPalette: React.FC<{
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
             aria-label="搜索股票或执行终端命令"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={items[activeIdx] ? `command-palette-opt-${activeIdx}` : undefined}
             value={query}
             onCompositionStart={() => {
               composingRef.current = true;
@@ -538,7 +555,13 @@ export const CommandPalette: React.FC<{
         )}
 
         {/* Results List */}
-        <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto p-2 sm:p-2.5 space-y-3">
+        <div
+          ref={listRef}
+          id="command-palette-listbox"
+          role="listbox"
+          aria-label="命令与标的列表"
+          className="flex-1 min-h-0 overflow-y-auto p-2 sm:p-2.5 space-y-3"
+        >
           {items.length === 0 ? (
             <div className="py-14 px-4 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
               {searching ? '正在全市场检索中文与美股标的…' : '没有匹配的标的或操作'}
@@ -550,13 +573,16 @@ export const CommandPalette: React.FC<{
                 .filter((x) => x.it.group === grp);
               if (subset.length === 0) return null;
               return (
-                <div key={grp} className="space-y-0.5">
+                <div key={grp} role="group" aria-label={grp} className="space-y-0.5">
                   <div className="eyebrow px-3 pt-1.5 pb-1">{grp}</div>
                   {subset.map(({ it, globalIdx }) => {
                     const active = globalIdx === activeIdx;
                     return (
                       <div
                         key={it.id}
+                        id={`command-palette-opt-${globalIdx}`}
+                        role="option"
+                        aria-selected={active}
                         data-palette-idx={globalIdx}
                         onMouseEnter={() => setActiveIdx(globalIdx)}
                         style={
@@ -636,6 +662,7 @@ export const CommandPalette: React.FC<{
                         {it.tradeSymbol && (
                           <button
                             type="button"
+                            aria-label={`买入 ${it.tradeSymbol}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               onClose();

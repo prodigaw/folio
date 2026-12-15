@@ -41,9 +41,40 @@ func ParseDecimal(raw any) (decimal.Decimal, bool) {
 	}
 }
 
+func isPlainASCIINumber(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	hasDigit := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+			continue
+		}
+		switch c {
+		case '.', '+', '-', 'e', 'E':
+		default:
+			return false
+		}
+	}
+	return hasDigit
+}
+
 func parseDecimalString(s string) (decimal.Decimal, bool) {
 	s = strings.TrimSpace(s)
-	if s == "" || s == "--" || s == "-" || strings.EqualFold(s, "n/a") || strings.EqualFold(s, "nan") || strings.EqualFold(s, "null") {
+	if s == "" {
+		return Zero, false
+	}
+	// Fast zero-cleaning path for normalized ASCII decimal strings (SQLite rows, JSON numbers).
+	if isPlainASCIINumber(s) {
+		d, err := decimal.NewFromString(s)
+		if err != nil {
+			return Zero, false
+		}
+		return d, true
+	}
+	if s == "--" || s == "-" || strings.EqualFold(s, "n/a") || strings.EqualFold(s, "nan") || strings.EqualFold(s, "null") {
 		return Zero, false
 	}
 	// Strip NBSP and BOM

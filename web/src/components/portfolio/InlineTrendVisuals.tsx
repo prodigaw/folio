@@ -8,6 +8,7 @@ import { directionColor } from '../../utils/format';
 const SPARKLINE_TTL_MS = 15 * 60 * 1000;
 const SPARKLINE_FAIL_TTL_MS = 3 * 60 * 1000;
 const MAX_SPARKLINE_CONCURRENCY = 3;
+const MAX_SPARK_CACHE_ENTRIES = 120;
 
 interface SparkCacheItem {
   closes: number[];
@@ -20,6 +21,47 @@ const sparkInFlight = new Set<string>();
 const sparkListeners = new Map<string, Set<() => void>>();
 const sparkQueue: Array<{ key: string; symbol: string }> = [];
 let activeSparkRequests = 0;
+
+// Shared IntersectionObserver across all visible sparklines to avoid creating N observers per table
+const sparkObserverCallbacks = new WeakMap<Element, () => void>();
+let sharedSparkObserver: IntersectionObserver | null = null;
+
+function getSharedSparkObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null;
+  if (!sharedSparkObserver) {
+    sharedSparkObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const cb = sparkObserverCallbacks.get(entry.target);
+          if (cb) {
+            sparkObserverCallbacks.delete(entry.target);
+            sharedSparkObserver?.unobserve(entry.target);
+            cb();
+          }
+        }
+      },
+      { rootMargin: '120px' }
+    );
+  }
+  return sharedSparkObserver;
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, val: V, limit: number): void {
+  map.delete(key);
+  map.set(key, val);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+    else break;
+  }
+}
+
+export function clearSparklineMemoryCache(): void {
+  sparkCache.clear();
+  sparkFailed.clear();
+  sparkQueue.length = 0;
+}
 
 function sparkKey(symbol: string, isDemo: boolean): string {
   return `${isDemo ? 'd' : 'l'}:${symbol.trim().toUpperCase()}`;
@@ -44,14 +86,14 @@ function drainSparkQueue(): void {
           .map((b) => b.c)
           .filter((v) => Number.isFinite(v) && v > 0);
         if (closes.length >= 4) {
-          sparkCache.set(next.key, { closes, ts: Date.now() });
+          setBoundedMap(sparkCache, next.key, { closes, ts: Date.now() }, MAX_SPARK_CACHE_ENTRIES);
           notifySparkListeners(next.key);
         } else {
-          sparkFailed.set(next.key, Date.now());
+          setBoundedMap(sparkFailed, next.key, Date.now(), MAX_SPARK_CACHE_ENTRIES);
         }
       })
       .catch(() => {
-        sparkFailed.set(next.key, Date.now());
+        setBoundedMap(sparkFailed, next.key, Date.now(), MAX_SPARK_CACHE_ENTRIES);
       })
       .finally(() => {
         sparkInFlight.delete(next.key);
@@ -109,7 +151,7 @@ export const InlineMomentumSparkline: React.FC<{
 
   useEffect(() => {
     if (typeof window === 'undefined' || isTestRuntime()) return;
-    const fullCached = readCachedKlines(symbol, 2, false, isDemo, 20);
+    const fullCached = readCachedKlines(symbol, 2, false, isDemo, 20, false);
     if (fullCached && fullCached.bars && fullCached.bars.length >= 4) return;
     const mem = sparkCache.get(key);
     if (mem && Date.now() - mem.ts < SPARKLINE_TTL_MS) return;
@@ -123,25 +165,19 @@ export const InlineMomentumSparkline: React.FC<{
     set.add(listener);
 
     const el = hostRef.current;
-    let observer: IntersectionObserver | null = null;
-    if (el && typeof IntersectionObserver !== 'undefined') {
-      observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((e) => e.isIntersecting)) {
-            scheduleSparklineFetch(symbol, isDemo);
-            observer?.disconnect();
-            observer = null;
-          }
-        },
-        { rootMargin: '120px' }
-      );
+    const observer = el ? getSharedSparkObserver() : null;
+    if (el && observer) {
+      sparkObserverCallbacks.set(el, () => scheduleSparklineFetch(symbol, isDemo));
       observer.observe(el);
     } else {
       scheduleSparklineFetch(symbol, isDemo);
     }
 
     return () => {
-      observer?.disconnect();
+      if (el && observer) {
+        sparkObserverCallbacks.delete(el);
+        observer.unobserve(el);
+      }
       const cur = sparkListeners.get(key);
       if (cur) {
         cur.delete(listener);
@@ -150,10 +186,11 @@ export const InlineMomentumSparkline: React.FC<{
     };
   }, [key, symbol, isDemo]);
 
-  const series = useMemo(() => {
+  // Separate cached 20D series lookup from live price/dayPct fallback so SSE ticks do not re-read klineCache.
+  const cachedSeries = useMemo(() => {
     void cacheTick;
-    // 1. Prefer real cached 20-day daily close bars when present in local LRU cache
-    const cached = readCachedKlines(symbol, 2, false, isDemo, 20);
+    // 1. Prefer real cached 20-day daily close bars when present in local LRU cache (non-touching read)
+    const cached = readCachedKlines(symbol, 2, false, isDemo, 20, false);
     if (cached && cached.bars && cached.bars.length >= 4) {
       const closes = cached.bars
         .slice(-20)
@@ -172,7 +209,11 @@ export const InlineMomentumSparkline: React.FC<{
       const delta = closes[closes.length - 1] - closes[0];
       return { values: closes, delta, source: 'kline' as const };
     }
+    return null;
+  }, [cacheTick, key, symbol, isDemo]);
 
+  const fallbackSeries = useMemo(() => {
+    if (cachedSeries) return null;
     // 2. Build honest normalized trajectory from real multi-period returns
     const m60 = momentum?.['60d'] ?? momentum?.['60D'] ?? null;
     const m20 = momentum?.['20d'] ?? momentum?.['20D'] ?? null;
@@ -207,7 +248,9 @@ export const InlineMomentumSparkline: React.FC<{
     if (pts.length < 2) return null;
     const delta = m20 ?? m5 ?? d1 ?? pts[pts.length - 1] - pts[0];
     return { values: pts, delta, source: 'momentum' as const };
-  }, [cacheTick, key, symbol, lastPrice, dayPct, momentum, isDemo]);
+  }, [cachedSeries, lastPrice, dayPct, momentum]);
+
+  const series = cachedSeries ?? fallbackSeries;
 
   if (!series) {
     return (

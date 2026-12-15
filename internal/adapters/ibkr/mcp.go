@@ -126,12 +126,21 @@ func (c *Client) oauthScope() string {
 	return s
 }
 
-func (c *Client) LoadMCPTokens(ctx context.Context) (MCPTokenSet, error) {
+const ibkrTokenCacheTTL = 15 * time.Second
+
+func (c *Client) loadMCPTokensUncached(ctx context.Context) (MCPTokenSet, error) {
 	if c.store == nil || c.keys == nil {
 		return MCPTokenSet{}, nil
 	}
 	enc, ok, err := c.store.LoadBrokerToken(ctx, ibkrBrokerTokenKey)
 	if err != nil || !ok {
+		if err == nil && !ok {
+			c.tokCacheMu.Lock()
+			c.tokCache = MCPTokenSet{}
+			c.tokCacheSet = true
+			c.tokCacheAt = time.Now()
+			c.tokCacheMu.Unlock()
+		}
 		return MCPTokenSet{}, err
 	}
 	plain, err := c.keys.Decrypt(enc.EncryptedBlob)
@@ -142,7 +151,26 @@ func (c *Client) LoadMCPTokens(ctx context.Context) (MCPTokenSet, error) {
 	if err := json.Unmarshal(plain, &ts); err != nil {
 		return MCPTokenSet{}, err
 	}
+	c.tokCacheMu.Lock()
+	c.tokCache = ts
+	c.tokCacheSet = true
+	c.tokCacheAt = time.Now()
+	c.tokCacheMu.Unlock()
 	return ts, nil
+}
+
+func (c *Client) LoadMCPTokens(ctx context.Context) (MCPTokenSet, error) {
+	if c.store == nil || c.keys == nil {
+		return MCPTokenSet{}, nil
+	}
+	c.tokCacheMu.RLock()
+	if c.tokCacheSet && time.Since(c.tokCacheAt) < ibkrTokenCacheTTL {
+		ts := c.tokCache
+		c.tokCacheMu.RUnlock()
+		return ts, nil
+	}
+	c.tokCacheMu.RUnlock()
+	return c.loadMCPTokensUncached(ctx)
 }
 
 func (c *Client) SaveMCPTokens(ctx context.Context, ts MCPTokenSet) error {
@@ -157,15 +185,32 @@ func (c *Client) SaveMCPTokens(ctx context.Context, ts MCPTokenSet) error {
 	if err != nil {
 		return err
 	}
-	return c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
+	if err := c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
 		Broker:           ibkrBrokerTokenKey,
 		EncryptedBlob:    enc,
 		AccessExpiresAt:  ts.AccessExpiresAt,
 		RefreshExpiresAt: 0,
-	})
+	}); err != nil {
+		return err
+	}
+	c.tokCacheMu.Lock()
+	c.tokCache = ts
+	c.tokCacheSet = true
+	c.tokCacheAt = time.Now()
+	c.tokCacheMu.Unlock()
+	return nil
 }
 
 func (c *Client) DeleteMCPTokens(ctx context.Context) error {
+	c.tokCacheMu.Lock()
+	c.tokCache = MCPTokenSet{}
+	c.tokCacheSet = false
+	c.tokCacheAt = time.Time{}
+	c.tokCacheMu.Unlock()
+	c.flowMu.Lock()
+	c.flowTypeCache = ""
+	c.flowTypeAt = time.Time{}
+	c.flowMu.Unlock()
 	if c.store == nil {
 		return nil
 	}

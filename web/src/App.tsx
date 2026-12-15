@@ -33,7 +33,6 @@ import {
   loadRadarPage,
   loadResearchPage,
   loadSettingsPage,
-  prefetchKlineChartsChunk,
   prefetchRoute,
   prefetchSymbolResearch,
 } from './utils/routePrefetch';
@@ -122,7 +121,7 @@ export const App: React.FC = () => {
   const canLoadPortfolio = Boolean(
     session && (session.authenticated || session.is_demo) && !isLoginRoute
   );
-  const { connected: sseConnected, livePulse } = useLiveStream(canLoadPortfolio, Boolean(session?.is_demo));
+  const { connected: sseConnected } = useLiveStream(canLoadPortfolio, Boolean(session?.is_demo));
   const { data: state, isLoading: stateLoading } = useStateQuery(
     canLoadPortfolio,
     Boolean(session?.is_demo),
@@ -138,26 +137,49 @@ export const App: React.FC = () => {
   const prefetchTopSym = state?.portfolio?.positions?.[0]?.symbol || '';
   const prefetchIsDemo = Boolean(session?.is_demo || state?.is_demo);
   const prefetchCanTrade = !prefetchIsDemo && Boolean(state?.status?.trading?.can_trade);
+  const siblingPrefetchKeyRef = useRef<string>('');
+  const prefetchPrefsRef = useRef({
+    accountScope,
+    curveRange,
+    benchmark,
+    ledgerMethod,
+    klineRange,
+    klineExtendedHours,
+    pathname: location.pathname,
+  });
+  prefetchPrefsRef.current = {
+    accountScope,
+    curveRange,
+    benchmark,
+    ledgerMethod,
+    klineRange,
+    klineExtendedHours,
+    pathname: location.pathname,
+  };
 
-  // Idle-time background prefetch of high-frequency sibling tabs + K-line chart engine for instant navigation.
+  // Idle-time background prefetch of high-frequency sibling tabs once per session/mode.
+  // Heavy klinecharts chunk (~238 KB) stays deferred until hover/touch or Research navigation.
   useEffect(() => {
     if (!canLoadPortfolio || !hasState || isConstrainedNetwork()) return;
+    const key = `${prefetchIsDemo ? 'd' : 'l'}:${prefetchTopSym}`;
+    if (siblingPrefetchKeyRef.current === key) return;
     const warmSiblings = () => {
+      siblingPrefetchKeyRef.current = key;
+      const p = prefetchPrefsRef.current;
       prefetchRoute('/portfolio');
       prefetchRoute('/research');
-      prefetchKlineChartsChunk();
       prefetchRoute('/ledger');
-      if (prefetchTopSym && !location.pathname.startsWith('/research')) {
+      if (prefetchTopSym && !p.pathname.startsWith('/research')) {
         prefetchSymbolResearch(prefetchTopSym, {
           qc,
           enabled: true,
           isDemo: prefetchIsDemo,
-          accountScope,
-          curveRange,
-          benchmark,
-          ledgerMethod,
-          klineRange,
-          klineExtendedHours,
+          accountScope: p.accountScope,
+          curveRange: p.curveRange,
+          benchmark: p.benchmark,
+          ledgerMethod: p.ledgerMethod,
+          klineRange: p.klineRange,
+          klineExtendedHours: p.klineExtendedHours,
           canTrade: prefetchCanTrade,
           defaultSymbol: prefetchTopSym,
         });
@@ -173,21 +195,7 @@ export const App: React.FC = () => {
     }
     const timer = window.setTimeout(warmSiblings, 1800);
     return () => window.clearTimeout(timer);
-  }, [
-    canLoadPortfolio,
-    hasState,
-    prefetchTopSym,
-    prefetchIsDemo,
-    prefetchCanTrade,
-    location.pathname,
-    qc,
-    accountScope,
-    curveRange,
-    benchmark,
-    ledgerMethod,
-    klineRange,
-    klineExtendedHours,
-  ]);
+  }, [canLoadPortfolio, hasState, prefetchTopSym, prefetchIsDemo, prefetchCanTrade, qc]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -373,6 +381,22 @@ export const App: React.FC = () => {
     setGlobalPeekSymbol(clean);
   }, []);
 
+  const handleSyncFull = useCallback(() => {
+    void handleSync('full');
+  }, [handleSync]);
+
+  const handleOpenPalette = useCallback(() => {
+    setPaletteOpen(true);
+  }, []);
+
+  const handleOpenDefaultTrade = useCallback(() => {
+    handleOpenTrade();
+  }, [handleOpenTrade]);
+
+  const handleLogoutClick = useCallback(() => {
+    void handleLogout();
+  }, [handleLogout]);
+
   if (location.pathname === '/login') {
     return (
       <ErrorBoundary>
@@ -453,135 +477,136 @@ export const App: React.FC = () => {
       <WorkstationShell
         session={session}
         state={state}
-        livePulse={livePulse}
         sseConnected={sseConnected}
         isDemo={isDemo}
         syncing={syncing}
-        onSync={() => void handleSync('full')}
-        onOpenPalette={() => setPaletteOpen(true)}
-        onOpenTrade={() => handleOpenTrade()}
-        onLogout={() => void handleLogout()}
+        onSync={handleSyncFull}
+        onOpenPalette={handleOpenPalette}
+        onOpenTrade={handleOpenDefaultTrade}
+        onLogout={handleLogoutClick}
       >
-        <Suspense fallback={<PageFallback />}>
-          <Routes>
-            <Route path="/" element={<Navigate to="/cockpit" replace />} />
-            <Route path="/overview" element={<Navigate to="/cockpit" replace />} />
-            <Route path="/positions" element={<Navigate to="/portfolio" replace />} />
-            <Route path="/holdings" element={<Navigate to="/portfolio" replace />} />
-            <Route path="/insights" element={<Navigate to="/radar" replace />} />
-            <Route path="/insight/*" element={<Navigate to="/radar" replace />} />
-            <Route path="/s/:symbol" element={<LegacySymbolRedirect />} />
+        <ErrorBoundary resetKeys={[location.pathname]}>
+          <Suspense fallback={<PageFallback />}>
+            <Routes>
+              <Route path="/" element={<Navigate to="/cockpit" replace />} />
+              <Route path="/overview" element={<Navigate to="/cockpit" replace />} />
+              <Route path="/positions" element={<Navigate to="/portfolio" replace />} />
+              <Route path="/holdings" element={<Navigate to="/portfolio" replace />} />
+              <Route path="/insights" element={<Navigate to="/radar" replace />} />
+              <Route path="/insight/*" element={<Navigate to="/radar" replace />} />
+              <Route path="/s/:symbol" element={<LegacySymbolRedirect />} />
 
-            <Route
-              path="/cockpit"
-              element={
-                <CockpitPage
-                  state={state}
-                  canTrade={canTrade}
-                  onQuickPeek={handleQuickPeek}
-                  onOpenTrade={handleOpenTrade}
-                  onSync={() => void handleSync('full')}
-                />
-              }
-            />
-            <Route
-              path="/portfolio"
-              element={
-                <PortfolioPage
-                  state={state}
-                  canTrade={canTrade}
-                  onQuickPeek={handleQuickPeek}
-                  onOpenTrade={handleOpenTrade}
-                  onSync={() => void handleSync('full')}
-                />
-              }
-            />
-            <Route
-              path="/research"
-              element={
-                <ResearchPage
-                  state={state}
-                  canTrade={canTrade}
-                  onOpenTrade={handleOpenTrade}
-                  onSync={() => void handleSync('full')}
-                />
-              }
-            />
-            <Route
-              path="/research/:symbol"
-              element={
-                <ResearchPage
-                  state={state}
-                  canTrade={canTrade}
-                  onOpenTrade={handleOpenTrade}
-                  onSync={() => void handleSync('full')}
-                />
-              }
-            />
-            <Route
-              path="/ledger"
-              element={
-                <LedgerPage
-                  state={state}
-                  isDemo={isDemo}
-                  canTrade={canTrade}
-                  onQuickPeek={handleQuickPeek}
-                  onOpenTrade={handleOpenTrade}
-                  onSync={() => void handleSync('full')}
-                />
-              }
-            />
-            <Route
-              path="/radar"
-              element={
-                <RadarPage
-                  state={state}
-                  canTrade={canTrade}
-                  onQuickPeek={handleQuickPeek}
-                  onOpenTrade={handleOpenTrade}
-                  onSync={() => void handleSync('full')}
-                />
-              }
-            />
-            <Route
-              path="/lab"
-              element={
-                <LabPage
-                  state={state}
-                  isDemo={isDemo}
-                  canTrade={canTrade}
-                  onOpenTrade={handleOpenTrade}
-                />
-              }
-            />
-            <Route
-              path="/ai"
-              element={
-                <AiConnectPage
-                  session={session}
-                  state={state}
-                  isDemo={isDemo}
-                />
-              }
-            />
-            <Route
-              path="/settings"
-              element={
-                <SettingsPage
-                  session={session}
-                  state={state}
-                  isDemo={isDemo}
-                  sseConnected={sseConnected}
-                  onSync={handleSync}
-                  onExportCsv={handleExportCsv}
-                  onOpenImportCsv={handleOpenImportCsv}
-                  onLogout={() => void handleLogout()}
-                />
-              }
-            />
-            <Route path="*" element={<Navigate to="/cockpit" replace />} />
-          </Routes>
-        </Suspense>
+              <Route
+                path="/cockpit"
+                element={
+                  <CockpitPage
+                    state={state}
+                    canTrade={canTrade}
+                    onQuickPeek={handleQuickPeek}
+                    onOpenTrade={handleOpenTrade}
+                    onSync={handleSyncFull}
+                  />
+                }
+              />
+              <Route
+                path="/portfolio"
+                element={
+                  <PortfolioPage
+                    state={state}
+                    canTrade={canTrade}
+                    onQuickPeek={handleQuickPeek}
+                    onOpenTrade={handleOpenTrade}
+                    onSync={handleSyncFull}
+                  />
+                }
+              />
+              <Route
+                path="/research"
+                element={
+                  <ResearchPage
+                    state={state}
+                    canTrade={canTrade}
+                    onOpenTrade={handleOpenTrade}
+                    onSync={handleSyncFull}
+                  />
+                }
+              />
+              <Route
+                path="/research/:symbol"
+                element={
+                  <ResearchPage
+                    state={state}
+                    canTrade={canTrade}
+                    onOpenTrade={handleOpenTrade}
+                    onSync={handleSyncFull}
+                  />
+                }
+              />
+              <Route
+                path="/ledger"
+                element={
+                  <LedgerPage
+                    state={state}
+                    isDemo={isDemo}
+                    canTrade={canTrade}
+                    onQuickPeek={handleQuickPeek}
+                    onOpenTrade={handleOpenTrade}
+                    onSync={handleSyncFull}
+                  />
+                }
+              />
+              <Route
+                path="/radar"
+                element={
+                  <RadarPage
+                    state={state}
+                    canTrade={canTrade}
+                    onQuickPeek={handleQuickPeek}
+                    onOpenTrade={handleOpenTrade}
+                    onSync={handleSyncFull}
+                  />
+                }
+              />
+              <Route
+                path="/lab"
+                element={
+                  <LabPage
+                    state={state}
+                    isDemo={isDemo}
+                    canTrade={canTrade}
+                    onOpenTrade={handleOpenTrade}
+                  />
+                }
+              />
+              <Route
+                path="/ai"
+                element={
+                  <AiConnectPage
+                    session={session}
+                    state={state}
+                    isDemo={isDemo}
+                  />
+                }
+              />
+              <Route
+                path="/settings"
+                element={
+                  <SettingsPage
+                    session={session}
+                    state={state}
+                    isDemo={isDemo}
+                    sseConnected={sseConnected}
+                    onSync={handleSync}
+                    onExportCsv={handleExportCsv}
+                    onOpenImportCsv={handleOpenImportCsv}
+                    onLogout={handleLogoutClick}
+                  />
+                }
+              />
+              <Route path="*" element={<Navigate to="/cockpit" replace />} />
+            </Routes>
+          </Suspense>
+        </ErrorBoundary>
       </WorkstationShell>
 
       <Suspense fallback={null}>
@@ -593,7 +618,7 @@ export const App: React.FC = () => {
             isDemo={isDemo}
             canTrade={canTrade}
             isCsvMode={isCsvMode}
-            onSync={() => void handleSync('full')}
+            onSync={handleSyncFull}
             onExportCsv={handleExportCsv}
             onOpenImportCsv={handleOpenImportCsv}
             onOpenTrade={handleOpenTrade}

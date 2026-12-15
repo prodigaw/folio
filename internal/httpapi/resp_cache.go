@@ -3,14 +3,17 @@ package httpapi
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -24,16 +27,24 @@ type uncacheablePayload struct {
 
 const (
 	defaultRespCacheMaxEntries = 384
+	ownerRespCacheMaxBytes     = 24 << 20 // 24 MiB RAM budget
+	demoRespCacheMaxBytes      = 16 << 20 // 16 MiB RAM budget
+	respCacheMaxEntryBytes     = 2 << 20  // 2 MiB max single cached payload
 	respCacheMinGzipBytes      = 1024
+	respCacheDropRawThreshold  = 32 * 1024 // keep only pre-gzipped bytes above 32 KiB
+	respCacheSFTimeout         = 25 * time.Second
 )
 
 type respCacheEntry struct {
-	raw       []byte
-	gz        []byte
-	etag      string
-	version   int64
-	expiresAt time.Time
-	isOwner   bool
+	raw          []byte
+	gz           []byte
+	rawLen       int
+	byteSize     int
+	etag         string
+	version      int64
+	expiresAt    time.Time
+	lastUsedUnix atomic.Int64
+	isOwner      bool
 }
 
 func precompressGzip(raw []byte) []byte {
@@ -58,65 +69,125 @@ func precompressGzip(raw []byte) []byte {
 	return append([]byte(nil), out...)
 }
 
-// responseCache caches pre-marshaled JSON envelopes and their weak ETags in memory
-// for heavy read-only endpoints so repeat/conditional GETs avoid DB queries, recomputation,
-// and JSON re-serialization. Entries are strictly partitioned by identity mode in their key.
-type responseCache struct {
-	mu      sync.RWMutex
-	entries map[string]respCacheEntry
-	maxSize int
-	sf      singleflight.Group
+func gunzipBytes(gz []byte, expectedLen int) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	var buf bytes.Buffer
+	if expectedLen > 0 && expectedLen <= 32<<20 {
+		buf.Grow(expectedLen)
+	}
+	if _, err := io.Copy(&buf, io.LimitReader(gr, 32<<20)); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
-func newResponseCache(maxSize int) *responseCache {
+// responseCache caches pre-marshaled JSON envelopes and their weak ETags in memory
+// for heavy read-only endpoints so repeat/conditional GETs avoid DB queries, recomputation,
+// and JSON re-serialization. Entries are strictly partitioned by identity mode in their key
+// and bounded by both entry count and total byte size with LRU eviction.
+type responseCache struct {
+	mu         sync.RWMutex
+	entries    map[string]*respCacheEntry
+	maxSize    int
+	maxBytes   int
+	totalBytes int
+	sf         singleflight.Group
+}
+
+func newResponseCache(maxSize int, maxBytes ...int) *responseCache {
 	if maxSize <= 0 {
 		maxSize = defaultRespCacheMaxEntries
 	}
+	byteBudget := ownerRespCacheMaxBytes
+	if len(maxBytes) > 0 && maxBytes[0] > 0 {
+		byteBudget = maxBytes[0]
+	}
 	return &responseCache{
-		entries: make(map[string]respCacheEntry, 64),
-		maxSize: maxSize,
+		entries:  make(map[string]*respCacheEntry, 64),
+		maxSize:  maxSize,
+		maxBytes: byteBudget,
 	}
 }
 
-func (c *responseCache) Get(key string, version int64) (respCacheEntry, bool) {
+func (c *responseCache) Get(key string, version int64) (*respCacheEntry, bool) {
 	if c == nil {
-		return respCacheEntry{}, false
+		return nil, false
 	}
 	now := time.Now()
 	c.mu.RLock()
 	e, ok := c.entries[key]
 	c.mu.RUnlock()
 	if !ok || e.version != version || now.After(e.expiresAt) {
-		return respCacheEntry{}, false
+		return nil, false
 	}
+	e.lastUsedUnix.Store(now.UnixNano())
 	return e, true
 }
 
-func (c *responseCache) Set(key string, entry respCacheEntry) {
-	if c == nil {
+func (c *responseCache) Set(key string, ent *respCacheEntry) {
+	if c == nil || ent == nil {
 		return
 	}
+	if ent.rawLen == 0 {
+		ent.rawLen = len(ent.raw)
+	}
+	// Above 32 KiB, keep only the pre-gzipped payload (~70% RAM reduction on 1GB VPS)
+	// and decompress lazily only for rare non-gzip clients.
+	if len(ent.gz) > 0 && len(ent.raw) > respCacheDropRawThreshold {
+		ent.raw = nil
+	}
+	ent.byteSize = len(ent.raw) + len(ent.gz) + len(key) + len(ent.etag) + 128
+	if ent.byteSize > respCacheMaxEntryBytes {
+		return
+	}
+	now := time.Now()
+	ent.lastUsedUnix.Store(now.UnixNano())
+
 	c.mu.Lock()
-	if len(c.entries) >= c.maxSize {
-		now := time.Now()
-		for k, v := range c.entries {
-			if now.After(v.expiresAt) {
-				delete(c.entries, k)
-			}
-		}
-		if len(c.entries) >= c.maxSize {
-			// Still full: clear oldest half arbitrarily to bound memory strictly.
-			n := len(c.entries) / 2
-			for k := range c.entries {
-				delete(c.entries, k)
-				n--
-				if n <= 0 {
-					break
-				}
-			}
+	if prev, ok := c.entries[key]; ok {
+		c.totalBytes -= prev.byteSize
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
 		}
 	}
-	c.entries[key] = entry
+	// First sweep expired entries when approaching either entry or byte cap.
+	if len(c.entries) >= c.maxSize || c.totalBytes+ent.byteSize > c.maxBytes {
+		for k, v := range c.entries {
+			if now.After(v.expiresAt) {
+				c.totalBytes -= v.byteSize
+				delete(c.entries, k)
+			}
+		}
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
+		}
+	}
+	// Evict least-recently-used entries until both count and byte budget are satisfied.
+	for (len(c.entries) >= c.maxSize || c.totalBytes+ent.byteSize > c.maxBytes) && len(c.entries) > 0 {
+		var oldestKey string
+		var oldestUsed int64
+		for k, v := range c.entries {
+			u := v.lastUsedUnix.Load()
+			if oldestKey == "" || u < oldestUsed {
+				oldestKey = k
+				oldestUsed = u
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		c.totalBytes -= c.entries[oldestKey].byteSize
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
+		}
+		delete(c.entries, oldestKey)
+	}
+	c.entries[key] = ent
+	c.totalBytes += ent.byteSize
 	c.mu.Unlock()
 }
 
@@ -127,6 +198,7 @@ func (c *responseCache) InvalidateAll() {
 	}
 	c.mu.Lock()
 	clear(c.entries)
+	c.totalBytes = 0
 	c.mu.Unlock()
 }
 
@@ -138,8 +210,12 @@ func (c *responseCache) InvalidateOwner() {
 	c.mu.Lock()
 	for k, v := range c.entries {
 		if v.isOwner {
+			c.totalBytes -= v.byteSize
 			delete(c.entries, k)
 		}
+	}
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
 	}
 	c.mu.Unlock()
 }
@@ -162,21 +238,36 @@ func computeWeakETag(scope string, raw []byte) string {
 	return `W/"` + hex.EncodeToString(h.Sum(nil)[:12]) + `"`
 }
 
-func writePayloadMaybeGzip(w http.ResponseWriter, r *http.Request, raw, gz []byte) {
+func writePayloadMaybeGzip(w http.ResponseWriter, r *http.Request, raw, gz []byte, rawLen int) {
 	if r != nil && r.Method != http.MethodHead && len(gz) > 0 && acceptsEncoding(r, "gzip") {
 		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
 		ensureVaryAcceptEncoding(w)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(gz)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
-	if r == nil || r.Method != http.MethodHead {
-		_, _ = w.Write(raw)
+	if r != nil && r.Method == http.MethodHead {
+		if rawLen <= 0 {
+			rawLen = len(raw)
+		}
+		if rawLen > 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(rawLen))
+		}
+		w.WriteHeader(http.StatusOK)
+		return
 	}
+	if len(raw) == 0 && len(gz) > 0 {
+		if unzipped, err := gunzipBytes(gz, rawLen); err == nil {
+			raw = unzipped
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
-func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string, raw, gz []byte) {
+func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string, raw, gz []byte, rawLen int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
@@ -187,12 +278,19 @@ func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	writePayloadMaybeGzip(w, r, raw, gz)
+	writePayloadMaybeGzip(w, r, raw, gz, rawLen)
+}
+
+func (s *Server) detachedSFContext() (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if s != nil && s.bgCtx != nil {
+		base = s.bgCtx
+	}
+	return context.WithTimeout(base, respCacheSFTimeout)
 }
 
 // writeCachedEndpoint serves a private, identity-scoped, ETag-enabled JSON response backed by
-// Server.respCache. When warm and matching If-None-Match, it returns 304 Not Modified without
-// running computeFn or marshaling JSON, and serves pre-gzipped bytes directly on cache hit.
+// Server.respCache using the default portfolio CacheVersion.
 func (s *Server) writeCachedEndpoint(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -208,10 +306,32 @@ func (s *Server) writeCachedEndpoint(
 	if isOwner && s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
+	s.writeCachedEndpointVersioned(w, r, cacheKey, etagScope, ttl, ver, isOwner, skipCache, func(context.Context) (any, error) {
+		return computeFn()
+	}, onErr)
+}
+
+// writeCachedEndpointVersioned serves a private, identity-scoped, ETag-enabled JSON response
+// keyed by an explicit version generation (e.g., 0 for market data, LedgerVersion for tax lots,
+// PositionVersion for held-symbol insights, or CacheVersion for live mark-to-market views).
+// Shared singleflight calls execute under a detached bounded context so one disconnecting
+// caller never poisons sibling callers or caches degraded partial payloads.
+func (s *Server) writeCachedEndpointVersioned(
+	w http.ResponseWriter,
+	r *http.Request,
+	cacheKey string,
+	etagScope string,
+	ttl time.Duration,
+	ver int64,
+	isOwner bool,
+	skipCache bool,
+	computeFn func(ctx context.Context) (any, error),
+	onErr func(error),
+) {
 	cache := s.respCacheFor(isOwner)
 	if !skipCache && ttl > 0 && cache != nil {
 		if hit, ok := cache.Get(cacheKey, ver); ok {
-			writeCachedJSONResponse(w, r, hit.etag, hit.raw, hit.gz)
+			writeCachedJSONResponse(w, r, hit.etag, hit.raw, hit.gz, hit.rawLen)
 			return
 		}
 	}
@@ -219,12 +339,13 @@ func (s *Server) writeCachedEndpoint(
 	type computedResp struct {
 		raw       []byte
 		gz        []byte
+		rawLen    int
 		etag      string
 		cacheable bool
 		fallback  any
 	}
-	build := func() (computedResp, error) {
-		data, err := computeFn()
+	build := func(ctx context.Context) (computedResp, error) {
+		data, err := computeFn(ctx)
 		if err != nil {
 			return computedResp{}, err
 		}
@@ -240,42 +361,57 @@ func (s *Server) writeCachedEndpoint(
 		if marshalErr != nil {
 			return computedResp{fallback: data}, nil
 		}
+		rawLen := len(raw)
 		var etag string
 		var gz []byte
 		if cacheable {
 			etag = computeWeakETag(etagScope, raw)
 			gz = precompressGzip(raw)
-			cache.Set(cacheKey, respCacheEntry{
+			cache.Set(cacheKey, &respCacheEntry{
 				raw:       raw,
 				gz:        gz,
+				rawLen:    rawLen,
 				etag:      etag,
 				version:   ver,
 				expiresAt: time.Now().Add(ttl),
 				isOwner:   isOwner,
 			})
 		}
-		return computedResp{raw: raw, gz: gz, etag: etag, cacheable: cacheable}, nil
+		return computedResp{raw: raw, gz: gz, rawLen: rawLen, etag: etag, cacheable: cacheable}, nil
 	}
 
 	var res computedResp
 	var err error
 	if !skipCache && ttl > 0 && cache != nil {
 		sfKey := fmt.Sprintf("c:%d:%s", ver, cacheKey)
-		v, sfErr, shared := cache.sf.Do(sfKey, func() (any, error) {
+		ch := cache.sf.DoChan(sfKey, func() (any, error) {
 			if hit, ok := cache.Get(cacheKey, ver); ok {
-				return computedResp{raw: hit.raw, gz: hit.gz, etag: hit.etag, cacheable: true}, nil
+				return computedResp{raw: hit.raw, gz: hit.gz, rawLen: hit.rawLen, etag: hit.etag, cacheable: true}, nil
 			}
-			return build()
+			sfCtx, cancel := s.detachedSFContext()
+			defer cancel()
+			return build(sfCtx)
 		})
-		if sfErr != nil && shared && (r == nil || r.Context().Err() == nil) {
-			res, err = build()
-		} else if sfErr != nil {
-			err = sfErr
-		} else {
-			res = v.(computedResp)
+		var reqDone <-chan struct{}
+		if r != nil {
+			reqDone = r.Context().Done()
+		}
+		select {
+		case rslt := <-ch:
+			if rslt.Err != nil {
+				err = rslt.Err
+			} else {
+				res = rslt.Val.(computedResp)
+			}
+		case <-reqDone:
+			return
 		}
 	} else {
-		res, err = build()
+		reqCtx := context.Background()
+		if r != nil {
+			reqCtx = r.Context()
+		}
+		res, err = build(reqCtx)
 	}
 	if err != nil {
 		if onErr != nil {
@@ -283,17 +419,17 @@ func (s *Server) writeCachedEndpoint(
 		}
 		return
 	}
-	if res.raw == nil {
+	if res.raw == nil && len(res.gz) == 0 {
 		WriteOK(w, http.StatusOK, res.fallback)
 		return
 	}
 	if !res.cacheable {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		writePayloadMaybeGzip(w, r, res.raw, res.gz)
+		writePayloadMaybeGzip(w, r, res.raw, res.gz, res.rawLen)
 		return
 	}
-	writeCachedJSONResponse(w, r, res.etag, res.raw, res.gz)
+	writeCachedJSONResponse(w, r, res.etag, res.raw, res.gz, res.rawLen)
 }
 
 // writeServerCachedNoStoreEndpoint accelerates heavy endpoints (such as /api/v1/bootstrap and
@@ -313,12 +449,27 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 	if isOwner && s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, isOwner, func(context.Context) (any, error) {
+		return computeFn()
+	}, onErr)
+}
+
+func (s *Server) writeServerCachedNoStoreEndpointVersioned(
+	w http.ResponseWriter,
+	r *http.Request,
+	cacheKey string,
+	ttl time.Duration,
+	ver int64,
+	isOwner bool,
+	computeFn func(ctx context.Context) (any, error),
+	onErr func(error),
+) {
 	cache := s.respCacheFor(isOwner)
 	if ttl > 0 && cache != nil {
 		if hit, ok := cache.Get(cacheKey, ver); ok {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
-			writePayloadMaybeGzip(w, r, hit.raw, hit.gz)
+			writePayloadMaybeGzip(w, r, hit.raw, hit.gz, hit.rawLen)
 			return
 		}
 	}
@@ -326,10 +477,11 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 	type computedNoStore struct {
 		raw      []byte
 		gz       []byte
+		rawLen   int
 		fallback any
 	}
-	build := func() (computedNoStore, error) {
-		data, err := computeFn()
+	build := func(ctx context.Context) (computedNoStore, error) {
+		data, err := computeFn(ctx)
 		if err != nil {
 			return computedNoStore{}, err
 		}
@@ -345,39 +497,54 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 		if marshalErr != nil {
 			return computedNoStore{fallback: data}, nil
 		}
+		rawLen := len(raw)
 		var gz []byte
 		if cacheable {
 			gz = precompressGzip(raw)
-			cache.Set(cacheKey, respCacheEntry{
+			cache.Set(cacheKey, &respCacheEntry{
 				raw:       raw,
 				gz:        gz,
+				rawLen:    rawLen,
 				version:   ver,
 				expiresAt: time.Now().Add(ttl),
 				isOwner:   isOwner,
 			})
 		}
-		return computedNoStore{raw: raw, gz: gz}, nil
+		return computedNoStore{raw: raw, gz: gz, rawLen: rawLen}, nil
 	}
 
 	var res computedNoStore
 	var err error
 	if ttl > 0 && cache != nil {
 		sfKey := fmt.Sprintf("ns:%d:%s", ver, cacheKey)
-		v, sfErr, shared := cache.sf.Do(sfKey, func() (any, error) {
+		ch := cache.sf.DoChan(sfKey, func() (any, error) {
 			if hit, ok := cache.Get(cacheKey, ver); ok {
-				return computedNoStore{raw: hit.raw, gz: hit.gz}, nil
+				return computedNoStore{raw: hit.raw, gz: hit.gz, rawLen: hit.rawLen}, nil
 			}
-			return build()
+			sfCtx, cancel := s.detachedSFContext()
+			defer cancel()
+			return build(sfCtx)
 		})
-		if sfErr != nil && shared && (r == nil || r.Context().Err() == nil) {
-			res, err = build()
-		} else if sfErr != nil {
-			err = sfErr
-		} else {
-			res = v.(computedNoStore)
+		var reqDone <-chan struct{}
+		if r != nil {
+			reqDone = r.Context().Done()
+		}
+		select {
+		case rslt := <-ch:
+			if rslt.Err != nil {
+				err = rslt.Err
+			} else {
+				res = rslt.Val.(computedNoStore)
+			}
+		case <-reqDone:
+			return
 		}
 	} else {
-		res, err = build()
+		reqCtx := context.Background()
+		if r != nil {
+			reqCtx = r.Context()
+		}
+		res, err = build(reqCtx)
 	}
 	if err != nil {
 		if onErr != nil {
@@ -385,13 +552,13 @@ func (s *Server) writeServerCachedNoStoreEndpoint(
 		}
 		return
 	}
-	if res.raw == nil {
+	if res.raw == nil && len(res.gz) == 0 {
 		WriteOK(w, http.StatusOK, res.fallback)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	writePayloadMaybeGzip(w, r, res.raw, res.gz)
+	writePayloadMaybeGzip(w, r, res.raw, res.gz, res.rawLen)
 }
 
 func (s *Server) invalidateOwnerRespCache() {

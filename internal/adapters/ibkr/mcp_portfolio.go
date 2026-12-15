@@ -11,7 +11,10 @@ import (
 	"folio/internal/broker"
 	"folio/internal/domain"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
+
+const ibkrFlowTypeCacheTTL = 5 * time.Minute
 
 func (c *Client) fetchFlowTypeMCP(ctx context.Context) (string, error) {
 	raw, err := c.callMCPTool(ctx, "get_flow_type", nil)
@@ -24,7 +27,25 @@ func (c *Client) fetchFlowTypeMCP(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(out.FlowType), nil
+	ft := strings.TrimSpace(out.FlowType)
+	if ft != "" {
+		c.flowMu.Lock()
+		c.flowTypeCache = ft
+		c.flowTypeAt = time.Now()
+		c.flowMu.Unlock()
+	}
+	return ft, nil
+}
+
+func (c *Client) cachedFlowTypeMCP(ctx context.Context) (string, error) {
+	c.flowMu.RLock()
+	if c.flowTypeCache != "" && time.Since(c.flowTypeAt) < ibkrFlowTypeCacheTTL {
+		ft := c.flowTypeCache
+		c.flowMu.RUnlock()
+		return ft, nil
+	}
+	c.flowMu.RUnlock()
+	return c.fetchFlowTypeMCP(ctx)
 }
 
 func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult, error) {
@@ -39,9 +60,26 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 	}
 	usdOnly := len(curFilter) == 1 && curFilter["USD"]
 
-	sumRaw, err := c.callMCPTool(ctx, "get_account_summary", nil)
-	if err != nil {
-		return res, err
+	// Run all 3 independent MCP portfolio RPCs concurrently (cutting ~3x round-trip latency).
+	var sumRaw, balRaw, posRaw json.RawMessage
+	var sumErr, balErr, posErr error
+	var g errgroup.Group
+	g.Go(func() error {
+		sumRaw, sumErr = c.callMCPTool(ctx, "get_account_summary", nil)
+		return nil
+	})
+	g.Go(func() error {
+		balRaw, balErr = c.callMCPTool(ctx, "get_account_balances", nil)
+		return nil
+	})
+	g.Go(func() error {
+		posRaw, posErr = c.callMCPTool(ctx, "get_account_positions", nil)
+		return nil
+	})
+	_ = g.Wait()
+
+	if sumErr != nil {
+		return res, sumErr
 	}
 	var sum struct {
 		Currency           string  `json:"currency"`
@@ -67,7 +105,7 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 	cashCur := baseCur
 	foundUSDRow := false
 
-	if balRaw, bErr := c.callMCPTool(ctx, "get_account_balances", nil); bErr == nil {
+	if balErr == nil {
 		var bal struct {
 			Balances []struct {
 				Currency            string  `json:"currency"`
@@ -151,9 +189,8 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 	}}
 
-	posRaw, err := c.callMCPTool(ctx, "get_account_positions", nil)
-	if err != nil {
-		return res, err
+	if posErr != nil {
+		return res, posErr
 	}
 	var posResp struct {
 		Positions []struct {

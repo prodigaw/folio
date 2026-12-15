@@ -76,7 +76,8 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 	succeeded := 0
 	errs := []string{}
 
-	for _, pair := range [][2]string{{"gain", "DESCENDING"}, {"loss", "ASCENDING"}} {
+	pairs := [][2]string{{"gain", "DESCENDING"}, {"loss", "ASCENDING"}}
+	for idx, pair := range pairs {
 		if ctx.Err() != nil {
 			break
 		}
@@ -110,12 +111,14 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 				})
 			}
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(550 * time.Millisecond):
-		}
-		if ctx.Err() != nil {
-			break
+		if idx < len(pairs)-1 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(550 * time.Millisecond):
+			}
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
 

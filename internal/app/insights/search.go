@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
 	"folio/internal/domain"
+	"folio/internal/netx"
 )
 
 const (
@@ -25,12 +27,9 @@ type searchCacheEntry struct {
 
 var eastmoneyHTTP = &http.Client{
 	Timeout: 2500 * time.Millisecond,
-	Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-		},
-	},
+	Transport: netx.NewTransport(&tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}, nil),
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
@@ -200,7 +199,7 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 	// Only attach LastPrice / DayChangePct if the cached quote is fresh so sold/stale symbols never display outdated prices.
 	if !isDemo && s.store != nil {
 		_, dbTTL := s.quoteTTLs()
-		if quotesMap, err := s.store.GetQuotes(ctx); err == nil {
+		if quotesMap, err := s.store.GetQuotesLite(ctx); err == nil {
 			for sym, qt := range quotesMap {
 				var aliases []string
 				if cat, ok := domain.LookupCatalogEntry(sym); ok {
@@ -345,72 +344,93 @@ func (s *Service) fetchRemoteUSMatches(ctx context.Context, query string) []doma
 	}
 	s.mu.RUnlock()
 
-	rctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-	defer cancel()
+	ch := s.searchSF.DoChan(key, func() (any, error) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2500*time.Millisecond)
+		defer cancel()
 
-	var results []domain.SearchResult
-	seen := map[string]bool{}
-	add := func(it domain.SearchResult) {
-		sym, err := domain.ValidateSymbol(it.Symbol)
-		if err != nil || seen[sym] {
-			return
-		}
-		seen[sym] = true
-		it.Symbol = sym
-		results = append(results, it)
-	}
-
-	anySucceeded := false
-
-	// Primary: Moomoo official first-party bilingual search-quote (strictly US Stocks & ETFs)
-	if s.moomooCli != nil && s.moomooCli.Enabled() {
-		if hits, err := s.moomooCli.SearchQuote(rctx, query, 25); err == nil {
-			anySucceeded = true
-			for _, h := range hits {
-				add(domain.SearchResult{
-					Symbol:    h.Symbol,
-					Name:      h.Name,
-					CNName:    h.CNName,
-					AssetType: h.AssetType,
-					Exchange:  "US",
-					Source:    "moomoo",
-				})
+		var results []domain.SearchResult
+		seen := map[string]bool{}
+		add := func(it domain.SearchResult) {
+			sym, err := domain.ValidateSymbol(it.Symbol)
+			if err != nil || seen[sym] {
+				return
 			}
+			seen[sym] = true
+			it.Symbol = sym
+			results = append(results, it)
 		}
-	}
 
-	// Secondary / Fallback: Eastmoney US-only Chinese/Pinyin suggest (MktNum 105=NASDAQ, 106=NYSE, 107=US ETF/AMEX)
-	if len(results) < 6 {
-		if emHits, ok := fetchEastmoneyUSSuggest(rctx, query, 20); ok {
-			anySucceeded = true
-			for _, h := range emHits {
-				add(h)
-			}
-		}
-	}
+		anySucceeded := false
 
-	if ctx.Err() == nil && rctx.Err() == nil && anySucceeded {
-		s.mu.Lock()
-		if s.searchCache == nil {
-			s.searchCache = map[string]searchCacheEntry{}
-		}
-		if len(s.searchCache) >= searchCacheMax {
-			// Evict expired or oldest quarter
-			now := time.Now()
-			for k, v := range s.searchCache {
-				if now.Sub(v.at) > searchCacheTTL {
-					delete(s.searchCache, k)
+		// Primary: Moomoo official first-party bilingual search-quote (strictly US Stocks & ETFs)
+		if s.moomooCli != nil && s.moomooCli.Enabled() {
+			if hits, err := s.moomooCli.SearchQuote(rctx, query, 25); err == nil {
+				anySucceeded = true
+				for _, h := range hits {
+					add(domain.SearchResult{
+						Symbol:    h.Symbol,
+						Name:      h.Name,
+						CNName:    h.CNName,
+						AssetType: h.AssetType,
+						Exchange:  "US",
+						Source:    "moomoo",
+					})
 				}
 			}
-			if len(s.searchCache) >= searchCacheMax {
-				s.searchCache = map[string]searchCacheEntry{}
+		}
+
+		// Secondary / Fallback: Eastmoney US-only Chinese/Pinyin suggest (MktNum 105=NASDAQ, 106=NYSE, 107=US ETF/AMEX)
+		if len(results) < 6 {
+			if emHits, ok := fetchEastmoneyUSSuggest(rctx, query, 20); ok {
+				anySucceeded = true
+				for _, h := range emHits {
+					add(h)
+				}
 			}
 		}
-		s.searchCache[key] = searchCacheEntry{at: time.Now(), items: results}
-		s.mu.Unlock()
-	}
 
-	return results
+		if rctx.Err() == nil && anySucceeded {
+			s.mu.Lock()
+			if s.searchCache == nil {
+				s.searchCache = map[string]searchCacheEntry{}
+			}
+			if _, exists := s.searchCache[key]; !exists && len(s.searchCache) >= searchCacheMax {
+				now := time.Now()
+				for k, v := range s.searchCache {
+					if now.Sub(v.at) > searchCacheTTL {
+						delete(s.searchCache, k)
+					}
+				}
+				if len(s.searchCache) >= searchCacheMax {
+					type kv struct {
+						k  string
+						at time.Time
+					}
+					all := make([]kv, 0, len(s.searchCache))
+					for k, v := range s.searchCache {
+						all = append(all, kv{k: k, at: v.at})
+					}
+					sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+					drop := max(1, len(all)/4)
+					for i := 0; i < drop; i++ {
+						delete(s.searchCache, all[i].k)
+					}
+				}
+			}
+			s.searchCache[key] = searchCacheEntry{at: time.Now(), items: results}
+			s.mu.Unlock()
+		}
+		return results, nil
+	})
+	select {
+	case res := <-ch:
+		if items, ok := res.Val.([]domain.SearchResult); ok {
+			return append([]domain.SearchResult(nil), items...)
+		}
+		return nil
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 func fetchEastmoneyUSSuggest(ctx context.Context, query string, count int) ([]domain.SearchResult, bool) {

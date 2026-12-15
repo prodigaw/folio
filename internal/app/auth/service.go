@@ -45,6 +45,16 @@ type mfaChallenge struct {
 	inFlight     bool
 }
 
+type cachedSession struct {
+	rec      sqlite.SessionRecord
+	cachedAt time.Time
+}
+
+const (
+	sessionCacheTTL = 15 * time.Second
+	sessionCacheMax = 64
+)
+
 type Service struct {
 	cfgMgr            *config.Manager
 	store             *sqlite.Store
@@ -56,6 +66,8 @@ type Service struct {
 	keys              *security.KeyRing
 	mfaMu             sync.Mutex
 	challenges        map[string]*mfaChallenge
+	sessMu            sync.RWMutex
+	sessCache         map[string]cachedSession
 }
 
 func NewService(cfgMgr *config.Manager, store *sqlite.Store) *Service {
@@ -70,7 +82,61 @@ func NewService(cfgMgr *config.Manager, store *sqlite.Store) *Service {
 		kdfSem:            make(chan struct{}, 2),
 		keys:              security.NewEphemeralKeyRing(),
 		challenges:        map[string]*mfaChallenge{},
+		sessCache:         map[string]cachedSession{},
 	}
+}
+
+func (s *Service) invalidateSessionCache(tokenHash string) {
+	s.sessMu.Lock()
+	if tokenHash == "" {
+		clear(s.sessCache)
+	} else {
+		delete(s.sessCache, tokenHash)
+	}
+	s.sessMu.Unlock()
+}
+
+func (s *Service) invalidateOtherSessionCache(keepTokenHash string) {
+	s.sessMu.Lock()
+	for k := range s.sessCache {
+		if k != keepTokenHash {
+			delete(s.sessCache, k)
+		}
+	}
+	s.sessMu.Unlock()
+}
+
+func (s *Service) lookupActiveSession(ctx context.Context, th string) (sqlite.SessionRecord, bool, error) {
+	now := time.Now().UTC()
+	s.sessMu.RLock()
+	if ent, ok := s.sessCache[th]; ok && now.Sub(ent.cachedAt) < sessionCacheTTL {
+		s.sessMu.RUnlock()
+		if !ent.rec.ExpiresAt.IsZero() && now.After(ent.rec.ExpiresAt) {
+			s.invalidateSessionCache(th)
+			return sqlite.SessionRecord{}, false, nil
+		}
+		return ent.rec, true, nil
+	}
+	s.sessMu.RUnlock()
+
+	rec, ok, err := s.store.FindActiveSession(ctx, th)
+	if err != nil || !ok {
+		return sqlite.SessionRecord{}, false, err
+	}
+	s.sessMu.Lock()
+	if len(s.sessCache) >= sessionCacheMax {
+		for k, v := range s.sessCache {
+			if now.Sub(v.cachedAt) >= sessionCacheTTL {
+				delete(s.sessCache, k)
+			}
+		}
+		if len(s.sessCache) >= sessionCacheMax {
+			clear(s.sessCache)
+		}
+	}
+	s.sessCache[th] = cachedSession{rec: rec, cachedAt: now}
+	s.sessMu.Unlock()
+	return rec, true, nil
 }
 
 func (s *Service) acquireKDF(ctx context.Context) (func(), error) {
@@ -106,7 +172,7 @@ func (s *Service) AttachKeyRing(keys *security.KeyRing) {
 }
 
 func (s *Service) AuthEnabled() bool {
-	return s.cfgMgr.Current().Web.AuthEnabled()
+	return s.cfgMgr.Snapshot().Web.AuthEnabled()
 }
 
 func (s *Service) ClientIP(r *http.Request) string {
@@ -115,7 +181,7 @@ func (s *Service) ClientIP(r *http.Request) string {
 
 // ResolveRequest evaluates the request authentication status cleanly.
 func (s *Service) ResolveRequest(ctx context.Context, r *http.Request) Identity {
-	wcfg := s.cfgMgr.Current().Web
+	wcfg := s.cfgMgr.Snapshot().Web
 	if !wcfg.AuthEnabled() {
 		return Identity{
 			Mode:        ModeLocal,
@@ -128,7 +194,7 @@ func (s *Service) ResolveRequest(ctx context.Context, r *http.Request) Identity 
 	rawToken, hasHint := extractToken(r)
 	if rawToken != "" {
 		th := security.HashToken(rawToken)
-		if rec, ok, err := s.store.FindActiveSession(ctx, th); err == nil && ok {
+		if rec, ok, err := s.lookupActiveSession(ctx, th); err == nil && ok {
 			if strings.EqualFold(strings.TrimSpace(rec.Username), strings.TrimSpace(wcfg.AuthUser)) {
 				return Identity{
 					Mode:        ModeOwner,
@@ -142,6 +208,7 @@ func (s *Service) ResolveRequest(ctx context.Context, r *http.Request) Identity 
 				}
 			}
 			_ = s.store.RevokeSession(ctx, th)
+			s.invalidateSessionCache(th)
 		}
 	}
 
@@ -712,6 +779,13 @@ func (s *Service) ConfirmMFAEnable(ctx context.Context, r *http.Request, usernam
 	if u == "" {
 		u = strings.ToLower(strings.TrimSpace(wcfg.AuthUser))
 	}
+	acctKey := "mfa:" + u
+	finishAcct, acctAllowed, acctRetry := s.mfaAccountLimiter.TryBeginAttempt(acctKey)
+	if !acctAllowed {
+		return MFAEnableResult{}, &AuthError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "操作失败次数过多，请稍后再试", RetryAfter: acctRetry}
+	}
+	defer finishAcct(false)
+
 	releaseKDF, kdfErr := s.acquireKDF(ctx)
 	if kdfErr != nil {
 		return MFAEnableResult{}, kdfErr
@@ -720,6 +794,7 @@ func (s *Service) ConfirmMFAEnable(ctx context.Context, r *http.Request, usernam
 	releaseKDF()
 	if !credOK {
 		finishIP(true)
+		finishAcct(true)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "启用 MFA 密码校验失败", map[string]any{"user": u, "ip": ip})
 		return MFAEnableResult{}, &AuthError{
 			Status:  http.StatusUnauthorized,
@@ -752,6 +827,7 @@ func (s *Service) ConfirmMFAEnable(ctx context.Context, r *http.Request, usernam
 	step, matched := security.VerifyTOTP(string(secretBytes), code, time.Now().UTC(), 1)
 	if !matched {
 		finishIP(true)
+		finishAcct(true)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "启用 MFA 动态验证码校验失败", map[string]any{"user": u, "ip": ip})
 		return MFAEnableResult{}, &AuthError{
 			Status:  http.StatusUnauthorized,
@@ -770,9 +846,12 @@ func (s *Service) ConfirmMFAEnable(ctx context.Context, r *http.Request, usernam
 		return MFAEnableResult{}, err
 	}
 	finishIP(false)
+	finishAcct(false)
 	s.limiter.Clear(ip)
+	s.mfaAccountLimiter.Clear(acctKey)
 	if currentTokenHash != "" {
 		_ = s.store.RevokeOtherSessions(ctx, currentTokenHash)
+		s.invalidateOtherSessionCache(currentTokenHash)
 	}
 	s.store.AddSystemEvent(ctx, "info", "auth", "已启用管理员 TOTP 双因素认证 (MFA) 并吊销其他设备会话", map[string]any{"user": u})
 	return MFAEnableResult{
@@ -804,6 +883,13 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, r *http.Request, 
 	if u == "" {
 		u = strings.ToLower(strings.TrimSpace(wcfg.AuthUser))
 	}
+	acctKey := "mfa:" + u
+	finishAcct, acctAllowed, acctRetry := s.mfaAccountLimiter.TryBeginAttempt(acctKey)
+	if !acctAllowed {
+		return nil, &AuthError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "操作失败次数过多，请稍后再试", RetryAfter: acctRetry}
+	}
+	defer finishAcct(false)
+
 	releaseKDF, kdfErr := s.acquireKDF(ctx)
 	if kdfErr != nil {
 		return nil, kdfErr
@@ -812,11 +898,13 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, r *http.Request, 
 	releaseKDF()
 	if !credOK {
 		finishIP(true)
+		finishAcct(true)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "重置 MFA 恢复码密码校验失败", map[string]any{"user": u, "ip": ip})
 		return nil, &AuthError{Status: http.StatusUnauthorized, Code: "invalid_password", Message: "当前管理员密码错误"}
 	}
 	if _, _, err := s.verifyUserMFACode(ctx, u, code, false); err != nil {
 		finishIP(true)
+		finishAcct(true)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "重置 MFA 恢复码动态验证码校验失败", map[string]any{"user": u, "ip": ip})
 		return nil, err
 	}
@@ -828,7 +916,9 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, r *http.Request, 
 		return nil, err
 	}
 	finishIP(false)
+	finishAcct(false)
 	s.limiter.Clear(ip)
+	s.mfaAccountLimiter.Clear(acctKey)
 	s.store.AddSystemEvent(ctx, "info", "auth", "已重新生成 8 枚 MFA 一次性恢复码（旧恢复码已作废）", map[string]any{"user": u})
 	return plainCodes, nil
 }
@@ -855,6 +945,13 @@ func (s *Service) DisableMFA(ctx context.Context, r *http.Request, username, cur
 	if u == "" {
 		u = strings.ToLower(strings.TrimSpace(wcfg.AuthUser))
 	}
+	acctKey := "mfa:" + u
+	finishAcct, acctAllowed, acctRetry := s.mfaAccountLimiter.TryBeginAttempt(acctKey)
+	if !acctAllowed {
+		return &AuthError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "操作失败次数过多，请稍后再试", RetryAfter: acctRetry}
+	}
+	defer finishAcct(false)
+
 	releaseKDF, kdfErr := s.acquireKDF(ctx)
 	if kdfErr != nil {
 		return kdfErr
@@ -863,11 +960,13 @@ func (s *Service) DisableMFA(ctx context.Context, r *http.Request, username, cur
 	releaseKDF()
 	if !credOK {
 		finishIP(true)
+		finishAcct(true)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "关闭 MFA 密码校验失败", map[string]any{"user": u, "ip": ip})
 		return &AuthError{Status: http.StatusUnauthorized, Code: "invalid_password", Message: "当前管理员密码错误"}
 	}
 	if _, _, err := s.verifyUserMFACode(ctx, u, code, true); err != nil {
 		finishIP(true)
+		finishAcct(true)
 		s.store.AddSystemEvent(ctx, "warn", "auth", "关闭 MFA 验证码校验失败", map[string]any{"user": u, "ip": ip})
 		return err
 	}
@@ -875,7 +974,9 @@ func (s *Service) DisableMFA(ctx context.Context, r *http.Request, username, cur
 		return err
 	}
 	finishIP(false)
+	finishAcct(false)
 	s.limiter.Clear(ip)
+	s.mfaAccountLimiter.Clear(acctKey)
 	s.mfaMu.Lock()
 	for k, ch := range s.challenges {
 		if strings.EqualFold(ch.Username, u) {
@@ -885,6 +986,7 @@ func (s *Service) DisableMFA(ctx context.Context, r *http.Request, username, cur
 	s.mfaMu.Unlock()
 	if currentTokenHash != "" {
 		_ = s.store.RevokeOtherSessions(ctx, currentTokenHash)
+		s.invalidateOtherSessionCache(currentTokenHash)
 	}
 	s.store.AddSystemEvent(ctx, "warn", "auth", "已关闭管理员双因素认证 (MFA)", map[string]any{"user": u})
 	return nil
@@ -893,7 +995,9 @@ func (s *Service) DisableMFA(ctx context.Context, r *http.Request, username, cur
 // Logout immediately revokes all session tokens carried on the request server-side!
 func (s *Service) Logout(ctx context.Context, r *http.Request) {
 	for _, raw := range extractAllTokens(r) {
-		_ = s.store.RevokeSession(ctx, security.HashToken(raw))
+		th := security.HashToken(raw)
+		_ = s.store.RevokeSession(ctx, th)
+		s.invalidateSessionCache(th)
 	}
 }
 

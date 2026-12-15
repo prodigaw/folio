@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"folio/internal/netx"
 	"folio/internal/security"
 	"golang.org/x/sync/singleflight"
 )
@@ -84,12 +85,9 @@ func NewClient() *Client {
 	}
 	c.httpCli = &http.Client{
 		Timeout: 20 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12,
-			},
-		},
+		Transport: netx.NewTransport(&tls.Config{
+			MinVersion: tls.VersionTLS12,
+		}, nil),
 		CheckRedirect: c.checkRedirect,
 	}
 	return c
@@ -297,7 +295,7 @@ func (c *Client) ensureTickerIndex(ctx context.Context) error {
 		return nil
 	}
 
-	_, err, _ := c.sf.Do("ticker_index", func() (any, error) {
+	ch := c.sf.DoChan("ticker_index", func() (any, error) {
 		c.mu.Lock()
 		if len(c.cikBySymbol) > 0 && time.Since(c.cikLoadedAt) < tickerMapTTL {
 			c.mu.Unlock()
@@ -305,7 +303,9 @@ func (c *Client) ensureTickerIndex(ctx context.Context) error {
 		}
 		c.mu.Unlock()
 
-		body, err := c.getJSON(ctx, c.tickersURL)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
+		body, err := c.getJSON(fetchCtx, c.tickersURL)
 		if err != nil {
 			c.mu.Lock()
 			hasStale := len(c.cikBySymbol) > 0
@@ -402,7 +402,12 @@ func (c *Client) ensureTickerIndex(ctx context.Context) error {
 		c.mu.Unlock()
 		return nil, nil
 	})
-	return err
+	select {
+	case res := <-ch:
+		return res.Err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *Client) resolveCIK(ctx context.Context, sym string) (string, error) {
@@ -554,9 +559,12 @@ func (c *Client) getBytes(ctx context.Context, targetURL, accept string, maxByte
 	if maxBytes <= 0 {
 		maxBytes = 8 << 20
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("SEC response exceeds %d byte limit", maxBytes)
 	}
 	return body, nil
 }

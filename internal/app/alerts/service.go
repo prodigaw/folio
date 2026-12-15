@@ -45,20 +45,22 @@ var ValidChannels = map[string]bool{
 }
 
 type Service struct {
-	store   *sqlite.Store
-	hub     *stream.Hub
-	metrics *metrics.Collector
-	httpCli *http.Client
-	keys    *security.KeyRing
-	evalMu  sync.Mutex
+	store      *sqlite.Store
+	hub        *stream.Hub
+	metrics    *metrics.Collector
+	httpCli    *http.Client
+	keys       *security.KeyRing
+	evalMu     sync.Mutex
+	webhookSem chan struct{}
 }
 
 func NewService(store *sqlite.Store, hub *stream.Hub, m *metrics.Collector) *Service {
 	return &Service{
-		store:   store,
-		hub:     hub,
-		metrics: m,
-		httpCli: security.NewSSRFProtectedHTTPClient(8 * time.Second),
+		store:      store,
+		hub:        hub,
+		metrics:    m,
+		httpCli:    security.NewSSRFProtectedHTTPClient(8 * time.Second),
+		webhookSem: make(chan struct{}, 4),
 	}
 }
 
@@ -303,35 +305,66 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 	}
 	s.evalMu.Unlock()
 
+	type webhookJob struct {
+		evID int64
+		rule sqlite.AlertRuleRecord
+		msg  string
+		val  float64
+	}
+	var jobs []webhookJob
 	triggered := make([]sqlite.AlertEventRecord, 0, len(pending))
 	for _, pfItem := range pending {
 		r := pfItem.rule
-		deliv := true
-		errMsg := ""
-		if r.Channel != "in_app" && strings.TrimSpace(r.WebhookURL) != "" {
-			if err := s.dispatchWebhook(ctx, r, pfItem.msg, pfItem.val); err != nil {
-				deliv = false
-				errMsg = sanitizeWebhookErr(err)
-			}
-		}
+		hasWebhook := r.Channel != "in_app" && strings.TrimSpace(r.WebhookURL) != ""
 
+		// Always persist alert event + system log + broadcast owner SSE immediately
+		// so slow or unreachable external webhooks never block in-app notifications.
 		ev := sqlite.AlertEventRecord{
 			RuleID:         r.ID,
 			Symbol:         r.Symbol,
 			Kind:           r.Kind,
 			Message:        pfItem.msg,
 			TriggeredValue: pfItem.val,
-			Delivered:      deliv,
-			Error:          errMsg,
+			Delivered:      !hasWebhook,
+			Error:          "",
 			CreatedAt:      nowISO,
 		}
-		_ = s.store.RecordAlertEvent(ctx, ev)
+		evID, recErr := s.store.RecordAlertEventReturningID(ctx, ev)
+		if recErr == nil {
+			ev.ID = evID
+		}
 		s.store.AddSystemEvent(ctx, "warn", "alert", pfItem.msg, map[string]any{"rule_id": r.ID, "symbol": r.Symbol, "value": pfItem.val})
 		s.metrics.RecordAlertTriggered()
 		if s.hub != nil {
 			s.hub.BroadcastOwner("alert_triggered", ev)
 		}
 		triggered = append(triggered, ev)
+		if hasWebhook {
+			jobs = append(jobs, webhookJob{evID: evID, rule: r, msg: pfItem.msg, val: pfItem.val})
+		}
+	}
+
+	if len(jobs) > 0 {
+		for _, job := range jobs {
+			job := job
+			go func() {
+				s.webhookSem <- struct{}{}
+				defer func() { <-s.webhookSem }()
+				wCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+				defer cancel()
+				deliv := true
+				errMsg := ""
+				if err := s.dispatchWebhook(wCtx, job.rule, job.msg, job.val); err != nil {
+					deliv = false
+					errMsg = sanitizeWebhookErr(err)
+				}
+				uCtx, uCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer uCancel()
+				if err := s.store.UpdateAlertEventDelivery(uCtx, job.evID, deliv, errMsg); err != nil {
+					slog.Warn("update alert webhook delivery failed", "event_id", job.evID, "err", err)
+				}
+			}()
+		}
 	}
 	return triggered, nil
 }

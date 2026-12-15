@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Columns3, RotateCcw } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { isTopOverlayToken, popOverlayToken, pushOverlayToken } from './primitives/overlayCore';
 
 export interface DataTableColumnOption<K extends string = string> {
   key: K;
@@ -182,7 +183,11 @@ export function ColumnVisibilityMenu<K extends string>({
     const placeAbove = spaceBelow < estH && rect.top > estH;
     const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
     const top = placeAbove ? Math.max(8, rect.top - 6) : Math.min(window.innerHeight - 16, rect.bottom + 6);
-    setCoords({ top, left, placeAbove });
+    setCoords((prev) =>
+      prev && prev.top === top && prev.left === left && prev.placeAbove === placeAbove
+        ? prev
+        : { top, left, placeAbove }
+    );
   }, [columns.length]);
 
   useLayoutEffect(() => {
@@ -191,6 +196,15 @@ export function ColumnVisibilityMenu<K extends string>({
 
   useEffect(() => {
     if (!open) return;
+    const token = pushOverlayToken('column-menu');
+    let scrollRaf: number | null = null;
+    const schedulePos = () => {
+      if (scrollRaf !== null) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = null;
+        updatePos();
+      });
+    };
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -198,20 +212,45 @@ export function ColumnVisibilityMenu<K extends string>({
       setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isTopOverlayToken(token)) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         setOpen(false);
         triggerRef.current?.focus();
+        return;
+      }
+      if (e.key === 'Tab') {
+        setOpen(false);
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        const items = menuRef.current
+          ? Array.from(menuRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]:not([disabled])'))
+          : [];
+        if (items.length === 0) return;
+        e.preventDefault();
+        const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        let nextIdx: number;
+        if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = items.length - 1;
+        else if (e.key === 'ArrowDown') nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+        else nextIdx = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+        items[nextIdx]?.focus();
       }
     };
     window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('resize', updatePos);
-    window.addEventListener('scroll', updatePos, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', schedulePos);
+    window.addEventListener('scroll', schedulePos, true);
     return () => {
+      popOverlayToken(token);
+      if (scrollRaf !== null) window.cancelAnimationFrame(scrollRaf);
       window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('resize', updatePos);
-      window.removeEventListener('scroll', updatePos, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', schedulePos);
+      window.removeEventListener('scroll', schedulePos, true);
     };
   }, [open, updatePos]);
 
@@ -223,6 +262,7 @@ export function ColumnVisibilityMenu<K extends string>({
         ref={triggerRef}
         type="button"
         aria-label={ariaLabel}
+        aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         data-testid="desktop-column-picker-btn"

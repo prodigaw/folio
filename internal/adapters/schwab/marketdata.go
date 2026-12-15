@@ -12,6 +12,7 @@ import (
 
 	"folio/internal/domain"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
 
 var (
@@ -91,126 +92,152 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 		}
 	}
 
-	var firstErr error
+	var chunks [][]string
 	for i := 0; i < len(clean); i += 50 {
 		end := i + 50
 		if end > len(clean) {
 			end = len(clean)
 		}
-		chunk := clean[i:end]
-		q := url.Values{
-			"symbols":    {strings.Join(chunk, ",")},
-			"fields":     {"quote,fundamental,extended,reference,regular"},
-			"indicative": {"false"},
+		chunks = append(chunks, clean[i:end])
+	}
+	if len(chunks) == 0 {
+		return out, nil
+	}
+
+	type chunkRes struct {
+		quotes map[string]domain.Quote
+		err    error
+	}
+	results := make([]chunkRes, len(chunks))
+	g := new(errgroup.Group)
+	g.SetLimit(3)
+	for idx, chunk := range chunks {
+		idx, chunk := idx, chunk
+		g.Go(func() error {
+			q := url.Values{
+				"symbols":    {strings.Join(chunk, ",")},
+				"fields":     {"quote,fundamental,extended,reference,regular"},
+				"indicative": {"false"},
+			}
+			b, _, err := c.doJSON(ctx, http.MethodGet, "/marketdata/v1/quotes", q, nil, true)
+			if err != nil {
+				results[idx].err = err
+				return nil
+			}
+			var raw map[string]map[string]any
+			if err := json.Unmarshal(b, &raw); err != nil {
+				results[idx].err = err
+				return nil
+			}
+			nowTime := c.nowUTC()
+			nowISO := nowTime.Format(time.RFC3339)
+			clock := getSchwabMarketClock()
+			local := make(map[string]domain.Quote, len(raw))
+			for symKey, item := range raw {
+				sym := strings.ToUpper(symKey)
+				qSec, _ := item["quote"].(map[string]any)
+				extSec, _ := item["extended"].(map[string]any)
+				regSec, _ := item["regular"].(map[string]any)
+				refSec, _ := item["reference"].(map[string]any)
+				fundSec, _ := item["fundamental"].(map[string]any)
+
+				lastD := firstPresent(qSec, "lastPrice", "mark")
+				if lastD.IsZero() {
+					lastD = firstPresent(regSec, "regularMarketLastPrice")
+				}
+				prevD := firstPresent(qSec, "closePrice", "prevClose")
+				netChgD := firstPresent(qSec, "netChange")
+				if netChgD.IsZero() {
+					netChgD = firstPresent(regSec, "regularMarketNetChange")
+				}
+				// On weekends/after EOD rollover, Schwab sets quote.closePrice == lastPrice on indices ($SPX/$NDX/$VIX)
+				// while netChange still carries the last session's net move; recover true prevClose from lastPrice - netChange.
+				if lastD.GreaterThan(domain.Zero) && (prevD.IsZero() || (lastD.Equal(prevD) && !netChgD.IsZero())) {
+					if derived := lastD.Sub(netChgD); derived.GreaterThan(domain.Zero) {
+						prevD = derived
+					}
+				}
+				extLastD := firstPresent(extSec, "lastPrice", "mark")
+
+				var lastPtr, prevPtr, extPtr *decimal.Decimal
+				if lastD.GreaterThan(domain.Zero) {
+					v := domain.Q6(lastD)
+					lastPtr = &v
+				}
+				if prevD.GreaterThan(domain.Zero) {
+					v := domain.Q6(prevD)
+					prevPtr = &v
+				}
+				if extLastD.GreaterThan(domain.Zero) {
+					v := domain.Q6(extLastD)
+					extPtr = &v
+				}
+
+				metrics := map[string]any{}
+				setOpt := func(k string, d decimal.Decimal) {
+					if !d.IsZero() {
+						metrics[k] = domain.Float64(d, 4)
+					}
+				}
+				setOpt("open", firstPresent(qSec, "openPrice"))
+				setOpt("high", firstPresent(qSec, "highPrice"))
+				setOpt("low", firstPresent(qSec, "lowPrice"))
+				setOpt("vol", firstPresent(qSec, "totalVolume"))
+				setOpt("bid", firstPresent(qSec, "bidPrice"))
+				setOpt("ask", firstPresent(qSec, "askPrice"))
+				setOpt("bidv", firstPresent(qSec, "bidSize"))
+				setOpt("askv", firstPresent(qSec, "askSize"))
+				setOpt("w52h", firstPresent(qSec, "52WeekHigh"))
+				setOpt("w52l", firstPresent(qSec, "52WeekLow"))
+				setOpt("pe", firstPresent(fundSec, "peRatio"))
+				setOpt("eps", firstPresent(fundSec, "eps"))
+				setOpt("div", firstPresent(fundSec, "divAmount"))
+				setOpt("divy", firstPresent(fundSec, "divYield"))
+				if refSec != nil {
+					if v, ok := refSec["isShortable"].(bool); ok {
+						metrics["is_shortable"] = v
+					}
+					if v, ok := refSec["isHardToBorrow"].(bool); ok {
+						metrics["is_htb"] = v
+					}
+					setOpt("htb_rate", firstPresent(refSec, "htbRate"))
+				}
+
+				var prePtr, postPtr *decimal.Decimal
+				if extPtr != nil {
+					switch classifyExtendedSession(clock, extSec, nowTime) {
+					case "pre":
+						prePtr = extPtr
+					case "post":
+						postPtr = extPtr
+					}
+				}
+
+				local[sym] = domain.Quote{
+					Symbol:    sym,
+					LastPrice: lastPtr,
+					PrevClose: prevPtr,
+					PrePrice:  prePtr,
+					PostPrice: postPtr,
+					Source:    "schwab",
+					AsOf:      nowISO,
+					Name:      strField(refSec, "description"),
+					Metrics:   metrics,
+				}
+			}
+			results[idx].quotes = local
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	var firstErr error
+	for _, r := range results {
+		if r.err != nil && firstErr == nil {
+			firstErr = r.err
 		}
-		b, _, err := c.doJSON(ctx, http.MethodGet, "/marketdata/v1/quotes", q, nil, true)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		var raw map[string]map[string]any
-		if err := json.Unmarshal(b, &raw); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		nowTime := c.nowUTC()
-		nowISO := nowTime.Format(time.RFC3339)
-		clock := getSchwabMarketClock()
-		for symKey, item := range raw {
-			sym := strings.ToUpper(symKey)
-			qSec, _ := item["quote"].(map[string]any)
-			extSec, _ := item["extended"].(map[string]any)
-			regSec, _ := item["regular"].(map[string]any)
-			refSec, _ := item["reference"].(map[string]any)
-			fundSec, _ := item["fundamental"].(map[string]any)
-
-			lastD := firstPresent(qSec, "lastPrice", "mark")
-			if lastD.IsZero() {
-				lastD = firstPresent(regSec, "regularMarketLastPrice")
-			}
-			prevD := firstPresent(qSec, "closePrice", "prevClose")
-			netChgD := firstPresent(qSec, "netChange")
-			if netChgD.IsZero() {
-				netChgD = firstPresent(regSec, "regularMarketNetChange")
-			}
-			// On weekends/after EOD rollover, Schwab sets quote.closePrice == lastPrice on indices ($SPX/$NDX/$VIX)
-			// while netChange still carries the last session's net move; recover true prevClose from lastPrice - netChange.
-			if lastD.GreaterThan(domain.Zero) && (prevD.IsZero() || (lastD.Equal(prevD) && !netChgD.IsZero())) {
-				if derived := lastD.Sub(netChgD); derived.GreaterThan(domain.Zero) {
-					prevD = derived
-				}
-			}
-			extLastD := firstPresent(extSec, "lastPrice", "mark")
-
-			var lastPtr, prevPtr, extPtr *decimal.Decimal
-			if lastD.GreaterThan(domain.Zero) {
-				v := domain.Q6(lastD)
-				lastPtr = &v
-			}
-			if prevD.GreaterThan(domain.Zero) {
-				v := domain.Q6(prevD)
-				prevPtr = &v
-			}
-			if extLastD.GreaterThan(domain.Zero) {
-				v := domain.Q6(extLastD)
-				extPtr = &v
-			}
-
-			metrics := map[string]any{}
-			setOpt := func(k string, d decimal.Decimal) {
-				if !d.IsZero() {
-					metrics[k] = domain.Float64(d, 4)
-				}
-			}
-			setOpt("open", firstPresent(qSec, "openPrice"))
-			setOpt("high", firstPresent(qSec, "highPrice"))
-			setOpt("low", firstPresent(qSec, "lowPrice"))
-			setOpt("vol", firstPresent(qSec, "totalVolume"))
-			setOpt("bid", firstPresent(qSec, "bidPrice"))
-			setOpt("ask", firstPresent(qSec, "askPrice"))
-			setOpt("bidv", firstPresent(qSec, "bidSize"))
-			setOpt("askv", firstPresent(qSec, "askSize"))
-			setOpt("w52h", firstPresent(qSec, "52WeekHigh"))
-			setOpt("w52l", firstPresent(qSec, "52WeekLow"))
-			setOpt("pe", firstPresent(fundSec, "peRatio"))
-			setOpt("eps", firstPresent(fundSec, "eps"))
-			setOpt("div", firstPresent(fundSec, "divAmount"))
-			setOpt("divy", firstPresent(fundSec, "divYield"))
-			if refSec != nil {
-				if v, ok := refSec["isShortable"].(bool); ok {
-					metrics["is_shortable"] = v
-				}
-				if v, ok := refSec["isHardToBorrow"].(bool); ok {
-					metrics["is_htb"] = v
-				}
-				setOpt("htb_rate", firstPresent(refSec, "htbRate"))
-			}
-
-			var prePtr, postPtr *decimal.Decimal
-			if extPtr != nil {
-				switch classifyExtendedSession(clock, extSec, nowTime) {
-				case "pre":
-					prePtr = extPtr
-				case "post":
-					postPtr = extPtr
-				}
-			}
-
-			out[sym] = domain.Quote{
-				Symbol:    sym,
-				LastPrice: lastPtr,
-				PrevClose: prevPtr,
-				PrePrice:  prePtr,
-				PostPrice: postPtr,
-				Source:    "schwab",
-				AsOf:      nowISO,
-				Name:      strField(refSec, "description"),
-				Metrics:   metrics,
-			}
+		for k, v := range r.quotes {
+			out[k] = v
 		}
 	}
 	return out, firstErr

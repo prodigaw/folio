@@ -37,6 +37,31 @@ func NewMarketClock() *MarketClock {
 	}
 }
 
+var tzLocCache sync.Map // map[string]*time.Location
+
+// LoadTimezoneCached returns a cached *time.Location for tzName, falling back to time.UTC.
+func LoadTimezoneCached(tzName string) *time.Location {
+	if tzName == "" || tzName == "UTC" {
+		return time.UTC
+	}
+	if cached, ok := tzLocCache.Load(tzName); ok {
+		return cached.(*time.Location)
+	}
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		return time.UTC
+	}
+	tzLocCache.Store(tzName, loc)
+	return loc
+}
+
+func (c *MarketClock) ETLocation() *time.Location {
+	if c != nil && c.etLoc != nil {
+		return c.etLoc
+	}
+	return LoadTimezoneCached("America/New_York")
+}
+
 func (c *MarketClock) NowET() time.Time {
 	return time.Now().In(c.etLoc)
 }

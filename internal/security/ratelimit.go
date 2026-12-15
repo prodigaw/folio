@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,17 +60,33 @@ func isCloudflareIP(ipStr string) bool {
 	return false
 }
 
-var trustedProxyCache sync.Map // map[string][]*net.IPNet
+var (
+	trustedProxyCache sync.Map // map[string][]*net.IPNet
+	loopbackProxyNets = []*net.IPNet{
+		{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(32, 32)},
+		{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)},
+	}
+)
 
 func parseTrustedProxies(trustedProxies []string) []*net.IPNet {
-	if len(trustedProxies) == 0 {
+	n := len(trustedProxies)
+	if n == 0 {
 		return nil
 	}
-	cacheKey := strings.Join(trustedProxies, "\x00")
+	// Fast zero-allocation path for the default local reverse-proxy pair ["127.0.0.1", "::1"].
+	if n == 2 && trustedProxies[0] == "127.0.0.1" && trustedProxies[1] == "::1" {
+		return loopbackProxyNets
+	}
+	var cacheKey string
+	if n == 1 {
+		cacheKey = trustedProxies[0]
+	} else {
+		cacheKey = strings.Join(trustedProxies, "\x00")
+	}
 	if cached, ok := trustedProxyCache.Load(cacheKey); ok {
 		return cached.([]*net.IPNet)
 	}
-	nets := make([]*net.IPNet, 0, len(trustedProxies))
+	nets := make([]*net.IPNet, 0, n)
 	for _, raw := range trustedProxies {
 		s := strings.TrimSpace(raw)
 		if s == "" {
@@ -105,17 +123,37 @@ func ipInNets(ipStr string, nets []*net.IPNet) bool {
 	return false
 }
 
+func isValidNumericPort(port string) bool {
+	if port == "" || len(port) > 5 {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 0 && n <= 65535
+}
+
+func stripZone(host string) string {
+	if zone := strings.IndexByte(host, '%'); zone > 0 {
+		return host[:zone]
+	}
+	return host
+}
+
 func stripIPPort(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	if host, _, err := net.SplitHostPort(s); err == nil {
-		s = host
+	// Only strip :port when port is numeric AND host is a valid IP (v4 or v6).
+	// This prevents non-IP keys like "owner:admin" or "mfa:12345" from being silently truncated.
+	if host, port, err := net.SplitHostPort(s); err == nil && isValidNumericPort(port) {
+		cand := stripZone(strings.Trim(host, "[]"))
+		if cand != "" && net.ParseIP(cand) != nil {
+			return cand
+		}
 	}
-	s = strings.Trim(s, "[]")
-	if zone := strings.IndexByte(s, '%'); zone > 0 {
-		s = s[:zone]
+	unwrapped := stripZone(strings.Trim(s, "[]"))
+	if unwrapped != "" && net.ParseIP(unwrapped) != nil {
+		return unwrapped
 	}
 	return s
 }
@@ -374,7 +412,7 @@ func (l *LoginRateLimiter) RecordFailure(ip string) {
 
 func (l *LoginRateLimiter) recordFailureLocked(key string, now time.Time) {
 	cutoff := now.Add(-l.window)
-	if len(l.failures) >= l.maxIPs {
+	if _, exists := l.failures[key]; !exists && len(l.failures) >= l.maxIPs {
 		for k, v := range l.failures {
 			pv := pruneTimes(v, cutoff)
 			if len(pv) == 0 {
@@ -384,10 +422,7 @@ func (l *LoginRateLimiter) recordFailureLocked(key string, now time.Time) {
 			}
 		}
 		if len(l.failures) >= l.maxIPs {
-			evictKey := pickOldestEvictionKey(l.failures, l.maxFailures)
-			if evictKey != "" {
-				delete(l.failures, evictKey)
-			}
+			evictOldestBatch(l.failures, l.maxFailures, max(1, l.maxIPs/16))
 		}
 	}
 	list := pruneTimes(l.failures[key], cutoff)
@@ -448,7 +483,7 @@ func (l *RequestRateLimiter) AllowAndRecordN(ip string, cost int) (bool, int) {
 	now := time.Now()
 	cutoff := now.Add(-l.window)
 
-	if len(l.hits) >= l.maxIPs {
+	if _, exists := l.hits[key]; !exists && len(l.hits) >= l.maxIPs {
 		for k, v := range l.hits {
 			pv := pruneTimes(v, cutoff)
 			if len(pv) == 0 {
@@ -458,10 +493,7 @@ func (l *RequestRateLimiter) AllowAndRecordN(ip string, cost int) (bool, int) {
 			}
 		}
 		if len(l.hits) >= l.maxIPs {
-			evictKey := pickOldestEvictionKey(l.hits, l.maxReqs)
-			if evictKey != "" {
-				delete(l.hits, evictKey)
-			}
+			evictOldestBatch(l.hits, l.maxReqs, max(1, l.maxIPs/16))
 		}
 	}
 
@@ -488,29 +520,48 @@ func (l *RequestRateLimiter) AllowAndRecordN(ip string, cost int) (bool, int) {
 	return true, 0
 }
 
-func pickOldestEvictionKey(buckets map[string][]time.Time, blockThreshold int) string {
-	var bestUnblocked, bestAny string
-	var unblockedLast, anyLast time.Time
+// evictOldestBatch removes up to batch entries, preferring unblocked buckets with the oldest
+// last-seen timestamp first, then falling back to oldest blocked buckets only if needed.
+func evictOldestBatch(buckets map[string][]time.Time, blockThreshold, batch int) {
+	if batch <= 0 || len(buckets) == 0 {
+		return
+	}
+	type cand struct {
+		key     string
+		blocked bool
+		last    time.Time
+	}
+	cands := make([]cand, 0, len(buckets))
 	for k, ts := range buckets {
 		if len(ts) == 0 {
-			return k
-		}
-		last := ts[len(ts)-1]
-		if bestAny == "" || last.Before(anyLast) {
-			bestAny = k
-			anyLast = last
-		}
-		if len(ts) < blockThreshold {
-			if bestUnblocked == "" || last.Before(unblockedLast) {
-				bestUnblocked = k
-				unblockedLast = last
+			delete(buckets, k)
+			batch--
+			if batch == 0 {
+				return
 			}
+			continue
 		}
+		cands = append(cands, cand{
+			key:     k,
+			blocked: len(ts) >= blockThreshold,
+			last:    ts[len(ts)-1],
+		})
 	}
-	if bestUnblocked != "" {
-		return bestUnblocked
+	if len(cands) == 0 {
+		return
 	}
-	return bestAny
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].blocked != cands[j].blocked {
+			return !cands[i].blocked
+		}
+		return cands[i].last.Before(cands[j].last)
+	})
+	if batch > len(cands) {
+		batch = len(cands)
+	}
+	for i := 0; i < batch; i++ {
+		delete(buckets, cands[i].key)
+	}
 }
 
 func pruneTimes(ts []time.Time, cutoff time.Time) []time.Time {

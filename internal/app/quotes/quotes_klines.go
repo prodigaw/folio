@@ -13,6 +13,13 @@ import (
 	"folio/internal/domain"
 )
 
+const (
+	ownerKlineCacheMaxBytes = 16 << 20 // 16 MiB
+	demoKlineCacheMaxBytes  = 8 << 20  // 8 MiB
+	maxKlineEntryBytes      = 2 << 20  // 2 MiB single entry cap
+	approxKlineBarBytes     = 72       // sizeof(domain.KlineBar) + slice overhead
+)
+
 func mockBarCount(ktype, num int) int {
 	if num > 0 {
 		if num < 20 {
@@ -65,13 +72,14 @@ func (s *Service) SyntheticKlines(symbol string, ktype, num int, endDate ...stri
 		endStr = strings.TrimSpace(endDate[0])
 	}
 	cacheKey := fmt.Sprintf("synth:%s:%d:%d:%s", sym, ktype, reqNum, endStr)
-	s.mu.RLock()
+	s.klineMu.RLock()
 	if hit, ok := s.demoKlineCache[cacheKey]; ok && time.Since(hit.fetchedAt) < 120*time.Second {
+		hit.lastUsedUnix.Store(time.Now().UnixNano())
 		cp := append([]domain.KlineBar(nil), hit.bars...)
-		s.mu.RUnlock()
+		s.klineMu.RUnlock()
 		return cp, hit.source, nil
 	}
-	s.mu.RUnlock()
+	s.klineMu.RUnlock()
 	bars := GenerateMockKlines(sym, ktype, reqNum, endStr)
 	s.putKlineCache(true, cacheKey, bars, "demo")
 	return append([]domain.KlineBar(nil), bars...), "demo", nil
@@ -132,21 +140,25 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		staleWindow = 60 * time.Minute
 	}
 
-	s.mu.RLock()
+	s.klineMu.RLock()
 	cache := s.authKlineCache
 	if isDemo {
 		cache = s.demoKlineCache
 	}
+	now := time.Now()
+	nowNano := now.UnixNano()
 	var staleBars []domain.KlineBar
 	var staleSource string
 	if hit, ok := cache[cacheKey]; ok {
-		age := time.Since(hit.fetchedAt)
+		age := now.Sub(hit.fetchedAt)
 		if age < ttl {
+			hit.lastUsedUnix.Store(nowNano)
 			barsCopy := append([]domain.KlineBar(nil), hit.bars...)
-			s.mu.RUnlock()
+			s.klineMu.RUnlock()
 			return barsCopy, hit.source, nil
 		}
 		if age < staleWindow && len(hit.bars) > 0 {
+			hit.lastUsedUnix.Store(nowNano)
 			staleBars = append([]domain.KlineBar(nil), hit.bars...)
 			staleSource = hit.source
 		}
@@ -154,17 +166,19 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 	// If requesting a recent slice (num > 0) and full history (num=0) is already warm, slice in O(1).
 	if num > 0 {
 		if fullHit, ok := cache[fullCacheKey]; ok {
-			age := time.Since(fullHit.fetchedAt)
+			age := now.Sub(fullHit.fetchedAt)
 			if age < ttl {
+				fullHit.lastUsedUnix.Store(nowNano)
 				sliced := fullHit.bars
 				if len(sliced) > num {
 					sliced = sliced[len(sliced)-num:]
 				}
 				barsCopy := append([]domain.KlineBar(nil), sliced...)
-				s.mu.RUnlock()
+				s.klineMu.RUnlock()
 				return barsCopy, fullHit.source, nil
 			}
 			if len(staleBars) == 0 && age < staleWindow && len(fullHit.bars) > 0 {
+				fullHit.lastUsedUnix.Store(nowNano)
 				sliced := fullHit.bars
 				if len(sliced) > num {
 					sliced = sliced[len(sliced)-num:]
@@ -174,7 +188,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			}
 		}
 	}
-	s.mu.RUnlock()
+	s.klineMu.RUnlock()
 
 	if s.cfgMgr.IsMock() {
 		bars := GenerateMockKlines(sym, ktype, mockBarCount(ktype, num), endStr)
@@ -191,17 +205,18 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 	runFetch := func(callCtx context.Context, reqNum int, bypassRAM bool) (any, error) {
 		targetCacheKey := fmt.Sprintf("%s:%d:%d:%v:%s", sym, ktype, reqNum, extended, endStr)
 		if !bypassRAM {
-			s.mu.RLock()
+			s.klineMu.RLock()
 			c := s.authKlineCache
 			if isDemo {
 				c = s.demoKlineCache
 			}
 			if hit, ok := c[targetCacheKey]; ok && time.Since(hit.fetchedAt) < ttl {
+				hit.lastUsedUnix.Store(time.Now().UnixNano())
 				barsCopy := append([]domain.KlineBar(nil), hit.bars...)
-				s.mu.RUnlock()
+				s.klineMu.RUnlock()
 				return sfRes{bars: barsCopy, source: hit.source}, nil
 			}
-			s.mu.RUnlock()
+			s.klineMu.RUnlock()
 		}
 
 		baseCtx := context.WithoutCancel(callCtx)
@@ -500,17 +515,27 @@ func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
 	if len(uniq) > maxWarmSymbols {
 		uniq = uniq[:maxWarmSymbols]
 	}
+	sess := s.effectiveSessionNow()
+	offMarket := sess == "closed" || sess == "holiday"
+	dailyFreshTTL := 4 * time.Minute
+	intradayFreshTTL := 45 * time.Second
+	if offMarket {
+		dailyFreshTTL = 25 * time.Minute
+		intradayFreshTTL = 10 * time.Minute
+	}
+	const maxIntradayWarmSymbols = 3
 
 	sem := make(chan struct{}, 2)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	warmed := 0
 
-	for _, sym := range uniq {
+	for idx, sym := range uniq {
 		if ctx.Err() != nil {
 			break
 		}
 		sym := sym
+		warmIntraday := !offMarket && idx < maxIntradayWarmSymbols
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -530,11 +555,17 @@ func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
 			defer cancel()
 
 			okAny := false
-			if bars, _, err := s.Klines(itemCtx, sym, 2, 0, false, false); err == nil && len(bars) > 0 {
+			dailyKey := fmt.Sprintf("%s:2:0:false:", sym)
+			if s.hasFreshKlineEntry(false, dailyKey, dailyFreshTTL) {
+				okAny = true
+			} else if bars, _, err := s.Klines(itemCtx, sym, 2, 0, false, false); err == nil && len(bars) > 0 {
 				okAny = true
 			}
-			if itemCtx.Err() == nil {
-				if bars, _, err := s.Klines(itemCtx, sym, 1, 0, true, false); err == nil && len(bars) > 0 {
+			if warmIntraday && itemCtx.Err() == nil {
+				intradayKey := fmt.Sprintf("%s:1:0:true:", sym)
+				if s.hasFreshKlineEntry(false, intradayKey, intradayFreshTTL) {
+					okAny = true
+				} else if bars, _, err := s.Klines(itemCtx, sym, 1, 0, true, false); err == nil && len(bars) > 0 {
 					okAny = true
 				}
 			}
@@ -547,6 +578,17 @@ func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
 	}
 	wg.Wait()
 	return warmed
+}
+
+func (s *Service) hasFreshKlineEntry(isDemo bool, key string, maxAge time.Duration) bool {
+	s.klineMu.RLock()
+	defer s.klineMu.RUnlock()
+	cache := s.authKlineCache
+	if isDemo {
+		cache = s.demoKlineCache
+	}
+	hit, ok := cache[key]
+	return ok && len(hit.bars) > 0 && time.Since(hit.fetchedAt) < maxAge
 }
 
 // hasSplitAdjustmentDivergence detects when overlapping historical bars differ materially
@@ -587,28 +629,57 @@ func hasSplitAdjustmentDivergence(cached, tail []domain.KlineBar) bool {
 }
 
 func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar, source string) {
+	entryBytes := len(bars)*approxKlineBarBytes + len(key) + len(source) + 128
+	if entryBytes > maxKlineEntryBytes {
+		return
+	}
 	storedBars := append([]domain.KlineBar(nil), bars...)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	now := time.Now()
+	ent := &klineEntry{
+		fetchedAt: now,
+		bars:      storedBars,
+		source:    source,
+		byteSize:  entryBytes,
+	}
+	ent.lastUsedUnix.Store(now.UnixNano())
+
+	s.klineMu.Lock()
+	defer s.klineMu.Unlock()
 	cache := s.authKlineCache
+	bytesPtr := &s.authKlineBytes
+	maxBytes := ownerKlineCacheMaxBytes
 	if isDemo {
 		cache = s.demoKlineCache
+		bytesPtr = &s.demoKlineBytes
+		maxBytes = demoKlineCacheMaxBytes
 	}
-	for len(cache) >= 256 {
+	if prev, ok := cache[key]; ok {
+		*bytesPtr -= prev.byteSize
+		if *bytesPtr < 0 {
+			*bytesPtr = 0
+		}
+	}
+	for len(cache) >= 256 || (*bytesPtr+entryBytes > maxBytes && len(cache) > 0) {
 		var oldestKey string
-		var oldestAt time.Time
+		var oldestUsed int64
 		for k, entry := range cache {
-			if oldestKey == "" || entry.fetchedAt.Before(oldestAt) {
+			u := entry.lastUsedUnix.Load()
+			if oldestKey == "" || u < oldestUsed {
 				oldestKey = k
-				oldestAt = entry.fetchedAt
+				oldestUsed = u
 			}
 		}
 		if oldestKey == "" {
 			break
 		}
+		*bytesPtr -= cache[oldestKey].byteSize
+		if *bytesPtr < 0 {
+			*bytesPtr = 0
+		}
 		delete(cache, oldestKey)
 	}
-	cache[key] = klineEntry{fetchedAt: time.Now(), bars: storedBars, source: source}
+	cache[key] = ent
+	*bytesPtr += entryBytes
 }
 
 // isOvernightBar returns true when a Unix timestamp (seconds) falls inside the US overnight

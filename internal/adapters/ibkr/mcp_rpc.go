@@ -44,7 +44,7 @@ func (c *Client) callMCPTool(ctx context.Context, name string, args map[string]a
 			continue
 		}
 		if status >= 400 {
-			return nil, fmt.Errorf("IBKR MCP %s HTTP %d: %s", name, status, trimBody(raw, 240))
+			return nil, &APIError{Status: status, Message: fmt.Sprintf("IBKR MCP %s HTTP %d: %s", name, status, trimBody(raw, 240))}
 		}
 		return extractMCPToolResult(raw, name)
 	}
@@ -69,7 +69,10 @@ func (c *Client) doMCPRequest(ctx context.Context, accessToken string, rpcBody m
 		return 0, nil, fmt.Errorf("IBKR MCP 请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if readErr != nil {
+		return 0, nil, fmt.Errorf("IBKR MCP 读取响应失败: %w", readErr)
+	}
 	return resp.StatusCode, raw, nil
 }
 

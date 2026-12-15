@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,8 @@ const (
 	logoMaxPixels     = 512 * 512
 	logoMaxMissCache  = 1024
 	logoPruneInterval = 20
+	logoRAMMaxEntries = 128
+	logoRAMMaxBytes   = 4 << 20 // 4 MiB in-memory LRU cache for hot logos
 )
 
 var validLogoSymbolRe = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.-]{0,9}$`)
@@ -50,7 +53,17 @@ type logoInflightCall struct {
 	done chan struct{}
 	data []byte
 	ct   string
+	etag string
 	ok   bool
+}
+
+type logoRAMEntry struct {
+	data         []byte
+	ct           string
+	etag         string
+	cachedAt     time.Time
+	lastUsedUnix atomic.Int64
+	byteSize     int
 }
 
 type logoProxy struct {
@@ -61,6 +74,9 @@ type logoProxy struct {
 	mu          sync.Mutex
 	misses      map[string]time.Time
 	inflight    map[string]*logoInflightCall
+	ramMu       sync.RWMutex
+	ram         map[string]*logoRAMEntry
+	ramBytes    int
 	writes      atomic.Uint64
 	pruning     atomic.Bool
 }
@@ -84,7 +100,75 @@ func newLogoProxy() *logoProxy {
 		missLimiter: security.NewRequestRateLimiter(120, time.Minute, 1024),
 		misses:      map[string]time.Time{},
 		inflight:    map[string]*logoInflightCall{},
+		ram:         map[string]*logoRAMEntry{},
 	}
+}
+
+func computeLogoETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func (lp *logoProxy) getRAM(key string) ([]byte, string, string, bool) {
+	if lp == nil {
+		return nil, "", "", false
+	}
+	lp.ramMu.RLock()
+	ent, ok := lp.ram[key]
+	lp.ramMu.RUnlock()
+	if !ok || time.Since(ent.cachedAt) > logoCacheTTL {
+		return nil, "", "", false
+	}
+	ent.lastUsedUnix.Store(time.Now().UnixNano())
+	return ent.data, ent.ct, ent.etag, true
+}
+
+func (lp *logoProxy) putRAM(key string, data []byte, ct, etag string) {
+	if lp == nil || len(data) == 0 || len(data) > logoMaxBodyBytes {
+		return
+	}
+	sz := len(data) + len(key) + len(ct) + len(etag) + 96
+	now := time.Now()
+	ent := &logoRAMEntry{
+		data:     data,
+		ct:       ct,
+		etag:     etag,
+		cachedAt: now,
+		byteSize: sz,
+	}
+	ent.lastUsedUnix.Store(now.UnixNano())
+	lp.ramMu.Lock()
+	if lp.ram == nil {
+		lp.ram = map[string]*logoRAMEntry{}
+	}
+	if prev, ok := lp.ram[key]; ok {
+		lp.ramBytes -= prev.byteSize
+		if lp.ramBytes < 0 {
+			lp.ramBytes = 0
+		}
+	}
+	for (len(lp.ram) >= logoRAMMaxEntries || lp.ramBytes+sz > logoRAMMaxBytes) && len(lp.ram) > 0 {
+		var oldestKey string
+		var oldestUsed int64
+		for k, v := range lp.ram {
+			u := v.lastUsedUnix.Load()
+			if oldestKey == "" || u < oldestUsed {
+				oldestKey = k
+				oldestUsed = u
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		lp.ramBytes -= lp.ram[oldestKey].byteSize
+		if lp.ramBytes < 0 {
+			lp.ramBytes = 0
+		}
+		delete(lp.ram, oldestKey)
+	}
+	lp.ram[key] = ent
+	lp.ramBytes += sz
+	lp.ramMu.Unlock()
 }
 
 func normalizeLogoSymbol(raw string) (string, bool) {
@@ -115,7 +199,7 @@ func logoExtForContentType(ct string) (string, string, bool) {
 func (s *Server) logoCacheDir() string {
 	dataDir := "data"
 	if s.cfgMgr != nil {
-		if d := strings.TrimSpace(s.cfgMgr.Current().App.DataDir); d != "" {
+		if d := strings.TrimSpace(s.cfgMgr.Snapshot().App.DataDir); d != "" {
 			dataDir = d
 		}
 	}
@@ -328,38 +412,48 @@ func (lp *logoProxy) fetchUpstream(ctx context.Context, sym string) ([]byte, str
 	return nil, "", "", false
 }
 
-func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool, clientIP string) ([]byte, string, bool, bool) {
+func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool, clientIP string) ([]byte, string, string, bool, bool) {
 	cacheDir := s.logoCacheDir()
+	ramKey := cacheDir + "|" + sym
+	if s.logos != nil {
+		if data, ct, etag, ok := s.logos.getRAM(ramKey); ok {
+			return data, ct, etag, true, false
+		}
+	}
 	if data, ct, ok := readCachedLogo(cacheDir, sym); ok {
-		return data, ct, true, false
+		etag := computeLogoETag(data)
+		if s.logos != nil {
+			s.logos.putRAM(ramKey, data, ct, etag)
+		}
+		return data, ct, etag, true, false
 	}
 	if !allowUpstream {
-		return nil, "", false, false
+		return nil, "", "", false, false
 	}
 
 	lp := s.logos
 	if lp == nil {
-		return nil, "", false, false
+		return nil, "", "", false, false
 	}
 
 	lp.mu.Lock()
 	if missAt, ok := lp.misses[sym]; ok && time.Since(missAt) < logoMissTTL {
 		lp.mu.Unlock()
-		return nil, "", false, false
+		return nil, "", "", false, false
 	}
 	if call, waiting := lp.inflight[sym]; waiting {
 		lp.mu.Unlock()
 		select {
 		case <-call.done:
-			return call.data, call.ct, call.ok, false
+			return call.data, call.ct, call.etag, call.ok, false
 		case <-ctx.Done():
-			return nil, "", false, false
+			return nil, "", "", false, false
 		}
 	}
 	if lp.missLimiter != nil {
 		if allowed, _ := lp.missLimiter.AllowAndRecord(clientIP); !allowed {
 			lp.mu.Unlock()
-			return nil, "", false, true
+			return nil, "", "", false, true
 		}
 	}
 	call := &logoInflightCall{done: make(chan struct{})}
@@ -378,7 +472,7 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 	}
 
 	var data []byte
-	var ct, ext string
+	var ct, ext, etag string
 	var ok bool
 	if acquired {
 		if lp.fetchSem != nil {
@@ -392,7 +486,9 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 		data, ct, ext, ok = lp.fetchUpstream(fetchCtx, sym)
 		cancel()
 		if ok {
+			etag = computeLogoETag(data)
 			writeCachedLogo(cacheDir, sym, ext, data)
+			lp.putRAM(ramKey, data, ct, etag)
 			if lp.writes.Add(1)%logoPruneInterval == 0 && lp.pruning.CompareAndSwap(false, true) {
 				s.goBackground("logo-cache-prune", func(context.Context) {
 					defer lp.pruning.Store(false)
@@ -405,6 +501,7 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 	lp.mu.Lock()
 	call.data = data
 	call.ct = ct
+	call.etag = etag
 	call.ok = ok
 	if ok {
 		delete(lp.misses, sym)
@@ -435,7 +532,7 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 	close(call.done)
 	lp.mu.Unlock()
 
-	return data, ct, ok, false
+	return data, ct, etag, ok, false
 }
 
 func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
@@ -460,7 +557,7 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 	if s.authSvc != nil {
 		ip = s.authSvc.ClientIP(r)
 	}
-	data, ct, found, rateLimited := s.resolveLogo(r.Context(), sym, allowUpstream, ip)
+	data, ct, etag, found, rateLimited := s.resolveLogo(r.Context(), sym, allowUpstream, ip)
 	if rateLimited {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Retry-After", "10")
@@ -473,8 +570,9 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sum := sha256.Sum256(data)
-	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	if etag == "" {
+		etag = computeLogoETag(data)
+	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
 	w.Header().Set("ETag", etag)
@@ -484,6 +582,7 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, err := w.Write(data)

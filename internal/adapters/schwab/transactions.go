@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"folio/internal/domain"
+	"golang.org/x/sync/errgroup"
 )
 
 // FetchTransactions pulls transactions across <=60-day Schwab API slices and normalizes them.
@@ -24,34 +25,60 @@ func (c *Client) FetchTransactions(ctx context.Context, accountHash string, star
 	label := MaskAccount(accountHash)
 	var out []domain.BrokerTransaction
 
-	// Schwab /transactions requires <= 60 days per window
+	// Schwab /transactions requires <= 60 days per window; fetch slices concurrently (limit 3)
+	// while preserving deterministic slice order.
+	type txWindow struct {
+		start time.Time
+		end   time.Time
+	}
+	var windows []txWindow
 	winEnd := end
 	for winEnd.After(start) {
 		winStart := winEnd.AddDate(0, 0, -59)
 		if winStart.Before(start) {
 			winStart = start
 		}
-		q := url.Values{
-			"startDate": {winStart.UTC().Format("2006-01-02T15:04:05.000Z")},
-			"endDate":   {winEnd.UTC().Format("2006-01-02T15:04:05.000Z")},
-		}
-		path := "/trader/v1/accounts/" + url.PathEscape(accountHash) + "/transactions"
-		b, _, err := c.doJSON(ctx, http.MethodGet, path, q, nil, true)
-		if err != nil {
-			return out, err
-		}
-		var rows []map[string]any
-		if err := decodeJSONUseNumber(b, &rows); err != nil {
-			return out, err
-		}
-		for _, r := range rows {
-			if tx, ok := normalizeSchwabTx(r, accountHash, label); ok {
-				out = append(out, tx)
-			}
-		}
+		windows = append(windows, txWindow{start: winStart, end: winEnd})
 		winEnd = winStart
 	}
-	return out, nil
+	if len(windows) == 0 {
+		return nil, nil
+	}
+
+	path := "/trader/v1/accounts/" + url.PathEscape(accountHash) + "/transactions"
+	slices := make([][]domain.BrokerTransaction, len(windows))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(3)
+	for i, w := range windows {
+		i, w := i, w
+		g.Go(func() error {
+			q := url.Values{
+				"startDate": {w.start.UTC().Format("2006-01-02T15:04:05.000Z")},
+				"endDate":   {w.end.UTC().Format("2006-01-02T15:04:05.000Z")},
+			}
+			b, _, err := c.doJSON(gctx, http.MethodGet, path, q, nil, true)
+			if err != nil {
+				return err
+			}
+			var rows []map[string]any
+			if err := decodeJSONUseNumber(b, &rows); err != nil {
+				return err
+			}
+			chunk := make([]domain.BrokerTransaction, 0, len(rows))
+			for _, r := range rows {
+				if tx, ok := normalizeSchwabTx(r, accountHash, label); ok {
+					chunk = append(chunk, tx)
+				}
+			}
+			slices[i] = chunk
+			return nil
+		})
+	}
+	err := g.Wait()
+	for _, chunk := range slices {
+		out = append(out, chunk...)
+	}
+	return out, err
 }
 
 func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.BrokerTransaction, bool) {

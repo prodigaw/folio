@@ -410,25 +410,34 @@ export function computeEquityCurve({
     });
 
     const bottomY = padT + plotH;
-    const totalLinePath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yTotal })));
-    const totalAreaPath = `${totalLinePath} L${pts[pts.length - 1].x.toFixed(1)},${bottomY.toFixed(1)} L${pts[0].x.toFixed(1)},${bottomY.toFixed(1)} Z`;
-
-    const mvLinePath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yMV })));
-    const mvAreaPath = `${mvLinePath} L${pts[pts.length - 1].x.toFixed(1)},${bottomY.toFixed(1)} L${pts[0].x.toFixed(1)},${bottomY.toFixed(1)} Z`;
-
-    const mvReversePts = [...pts].reverse().map((p) => `L${p.x.toFixed(1)},${p.yMV.toFixed(1)}`).join(' ');
-    const cashBandPath = `${totalLinePath} ${mvReversePts} Z`;
-
-    const costLinePath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yCost })));
-
-    const portPctPath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yPortPct })));
-    const benchPctPath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yBenchPct })));
     const zeroPctY = toYPct(0);
-    const portPctAreaPath = `${portPctPath} L${pts[pts.length - 1].x.toFixed(1)},${zeroPctY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroPctY.toFixed(1)} Z`;
-
-    const intradayPctLinePath = buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yIntradayPct })));
     const zeroIntraPctY = toYIntraPct(0);
-    const intradayPctAreaPath = `${intradayPctLinePath} L${pts[pts.length - 1].x.toFixed(1)},${zeroIntraPctY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroIntraPctY.toFixed(1)} Z`;
+
+    // Only build smooth spline paths needed by the active chart mode & overlays
+    const needDollarPaths = !compareMode && !intradayPctMode;
+    const totalLinePath = needDollarPaths ? buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yTotal }))) : '';
+    const totalAreaPath = needDollarPaths
+      ? `${totalLinePath} L${pts[pts.length - 1].x.toFixed(1)},${bottomY.toFixed(1)} L${pts[0].x.toFixed(1)},${bottomY.toFixed(1)} Z`
+      : '';
+
+    const mvLinePath = needDollarPaths && showComposition ? buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yMV }))) : '';
+    const cashBandPath =
+      needDollarPaths && showComposition
+        ? `${totalLinePath} ${[...pts].reverse().map((p) => `L${p.x.toFixed(1)},${p.yMV.toFixed(1)}`).join(' ')} Z`
+        : '';
+
+    const costLinePath = needDollarPaths && showCostLine ? buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yCost }))) : '';
+
+    const portPctPath = compareMode ? buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yPortPct }))) : '';
+    const benchPctPath = compareMode ? buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yBenchPct }))) : '';
+    const portPctAreaPath = compareMode
+      ? `${portPctPath} L${pts[pts.length - 1].x.toFixed(1)},${zeroPctY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroPctY.toFixed(1)} Z`
+      : '';
+
+    const intradayPctLinePath = intradayPctMode ? buildSmoothPath(pts.map((p) => ({ x: p.x, y: p.yIntradayPct }))) : '';
+    const intradayPctAreaPath = intradayPctMode
+      ? `${intradayPctLinePath} L${pts[pts.length - 1].x.toFixed(1)},${zeroIntraPctY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroIntraPctY.toFixed(1)} Z`
+      : '';
 
     const lastPt = pts[pts.length - 1];
     const firstPt = pts[0];
@@ -474,7 +483,6 @@ export function computeEquityCurve({
       totalLinePath,
       totalAreaPath,
       mvLinePath,
-      mvAreaPath,
       cashBandPath,
       costLinePath,
       portPctPath,

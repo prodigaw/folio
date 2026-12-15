@@ -85,12 +85,34 @@ func upsertTradeOrderTx(ctx context.Context, tx *sql.Tx, o domain.TradeOrder, id
 	return nil
 }
 
+// SaveTradeOrderTx persists an order and audit event inside an existing SQLite transaction.
+func SaveTradeOrderTx(ctx context.Context, tx *sql.Tx, o domain.TradeOrder, idempotencyKey, requestHash, auditEvent string, auditPayload map[string]any) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return upsertTradeOrderTx(ctx, tx, o, idempotencyKey, requestHash, auditEvent, auditPayload, nowISO)
+}
+
+// ReplaceTradeOrderTx marks prev as REPLACED and inserts next inside an existing SQLite transaction.
+func ReplaceTradeOrderTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	prev domain.TradeOrder,
+	prevAuditPayload map[string]any,
+	next domain.TradeOrder,
+	idempotencyKey, requestHash, nextAuditEvent string,
+	nextAuditPayload map[string]any,
+) error {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if err := upsertTradeOrderTx(ctx, tx, prev, "", "", "replaced", prevAuditPayload, nowISO); err != nil {
+		return err
+	}
+	return upsertTradeOrderTx(ctx, tx, next, idempotencyKey, requestHash, nextAuditEvent, nextAuditPayload, nowISO)
+}
+
 // SaveTradeOrder atomically persists an order into the authoritative trade_orders ledger
 // alongside an immutable audit event.
 func (s *Store) SaveTradeOrder(ctx context.Context, o domain.TradeOrder, idempotencyKey, requestHash, auditEvent string, auditPayload map[string]any) error {
-	nowISO := time.Now().UTC().Format(time.RFC3339)
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		return upsertTradeOrderTx(ctx, tx, o, idempotencyKey, requestHash, auditEvent, auditPayload, nowISO)
+		return SaveTradeOrderTx(ctx, tx, o, idempotencyKey, requestHash, auditEvent, auditPayload)
 	})
 }
 
@@ -103,12 +125,8 @@ func (s *Store) ReplaceTradeOrder(
 	idempotencyKey, requestHash, nextAuditEvent string,
 	nextAuditPayload map[string]any,
 ) error {
-	nowISO := time.Now().UTC().Format(time.RFC3339)
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := upsertTradeOrderTx(ctx, tx, prev, "", "", "replaced", prevAuditPayload, nowISO); err != nil {
-			return err
-		}
-		return upsertTradeOrderTx(ctx, tx, next, idempotencyKey, requestHash, nextAuditEvent, nextAuditPayload, nowISO)
+		return ReplaceTradeOrderTx(ctx, tx, prev, prevAuditPayload, next, idempotencyKey, requestHash, nextAuditEvent, nextAuditPayload)
 	})
 }
 
@@ -194,30 +212,113 @@ func (s *Store) ListTradeOrders(ctx context.Context, mode string, days int, acco
 	return out, rows.Err()
 }
 
-// RecordSeenFill checks if a broker filled order is new or increased filled quantity.
-func (s *Store) RecordSeenFill(ctx context.Context, orderID, status, filledQty string) (changed bool, err error) {
+// SeenFillInput represents one broker filled-order observation for batch deduplication.
+type SeenFillInput struct {
+	OrderID   string
+	Status    string
+	FilledQty string
+}
+
+// RecordSeenFillsBatch checks existing seen_fills using the reader connection first and opens a single
+// write transaction ONLY for genuinely new or changed fills (eliminating steady-state write locks).
+func (s *Store) RecordSeenFillsBatch(ctx context.Context, fills []SeenFillInput) (map[string]bool, error) {
+	changed := map[string]bool{}
+	if len(fills) == 0 {
+		return changed, nil
+	}
+	ids := make([]any, 0, len(fills))
+	seen := make(map[string]struct{}, len(fills))
+	dedup := make([]SeenFillInput, 0, len(fills))
+	for _, f := range fills {
+		id := strings.TrimSpace(f.OrderID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		f.OrderID = id
+		dedup = append(dedup, f)
+		ids = append(ids, id)
+	}
+	if len(dedup) == 0 {
+		return changed, nil
+	}
+
+	type prevState struct {
+		status string
+		qty    string
+	}
+	existing := make(map[string]prevState, len(dedup))
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT order_id, status, filled_qty FROM seen_fills
+		WHERE order_id IN (`+placeholders(len(ids))+`)
+	`, ids...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var oid, st, fq string
+		if err := rows.Scan(&oid, &st, &fq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		existing[oid] = prevState{status: st, qty: fq}
+	}
+	rErr := rows.Err()
+	rows.Close()
+	if rErr != nil {
+		return nil, rErr
+	}
+
+	var dirty []SeenFillInput
+	for _, f := range dedup {
+		prev, ok := existing[f.OrderID]
+		if !ok || prev.status != f.Status || prev.qty != f.FilledQty {
+			dirty = append(dirty, f)
+		}
+	}
+	if len(dirty) == 0 {
+		return changed, nil
+	}
+
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	err = s.WithTx(ctx, func(tx *sql.Tx) error {
-		var prevStatus, prevQty string
-		qErr := tx.QueryRowContext(ctx, `SELECT status, filled_qty FROM seen_fills WHERE order_id = ?`, orderID).
-			Scan(&prevStatus, &prevQty)
-		if qErr == sql.ErrNoRows || prevStatus != status || prevQty != filledQty {
-			changed = true
-			_, err := tx.ExecContext(ctx, `
-				INSERT INTO seen_fills (order_id, status, filled_qty, updated_at)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT(order_id) DO UPDATE SET
-					status = excluded.status,
-					filled_qty = excluded.filled_qty,
-					updated_at = excluded.updated_at
-			`, orderID, status, filledQty, nowISO)
-			if err != nil {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO seen_fills (order_id, status, filled_qty, updated_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(order_id) DO UPDATE SET
+				status = excluded.status,
+				filled_qty = excluded.filled_qty,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, f := range dirty {
+			if _, err := stmt.ExecContext(ctx, f.OrderID, f.Status, f.FilledQty, nowISO); err != nil {
 				return err
 			}
+			changed[f.OrderID] = true
 		}
 		return nil
 	})
 	return changed, err
+}
+
+// RecordSeenFill checks if a broker filled order is new or increased filled quantity.
+func (s *Store) RecordSeenFill(ctx context.Context, orderID, status, filledQty string) (changed bool, err error) {
+	res, err := s.RecordSeenFillsBatch(ctx, []SeenFillInput{{
+		OrderID:   orderID,
+		Status:    status,
+		FilledQty: filledQty,
+	}})
+	if err != nil {
+		return false, err
+	}
+	return res[strings.TrimSpace(orderID)], nil
 }
 
 func scanTradeOrder(sc rowScanner) (domain.TradeOrder, error) {

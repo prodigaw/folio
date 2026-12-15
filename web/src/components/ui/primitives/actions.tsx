@@ -61,6 +61,7 @@ export const Button: React.FC<ButtonProps> = ({
 
   return (
     <button
+      type="button"
       {...rest}
       disabled={disabled || loading}
       style={mergedStyle}

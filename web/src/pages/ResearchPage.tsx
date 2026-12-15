@@ -146,6 +146,8 @@ export const ResearchPage: React.FC<{
   const ktype = KLINE_RANGE_MAP[klineRange].ktype;
   const isIntraday = isIntradayKlineRange(klineRange);
   const sseLive = Boolean(state && !state.is_demo && (state.status?.sse_clients ?? 0) > 0);
+  const marketSession = state?.status?.market_session;
+  const isOffMarket = marketSession === 'closed' || marketSession === 'holiday';
   const activeCompare = klineCompare && klineCompare !== symbol ? klineCompare : '';
   const klineExtended = isIntraday && klineExtendedHours;
   const klineEnabled = Boolean(symbol) && (activeSection === 'market' || editMode);
@@ -170,7 +172,7 @@ export const ResearchPage: React.FC<{
     isError: ovError,
     error: ovErrObj,
     refetch: refetchOverview,
-  } = useResearchOverviewQuery(symbol, Boolean(symbol));
+  } = useResearchOverviewQuery(symbol, Boolean(symbol), isOffMarket);
 
   const q = overview?.quote;
   const fund = overview?.fund;
@@ -189,22 +191,44 @@ export const ResearchPage: React.FC<{
     );
   }, [overview?.is_etf, fund?.holdings, fund?.style, fund?.aum, heldPos?.asset_type, symbol]);
 
-  // Stage 1: Instant recent K-line slice (or full series for already-compact intraday/monthly timeframes)
+  // Stage 2: Full historical K-lines (num=0 -> complete IPO-to-date history seamlessly merged)
   const {
-    data: stage1KlinesData,
-    isLoading: klineLoading,
-    isError: klineError,
-    error: klineErrObj,
-    refetch: refetchKlines,
+    data: fullKlinesData,
+    isLoading: fullKlineLoading,
+    refetch: refetchFullKlines,
   } = useKlinesQuery(
     symbol,
     ktype,
-    klineEnabled,
+    klineEnabled && fullHistoryRequested,
+    klineExtended,
+    0,
+    '',
+    sseLive,
+    isOffMarket
+  );
+
+  const hasFullKlines = stage1Num > 0 && Boolean(fullKlinesData?.bars?.length);
+
+  // Stage 1: Instant recent K-line slice — automatically paused once full Stage-2 history is loaded
+  const {
+    data: stage1KlinesData,
+    isLoading: stage1KlineLoading,
+    isError: klineError,
+    error: klineErrObj,
+    refetch: refetchStage1Klines,
+  } = useKlinesQuery(
+    symbol,
+    ktype,
+    klineEnabled && !hasFullKlines,
     klineExtended,
     stage1Num,
     '',
-    sseLive
+    sseLive,
+    isOffMarket
   );
+
+  const klineLoading = stage1KlineLoading || (!stage1KlinesData && fullKlineLoading);
+  const refetchKlines = hasFullKlines ? refetchFullKlines : refetchStage1Klines;
 
   const stage1BarCount = stage1KlinesData?.bars?.length ?? 0;
   const stage1MayHaveMore = stage1Num > 0 && stage1BarCount >= stage1Num;
@@ -225,17 +249,6 @@ export const ResearchPage: React.FC<{
     return () => window.clearTimeout(timer);
   }, [klineEnabled, stage1MayHaveMore, fullHistoryRequested, klineWindowKey]);
 
-  // Stage 2: Full historical K-lines (num=0 -> complete IPO-to-date history seamlessly merged)
-  const { data: fullKlinesData } = useKlinesQuery(
-    symbol,
-    ktype,
-    klineEnabled && fullHistoryRequested,
-    klineExtended,
-    0,
-    '',
-    sseLive
-  );
-
   const klinesData =
     stage1Num > 0 && fullKlinesData && (fullKlinesData.bars?.length ?? 0) >= stage1BarCount
       ? fullKlinesData
@@ -250,7 +263,8 @@ export const ResearchPage: React.FC<{
     klineExtended,
     stage1Num > 0 && !fullKlinesData ? stage1Num : 0,
     '',
-    sseLive
+    sseLive,
+    isOffMarket
   );
   const {
     data: bookData,
@@ -260,7 +274,8 @@ export const ResearchPage: React.FC<{
     refetch: refetchBook,
   } = useResearchOrderBookQuery(
     symbol,
-    Boolean(symbol) && (activeSection === 'market' || editMode)
+    Boolean(symbol) && ((activeSection === 'market' && dockTab === 'book') || editMode),
+    isOffMarket
   );
   const {
     data: execData,

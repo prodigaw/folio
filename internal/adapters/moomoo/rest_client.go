@@ -25,6 +25,7 @@ import (
 
 	"folio/internal/config"
 	"folio/internal/domain"
+	"folio/internal/netx"
 	"github.com/shopspring/decimal"
 )
 
@@ -64,15 +65,9 @@ func NewRestClient(cfgMgr *config.Manager) *RestClient {
 		cfgMgr: cfgMgr,
 		httpCli: &http.Client{
 			Timeout: 25 * time.Second,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-				TLSClientConfig: &tls.Config{
-					MinVersion: tls.VersionTLS12,
-				},
-				MaxIdleConns:        12,
-				MaxIdleConnsPerHost: 6,
-				IdleConnTimeout:     60 * time.Second,
-			},
+			Transport: netx.NewTransport(&tls.Config{
+				MinVersion: tls.VersionTLS12,
+			}, nil),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -235,8 +230,19 @@ func (c *RestClient) RequestJSON(ctx context.Context, method, path string, param
 			}
 			return nil, &Error{Message: fmt.Sprintf("moomoo 请求失败 %s: %v", path, err), Fatal: true}
 		}
-		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		resp.Body.Close()
+		if readErr != nil {
+			if attempt < maxRetries {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(c.retryWait(1200, attempt)):
+					continue
+				}
+			}
+			return nil, &Error{Message: fmt.Sprintf("moomoo 读取响应失败 %s: %v", path, readErr), Fatal: true}
+		}
 
 		if resp.StatusCode >= 400 {
 			if (resp.StatusCode == 429 || resp.StatusCode == 439 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) && attempt < maxRetries {

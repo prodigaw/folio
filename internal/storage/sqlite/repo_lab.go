@@ -146,7 +146,19 @@ func (s *Store) MarkAlertTriggered(ctx context.Context, ruleID, tsISO string) er
 	})
 }
 
+// HasEnabledAlertRules reports quickly whether at least one alert rule is currently enabled.
+func (s *Store) HasEnabledAlertRules(ctx context.Context) (bool, error) {
+	var exists int
+	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM alert_rules WHERE enabled = 1)`).Scan(&exists)
+	return exists != 0, err
+}
+
 func (s *Store) RecordAlertEvent(ctx context.Context, ev AlertEventRecord) error {
+	_, err := s.RecordAlertEventReturningID(ctx, ev)
+	return err
+}
+
+func (s *Store) RecordAlertEventReturningID(ctx context.Context, ev AlertEventRecord) (int64, error) {
 	if ev.CreatedAt == "" {
 		ev.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -154,11 +166,35 @@ func (s *Store) RecordAlertEvent(ctx context.Context, ev AlertEventRecord) error
 	if ev.Delivered {
 		deliv = 1
 	}
-	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
+	var id int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
 			INSERT INTO alert_events (rule_id, symbol, kind, message, triggered_value, delivered, error, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		`, ev.RuleID, ev.Symbol, ev.Kind, ev.Message, ev.TriggeredValue, deliv, ev.Error, ev.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if lastID, idErr := res.LastInsertId(); idErr == nil {
+			id = lastID
+		}
+		return nil
+	})
+	return id, err
+}
+
+func (s *Store) UpdateAlertEventDelivery(ctx context.Context, id int64, delivered bool, errMsg string) error {
+	if id <= 0 {
+		return nil
+	}
+	deliv := 0
+	if delivered {
+		deliv = 1
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE alert_events SET delivered = ?, error = ? WHERE id = ?
+		`, deliv, errMsg, id)
 		return err
 	})
 }
@@ -224,7 +260,10 @@ func (s *Store) PurgeExpiredCaches(ctx context.Context) (HousekeepingStats, erro
 		}
 		st.ExpiredSessions, _ = res.RowsAffected()
 
-		res, err = tx.ExecContext(ctx, `DELETE FROM order_audit_events WHERE id NOT IN (SELECT id FROM order_audit_events ORDER BY id DESC LIMIT 2000)`)
+		res, err = tx.ExecContext(ctx, `
+			DELETE FROM order_audit_events
+			WHERE id < COALESCE((SELECT id FROM order_audit_events ORDER BY id DESC LIMIT 1 OFFSET 1999), 0)
+		`)
 		if err != nil {
 			return fmt.Errorf("purge order_audit_events: %w", err)
 		}
@@ -241,17 +280,27 @@ func (s *Store) PurgeExpiredCaches(ctx context.Context) (HousekeepingStats, erro
 		}
 		st.StaleQuotes, _ = res.RowsAffected()
 
-		// Periodic bounded-table pruning (moved out of hot-path per-insert transactions)
+		// Periodic bounded-table pruning using primary-key threshold deletes (indexed O(log N) lookup).
 		_, _ = tx.ExecContext(ctx, `
 			DELETE FROM cash_ledger
 			WHERE flow_type = 'snapshot'
-			  AND id NOT IN (SELECT id FROM cash_ledger WHERE flow_type = 'snapshot' ORDER BY id DESC LIMIT 500)
+			  AND id < COALESCE((SELECT id FROM cash_ledger WHERE flow_type = 'snapshot' ORDER BY id DESC LIMIT 1 OFFSET 499), 0)
 		`)
-		_, _ = tx.ExecContext(ctx, `DELETE FROM system_events WHERE id NOT IN (SELECT id FROM system_events ORDER BY id DESC LIMIT 2000)`)
-		_, _ = tx.ExecContext(ctx, `DELETE FROM alert_events WHERE id NOT IN (SELECT id FROM alert_events ORDER BY id DESC LIMIT 500)`)
+		_, _ = tx.ExecContext(ctx, `
+			DELETE FROM system_events
+			WHERE id < COALESCE((SELECT id FROM system_events ORDER BY id DESC LIMIT 1 OFFSET 1999), 0)
+		`)
+		_, _ = tx.ExecContext(ctx, `
+			DELETE FROM alert_events
+			WHERE id < COALESCE((SELECT id FROM alert_events ORDER BY id DESC LIMIT 1 OFFSET 499), 0)
+		`)
 		_, _ = tx.ExecContext(ctx, `DELETE FROM seen_fills WHERE order_id NOT IN (SELECT order_id FROM seen_fills ORDER BY updated_at DESC LIMIT 2000)`)
 
-		// Evict oldest symbols from kline_daily_cache when exceeding 120 symbols
+		// Intraday equity snapshot 40-day retention pruning (moved out of 20s hot write path)
+		cutoffIntraday := now.Unix() - 40*86400
+		_, _ = tx.ExecContext(ctx, `DELETE FROM equity_snapshots WHERE granularity = 'intraday' AND ts < ?`, cutoffIntraday)
+
+		// Evict oldest symbols from kline_daily_cache when exceeding 120 symbols (indexed on (symbol, updated_at DESC))
 		const maxCachedKlineSymbols = 120
 		if kRows, kErr := tx.QueryContext(ctx, `
 			SELECT symbol
@@ -281,5 +330,11 @@ func (s *Store) PurgeExpiredCaches(ctx context.Context) (HousekeepingStats, erro
 		}
 		return nil
 	})
+	if err == nil && s.writer != nil && s.path != ":memory:" {
+		if lockErr := s.lockWrite(ctx); lockErr == nil {
+			_, _ = s.writer.ExecContext(ctx, `PRAGMA incremental_vacuum(200)`)
+			s.unlockWrite()
+		}
+	}
 	return st, err
 }

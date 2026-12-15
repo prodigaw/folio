@@ -20,11 +20,12 @@ type Coalescer struct {
 	onFlush  func()
 	interval time.Duration
 
-	mu      sync.Mutex
-	pending map[string]domain.Quote
-	stopCh  chan struct{}
-	doneCh  chan struct{}
-	started bool
+	mu          sync.Mutex
+	pending     map[string]domain.Quote
+	lastFlushed map[string]string
+	stopCh      chan struct{}
+	doneCh      chan struct{}
+	started     bool
 }
 
 func NewCoalescer(store *sqlite.Store, m *metrics.Collector, interval time.Duration, onFlush func()) *Coalescer {
@@ -32,13 +33,14 @@ func NewCoalescer(store *sqlite.Store, m *metrics.Collector, interval time.Durat
 		interval = 3 * time.Second
 	}
 	return &Coalescer{
-		store:    store,
-		metrics:  m,
-		onFlush:  onFlush,
-		interval: interval,
-		pending:  map[string]domain.Quote{},
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+		store:       store,
+		metrics:     m,
+		onFlush:     onFlush,
+		interval:    interval,
+		pending:     map[string]domain.Quote{},
+		lastFlushed: map[string]string{},
+		stopCh:      make(chan struct{}),
+		doneCh:      make(chan struct{}),
 	}
 }
 
@@ -84,6 +86,33 @@ func (c *Coalescer) Enqueue(q domain.Quote) {
 	c.mu.Unlock()
 }
 
+func quotePriceSig(q domain.Quote) string {
+	var b strings.Builder
+	b.Grow(48)
+	if q.LastPrice != nil {
+		b.WriteString(q.LastPrice.String())
+	}
+	b.WriteByte('|')
+	if q.PrevClose != nil {
+		b.WriteString(q.PrevClose.String())
+	}
+	b.WriteByte('|')
+	if q.PrePrice != nil {
+		b.WriteString(q.PrePrice.String())
+	}
+	b.WriteByte('|')
+	if q.PostPrice != nil {
+		b.WriteString(q.PostPrice.String())
+	}
+	b.WriteByte('|')
+	if q.NightPrice != nil {
+		b.WriteString(q.NightPrice.String())
+	}
+	b.WriteByte('|')
+	b.WriteString(q.Session)
+	return b.String()
+}
+
 func (c *Coalescer) Flush(ctx context.Context) int {
 	c.mu.Lock()
 	if len(c.pending) == 0 {
@@ -91,15 +120,33 @@ func (c *Coalescer) Flush(ctx context.Context) int {
 		return 0
 	}
 	batch := make([]domain.Quote, 0, len(c.pending))
-	for _, q := range c.pending {
+	sigs := make(map[string]string, len(c.pending))
+	for sym, q := range c.pending {
+		sig := quotePriceSig(q)
+		if prev, ok := c.lastFlushed[sym]; ok && prev == sig {
+			continue
+		}
 		batch = append(batch, q)
+		sigs[sym] = sig
 	}
 	c.pending = map[string]domain.Quote{}
 	c.mu.Unlock()
 
+	if len(batch) == 0 {
+		return 0
+	}
+
 	flushCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := c.store.UpsertQuotes(flushCtx, batch); err == nil {
+		c.mu.Lock()
+		if len(c.lastFlushed) > 512 {
+			clear(c.lastFlushed)
+		}
+		for sym, sig := range sigs {
+			c.lastFlushed[sym] = sig
+		}
+		c.mu.Unlock()
 		c.metrics.RecordWSSFlush()
 		if c.onFlush != nil {
 			c.onFlush()

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"gopkg.in/yaml.v3"
 )
@@ -510,16 +511,18 @@ func envBool(key string) (bool, bool) {
 type Manager struct {
 	mu       sync.RWMutex
 	baseline Config
-	current  Config
+	snap     atomic.Pointer[Config]
 	mockMode bool
 }
 
 func NewManager(base Config, mockMode bool) *Manager {
-	return &Manager{
+	cloned := cloneConfig(base)
+	m := &Manager{
 		baseline: cloneConfig(base),
-		current:  cloneConfig(base),
 		mockMode: mockMode,
 	}
+	m.snap.Store(&cloned)
+	return m
 }
 
 func (m *Manager) Baseline() Config {
@@ -528,10 +531,15 @@ func (m *Manager) Baseline() Config {
 	return cloneConfig(m.baseline)
 }
 
+// Current returns a defensive deep copy of the live configuration.
 func (m *Manager) Current() Config {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return cloneConfig(m.current)
+	return cloneConfig(*m.snap.Load())
+}
+
+// Snapshot returns an immutable read-only pointer to the live configuration with zero allocations.
+// Callers MUST NOT mutate slices or maps inside the returned Config.
+func (m *Manager) Snapshot() *Config {
+	return m.snap.Load()
 }
 
 func (m *Manager) IsMock() bool {
@@ -539,9 +547,8 @@ func (m *Manager) IsMock() bool {
 }
 
 func (m *Manager) ReplaceCurrent(next Config) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.current = cloneConfig(next)
+	cloned := cloneConfig(next)
+	m.snap.Store(&cloned)
 }
 
 func cloneConfig(c Config) Config {

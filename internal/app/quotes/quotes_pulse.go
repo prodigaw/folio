@@ -452,11 +452,19 @@ func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, 
 	if s.cfgMgr.IsMock() {
 		return 0, 0, false
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	fetched := s.fetchLiveBenchmarkETFQuotes(fetchCtx, sess)
-	if q, ok := fetched[u]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
-		return domain.Float64(*q.LastPrice, 4), time.Now().UTC().Unix(), true
+	ch := s.benchSF.DoChan("live-etf:"+sess, func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		defer cancel()
+		return s.fetchLiveBenchmarkETFQuotes(fetchCtx, sess), nil
+	})
+	select {
+	case res := <-ch:
+		if fetched, ok := res.Val.(map[string]domain.Quote); ok {
+			if q, ok := fetched[u]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+				return domain.Float64(*q.LastPrice, 4), time.Now().UTC().Unix(), true
+			}
+		}
+	case <-ctx.Done():
 	}
 	if hasCached && cachedQ.Session == sess && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
 		if t, tErr := time.Parse(time.RFC3339, cachedQ.AsOf); tErr == nil && time.Since(t) < 5*time.Minute {
@@ -662,10 +670,7 @@ func (s *Service) dailyBarCloseUnix(barDate string, fallbackTS int64) int64 {
 	if err != nil {
 		return fallbackTS
 	}
-	etLoc, locErr := time.LoadLocation("America/New_York")
-	if locErr != nil {
-		etLoc = time.FixedZone("America/New_York", -5*3600)
-	}
+	etLoc := s.clock.ETLocation()
 	closeHour := 16
 	if s.clock != nil {
 		etMidnight := time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, etLoc)

@@ -53,6 +53,13 @@ type liveQuoteEntry struct {
 	quote domain.Quote
 }
 
+type watchMembersEntry struct {
+	at      time.Time
+	members []string
+}
+
+const watchMembersCacheMax = 64
+
 type Service struct {
 	cfgMgr    *config.Manager
 	store     *sqlite.Store
@@ -68,9 +75,13 @@ type Service struct {
 	detailCache        map[string]detailCacheEntry
 	liveQuoteCache     map[string]liveQuoteEntry
 	searchCache        map[string]searchCacheEntry
+	watchMembersCache  map[string]watchMembersEntry
 	holdingsAttemptAt  map[string]time.Time
 	holdingsAttemptTTL map[string]time.Duration
 	researchSF         singleflight.Group
+	calendarSF         singleflight.Group
+	radarSF            singleflight.Group
+	searchSF           singleflight.Group
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -91,6 +102,7 @@ func NewService(cfgMgr *config.Manager, store *sqlite.Store, clock *domain.Marke
 		detailCache:        map[string]detailCacheEntry{},
 		liveQuoteCache:     map[string]liveQuoteEntry{},
 		searchCache:        map[string]searchCacheEntry{},
+		watchMembersCache:  map[string]watchMembersEntry{},
 		holdingsAttemptAt:  map[string]time.Time{},
 		holdingsAttemptTTL: map[string]time.Duration{},
 		bgCtx:              bgCtx,
@@ -595,10 +607,25 @@ func (s *Service) Status() map[string]any {
 func (s *Service) putDetailCache(key string, entry detailCacheEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.detailCache) >= detailCacheMax {
-		for k := range s.detailCache {
-			delete(s.detailCache, k)
-			break
+	if _, exists := s.detailCache[key]; !exists && len(s.detailCache) >= detailCacheMax {
+		now := time.Now()
+		for k, v := range s.detailCache {
+			if now.Sub(v.at) > detailCacheStaleTTL {
+				delete(s.detailCache, k)
+			}
+		}
+		if len(s.detailCache) >= detailCacheMax {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, v := range s.detailCache {
+				if oldestKey == "" || v.at.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.at
+				}
+			}
+			if oldestKey != "" {
+				delete(s.detailCache, oldestKey)
+			}
 		}
 	}
 	s.detailCache[key] = entry

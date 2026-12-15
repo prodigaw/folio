@@ -1,13 +1,15 @@
 import { useCallback } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api, type BootstrapResponse } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { clearCachedKlines, readCachedKlines, writeCachedKlines } from '../utils/klineCache';
+import { clearSparklineMemoryCache } from '../components/portfolio/InlineTrendVisuals';
 import {
   ACTIVE_ORDER_STATUSES,
   type CostBasisMethod,
   type CurveRange,
   type EquityCurveResponse,
+  type KlineResponse,
   type SessionInfo,
   type StateResponse,
 } from '../types/api';
@@ -40,10 +42,48 @@ if (typeof window !== 'undefined') {
   }
 }
 
+const memSnapshots: { demo?: StoredSessionSnapshot; live?: StoredSessionSnapshot } = {};
+const memSnapshotHydrated: { demo: boolean; live: boolean } = { demo: false, live: false };
+let pendingSnapWrite: { key: string; otherKey: string; payload: StoredSessionSnapshot } | null = null;
+let snapFlushHandle: number | null = null;
+let snapPagehideHooked = false;
+
+function flushPendingSnapshotWrite(): void {
+  if (snapFlushHandle !== null && typeof window !== 'undefined') {
+    window.clearTimeout(snapFlushHandle);
+    snapFlushHandle = null;
+  }
+  const job = pendingSnapWrite;
+  pendingSnapWrite = null;
+  if (!job || typeof window === 'undefined' || typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.removeItem(job.otherKey);
+    sessionStorage.setItem(job.key, JSON.stringify(job.payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function readStoredSnapshot(isDemo: boolean): StoredSessionSnapshot | undefined {
-  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return undefined;
-  const key = isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY;
+  const slot = isDemo ? 'demo' : 'live';
   const ttl = isDemo ? DEMO_SNAPSHOT_TTL_MS : OWNER_SNAPSHOT_TTL_MS;
+  const key = isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY;
+
+  const mem = memSnapshots[slot];
+  if (mem) {
+    if (Date.now() - mem.savedAt <= ttl) return mem;
+    delete memSnapshots[slot];
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      // ignore storage errors
+    }
+    return undefined;
+  }
+  if (memSnapshotHydrated[slot]) return undefined;
+  memSnapshotHydrated[slot] = true;
+
+  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return undefined;
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return undefined;
@@ -56,6 +96,7 @@ function readStoredSnapshot(isDemo: boolean): StoredSessionSnapshot | undefined 
       sessionStorage.removeItem(key);
       return undefined;
     }
+    memSnapshots[slot] = parsed;
     return parsed;
   } catch {
     return undefined;
@@ -93,22 +134,31 @@ function writeCachedState(
 ) {
   if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return;
   // Strictly tab-ephemeral sessionStorage ONLY (never localStorage/disk); auto-clears on tab close & logout.
+  const slot = isDemo ? 'demo' : 'live';
+  const otherSlot = isDemo ? 'live' : 'demo';
   const key = isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY;
   const otherKey = isDemo ? OWNER_SESSION_SNAPSHOT_KEY : DEMO_SESSION_SNAPSHOT_KEY;
-  try {
-    sessionStorage.removeItem(otherKey);
-    const existing = readStoredSnapshot(isDemo);
-    const payload: StoredSessionSnapshot = {
-      savedAt: Date.now(),
-      isDemo,
-      session: session ?? existing?.session,
-      data,
-      workspaceLayout: workspaceLayout !== undefined ? workspaceLayout : existing?.workspaceLayout,
-      equityCurve: equityCurve !== undefined ? equityCurve : existing?.equityCurve,
-    };
-    sessionStorage.setItem(key, JSON.stringify(payload));
-  } catch {
-    // ignore storage quota errors
+  const existing = readStoredSnapshot(isDemo);
+  const payload: StoredSessionSnapshot = {
+    savedAt: Date.now(),
+    isDemo,
+    session: session ?? existing?.session,
+    data,
+    workspaceLayout: workspaceLayout !== undefined ? workspaceLayout : existing?.workspaceLayout,
+    equityCurve: equityCurve !== undefined ? equityCurve : existing?.equityCurve,
+  };
+  memSnapshots[slot] = payload;
+  memSnapshotHydrated[slot] = true;
+  delete memSnapshots[otherSlot];
+  memSnapshotHydrated[otherSlot] = true;
+  pendingSnapWrite = { key, otherKey, payload };
+
+  if (!snapPagehideHooked) {
+    snapPagehideHooked = true;
+    window.addEventListener('pagehide', flushPendingSnapshotWrite);
+  }
+  if (snapFlushHandle === null) {
+    snapFlushHandle = window.setTimeout(flushPendingSnapshotWrite, 180);
   }
 }
 
@@ -121,7 +171,17 @@ export function wasSessionHydratedByBootstrap(session: SessionInfo | undefined):
 
 export function clearCachedState() {
   lastBootstrapMode = null;
+  pendingSnapWrite = null;
+  if (snapFlushHandle !== null && typeof window !== 'undefined') {
+    window.clearTimeout(snapFlushHandle);
+    snapFlushHandle = null;
+  }
+  delete memSnapshots.demo;
+  delete memSnapshots.live;
+  memSnapshotHydrated.demo = false;
+  memSnapshotHydrated.live = false;
   clearCachedKlines();
+  clearSparklineMemoryCache();
   try {
     localStorage.removeItem(LEGACY_LOCAL_SNAPSHOT_KEY);
     sessionStorage.removeItem(DEMO_SESSION_SNAPSHOT_KEY);
@@ -172,17 +232,17 @@ export function useBootstrapQuery(enabled = true) {
   const qc = useQueryClient();
   const { curveRange, benchmark } = usePreferences();
   const effectiveBench = benchmark || 'SPY';
-  return useQuery({
+  return useQuery<BootstrapResponse>({
     queryKey: ['bootstrap'],
     enabled,
     staleTime: 30_000,
     retry: 1,
     placeholderData: () => readCachedBootstrap(curveRange, effectiveBench),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const prevSession = qc.getQueryData<SessionInfo>(['session']);
       const prevMode = prevSession?.mode ?? lastBootstrapMode;
       const storedIsDemo = readStoredSnapshot(false) ? false : readStoredSnapshot(true) ? true : null;
-      const res = await api.bootstrap(true, curveRange, effectiveBench);
+      const res = await api.bootstrap(true, curveRange, effectiveBench, signal);
       const nextIsDemo = Boolean(res.session.is_demo || res.state?.is_demo);
       const modeChanged =
         (prevMode !== null && prevMode !== res.session.mode) ||
@@ -231,7 +291,7 @@ export function useSessionQuery(enabled = true) {
   return useQuery({
     queryKey: ['session'],
     enabled,
-    queryFn: () => api.session(),
+    queryFn: ({ signal }) => api.session(signal),
     staleTime: 30_000,
     retry: 1,
   });
@@ -241,16 +301,17 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
   const qc = useQueryClient();
   const { refreshSec } = usePreferences();
   const stateKey = ['state', isDemo ? 'demo' : 'live'] as const;
-  return useQuery({
+  return useQuery<StateResponse>({
     queryKey: stateKey,
     enabled,
     placeholderData: () => readCachedState(isDemo),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const prev = qc.getQueryData<StateResponse>(stateKey);
-      const data = await api.state(true);
+      const data = await api.state(true, signal);
       if (Boolean(data.is_demo) !== isDemo) {
         // Cross-tab auth/mode drift (e.g. logged out in another tab while bootstrap still held stale placeholderData).
         // Do NOT poison this queryKey or sessionStorage with mismatched demo/live data; force bootstrap revalidation.
+        delete memSnapshots[isDemo ? 'demo' : 'live'];
         try {
           sessionStorage.removeItem(isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY);
         } catch {
@@ -288,7 +349,7 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
 export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled = true) {
   const qc = useQueryClient();
   const normBench = benchmark || 'SPY';
-  return useQuery({
+  return useQuery<EquityCurveResponse>({
     queryKey: ['equity-curve', range, normBench],
     enabled,
     placeholderData: (previousData) => {
@@ -300,7 +361,7 @@ export function useEquityCurveQuery(range: CurveRange, benchmark = '', enabled =
       }
       return previousData;
     },
-    queryFn: () => api.equityCurve(range, normBench),
+    queryFn: ({ signal }) => api.equityCurve(range, normBench, signal),
     staleTime: 60_000,
   });
 }
@@ -309,7 +370,7 @@ export function useXRayQuery(account = '', enabled = true) {
   return useQuery({
     queryKey: ['xray', account],
     enabled,
-    queryFn: () => api.xray(account),
+    queryFn: ({ signal }) => api.xray(account, signal),
     staleTime: 5 * 60_000,
   });
 }
@@ -318,7 +379,7 @@ export function useCalendarQuery(days = 14, enabled = true) {
   return useQuery({
     queryKey: ['calendar', days],
     enabled,
-    queryFn: () => api.calendar(days, false),
+    queryFn: ({ signal }) => api.calendar(days, false, signal),
     staleTime: 10 * 60_000,
   });
 }
@@ -327,7 +388,7 @@ export function useMoversQuery(enabled = true) {
   return useQuery({
     queryKey: ['movers'],
     enabled,
-    queryFn: () => api.movers(false),
+    queryFn: ({ signal }) => api.movers(false, signal),
     staleTime: 2 * 60_000,
   });
 }
@@ -339,20 +400,23 @@ export function useKlinesQuery(
   extended = false,
   num = 0,
   endDate = '',
-  sseConnected = false
+  sseConnected = false,
+  isOffMarket = false
 ) {
   const qc = useQueryClient();
   const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
   // When SSE live stream is active, last-bar ticks stream incrementally without full-history reloads;
-  // relax background reconciliation interval to reduce bandwidth and server load.
-  const pollMs = sseConnected
+  // relax background reconciliation interval to reduce bandwidth and server load, and pause when off-market.
+  const pollMs: number | false = isOffMarket
+    ? false
+    : sseConnected
     ? isLongHorizon
       ? 120_000
       : 30_000
     : isLongHorizon
     ? 60_000
     : 15_000;
-  return useQuery({
+  return useQuery<KlineResponse>({
     queryKey: ['klines', symbol.toUpperCase(), ktype, extended ? 'ext' : 'reg', num > 0 ? num : 'all', endDate || 'latest'],
     enabled: enabled && Boolean(symbol),
     placeholderData: () => {
@@ -361,8 +425,8 @@ export function useKlinesQuery(
       if (!curSession) return undefined;
       return readCachedKlines(symbol, ktype, extended, Boolean(curSession.is_demo), num);
     },
-    queryFn: async () => {
-      const res = await api.klines(symbol, ktype, num, extended, endDate);
+    queryFn: async ({ signal }) => {
+      const res = await api.klines(symbol, ktype, num, extended, endDate, signal);
       const curSession = qc.getQueryData<SessionInfo>(['session']);
       if (!endDate && res?.bars?.length && curSession) {
         writeCachedKlines(res, extended, Boolean(curSession.is_demo));
@@ -380,7 +444,7 @@ export function useLedgerSummaryQuery(method: CostBasisMethod, account = 'ALL', 
   return useQuery({
     queryKey: ['ledger-summary', method, account, days],
     enabled,
-    queryFn: () => api.ledgerSummary(method, account, days),
+    queryFn: ({ signal }) => api.ledgerSummary(method, account, days, signal),
     staleTime: 60_000,
   });
 }
@@ -389,7 +453,7 @@ export function useLedgerTaxLotsQuery(method: CostBasisMethod, account = 'ALL', 
   return useQuery({
     queryKey: ['ledger-tax-lots', method, account, days],
     enabled,
-    queryFn: () => api.ledgerTaxLots(method, account, days),
+    queryFn: ({ signal }) => api.ledgerTaxLots(method, account, days, signal),
     staleTime: 60_000,
   });
 }
@@ -401,7 +465,7 @@ export function useLedgerTransactionsQuery(
   return useQuery({
     queryKey: ['ledger-transactions', params.type ?? 'ALL', params.symbol ?? '', params.account ?? 'ALL', params.days ?? 0],
     enabled,
-    queryFn: () => api.ledgerTransactions(params),
+    queryFn: ({ signal }) => api.ledgerTransactions(params, signal),
     staleTime: 60_000,
   });
 }
@@ -410,19 +474,19 @@ export function useLedgerDividendsQuery(account = 'ALL', enabled = true) {
   return useQuery({
     queryKey: ['ledger-dividends', account],
     enabled,
-    queryFn: () => api.ledgerDividends(account),
+    queryFn: ({ signal }) => api.ledgerDividends(account, signal),
     staleTime: 60_000,
   });
 }
 
 // Research Workbench Queries (Zero Options)
-export function useResearchOverviewQuery(symbol: string, enabled = true) {
+export function useResearchOverviewQuery(symbol: string, enabled = true, isOffMarket = false) {
   return useQuery({
     queryKey: ['research-overview', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.researchOverview(symbol, false),
+    queryFn: ({ signal }) => api.researchOverview(symbol, false, signal),
     staleTime: 20_000,
-    refetchInterval: 30_000,
+    refetchInterval: isOffMarket ? 120_000 : 30_000,
     refetchIntervalInBackground: false,
   });
 }
@@ -431,7 +495,7 @@ export function useResearchFinancialsQuery(symbol: string, enabled = true) {
   return useQuery({
     queryKey: ['research-financials', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.researchFinancials(symbol, false),
+    queryFn: ({ signal }) => api.researchFinancials(symbol, false, signal),
     staleTime: 10 * 60_000,
   });
 }
@@ -440,7 +504,7 @@ export function useResearchSmartMoneyQuery(symbol: string, enabled = true) {
   return useQuery({
     queryKey: ['research-smart-money', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.researchSmartMoney(symbol, false),
+    queryFn: ({ signal }) => api.researchSmartMoney(symbol, false, signal),
     staleTime: 5 * 60_000,
   });
 }
@@ -449,17 +513,17 @@ export function useResearchSignalsQuery(symbol: string, enabled = true) {
   return useQuery({
     queryKey: ['research-signals', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.researchSignals(symbol, false),
+    queryFn: ({ signal }) => api.researchSignals(symbol, false, signal),
     staleTime: 5 * 60_000,
   });
 }
 
-export function useResearchOrderBookQuery(symbol: string, enabled = true) {
+export function useResearchOrderBookQuery(symbol: string, enabled = true, isOffMarket = false) {
   return useQuery({
     queryKey: ['research-order-book', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.researchOrderBook(symbol),
-    refetchInterval: 10_000,
+    queryFn: ({ signal }) => api.researchOrderBook(symbol, signal),
+    refetchInterval: isOffMarket ? false : 10_000,
     refetchIntervalInBackground: false,
     staleTime: 5_000,
   });
@@ -469,7 +533,7 @@ export function useResearchNewsQuery(symbol: string, enabled = true) {
   return useQuery({
     queryKey: ['research-news', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.researchNews(symbol, false),
+    queryFn: ({ signal }) => api.researchNews(symbol, false, signal),
     staleTime: 3 * 60_000,
   });
 }
@@ -478,7 +542,7 @@ export function useResearchExecutionsQuery(symbol: string, enabled = true) {
   return useQuery({
     queryKey: ['research-executions', symbol.toUpperCase()],
     enabled: enabled && Boolean(symbol),
-    queryFn: () => api.researchExecutions(symbol),
+    queryFn: ({ signal }) => api.researchExecutions(symbol, signal),
     staleTime: 60_000,
   });
 }
@@ -488,7 +552,7 @@ export function useRadarFeedQuery(enabled = true) {
   return useQuery({
     queryKey: ['radar-feed'],
     enabled,
-    queryFn: () => api.radarFeed(false),
+    queryFn: ({ signal }) => api.radarFeed(false, signal),
     staleTime: 2 * 60_000,
   });
 }
@@ -497,7 +561,7 @@ export function useUSWatchlistQuery(enabled = true) {
   return useQuery({
     queryKey: ['us-watchlist'],
     enabled,
-    queryFn: () => api.usWatchlist(false),
+    queryFn: ({ signal }) => api.usWatchlist(false, signal),
     staleTime: 60_000,
   });
 }
@@ -506,7 +570,7 @@ export function useSettingsQuery(enabled = true) {
   return useQuery({
     queryKey: ['settings'],
     enabled,
-    queryFn: () => api.settings(),
+    queryFn: ({ signal }) => api.settings(signal),
     staleTime: 30_000,
   });
 }
@@ -515,7 +579,7 @@ export function useTradeAccountsQuery(enabled: boolean) {
   return useQuery({
     queryKey: ['trade-accounts'],
     enabled,
-    queryFn: () => api.tradeAccounts(false),
+    queryFn: ({ signal }) => api.tradeAccounts(false, signal),
     staleTime: 15_000,
   });
 }
@@ -524,7 +588,7 @@ export function useTradeOrdersQuery(days: number, enabled: boolean) {
   return useQuery({
     queryKey: ['trade-orders', days],
     enabled,
-    queryFn: () => api.tradeOrders(days),
+    queryFn: ({ signal }) => api.tradeOrders(days, '', '', signal),
     staleTime: 8_000,
     refetchInterval: (query) => {
       const orders = query.state.data?.orders ?? [];
@@ -539,7 +603,7 @@ export function useMetricsQuery(enabled = true) {
   return useQuery({
     queryKey: ['metrics'],
     enabled,
-    queryFn: () => api.metrics(),
+    queryFn: ({ signal }) => api.metrics(signal),
     refetchInterval: 10_000,
     refetchIntervalInBackground: false,
     staleTime: 5_000,
@@ -550,7 +614,7 @@ export function useTaxHarvestQuery(stRate: number, ltRate: number, account = 'AL
   return useQuery({
     queryKey: ['lab-tax-harvest', stRate, ltRate, account],
     enabled,
-    queryFn: () => api.labTaxHarvest(stRate, ltRate, account),
+    queryFn: ({ signal }) => api.labTaxHarvest(stRate, ltRate, account, signal),
     staleTime: 60_000,
   });
 }
@@ -559,7 +623,7 @@ export function useStressTestQuery(account = 'ALL', enabled = true) {
   return useQuery({
     queryKey: ['lab-stress-test', account],
     enabled,
-    queryFn: () => api.labStressTest(account),
+    queryFn: ({ signal }) => api.labStressTest(account, signal),
     staleTime: 60_000,
   });
 }
@@ -568,7 +632,7 @@ export function useBriefingQuery(account = 'ALL', enabled = true) {
   return useQuery({
     queryKey: ['lab-briefing', account],
     enabled,
-    queryFn: () => api.labBriefing(false, account),
+    queryFn: ({ signal }) => api.labBriefing(false, account, signal),
     staleTime: 60_000,
   });
 }
@@ -577,27 +641,36 @@ export function useAlertsQuery(enabled = true) {
   return useQuery({
     queryKey: ['alerts'],
     enabled,
-    queryFn: () => api.alertsList(),
+    queryFn: ({ signal }) => api.alertsList(signal),
     staleTime: 20_000,
   });
+}
+
+let lastPortfolioInvalidateAt = 0;
+
+export function invalidatePortfolioQueries(qc: QueryClient, force = false): void {
+  const now = Date.now();
+  if (!force && now - lastPortfolioInvalidateAt < 500) return;
+  lastPortfolioInvalidateAt = now;
+  void qc.invalidateQueries({ queryKey: ['state'] });
+  void qc.invalidateQueries({ queryKey: ['equity-curve'] });
+  void qc.invalidateQueries({ queryKey: ['xray'] });
+  void qc.invalidateQueries({ queryKey: ['research-executions'] });
+  void qc.invalidateQueries({ queryKey: ['ledger-summary'] });
+  void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
+  void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
+  void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });
+  void qc.invalidateQueries({ queryKey: ['trade-accounts'] });
+  void qc.invalidateQueries({ queryKey: ['trade-orders'] });
+  void qc.invalidateQueries({ queryKey: ['lab-tax-harvest'] });
+  void qc.invalidateQueries({ queryKey: ['lab-stress-test'] });
+  void qc.invalidateQueries({ queryKey: ['lab-briefing'] });
+  void qc.invalidateQueries({ queryKey: ['alerts'] });
 }
 
 export function useInvalidatePortfolio() {
   const qc = useQueryClient();
   return useCallback(() => {
-    void qc.invalidateQueries({ queryKey: ['state'] });
-    void qc.invalidateQueries({ queryKey: ['equity-curve'] });
-    void qc.invalidateQueries({ queryKey: ['xray'] });
-    void qc.invalidateQueries({ queryKey: ['research-executions'] });
-    void qc.invalidateQueries({ queryKey: ['ledger-summary'] });
-    void qc.invalidateQueries({ queryKey: ['ledger-tax-lots'] });
-    void qc.invalidateQueries({ queryKey: ['ledger-transactions'] });
-    void qc.invalidateQueries({ queryKey: ['ledger-dividends'] });
-    void qc.invalidateQueries({ queryKey: ['trade-accounts'] });
-    void qc.invalidateQueries({ queryKey: ['trade-orders'] });
-    void qc.invalidateQueries({ queryKey: ['lab-tax-harvest'] });
-    void qc.invalidateQueries({ queryKey: ['lab-stress-test'] });
-    void qc.invalidateQueries({ queryKey: ['lab-briefing'] });
-    void qc.invalidateQueries({ queryKey: ['alerts'] });
+    invalidatePortfolioQueries(qc);
   }, [qc]);
 }

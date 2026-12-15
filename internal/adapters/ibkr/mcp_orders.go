@@ -13,6 +13,7 @@ import (
 
 	"folio/internal/broker"
 	"folio/internal/domain"
+	"golang.org/x/sync/errgroup"
 )
 
 func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]domain.TradeOrder, error) {
@@ -21,7 +22,18 @@ func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]doma
 		isAutonomous = true
 	}
 
-	raw, err := c.callMCPTool(ctx, "get_account_orders", map[string]any{"show_completed": true})
+	var raw, instRaw json.RawMessage
+	var err, iErr error
+	var g errgroup.Group
+	g.Go(func() error {
+		raw, err = c.callMCPTool(ctx, "get_account_orders", map[string]any{"show_completed": true})
+		return nil
+	})
+	g.Go(func() error {
+		instRaw, iErr = c.callMCPTool(ctx, "get_order_instructions", nil)
+		return nil
+	})
+	_ = g.Wait()
 	if err != nil {
 		return nil, err
 	}
@@ -102,8 +114,8 @@ func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]doma
 		})
 	}
 
-	// Also merge staged AI Order Instructions (used in REVIEW_AND_APPROVE mode)
-	if instRaw, iErr := c.callMCPTool(ctx, "get_order_instructions", nil); iErr == nil {
+	// Also merge staged AI Order Instructions (fetched concurrently above)
+	if iErr == nil {
 		for _, inst := range parseOrderInstructionsMCP(instRaw) {
 			if wantStatus != "" && !strings.EqualFold(inst.Status, wantStatus) {
 				continue
@@ -332,7 +344,7 @@ func (c *Client) previewOrderMCP(ctx context.Context, spec domain.OrderSpec) (br
 			Rejects: []string{"IBKR 远程 MCP 模式仅支持 >=1 的整股委托，不支持碎股或按金额下单（官方规则仅允许整股）；如需自动碎股下单请切换至本地 Client Portal Gateway"},
 		}, nil
 	}
-	ft, err := c.fetchFlowTypeMCP(ctx)
+	ft, err := c.cachedFlowTypeMCP(ctx)
 	if err != nil {
 		return broker.BrokerPreview{}, err
 	}
@@ -411,7 +423,7 @@ func (c *Client) placeOrderMCP(ctx context.Context, spec domain.OrderSpec) (stri
 	if err != nil {
 		return "", "", err
 	}
-	ft, err := c.fetchFlowTypeMCP(ctx)
+	ft, err := c.cachedFlowTypeMCP(ctx)
 	if err != nil {
 		return "", "", err
 	}
@@ -491,7 +503,7 @@ func (c *Client) replaceOrderMCP(ctx context.Context, orderID string, spec domai
 	if spec.OrderMode == "DOLLARS" || spec.Quantity < 1 || math.Abs(spec.Quantity-math.Round(spec.Quantity)) > 1e-6 {
 		return "", &APIError{Status: http.StatusBadRequest, Message: "IBKR 远程 MCP 模式仅支持 >=1 的整股改单，不支持碎股或按金额改单"}
 	}
-	ft, err := c.fetchFlowTypeMCP(ctx)
+	ft, err := c.cachedFlowTypeMCP(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -533,7 +545,7 @@ func (c *Client) replaceOrderMCP(ctx context.Context, orderID string, spec domai
 }
 
 func (c *Client) cancelOrderMCP(ctx context.Context, orderID string) error {
-	ft, err := c.fetchFlowTypeMCP(ctx)
+	ft, err := c.cachedFlowTypeMCP(ctx)
 	if err != nil {
 		return err
 	}

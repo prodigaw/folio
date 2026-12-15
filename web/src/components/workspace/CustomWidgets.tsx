@@ -360,7 +360,7 @@ const CustomChecklistWidget: React.FC<{
                   className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors"
                   style={
                     it.done
-                      ? { backgroundColor: 'var(--status-success)', color: 'var(--cta-text)' }
+                      ? { backgroundColor: 'var(--status-success)', color: 'var(--status-success-contrast)' }
                       : {
                           backgroundColor: 'var(--surface-inset)',
                           boxShadow: 'inset 0 0 0 1.5px var(--border-strong)',

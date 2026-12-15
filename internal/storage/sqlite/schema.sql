@@ -393,6 +393,10 @@ CREATE TABLE IF NOT EXISTS kline_daily_cache (
     PRIMARY KEY(symbol, bar_ts)
 );
 
+-- v9 Indexes: speed up housekeeping eviction & cash_ledger snapshot pruning
+CREATE INDEX IF NOT EXISTS idx_kline_daily_cache_sym_upd ON kline_daily_cache(symbol, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cash_ledger_flow_id ON cash_ledger(flow_type, id DESC);
+
 -- v6 Table: Revocable Read-Only AI Access Tokens (for MCP & /api/ai/v1/*)
 
 CREATE TABLE IF NOT EXISTS ai_tokens (

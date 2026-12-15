@@ -28,7 +28,7 @@ const (
 // --- Unified Read-Only AI Auth (Static config token + DB revocable tokens) ---
 
 func (s *Server) aiReadOnlyEnabled(ctx context.Context) (enabled bool, staticConfigured bool, dbActiveCount int) {
-	cfg := s.cfgMgr.Current().MCP
+	cfg := s.cfgMgr.Snapshot().MCP
 	staticConfigured = cfg.Enabled && strings.TrimSpace(cfg.ReadOnlyToken) != ""
 	if s.store != nil {
 		if n, err := s.store.CountActiveAITokens(ctx); err == nil {
@@ -36,6 +36,21 @@ func (s *Server) aiReadOnlyEnabled(ctx context.Context) (enabled bool, staticCon
 		}
 	}
 	return staticConfigured || dbActiveCount > 0, staticConfigured, dbActiveCount
+}
+
+// aiHasAuthEnabled short-circuits before querying SQLite when a static MCP token is configured.
+func (s *Server) aiHasAuthEnabled(ctx context.Context) (enabled bool, staticConfigured bool) {
+	cfg := s.cfgMgr.Snapshot().MCP
+	staticConfigured = cfg.Enabled && strings.TrimSpace(cfg.ReadOnlyToken) != ""
+	if staticConfigured {
+		return true, true
+	}
+	if s.store != nil {
+		if n, err := s.store.CountActiveAITokens(ctx); err == nil && n > 0 {
+			return true, false
+		}
+	}
+	return false, false
 }
 
 func (s *Server) touchAITokenThrottled(id string) {
@@ -71,7 +86,7 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 		return false
 	}
 
-	enabled, staticConfigured, _ := s.aiReadOnlyEnabled(r.Context())
+	enabled, staticConfigured := s.aiHasAuthEnabled(r.Context())
 	if !enabled {
 		if isMCP {
 			return fail(http.StatusNotFound, -32004, "ai_disabled", "MCP endpoint is disabled")
@@ -117,7 +132,7 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 
 	// 1. Check static config.yaml MCP token (constant-time SHA-256 comparison)
 	if staticConfigured {
-		cfg := s.cfgMgr.Current().MCP
+		cfg := s.cfgMgr.Snapshot().MCP
 		gotHash := sha256.Sum256([]byte(got))
 		wantHash := sha256.Sum256([]byte(cfg.ReadOnlyToken))
 		if subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) == 1 {
@@ -607,39 +622,65 @@ func parseQueryBool(r *http.Request, key string) bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
+func (s *Server) aiCacheTTL(active, offMarket time.Duration) time.Duration {
+	if s.isOffMarketNow() {
+		return offMarket
+	}
+	return active
+}
+
 func (s *Server) handleAISnapshot(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeReadOnlyAI(w, r, false) {
 		return
 	}
 	includeLots := parseQueryBool(r, "include_tax_lots")
-	data, err := s.mcpFullPortfolioSnapshotMode(r.Context(), includeLots, false)
-	if err != nil {
-		slog.Error("ai snapshot failed", "err", err)
-		WriteError(w, http.StatusInternalServerError, "ai_snapshot_error", "获取组合快照失败")
-		return
-	}
 	if wantsMarkdown(r) {
+		data, err := s.mcpFullPortfolioSnapshotMode(r.Context(), includeLots, false)
+		if err != nil {
+			slog.Error("ai snapshot failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_snapshot_error", "获取组合快照失败")
+			return
+		}
 		writeMarkdownResponse(w, renderSnapshotMarkdown(data, false))
 		return
 	}
-	WriteOK(w, http.StatusOK, data)
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	cacheKey := fmt.Sprintf("ai-snap:%v", includeLots)
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(10*time.Second, 30*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		return s.mcpFullPortfolioSnapshotMode(ctx, includeLots, false)
+	}, func(err error) {
+		slog.Error("ai snapshot failed", "err", err)
+		WriteError(w, http.StatusInternalServerError, "ai_snapshot_error", "获取组合快照失败")
+	})
 }
 
 func (s *Server) handleAISummary(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeReadOnlyAI(w, r, false) {
 		return
 	}
-	data, err := s.mcpTodayAssetSummaryMode(r.Context(), false)
-	if err != nil {
-		slog.Error("ai summary failed", "err", err)
-		WriteError(w, http.StatusInternalServerError, "ai_summary_error", "获取今日资产总览失败")
-		return
-	}
 	if wantsMarkdown(r) {
+		data, err := s.mcpTodayAssetSummaryMode(r.Context(), false)
+		if err != nil {
+			slog.Error("ai summary failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_summary_error", "获取今日资产总览失败")
+			return
+		}
 		writeMarkdownResponse(w, renderSummaryMarkdown(data))
 		return
 	}
-	WriteOK(w, http.StatusOK, data)
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, "ai-summary", s.aiCacheTTL(10*time.Second, 30*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		return s.mcpTodayAssetSummaryMode(ctx, false)
+	}, func(err error) {
+		slog.Error("ai summary failed", "err", err)
+		WriteError(w, http.StatusInternalServerError, "ai_summary_error", "获取今日资产总览失败")
+	})
 }
 
 func (s *Server) handleAIHoldings(w http.ResponseWriter, r *http.Request) {
@@ -656,34 +697,53 @@ func (s *Server) handleAIHoldings(w http.ResponseWriter, r *http.Request) {
 	}
 	includeLots := parseQueryBool(r, "include_tax_lots")
 
-	data, err := s.mcpHoldingsMode(r.Context(), sym, brk, sortBy, limit, includeLots, false)
-	if err != nil {
-		slog.Error("ai holdings failed", "err", err)
-		WriteError(w, http.StatusInternalServerError, "ai_holdings_error", "获取持仓明细失败")
-		return
-	}
 	if wantsMarkdown(r) {
+		data, err := s.mcpHoldingsMode(r.Context(), sym, brk, sortBy, limit, includeLots, false)
+		if err != nil {
+			slog.Error("ai holdings failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_holdings_error", "获取持仓明细失败")
+			return
+		}
 		writeMarkdownResponse(w, renderHoldingsMarkdown(data))
 		return
 	}
-	WriteOK(w, http.StatusOK, data)
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	cacheKey := fmt.Sprintf("ai-hold:%s:%s:%s:%d:%v", sym, brk, sortBy, limit, includeLots)
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(10*time.Second, 30*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		return s.mcpHoldingsMode(ctx, sym, brk, sortBy, limit, includeLots, false)
+	}, func(err error) {
+		slog.Error("ai holdings failed", "err", err)
+		WriteError(w, http.StatusInternalServerError, "ai_holdings_error", "获取持仓明细失败")
+	})
 }
 
 func (s *Server) handleAIBriefing(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeReadOnlyAI(w, r, false) {
 		return
 	}
-	brief, err := s.labSvc.Briefing(r.Context(), false, "", false)
-	if err != nil {
-		slog.Error("ai briefing failed", "err", err)
-		WriteError(w, http.StatusInternalServerError, "ai_briefing_error", "生成组合简报失败")
-		return
-	}
 	if wantsMarkdown(r) {
+		brief, err := s.labSvc.Briefing(r.Context(), false, "", false)
+		if err != nil {
+			slog.Error("ai briefing failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_briefing_error", "生成组合简报失败")
+			return
+		}
 		writeMarkdownResponse(w, renderBriefingMarkdown(brief))
 		return
 	}
-	WriteOK(w, http.StatusOK, brief)
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, "ai-briefing", s.aiCacheTTL(15*time.Second, 60*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		return s.labSvc.Briefing(ctx, false, "", false)
+	}, func(err error) {
+		slog.Error("ai briefing failed", "err", err)
+		WriteError(w, http.StatusInternalServerError, "ai_briefing_error", "生成组合简报失败")
+	})
 }
 
 func (s *Server) handleAIXRay(w http.ResponseWriter, r *http.Request) {
@@ -691,13 +751,21 @@ func (s *Server) handleAIXRay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := strings.TrimSpace(r.URL.Query().Get("account"))
-	pf, funds, err := s.loadAIPortfolioAndFunds(r.Context(), false)
-	if err != nil {
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	cacheKey := fmt.Sprintf("ai-xray:%s", account)
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(20*time.Second, 60*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		pf, funds, err := s.loadAIPortfolioAndFunds(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		return domain.ComputeXRay(pf, funds, account), nil
+	}, func(err error) {
 		slog.Error("ai xray failed", "err", err)
 		WriteError(w, http.StatusInternalServerError, "ai_xray_error", "获取组合 X-Ray 失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, domain.ComputeXRay(pf, funds, account))
+	})
 }
 
 func (s *Server) handleAIResearch(w http.ResponseWriter, r *http.Request) {
@@ -742,18 +810,21 @@ func (s *Server) handleAITaxLots(w http.ResponseWriter, r *http.Request) {
 		}
 		ltRatePtr = &v
 	}
-
-	data, err := s.mcpTaxLotsAndWashSaleMode(r.Context(), method, sym, stRatePtr, ltRatePtr, false)
-	if err != nil {
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.LedgerVersion()
+	}
+	cacheKey := fmt.Sprintf("ai-lots:%s:%s:%s:%s", method, sym, strings.TrimSpace(q.Get("short_term_rate_pct")), strings.TrimSpace(q.Get("long_term_rate_pct")))
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(20*time.Second, 60*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		return s.mcpTaxLotsAndWashSaleMode(ctx, method, sym, stRatePtr, ltRatePtr, false)
+	}, func(err error) {
 		if isSafeAIToolClientError(err) {
 			WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		slog.Error("ai tax lots failed", "err", err)
 		WriteError(w, http.StatusInternalServerError, "ai_tax_lots_error", "获取税务批次失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, data)
+	})
 }
 
 func (s *Server) handleAIDividends(w http.ResponseWriter, r *http.Request) {
@@ -764,18 +835,21 @@ func (s *Server) handleAIDividends(w http.ResponseWriter, r *http.Request) {
 	sym := strings.TrimSpace(q.Get("symbol"))
 	days, _ := strconv.Atoi(strings.TrimSpace(q.Get("days")))
 	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
-
-	data, err := s.mcpDividendsAndLedgerMode(r.Context(), sym, days, limit, false)
-	if err != nil {
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.LedgerVersion()
+	}
+	cacheKey := fmt.Sprintf("ai-div:%s:%d:%d", sym, days, limit)
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(20*time.Second, 60*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		return s.mcpDividendsAndLedgerMode(ctx, sym, days, limit, false)
+	}, func(err error) {
 		if strings.Contains(err.Error(), "invalid symbol") {
 			WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 			return
 		}
 		slog.Error("ai dividends failed", "err", err)
 		WriteError(w, http.StatusInternalServerError, "ai_dividends_error", "获取股息与流水失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, data)
+	})
 }
 
 // --- Management & Playground Handlers (/api/v1/ai/*) ---

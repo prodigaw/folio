@@ -45,7 +45,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) buildSessionPayload(ctx context.Context, id auth.Identity) map[string]any {
-	cfg := s.cfgMgr.Current()
+	cfg := s.cfgMgr.Snapshot()
 	isOwner := id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner
 	displayTZ := "Asia/Shanghai"
 	refreshSec := 5
@@ -111,8 +111,12 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 30 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
 	cacheKey := fmt.Sprintf("bootstrap:%s:%s:%v:%s:%s", id.Mode, id.Username, slim, curveRange, curveBench)
-	s.writeServerCachedNoStoreEndpoint(w, r, cacheKey, ttl, !id.IsDemo, func() (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(computeCtx context.Context) (any, error) {
 		var (
 			wg            sync.WaitGroup
 			statePayload  map[string]any
@@ -131,7 +135,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 					stateErr = errors.New("bootstrap state panicked")
 				}
 			}()
-			statePayload, stateErr = s.buildStatePayload(ctx, id, slim)
+			statePayload, stateErr = s.buildStatePayload(computeCtx, id, slim)
 		}()
 		go func() {
 			defer wg.Done()
@@ -141,7 +145,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 					layoutErr = errors.New("bootstrap layout panicked")
 				}
 			}()
-			lp, err := s.buildWorkspaceLayoutPayload(ctx, id)
+			lp, err := s.buildWorkspaceLayoutPayload(computeCtx, id)
 			if err != nil {
 				layoutErr = err
 				return
@@ -156,7 +160,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 					curveErr = errors.New("bootstrap curve panicked")
 				}
 			}()
-			cp, err := s.buildEquityCurvePayload(ctx, id, curveRange, 0, curveBench)
+			cp, err := s.buildEquityCurvePayload(computeCtx, id, curveRange, 0, curveBench)
 			if err != nil {
 				curveErr = err
 				return
@@ -379,7 +383,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 // --- Portfolio & Market Handlers ---
 
 func (s *Server) buildStatePayload(ctx context.Context, id auth.Identity, slim bool) (map[string]any, error) {
-	cfg := s.cfgMgr.Current()
+	cfg := s.cfgMgr.Snapshot()
 
 	if id.IsDemo {
 		pf := s.demoSvc.PortfolioSummary(ctx)
@@ -474,9 +478,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 25 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
 	cacheKey := fmt.Sprintf("state:%s:%v", id.Mode, slim)
-	s.writeServerCachedNoStoreEndpoint(w, r, cacheKey, ttl, !id.IsDemo, func() (any, error) {
-		return s.buildStatePayload(r.Context(), id, slim)
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(ctx context.Context) (any, error) {
+		return s.buildStatePayload(ctx, id, slim)
 	}, func(err error) {
 		slog.Error("portfolio summary error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "portfolio_error", "加载资产组合失败，请稍后重试")
@@ -507,13 +515,10 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 	// Anchor tail of the curve with the live PortfolioSummaryLite (Total = MarketValue + Cash)
 	// Lite skips heavy multi-decade fundamentals JSON blobs while preserving exact NAV totals & coverage.
 	if pf, pfErr := s.engine.PortfolioSummaryLite(ctx); pfErr == nil && pf.TotalAssets > 0 && len(rows) > 0 {
-		minCov := s.cfgMgr.Current().Sync.MinSnapshotCoverage
+		cfg := s.cfgMgr.Snapshot()
+		minCov := cfg.Sync.MinSnapshotCoverage
 		if pf.Count == 0 || pf.CoverageRatio >= minCov {
-			tzName := s.cfgMgr.Current().App.DisplayTimezone
-			loc, locErr := time.LoadLocation(tzName)
-			if locErr != nil {
-				loc = time.UTC
-			}
+			loc := domain.LoadTimezoneCached(cfg.App.DisplayTimezone)
 			now := time.Now()
 			today := now.In(loc).Format("2006-01-02")
 			pl := 0.0
@@ -638,9 +643,13 @@ func (s *Server) handleEquityCurve(w http.ResponseWriter, r *http.Request) {
 	} else if s.isOffMarketNow() {
 		ttl = 5 * time.Minute
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
 	cacheKey := fmt.Sprintf("curve:%s:%s:%d:%s", id.Mode, rangeKey, days, bench)
-	s.writeCachedEndpoint(w, r, cacheKey, "curve:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
-		return s.buildEquityCurvePayload(r.Context(), id, rangeKey, days, bench)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "curve:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		return s.buildEquityCurvePayload(ctx, id, rangeKey, days, bench)
 	}, func(err error) {
 		slog.Error("equity curve query error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "curve_error", "查询净值曲线失败")
@@ -700,15 +709,18 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	} else if s.isOffMarketNow() {
 		ttl = 5 * time.Minute
 	}
+	// Pure market data: version 0 survives 3s WSS portfolio quote ticks (bounded by TTL).
+	// Skip demo RAM cache for arbitrary custom date windows to prevent eviction churn.
+	skipCache := id.IsDemo && (startDate != "" || endDate != "")
 	cacheKey := fmt.Sprintf("klines:%s:%s:%d:%d:%v:%s:%s", id.Mode, strings.ToUpper(sym), ktype, num, extended, startDate, endDate)
-	s.writeCachedEndpoint(w, r, cacheKey, "klines:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "klines:"+string(id.Mode), ttl, 0, !id.IsDemo, skipCache, func(ctx context.Context) (any, error) {
 		var bars []domain.KlineBar
 		var src string
 		var kErr error
 		if id.IsDemo {
 			bars, src, kErr = s.quoteSvc.SyntheticKlines(sym, ktype, num, endDate)
 		} else {
-			bars, src, kErr = s.quoteSvc.Klines(r.Context(), sym, ktype, num, extended, id.IsDemo, endDate)
+			bars, src, kErr = s.quoteSvc.Klines(ctx, sym, ktype, num, extended, id.IsDemo, endDate)
 		}
 		if kErr != nil {
 			return nil, kErr
@@ -740,16 +752,20 @@ func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 180 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
 	cacheKey := fmt.Sprintf("xray:%s:%s", id.Mode, acctFilter)
-	s.writeCachedEndpoint(w, r, cacheKey, "xray:"+string(id.Mode), ttl, !id.IsDemo, false, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "xray:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
 		if id.IsDemo {
-			return s.demoSvc.XRay(r.Context(), acctFilter), nil
+			return s.demoSvc.XRay(ctx, acctFilter), nil
 		}
-		pf, err := s.engine.PortfolioSummary(r.Context())
+		pf, err := s.engine.PortfolioSummary(ctx)
 		if err != nil {
 			return nil, err
 		}
-		funds, _ := s.store.GetFundamentals(r.Context())
+		funds, _ := s.store.GetFundamentals(ctx)
 		return domain.ComputeXRay(pf, funds, acctFilter), nil
 	}, func(err error) {
 		slog.Error("xray portfolio error", "err", err)
@@ -796,21 +812,25 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 180 * time.Second
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.PositionVersion()
+	}
 	cacheKey := fmt.Sprintf("calendar:%s:%d", id.Mode, days)
-	s.writeCachedEndpoint(w, r, cacheKey, "calendar:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "calendar:"+string(id.Mode), ttl, ver, !id.IsDemo, force, func(ctx context.Context) (any, error) {
 		var syms []string
 		if id.IsDemo {
-			pf := s.demoSvc.PortfolioSummary(r.Context())
+			pf := s.demoSvc.PortfolioSummary(ctx)
 			for _, p := range pf.Positions {
 				syms = append(syms, p.Symbol)
 			}
 		} else {
-			pf, _ := s.engine.PortfolioSummary(r.Context())
+			pf, _ := s.engine.PortfolioSummaryLite(ctx)
 			for _, p := range pf.Positions {
 				syms = append(syms, p.Symbol)
 			}
 		}
-		return s.insightSv.Calendar(r.Context(), syms, days, force, id.IsDemo), nil
+		return s.insightSv.Calendar(ctx, syms, days, force, id.IsDemo), nil
 	}, nil)
 }
 
@@ -823,15 +843,19 @@ func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
 	} else if s.isOffMarketNow() {
 		ttl = 5 * time.Minute
 	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.PositionVersion()
+	}
 	cacheKey := fmt.Sprintf("movers:%s", id.Mode)
-	s.writeCachedEndpoint(w, r, cacheKey, "movers:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "movers:"+string(id.Mode), ttl, ver, !id.IsDemo, force, func(ctx context.Context) (any, error) {
 		var pf domain.PortfolioSummary
 		if id.IsDemo {
-			pf = s.demoSvc.PortfolioSummary(r.Context())
+			pf = s.demoSvc.PortfolioSummary(ctx)
 		} else {
-			pf, _ = s.engine.PortfolioSummary(r.Context())
+			pf, _ = s.engine.PortfolioSummaryLite(ctx)
 		}
-		return s.insightSv.Movers(r.Context(), pf, force, id.IsDemo), nil
+		return s.insightSv.Movers(ctx, pf, force, id.IsDemo), nil
 	}, nil)
 }
 
@@ -848,12 +872,12 @@ func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
 		ttl = 60 * time.Second
 	}
 	cacheKey := fmt.Sprintf("symbol:%s:%s", id.Mode, sym)
-	s.writeCachedEndpoint(w, r, cacheKey, "symbol:"+string(id.Mode), ttl, !id.IsDemo, force, func() (any, error) {
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "symbol:"+string(id.Mode), ttl, 0, !id.IsDemo, force, func(ctx context.Context) (any, error) {
 		var demoQuotes map[string]domain.Quote
 		if id.IsDemo {
-			demoQuotes = s.demoSvc.GetQuotes(r.Context())
+			demoQuotes = s.demoSvc.GetQuotes(ctx)
 		}
-		return s.insightSv.SymbolDetail(r.Context(), sym, force, id.IsDemo, demoQuotes)
+		return s.insightSv.SymbolDetail(ctx, sym, force, id.IsDemo, demoQuotes)
 	}, func(err error) {
 		slog.Error("symbol detail error", "symbol", sym, "err", err)
 		WriteError(w, http.StatusInternalServerError, "symbol_detail_error", "加载标的详情失败")

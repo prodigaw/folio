@@ -310,7 +310,7 @@ func ScoreSymbolMatch(query, symbol, cnName, enName string, aliases []string) in
 
 	// 1. Exact matches
 	if q == sym || (qCompact != "" && qCompact == symCompact) {
-		set(1000)
+		return 1000
 	}
 	if cn != "" && q == cn {
 		set(960)
@@ -372,6 +372,11 @@ func ScoreSymbolMatch(query, symbol, cnName, enName string, aliases []string) in
 		}
 	}
 
+	// Steps 4 (max 700) and 5 (max 680) cannot beat an already-higher match score.
+	if best >= 700 {
+		return best
+	}
+
 	// 4. Ordered subsequence fuzzy match (e.g. "爱艺" -> "爱奇艺", "nvd" -> "nvda", "aqy" -> "aiqiyi")
 	qRunes := []rune(qCompact)
 	if len(qRunes) >= 2 {
@@ -393,6 +398,11 @@ func ScoreSymbolMatch(query, symbol, cnName, enName string, aliases []string) in
 				set(520 + sub/2)
 			}
 		}
+	}
+
+	// Step 5 (Levenshtein) has max possible score 680.
+	if best >= 680 {
+		return best
 	}
 
 	// 5. Levenshtein typo-tolerance match (e.g. "nvida" -> "nvda", "tesal" -> "tsla", "爱期艺" -> "爱奇艺")

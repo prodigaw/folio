@@ -50,6 +50,21 @@ function stripSep(s: string): string {
   return s.toLowerCase().replace(/[\s._\-/,]+/g, '');
 }
 
+interface NormalizedAlias {
+  lower: string;
+  compact: string;
+}
+
+const NORMALIZED_QUICK_ALIASES: Record<string, NormalizedAlias[]> = Object.fromEntries(
+  Object.entries(QUICK_ALIASES).map(([sym, list]) => [
+    sym,
+    list.map((raw) => {
+      const lower = raw.toLowerCase().trim();
+      return { lower, compact: stripSep(lower) };
+    }),
+  ])
+);
+
 function isSubsequence(needle: string, haystack: string): boolean {
   if (!needle || needle.length > haystack.length) return false;
   let ni = 0;
@@ -106,28 +121,39 @@ export function fuzzyMatchScore(
   if (!q) return 0;
 
   const sym = symbol.trim().toLowerCase();
-  const cn = cnName.trim().toLowerCase();
-  const en = enName.trim().toLowerCase();
   const qCompact = stripSep(q);
   const symCompact = stripSep(sym);
-  const aliases = [...(QUICK_ALIASES[symbol.toUpperCase()] ?? []), ...extraTerms];
+  if (q === sym || (qCompact && qCompact === symCompact)) return 1000;
+
+  const cn = cnName.trim().toLowerCase();
+  const en = enName.trim().toLowerCase();
+  const quickList = NORMALIZED_QUICK_ALIASES[symbol.toUpperCase()] ?? [];
+  const extraAliases: NormalizedAlias[] =
+    extraTerms.length > 0
+      ? extraTerms
+          .map((raw) => raw.toLowerCase().trim())
+          .filter(Boolean)
+          .map((lower) => ({ lower, compact: stripSep(lower) }))
+      : [];
 
   let best = 0;
   const set = (v: number) => {
     if (v > best) best = v;
   };
 
-  if (q === sym || (qCompact && qCompact === symCompact)) set(1000);
   if (cn && q === cn) set(960);
   if (en && q === en) set(930);
 
-  for (const rawAl of aliases) {
-    const al = rawAl.toLowerCase().trim();
-    if (!al) continue;
-    if (q === al) set(940);
-    else if (al.startsWith(q)) set(860);
-    else if (al.includes(q)) set(790);
-  }
+  const checkAliases = (list: NormalizedAlias[]) => {
+    for (const al of list) {
+      if (!al.lower) continue;
+      if (q === al.lower) set(940);
+      else if (al.lower.startsWith(q)) set(860);
+      else if (al.lower.includes(q)) set(790);
+    }
+  };
+  checkAliases(quickList);
+  if (extraAliases.length > 0) checkAliases(extraAliases);
 
   if (sym.startsWith(q)) set(890 - Math.min(40, Math.max(0, sym.length - q.length)));
   if (cn) {
@@ -143,16 +169,25 @@ export function fuzzyMatchScore(
   // Multi-token match
   const tokens = q.split(/\s+/).filter(Boolean);
   if (tokens.length > 1) {
-    const corpus = [sym, cn, en, ...aliases].join(' ').toLowerCase();
+    const aliasTexts = [...quickList.map((a) => a.lower), ...extraAliases.map((a) => a.lower)];
+    const corpus = [sym, cn, en, ...aliasTexts].join(' ');
     if (tokens.every((t) => corpus.includes(t))) set(800);
   }
+
+  // Exact/prefix/substring match already beats all subsequence (<=660) & typo (<=680) scores
+  if (best >= 680) return best;
+
+  const cnCompact = cn ? stripSep(cn) : '';
 
   // Ordered subsequence fuzzy match (e.g. 爱艺 -> 爱奇艺, nvd -> nvda)
   if (qCompact.length >= 2) {
     if (isSubsequence(qCompact, symCompact)) set(640);
-    if (cn && isSubsequence(qCompact, stripSep(cn))) set(660);
-    for (const rawAl of aliases) {
-      if (isSubsequence(qCompact, stripSep(rawAl))) set(630);
+    if (cnCompact && isSubsequence(qCompact, cnCompact)) set(660);
+    for (const al of quickList) {
+      if (isSubsequence(qCompact, al.compact)) set(630);
+    }
+    for (const al of extraAliases) {
+      if (isSubsequence(qCompact, al.compact)) set(630);
     }
     if (qCompact.length >= 3 && en && isSubsequence(qCompact, stripSep(en))) set(560);
   }
@@ -160,17 +195,19 @@ export function fuzzyMatchScore(
   // Typo tolerance (Levenshtein 1..2)
   if (qCompact.length >= 3) {
     const maxDist = qCompact.length >= 6 ? 2 : 1;
-    const checkTypo = (target: string, base: number) => {
-      const t = stripSep(target);
-      if (t.length < 2) return;
+    const checkCompactTypo = (t: string, base: number) => {
+      if (t.length < 2 || base - 70 <= best) return;
       const d = editDistanceAtMost(qCompact, t, maxDist);
       if (d <= maxDist) set(base - d * 70);
     };
-    checkTypo(sym, 670);
-    if (cn) checkTypo(cn, 680);
-    for (const al of aliases) checkTypo(al, 650);
-    for (const w of en.split(/[^a-z0-9\u4e00-\u9fff]+/i)) {
-      if (w.length >= 3) checkTypo(w, 610);
+    checkCompactTypo(symCompact, 670);
+    if (cnCompact) checkCompactTypo(cnCompact, 680);
+    for (const al of quickList) checkCompactTypo(al.compact, 650);
+    for (const al of extraAliases) checkCompactTypo(al.compact, 650);
+    if (best < 610) {
+      for (const w of en.split(/[^a-z0-9\u4e00-\u9fff]+/i)) {
+        if (w.length >= 3) checkCompactTypo(w, 610);
+      }
     }
   }
 

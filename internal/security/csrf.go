@@ -116,6 +116,9 @@ func isOriginAllowed(origin string, r *http.Request, expectedScheme string, allo
 	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
+	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
 	if strings.EqualFold(u.Scheme, expectedScheme) && strings.EqualFold(u.Host, r.Host) {
 		return true
 	}

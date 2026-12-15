@@ -1,8 +1,10 @@
 import { useCallback, useContext, useMemo } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import { usePreferences } from '../context/PreferencesContext';
+import type { SessionInfo } from '../types/api';
 import {
   cancelSymbolHoverPrefetch,
+  isConstrainedNetwork,
   prefetchSymbolResearch,
   scheduleSymbolHoverPrefetch,
   type RoutePrefetchContext,
@@ -14,33 +16,25 @@ import {
  */
 export function useSymbolPrefetch(enabled = true, canTrade = false) {
   const qc = useContext(QueryClientContext);
-  const {
-    accountScope,
-    curveRange,
-    benchmark,
-    ledgerMethod,
-    klineRange,
-    klineExtendedHours,
-  } = usePreferences();
+  const { klineRange, klineExtendedHours } = usePreferences();
 
-  const ctx = useMemo<RoutePrefetchContext | null>(
-    () =>
-      qc
-        ? {
-            qc,
-            enabled,
-            accountScope,
-            curveRange,
-            benchmark,
-            ledgerMethod,
-            klineRange,
-            klineExtendedHours,
-            canTrade,
-            defaultSymbol: 'NVDA',
-          }
-        : null,
-    [qc, enabled, accountScope, curveRange, benchmark, ledgerMethod, klineRange, klineExtendedHours, canTrade]
-  );
+  const ctx = useMemo<RoutePrefetchContext | null>(() => {
+    if (!qc || !enabled || isConstrainedNetwork()) return null;
+    const sess = qc.getQueryData<SessionInfo>(['session']);
+    return {
+      qc,
+      enabled,
+      isDemo: Boolean(sess?.is_demo),
+      accountScope: 'ALL',
+      curveRange: '1m',
+      benchmark: '',
+      ledgerMethod: 'hifo',
+      klineRange,
+      klineExtendedHours,
+      canTrade,
+      defaultSymbol: 'NVDA',
+    };
+  }, [qc, enabled, klineRange, klineExtendedHours, canTrade]);
 
   const getPrefetchHandlers = useCallback(
     (symbol: string) => ({

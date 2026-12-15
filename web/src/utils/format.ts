@@ -1,9 +1,26 @@
+const NF_INT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const NF_DECIMALS = new Map<number, Intl.NumberFormat>([
+  [0, NF_INT],
+  [2, new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+  [4, new Intl.NumberFormat('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 4 })],
+]);
+
+function getNumberFormatter(decimals: number): Intl.NumberFormat {
+  const dp = Math.max(0, Math.min(8, Math.trunc(decimals)));
+  let nf = NF_DECIMALS.get(dp);
+  if (!nf) {
+    nf = new Intl.NumberFormat('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+    NF_DECIMALS.set(dp, nf);
+  }
+  return nf;
+}
+
 export function fmtMoney(val: number | null | undefined, privacy = false, signed = false): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   if (privacy) return '••••';
   const sign = signed && val > 0 ? '+' : val < 0 ? '-' : '';
   const abs = Math.abs(val);
-  return `${sign}$${abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}$${getNumberFormatter(2).format(abs)}`;
 }
 
 export function fmtCompactMoney(val: number | null | undefined, privacy = false, signed = false): string {
@@ -23,14 +40,14 @@ export function fmtPrice(val: number | null | undefined, privacy = false): strin
   if (privacy) return '••••';
   const dp = Math.abs(val) < 1 && val !== 0 ? 4 : 2;
   const sign = val < 0 ? '-' : '';
-  return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
+  return `${sign}$${getNumberFormatter(dp).format(Math.abs(val))}`;
 }
 
 export function fmtSignedDollar(val: number | null | undefined, decimals = 2, privacy = false): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   if (privacy) return '••••';
   const sign = val > 0 ? '+' : val < 0 ? '-' : '';
-  return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+  return `${sign}$${getNumberFormatter(decimals).format(Math.abs(val))}`;
 }
 
 /**
@@ -53,7 +70,7 @@ export function fmtPct(val: number | null | undefined, signed = true, decimals =
 export function fmtInt(val: number | null | undefined, privacy = false): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   if (privacy) return '••••';
-  return Math.round(val).toLocaleString('en-US');
+  return NF_INT.format(Math.round(val));
 }
 
 export function fmtCompactNumber(val: number | null | undefined): string {
@@ -63,7 +80,7 @@ export function fmtCompactNumber(val: number | null | undefined): string {
   if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}B`;
   if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M`;
   if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}${Math.round(abs).toLocaleString('en-US')}`;
+  return `${sign}${NF_INT.format(Math.round(abs))}`;
 }
 
 export function fmtQty(val: number | null | undefined, privacy = false): string {
@@ -71,7 +88,7 @@ export function fmtQty(val: number | null | undefined, privacy = false): string 
   if (privacy) return '••••';
   const rounded = Math.round(val * 10000) / 10000;
   if (Math.abs(rounded - Math.round(rounded)) < 1e-6) {
-    return Math.round(rounded).toLocaleString('en-US');
+    return NF_INT.format(Math.round(rounded));
   }
   return rounded.toFixed(4).replace(/\.?0+$/, '');
 }

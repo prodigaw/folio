@@ -427,15 +427,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 			stat.Symbol = sym
 		}
 		isETF := detectIsETF(sym, stat, liveQ)
-		if !isETF {
-			if cli := s.secClient(); cli != nil {
-				fCtx, cancel := context.WithTimeout(callCtx, 5*time.Second)
-				if cli.IsRegisteredFund(fCtx, sym) {
-					isETF = true
-				}
-				cancel()
-			}
-		}
+		initialIsETF := isETF
 
 		var (
 			resMu          sync.Mutex
@@ -476,21 +468,50 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 			})
 		}
 
-		if isETF && s.secClient() != nil && (len(stat.Holdings) == 0 || (stat.HoldingsSource != "sec_nport" && holdingsCoveragePct(stat.Holdings) < 55.0)) {
-			cli := s.secClient()
-			g.Go(func() error {
-				nportCtx, cancel := context.WithTimeout(callCtx, 12*time.Second)
-				defer cancel()
-				if rep, err := cli.FetchETFHoldings(nportCtx, sym); err == nil {
-					markSuccess()
-					if rep != nil && len(rep.Holdings) > 0 {
-						resMu.Lock()
-						nportRep = rep
-						resMu.Unlock()
+		if cli := s.secClient(); cli != nil {
+			needNport := len(stat.Holdings) == 0 || (stat.HoldingsSource != "sec_nport" && holdingsCoveragePct(stat.Holdings) < 55.0)
+			if initialIsETF && needNport {
+				g.Go(func() error {
+					nportCtx, cancel := context.WithTimeout(callCtx, 12*time.Second)
+					defer cancel()
+					if rep, err := cli.FetchETFHoldings(nportCtx, sym); err == nil {
+						markSuccess()
+						if rep != nil && len(rep.Holdings) > 0 {
+							resMu.Lock()
+							nportRep = rep
+							resMu.Unlock()
+						}
 					}
-				}
-				return nil
-			})
+					return nil
+				})
+			} else if !initialIsETF {
+				// Run SEC registered-fund check concurrently inside errgroup so plain equities
+				// never block 5s on cold company_tickers_mf.json before launching Schwab/Moomoo calls.
+				g.Go(func() error {
+					fCtx, cancel := context.WithTimeout(callCtx, 5*time.Second)
+					regFund := cli.IsRegisteredFund(fCtx, sym)
+					cancel()
+					if !regFund {
+						return nil
+					}
+					resMu.Lock()
+					isETF = true
+					resMu.Unlock()
+					if needNport {
+						nportCtx, nCancel := context.WithTimeout(callCtx, 10*time.Second)
+						defer nCancel()
+						if rep, err := cli.FetchETFHoldings(nportCtx, sym); err == nil {
+							markSuccess()
+							if rep != nil && len(rep.Holdings) > 0 {
+								resMu.Lock()
+								nportRep = rep
+								resMu.Unlock()
+							}
+						}
+					}
+					return nil
+				})
+			}
 		}
 
 		if s.moomooCli == nil || !s.moomooCli.Enabled() {
@@ -541,7 +562,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				})
 			}
 
-			if isETF {
+			if initialIsETF {
 				if len(stat.Holdings) == 0 {
 					g.Go(func() error {
 						if hData, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/"+esc+"/etf/top-holdings", nil); err == nil {

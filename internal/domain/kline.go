@@ -82,12 +82,42 @@ func NormalizeKlineBars(bars []KlineBar, ktype int) []KlineBar {
 	return dedup
 }
 
+func isStrictlyNormalizedLongHorizon(bars []KlineBar, ktype int) bool {
+	if len(bars) <= 1 {
+		return true
+	}
+	prevTime := bars[0].Time
+	prevBucket := KlinePeriodBucket(prevTime, ktype)
+	for i := 1; i < len(bars); i++ {
+		t := bars[i].Time
+		if t < prevTime {
+			return false
+		}
+		b := KlinePeriodBucket(t, ktype)
+		if b <= prevBucket {
+			return false
+		}
+		prevTime = t
+		prevBucket = b
+	}
+	return true
+}
+
 // MergeKlineBars merges supplemental extra bars into base bars sorted ascending by timestamp.
 // For intraday intervals, exact timestamps deduplicate with extra winning.
 // For long-horizon intervals (daily/weekly/monthly/quarterly/yearly), bars in the same calendar
 // period bucket deduplicate with extra ALWAYS winning over base (even when timestamp offsets differ,
 // such as Schwab 05:00 UTC intraday vs 06:00 UTC settled, or Schwab vs Moomoo daily anchors).
 func MergeKlineBars(base, extra []KlineBar, ktype int) []KlineBar {
+	if len(extra) == 0 {
+		if IsLongHorizonKType(ktype) && isStrictlyNormalizedLongHorizon(base, ktype) {
+			return append([]KlineBar(nil), base...)
+		}
+		return NormalizeKlineBars(base, ktype)
+	}
+	if len(base) == 0 {
+		return NormalizeKlineBars(extra, ktype)
+	}
 	if !IsLongHorizonKType(ktype) {
 		combined := make([]KlineBar, 0, len(base)+len(extra))
 		combined = append(combined, base...)
@@ -106,21 +136,42 @@ func MergeKlineBars(base, extra []KlineBar, ktype int) []KlineBar {
 		return out
 	}
 
-	normBase := NormalizeKlineBars(base, ktype)
+	var normBase []KlineBar
+	if isStrictlyNormalizedLongHorizon(base, ktype) {
+		normBase = base
+	} else {
+		normBase = NormalizeKlineBars(base, ktype)
+	}
 	normExtra := NormalizeKlineBars(extra, ktype)
-	byBucket := make(map[int64]KlineBar, len(normBase)+len(normExtra))
-	for _, b := range normBase {
+	if len(normExtra) == 0 {
+		return append([]KlineBar(nil), normBase...)
+	}
+
+	// Fast tail-merge path: binary-search the earliest overlapping period bucket in normBase
+	// so thousands of immutable historical bars are copied directly without map/sort overhead.
+	minExtraBucket := KlinePeriodBucket(normExtra[0].Time, ktype)
+	cut := sort.Search(len(normBase), func(i int) bool {
+		return KlinePeriodBucket(normBase[i].Time, ktype) >= minExtraBucket
+	})
+
+	tailBase := normBase[cut:]
+	byBucket := make(map[int64]KlineBar, len(tailBase)+len(normExtra))
+	for _, b := range tailBase {
 		byBucket[KlinePeriodBucket(b.Time, ktype)] = b
 	}
 	for _, b := range normExtra {
 		byBucket[KlinePeriodBucket(b.Time, ktype)] = b
 	}
-	out := make([]KlineBar, 0, len(byBucket))
+	mergedTail := make([]KlineBar, 0, len(byBucket))
 	for _, b := range byBucket {
-		out = append(out, b)
+		mergedTail = append(mergedTail, b)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Time < out[j].Time
+	sort.Slice(mergedTail, func(i, j int) bool {
+		return mergedTail[i].Time < mergedTail[j].Time
 	})
+
+	out := make([]KlineBar, 0, cut+len(mergedTail))
+	out = append(out, normBase[:cut]...)
+	out = append(out, mergedTail...)
 	return out
 }

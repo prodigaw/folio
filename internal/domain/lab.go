@@ -1059,16 +1059,72 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		{"rate_spike", "美债收益率骤升 +100bp", "长久期成长股承压 -12%，高股息/价值相对抗跌", -8.0, 1.55, 0.35},
 	}
 
-	posShockPct := func(p AggregatedPosition, sc rawScenario) float64 {
-		beta := posBeta(p)
+	type stressPos struct {
+		symbol   string
+		mv       float64
+		beta     float64
+		secClass int // 0=neutral, 1=tech/semi/comm, 2=defensive(util/staple/health)
+	}
+	classifyPos := func(p AggregatedPosition) stressPos {
+		mv := 0.0
+		if p.MarketValue != nil && *p.MarketValue > 0 {
+			mv = *p.MarketValue
+		}
 		sec := strings.ToLower(positionSector(p))
-		mult := 1.0
+		cls := 0
 		if strings.Contains(sec, "tech") || strings.Contains(sec, "semi") || strings.Contains(sec, "comm") {
-			mult = sc.techMult
+			cls = 1
 		} else if strings.Contains(sec, "util") || strings.Contains(sec, "staple") || strings.Contains(sec, "health") {
+			cls = 2
+		}
+		return stressPos{symbol: p.Symbol, mv: mv, beta: posBeta(p), secClass: cls}
+	}
+	shockFor := func(sp stressPos, sc rawScenario) float64 {
+		mult := 1.0
+		if sp.secClass == 1 {
+			mult = sc.techMult
+		} else if sp.secClass == 2 {
 			mult = sc.defMult
 		}
-		return math.Max(-85.0, sc.spyShock*beta*mult)
+		return math.Max(-85.0, sc.spyShock*sp.beta*mult)
+	}
+
+	allStressPos := make([]stressPos, 0, len(pf.Positions))
+	for _, p := range pf.Positions {
+		if p.MarketValue != nil && *p.MarketValue > 0 {
+			allStressPos = append(allStressPos, classifyPos(p))
+		}
+	}
+
+	type marginStressAcct struct {
+		maintReq float64
+		equity   float64
+		acctMV   float64
+		acctCash float64
+		pos      []stressPos
+	}
+	marginAccts := make([]marginStressAcct, 0, len(margins))
+	for _, m := range margins {
+		if m.MaintenanceReq <= 0 {
+			continue
+		}
+		acctPf := FilterPortfolioByAccount(pf, m.AccountID)
+		if acctPf.Count == 0 && m.AccountLabel != "" {
+			acctPf = FilterPortfolioByAccount(pf, m.AccountLabel)
+		}
+		apList := make([]stressPos, 0, len(acctPf.Positions))
+		for _, ap := range acctPf.Positions {
+			if ap.MarketValue != nil && *ap.MarketValue > 0 {
+				apList = append(apList, classifyPos(ap))
+			}
+		}
+		marginAccts = append(marginAccts, marginStressAcct{
+			maintReq: m.MaintenanceReq,
+			equity:   m.Equity,
+			acctMV:   acctPf.MarketValue,
+			acctCash: acctPf.Cash,
+			pos:      apList,
+		})
 	}
 
 	scenarios := make([]StressScenario, 0, len(rawScenarios))
@@ -1076,16 +1132,13 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		totalDollarLoss := 0.0
 		worstSym := ""
 		worstPct := 0.0
-		for _, p := range pf.Positions {
-			if p.MarketValue == nil || *p.MarketValue <= 0 {
-				continue
-			}
-			symPct := posShockPct(p, sc)
+		for _, sp := range allStressPos {
+			symPct := shockFor(sp, sc)
 			if symPct < worstPct {
 				worstPct = symPct
-				worstSym = p.Symbol
+				worstSym = sp.symbol
 			}
-			totalDollarLoss += (*p.MarketValue) * (symPct / 100.0)
+			totalDollarLoss += sp.mv * (symPct / 100.0)
 		}
 		projNAV := math.Max(0, nav+totalDollarLoss)
 		impPct := 0.0
@@ -1099,34 +1152,25 @@ func ComputeStressTest(pf PortfolioSummary, margins []MarginSnapshot) StressTest
 		marginRisk := totalMaint > 0 && projNAV < (totalMaint*mvFactor)*1.15
 		if len(margins) > 0 {
 			marginRisk = false
-			for _, m := range margins {
-				if m.MaintenanceReq <= 0 {
-					continue
-				}
-				acctPf := FilterPortfolioByAccount(pf, m.AccountID)
-				if acctPf.Count == 0 && m.AccountLabel != "" {
-					acctPf = FilterPortfolioByAccount(pf, m.AccountLabel)
-				}
+			for _, ma := range marginAccts {
 				acctLoss := 0.0
-				acctNAV := m.Equity
+				acctNAV := ma.equity
 				acctFactor := mvFactor
-				if acctPf.Count > 0 {
-					for _, ap := range acctPf.Positions {
-						if ap.MarketValue != nil && *ap.MarketValue > 0 {
-							acctLoss += (*ap.MarketValue) * (posShockPct(ap, sc) / 100.0)
-						}
+				if len(ma.pos) > 0 {
+					for _, ap := range ma.pos {
+						acctLoss += ap.mv * (shockFor(ap, sc) / 100.0)
 					}
-					if acctPf.MarketValue > 0 {
-						acctFactor = math.Max(0, 1.0+(acctLoss/acctPf.MarketValue))
+					if ma.acctMV > 0 {
+						acctFactor = math.Max(0, 1.0+(acctLoss/ma.acctMV))
 					}
 					if acctNAV <= 0 {
-						acctNAV = acctPf.MarketValue + acctPf.Cash
+						acctNAV = ma.acctMV + ma.acctCash
 					}
 				} else if nav > 0 && acctNAV > 0 {
 					acctLoss = totalDollarLoss * (acctNAV / nav)
 				}
 				acctProjNAV := math.Max(0, acctNAV+acctLoss)
-				shockedMaint := m.MaintenanceReq * acctFactor
+				shockedMaint := ma.maintReq * acctFactor
 				if acctProjNAV < shockedMaint*1.15 {
 					marginRisk = true
 					break

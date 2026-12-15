@@ -118,102 +118,131 @@ func (s *Service) Calendar(ctx context.Context, symbols []string, days int, forc
 		return s.buildLocalOnlyCalendar(ctx, symbols, days)
 	}
 
-	today := s.clock.NowET()
-	todayStr := today.Format("2006-01-02")
-	end := today.AddDate(0, 0, days)
-	endStr := end.Format("2006-01-02")
-	wanted := map[string]bool{}
-	for _, sym := range symbols {
-		wanted[strings.ToUpper(sym)] = true
+	sfKey := cacheKey
+	if force {
+		sfKey += ":force"
 	}
-
-	var items []map[string]any
-	var errs []string
-	seen := map[string]bool{}
-	cfg := s.cfgMgr.Current()
-	earningsSucceeded := 0
-
-	// 1) Earnings in strict 7-day slices (Moomoo rejects >7d spans with ret=-3!)
-	for offset := 0; offset <= days; offset += 7 {
-		if ctx.Err() != nil {
-			break
-		}
-		begin := today.AddDate(0, 0, offset)
-		finish := begin.AddDate(0, 0, 6)
-		if finish.After(end) {
-			finish = end
-		}
-		if begin.After(end) {
-			break
-		}
-		data, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/earnings-calendar", url.Values{
-			"market":     {cfg.Moomoo.MarketPrefix},
-			"begin_date": {begin.Format("2006-01-02")},
-			"end_date":   {finish.Format("2006-01-02")},
-			"sort_type":  {"MARKET_CAP"},
-			"count":      {"300"},
-		})
-		if err != nil {
-			errs = append(errs, "财报日历: "+err.Error())
-		} else {
-			earningsSucceeded++
-			if rows, ok := data["items"].([]any); ok {
-				for _, r := range rows {
-					m, ok := r.(map[string]any)
-					if !ok {
-						continue
-					}
-					sym := domain.PlainCode(fmt.Sprint(m["code"]))
-					if !wanted[sym] {
-						continue
-					}
-					d := safePrefix(fmt.Sprint(m["earnings_date"]), 10)
-					if d == "" || seen[sym+":"+d] {
-						continue
-					}
-					seen[sym+":"+d] = true
-					pub := map[string]string{"BEFORE": "盘前", "AFTER": "盘后", "REGULAR": "盘中"}[strings.ToUpper(fmt.Sprint(m["pub_type"]))]
-					var bits []string
-					if pt := strings.TrimSpace(fmt.Sprint(m["period_text"])); pt != "" && pt != "<nil>" {
-						bits = append(bits, pt)
-					}
-					if pub != "" {
-						bits = append(bits, pub)
-					}
-					if eps, ok := domain.ParseDecimal(m["eps_predict"]); ok {
-						bits = append(bits, fmt.Sprintf("预期 EPS %.2f", domain.Float64(eps, 2)))
-					}
-					items = append(items, map[string]any{
-						"date":   d,
-						"symbol": sym,
-						"kind":   "earnings",
-						"title":  sym + " 财报",
-						"detail": strings.Join(bits, " · "),
-					})
+	ch := s.calendarSF.DoChan(sfKey, func() (any, error) {
+		if !force {
+			if raw, _, expired, ok := s.store.LoadInsightCache(ctx, cacheKey); ok && !expired {
+				var cached map[string]any
+				if json.Unmarshal(raw, &cached) == nil {
+					return cached, nil
 				}
 			}
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(550 * time.Millisecond):
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+
+		today := s.clock.NowET()
+		todayStr := today.Format("2006-01-02")
+		end := today.AddDate(0, 0, days)
+		endStr := end.Format("2006-01-02")
+		wanted := map[string]bool{}
+		for _, sym := range normSyms {
+			wanted[sym] = true
 		}
-		if ctx.Err() != nil {
-			break
+
+		var items []map[string]any
+		var errs []string
+		seen := map[string]bool{}
+		cfg := s.cfgMgr.Snapshot()
+		earningsSucceeded := 0
+
+		// 1) Earnings in strict 7-day slices (Moomoo rejects >7d spans with ret=-3!)
+		for offset := 0; offset <= days; offset += 7 {
+			if callCtx.Err() != nil {
+				break
+			}
+			begin := today.AddDate(0, 0, offset)
+			finish := begin.AddDate(0, 0, 6)
+			if finish.After(end) {
+				finish = end
+			}
+			if begin.After(end) {
+				break
+			}
+			data, err := s.moomooCli.GetData(callCtx, "/api/v1.0/quote/earnings-calendar", url.Values{
+				"market":     {cfg.Moomoo.MarketPrefix},
+				"begin_date": {begin.Format("2006-01-02")},
+				"end_date":   {finish.Format("2006-01-02")},
+				"sort_type":  {"MARKET_CAP"},
+				"count":      {"300"},
+			})
+			if err != nil {
+				errs = append(errs, "财报日历: "+err.Error())
+			} else {
+				earningsSucceeded++
+				if rows, ok := data["items"].([]any); ok {
+					for _, r := range rows {
+						m, ok := r.(map[string]any)
+						if !ok {
+							continue
+						}
+						sym := domain.PlainCode(fmt.Sprint(m["code"]))
+						if !wanted[sym] {
+							continue
+						}
+						d := safePrefix(fmt.Sprint(m["earnings_date"]), 10)
+						if d == "" || seen[sym+":"+d] {
+							continue
+						}
+						seen[sym+":"+d] = true
+						pub := map[string]string{"BEFORE": "盘前", "AFTER": "盘后", "REGULAR": "盘中"}[strings.ToUpper(fmt.Sprint(m["pub_type"]))]
+						var bits []string
+						if pt := strings.TrimSpace(fmt.Sprint(m["period_text"])); pt != "" && pt != "<nil>" {
+							bits = append(bits, pt)
+						}
+						if pub != "" {
+							bits = append(bits, pub)
+						}
+						if eps, ok := domain.ParseDecimal(m["eps_predict"]); ok {
+							bits = append(bits, fmt.Sprintf("预期 EPS %.2f", domain.Float64(eps, 2)))
+						}
+						items = append(items, map[string]any{
+							"date":   d,
+							"symbol": sym,
+							"kind":   "earnings",
+							"title":  sym + " 财报",
+							"detail": strings.Join(bits, " · "),
+						})
+					}
+				}
+			}
+			// Only sleep between consecutive slices (skip trailing 550ms wait after final slice).
+			if offset+7 <= days {
+				select {
+				case <-callCtx.Done():
+				case <-time.After(550 * time.Millisecond):
+				}
+				if callCtx.Err() != nil {
+					break
+				}
+			}
 		}
+
+		// 2) Ex-dividend / splits / buybacks from local fundamentals (only queried symbols!)
+		funds, _ := s.store.GetFundamentalsBySymbols(callCtx, normSyms)
+		items = append(items, collectLocalCorporateEvents(wanted, funds, todayStr, endStr)...)
+
+		// 3) Macro economic calendar (star >= 2, US first, top 6, CN translated)
+		macro, macroOK := s.fetchMacro(callCtx, &errs)
+
+		payload := assembleCalendarPayload(days, items, macro, errs)
+		if callCtx.Err() == nil && (earningsSucceeded > 0 || macroOK) {
+			_ = s.store.SaveInsightCache(callCtx, cacheKey, payload, calTTL)
+		}
+		return payload, nil
+	})
+	select {
+	case res := <-ch:
+		if p, ok := res.Val.(map[string]any); ok {
+			return p
+		}
+		return s.buildLocalOnlyCalendar(ctx, symbols, days)
+	case <-ctx.Done():
+		return s.buildLocalOnlyCalendar(ctx, symbols, days)
 	}
-
-	// 2) Ex-dividend / splits / buybacks from local fundamentals
-	funds, _ := s.store.GetFundamentals(ctx)
-	items = append(items, collectLocalCorporateEvents(wanted, funds, todayStr, endStr)...)
-
-	// 3) Macro economic calendar (star >= 2, US first, top 6, CN translated)
-	macro, macroOK := s.fetchMacro(ctx, &errs)
-
-	payload := assembleCalendarPayload(days, items, macro, errs)
-	if ctx.Err() == nil && (earningsSucceeded > 0 || macroOK) {
-		_ = s.store.SaveInsightCache(ctx, cacheKey, payload, calTTL)
-	}
-	return payload
 }
 
 func (s *Service) fetchMacro(ctx context.Context, errs *[]string) ([]map[string]any, bool) {

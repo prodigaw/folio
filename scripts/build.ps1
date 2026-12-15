@@ -22,13 +22,14 @@ Write-Host "==> 2/3 Running gofmt, Go vet & backend test suite..." -ForegroundCo
 Push-Location $root
 try {
     $unfmt = gofmt -l cmd internal
+    Assert-ExitCode "backend gofmt"
     if ($unfmt) {
         throw "Unformatted Go files:`n$unfmt"
     }
     go vet ./...; Assert-ExitCode "backend go vet"
     go test ./...; Assert-ExitCode "backend go test"
     Write-Host "==> 3/3 Building folio.exe binary..." -ForegroundColor Cyan
-    go build -trimpath -o folio.exe ./cmd/folio; Assert-ExitCode "backend go build"
+    go build -trimpath -ldflags="-s -w" -o folio.exe ./cmd/folio; Assert-ExitCode "backend go build"
 } finally {
     Pop-Location
 }

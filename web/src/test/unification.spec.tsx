@@ -220,10 +220,10 @@ describe('Frontend unification invariants', () => {
     expect(darkCn.downColor).toBe('#22d39a');
 
     expect(lightUs.isDark).toBe(false);
-    expect(lightUs.upColor).toBe('#0b8756');
-    expect(lightUs.downColor).toBe('#d9383e');
-    expect(lightCn.upColor).toBe('#d9383e');
-    expect(lightCn.downColor).toBe('#0b8756');
+    expect(lightUs.upColor).toBe('#087046');
+    expect(lightUs.downColor).toBe('#c2272d');
+    expect(lightCn.upColor).toBe('#c2272d');
+    expect(lightCn.downColor).toBe('#087046');
 
     expect(colorWithAlpha('#22d39a', 0.5)).toMatch(/rgba\(\s*34,\s*211,\s*154,\s*0\.5\s*\)/);
     expect(colorWithAlpha('rgb(10, 20, 30)', 0.25)).toMatch(/rgba\(\s*10,\s*20,\s*30,\s*0\.25\s*\)/);
@@ -346,7 +346,7 @@ describe('Frontend unification invariants', () => {
       </div>
     );
 
-    const input = screen.getByRole('textbox');
+    const input = screen.getByRole('combobox');
     fireEvent.focus(input);
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(parentKeyDown).not.toHaveBeenCalled();

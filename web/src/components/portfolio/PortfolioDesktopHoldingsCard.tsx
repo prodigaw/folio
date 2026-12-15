@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Briefcase,
@@ -123,6 +123,10 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
 }) => {
   const navigate = useNavigate();
   const [hoveredBarSym, setHoveredBarSym] = useState<string | null>(null);
+  const byMV = useMemo(
+    () => [...filteredPositions].sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0)),
+    [filteredPositions]
+  );
 
   return (
             <div className="hidden md:block h-full">
@@ -146,6 +150,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                 />
                 <SegmentedControl<'ALL' | 'schwab' | 'ibkr'>
                   size="sm"
+                  ariaLabel="按券商筛选持仓"
                   value={brokerFilter}
                   onChange={setBrokerFilter}
                   options={[
@@ -156,6 +161,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                 />
                 <SegmentedControl<MatrixView>
                   size="sm"
+                  ariaLabel="持仓矩阵视图模式"
                   value={viewMode}
                   onChange={setViewMode}
                   options={[
@@ -227,8 +233,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                   </div>
                 </div>
 
-                {filteredPositions.length > 0 && (() => {
-                  const byMV = [...filteredPositions].sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0));
+                {byMV.length > 0 && (() => {
                   const barColors = [
                     'var(--chart-1)',
                     'var(--chart-2)',

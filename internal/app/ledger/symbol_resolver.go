@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"strings"
+	"time"
 	"unicode"
 
 	"folio/internal/domain"
@@ -222,6 +223,38 @@ func (idx *symbolNameIndex) refreshUserFlags() {
 	}
 }
 
+const (
+	symbolIndexCacheTTL     = 5 * time.Minute
+	unresolvedLocalTTL      = 30 * time.Minute
+	unresolvedRemoteTTL     = 24 * time.Hour
+	maxUnresolvedCacheItems = 512
+)
+
+func (s *Service) invalidateSymbolResolverCache() {
+	s.symResMu.Lock()
+	s.symIdx = nil
+	s.symIdxAt = time.Time{}
+	clear(s.unresolvedLocal)
+	s.symResMu.Unlock()
+}
+
+func (s *Service) getCachedSymbolNameIndex(ctx context.Context) *symbolNameIndex {
+	s.symResMu.RLock()
+	if s.symIdx != nil && time.Since(s.symIdxAt) < symbolIndexCacheTTL {
+		idx := s.symIdx
+		s.symResMu.RUnlock()
+		return idx
+	}
+	s.symResMu.RUnlock()
+
+	idx := s.buildSymbolNameIndex(ctx)
+	s.symResMu.Lock()
+	s.symIdx = idx
+	s.symIdxAt = time.Now()
+	s.symResMu.Unlock()
+	return idx
+}
+
 func (s *Service) buildSymbolNameIndex(ctx context.Context) *symbolNameIndex {
 	idx := newSymbolNameIndex()
 	if s.store != nil {
@@ -239,7 +272,7 @@ func (s *Service) buildSymbolNameIndex(ctx context.Context) *symbolNameIndex {
 				}
 			}
 		}
-		if quotes, err := s.store.GetQuotes(ctx); err == nil {
+		if quotes, err := s.store.GetQuotesLite(ctx); err == nil {
 			for sym, q := range quotes {
 				idx.addCandidate(sym, q.Name, false)
 			}
@@ -342,27 +375,26 @@ func tokenMatches(a, b string) bool {
 		return true
 	}
 	short, long := a, b
-	if len(short) > len(long) {
-		short, long = long, short
+	shortR := []rune(short)
+	longR := []rune(long)
+	if len(shortR) > len(longR) {
+		shortR, longR = longR, shortR
 	}
-	if len(short) < 4 {
+	if len(shortR) < 4 {
 		return false
 	}
-	// Require matching 2-character prefix so abbreviations like SEMICONDUCT -> SEMICONDUCTOR
-	// or INSTRS -> INSTRUMENTS match while avoiding unrelated word collisions.
-	if short[:2] != long[:2] {
+	// Require matching 2-character rune prefix so abbreviations like SEMICONDUCT -> SEMICONDUCTOR
+	// or INSTRS -> INSTRUMENTS match while staying UTF-8 safe for non-ASCII descriptions.
+	if shortR[0] != longR[0] || shortR[1] != longR[1] {
 		return false
-	}
-	if strings.HasPrefix(long, short) {
-		return true
 	}
 	si := 0
-	for li := 0; li < len(long) && si < len(short); li++ {
-		if long[li] == short[si] {
+	for li := 0; li < len(longR) && si < len(shortR); li++ {
+		if longR[li] == shortR[si] {
 			si++
 		}
 	}
-	return si == len(short)
+	return si == len(shortR)
 }
 
 func allTokensMatch(a, b []string) bool {
@@ -471,10 +503,57 @@ func buildRemoteDescQuery(desc string) string {
 	return strings.Join(toks, " ")
 }
 
+func (s *Service) isRecentlyUnresolvedLocal(key string, now time.Time) bool {
+	s.symResMu.RLock()
+	at, ok := s.unresolvedLocal[key]
+	s.symResMu.RUnlock()
+	return ok && now.Sub(at) < unresolvedLocalTTL
+}
+
+func (s *Service) markUnresolvedLocal(keys []string, now time.Time) {
+	if len(keys) == 0 {
+		return
+	}
+	s.symResMu.Lock()
+	if s.unresolvedLocal == nil {
+		s.unresolvedLocal = map[string]time.Time{}
+	}
+	if len(s.unresolvedLocal)+len(keys) > maxUnresolvedCacheItems {
+		clear(s.unresolvedLocal)
+	}
+	for _, k := range keys {
+		s.unresolvedLocal[k] = now
+	}
+	s.symResMu.Unlock()
+}
+
+func (s *Service) isRecentlyUnresolvedRemote(q string, now time.Time) bool {
+	s.symResMu.RLock()
+	at, ok := s.unresolvedRemote[q]
+	s.symResMu.RUnlock()
+	return ok && now.Sub(at) < unresolvedRemoteTTL
+}
+
+func (s *Service) markUnresolvedRemote(q string, now time.Time) {
+	s.symResMu.Lock()
+	if s.unresolvedRemote == nil {
+		s.unresolvedRemote = map[string]time.Time{}
+	}
+	if len(s.unresolvedRemote) >= maxUnresolvedCacheItems {
+		clear(s.unresolvedRemote)
+	}
+	s.unresolvedRemote[q] = now
+	s.symResMu.Unlock()
+}
+
 func (s *Service) resolveTransactionsSlice(ctx context.Context, txs []domain.BrokerTransaction, allowRemote bool, persist bool) bool {
+	now := time.Now()
 	need := false
 	for i := range txs {
-		if isEligibleForSymbolResolution(txs[i]) {
+		if !isEligibleForSymbolResolution(txs[i]) {
+			continue
+		}
+		if allowRemote || !s.isRecentlyUnresolvedLocal(strings.ToUpper(strings.TrimSpace(txs[i].TxType))+"\x00"+strings.TrimSpace(txs[i].Description), now) {
 			need = true
 			break
 		}
@@ -483,12 +562,22 @@ func (s *Service) resolveTransactionsSlice(ctx context.Context, txs []domain.Bro
 		return false
 	}
 
-	idx := s.buildSymbolNameIndex(ctx)
+	var idx *symbolNameIndex
+	if allowRemote {
+		idx = s.buildSymbolNameIndex(ctx)
+	} else {
+		idx = s.getCachedSymbolNameIndex(ctx)
+	}
 	updates := map[string]string{}
 	var unresolvedIdx []int
+	var negLocalKeys []string
 
 	for i := range txs {
 		if !isEligibleForSymbolResolution(txs[i]) {
+			continue
+		}
+		localKey := strings.ToUpper(strings.TrimSpace(txs[i].TxType)) + "\x00" + strings.TrimSpace(txs[i].Description)
+		if !allowRemote && s.isRecentlyUnresolvedLocal(localKey, now) {
 			continue
 		}
 		if sym := resolveSymbolForDescription(txs[i].TxType, txs[i].Description, idx); sym != "" {
@@ -498,6 +587,9 @@ func (s *Service) resolveTransactionsSlice(ctx context.Context, txs []domain.Bro
 			}
 		} else {
 			unresolvedIdx = append(unresolvedIdx, i)
+			if !allowRemote {
+				negLocalKeys = append(negLocalKeys, localKey)
+			}
 		}
 	}
 
@@ -514,7 +606,7 @@ func (s *Service) resolveTransactionsSlice(ctx context.Context, txs []domain.Bro
 			lookups := 0
 			for _, i := range unresolvedIdx {
 				q := buildRemoteDescQuery(txs[i].Description)
-				if q == "" || queried[q] || lookups >= 8 {
+				if q == "" || queried[q] || lookups >= 8 || s.isRecentlyUnresolvedRemote(q, now) {
 					continue
 				}
 				queried[q] = true
@@ -522,6 +614,9 @@ func (s *Service) resolveTransactionsSlice(ctx context.Context, txs []domain.Bro
 				if hits, err := finder.SearchInstrumentsByDesc(ctx, q); err == nil {
 					for _, h := range hits {
 						idx.addCandidate(h.Symbol, h.Name, false)
+					}
+					if len(hits) == 0 {
+						s.markUnresolvedRemote(q, now)
 					}
 				}
 			}
@@ -532,11 +627,19 @@ func (s *Service) resolveTransactionsSlice(ctx context.Context, txs []domain.Bro
 					if txs[i].TxID != "" {
 						updates[txs[i].TxID] = sym
 					}
+				} else {
+					if q := buildRemoteDescQuery(txs[i].Description); q != "" && queried[q] {
+						s.markUnresolvedRemote(q, now)
+					}
+					negLocalKeys = append(negLocalKeys, strings.ToUpper(strings.TrimSpace(txs[i].TxType))+"\x00"+strings.TrimSpace(txs[i].Description))
 				}
 			}
 		}
 	}
 
+	if len(negLocalKeys) > 0 {
+		s.markUnresolvedLocal(negLocalKeys, now)
+	}
 	if persist && len(updates) > 0 && s.store != nil {
 		_ = s.store.UpdateBrokerTransactionSymbols(ctx, updates)
 	}
@@ -558,14 +661,7 @@ func (s *Service) ensureEmptySymbolsBackfilled(ctx context.Context) {
 	if s.store == nil || s.cfgMgr.IsMock() {
 		return
 	}
-	s.backfillMu.Lock()
-	done := s.backfilled
-	s.backfillMu.Unlock()
-	if done {
-		return
-	}
-	s.backfillEmptySymbols(ctx, false)
-	s.backfillMu.Lock()
-	s.backfilled = true
-	s.backfillMu.Unlock()
+	s.backfillOnce.Do(func() {
+		s.backfillEmptySymbols(ctx, false)
+	})
 }

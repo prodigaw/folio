@@ -133,26 +133,61 @@ export function isNYSEHalfDay(year: number, month: number, day: number): boolean
  * - Post-market:16:00–20:00 ET (EST winter: 05:00–09:00 CST; half-day: 13:00–17:00 ET / 02:00–06:00 CST)
  * - Overnight:  20:00–04:00 ET (EST winter: 09:00–17:00 CST, EDT summer: 08:00–16:00 CST)
  */
-export function getEasternSession(tsMs: number): 'pre' | 'regular' | 'post' | 'overnight' {
+function getEasternSessionAndDay(tsMs: number): {
+  session: 'pre' | 'regular' | 'post' | 'overnight';
+  dayKey: string;
+} {
   if (nyDateTimeFmt) {
     try {
       const parts = nyDateTimeFmt.formatToParts(new Date(tsMs));
-      const year = Number(parts.find((p) => p.type === 'year')?.value ?? '2026');
-      const month = Number(parts.find((p) => p.type === 'month')?.value ?? '1');
-      const day = Number(parts.find((p) => p.type === 'day')?.value ?? '1');
-      const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
-      const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+      let yearStr = '2026';
+      let monthStr = '01';
+      let dayStr = '01';
+      let hh = 12;
+      let mm = 0;
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        switch (p.type) {
+          case 'year':
+            yearStr = p.value;
+            break;
+          case 'month':
+            monthStr = p.value;
+            break;
+          case 'day':
+            dayStr = p.value;
+            break;
+          case 'hour':
+            hh = Number(p.value);
+            break;
+          case 'minute':
+            mm = Number(p.value);
+            break;
+        }
+      }
+      const year = Number(yearStr);
+      const month = Number(monthStr);
+      const day = Number(dayStr);
       const mins = (hh === 24 ? 0 : hh) * 60 + mm;
       const halfDay = isNYSEHalfDay(year, month, day);
       const closeMin = halfDay ? 13 * 60 : 16 * 60;
       const postEndMin = halfDay ? 17 * 60 : 20 * 60;
-      if (mins >= 4 * 60 && mins < 9 * 60 + 30) return 'pre';
-      if (mins >= 9 * 60 + 30 && mins < closeMin) return 'regular';
-      if (mins >= closeMin && mins < postEndMin) return 'post';
-      return 'overnight';
+      let session: 'pre' | 'regular' | 'post' | 'overnight';
+      if (mins >= 4 * 60 && mins < 9 * 60 + 30) session = 'pre';
+      else if (mins >= 9 * 60 + 30 && mins < closeMin) session = 'regular';
+      else if (mins >= closeMin && mins < postEndMin) session = 'post';
+      else session = 'overnight';
+      return { session, dayKey: `${yearStr}-${monthStr}-${dayStr}` };
     } catch {
       // fallback below
     }
+  }
+  return { session: 'regular', dayKey: getEasternDayKey(tsMs) };
+}
+
+export function getEasternSession(tsMs: number): 'pre' | 'regular' | 'post' | 'overnight' {
+  if (nyDateTimeFmt) {
+    return getEasternSessionAndDay(tsMs).session;
   }
   return 'regular';
 }
@@ -267,8 +302,7 @@ export function computeSessionBands(
 
   for (const b of bars) {
     const ms = b.t * 1000;
-    const sess = getEasternSession(ms);
-    const day = getEasternDayKey(ms);
+    const { session: sess, dayKey: day } = getEasternSessionAndDay(ms);
     if (sess === 'regular') {
       flush();
       continue;

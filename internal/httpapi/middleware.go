@@ -30,6 +30,16 @@ var gzipWriterPool = sync.Pool{
 	},
 }
 
+// dynamicGzipWriterPool uses BestSpeed (~3x faster CPU with ~5% ratio diff) for uncached on-the-fly responses.
+var dynamicGzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+const dynamicGzipMinBytes = 512
+
 func GetIdentity(r *http.Request) auth.Identity {
 	if id, ok := r.Context().Value(identityCtxKey).(auth.Identity); ok {
 		return id
@@ -145,7 +155,7 @@ func securityHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.H
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var trusted []string
 		if cfgMgr != nil {
-			trusted = cfgMgr.Current().App.TrustedProxies
+			trusted = cfgMgr.Snapshot().App.TrustedProxies
 		}
 		security.ApplySecurityHeadersForRequest(w, r, trusted)
 		next.ServeHTTP(w, r)
@@ -196,7 +206,7 @@ func demoRateLimitMiddleware(authSvc *auth.Service, limiter *security.RequestRat
 
 func corsMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		allowed := cfgMgr.Current().App.CORSOrigins
+		allowed := cfgMgr.Snapshot().App.CORSOrigins
 		if len(allowed) > 0 {
 			w.Header().Add("Vary", "Origin")
 		}
@@ -230,7 +240,7 @@ func cacheHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.Hand
 		case strings.HasPrefix(p, "/api/v1/logo/"):
 			// Handler sets explicit public cache headers for cached raster logos
 		case p == "/llms.txt" || p == "/api/ai/v1/openapi.json" || p == "/api/ai/v1/catalog":
-			if cfgMgr != nil && normalizedPublicOrigin(cfgMgr.Current().App.PublicURL) != "" {
+			if cfgMgr != nil && normalizedPublicOrigin(cfgMgr.Snapshot().App.PublicURL) != "" {
 				w.Header().Set("Cache-Control", "public, max-age=300")
 			} else {
 				// Avoid shared proxy/CDN cache poisoning when base URL is derived from request Host.
@@ -255,7 +265,7 @@ func csrfMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		cfg := cfgMgr.Current()
+		cfg := cfgMgr.Snapshot()
 		if !security.ValidateCSRFOriginForRequest(r, cfg.App.CORSOrigins, cfg.App.TrustedProxies) {
 			WriteError(w, http.StatusForbidden, "csrf_blocked", "跨站写请求已被安全策略拦截")
 			return
@@ -264,8 +274,23 @@ func csrfMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	})
 }
 
+func isPublicNoIdentityPath(p string) bool {
+	return strings.HasPrefix(p, "/assets/") ||
+		strings.HasPrefix(p, "/static/download/") ||
+		p == "/sw.js" ||
+		p == "/manifest.webmanifest" ||
+		p == "/.well-known/security.txt" ||
+		p == "/llms.txt" ||
+		p == "/api/ai/v1/openapi.json" ||
+		p == "/api/ai/v1/catalog"
+}
+
 func identityMiddleware(authSvc *auth.Service, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPublicNoIdentityPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		id := authSvc.ResolveRequest(r.Context(), r)
 		next.ServeHTTP(w, r.WithContext(withIdentity(r.Context(), id)))
 	})
@@ -308,6 +333,7 @@ func requireOwnerOrDemo(h http.HandlerFunc) http.HandlerFunc {
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	gz          *gzip.Writer
+	buf         []byte
 	statusCode  int
 	wroteHeader bool
 	committed   bool
@@ -331,6 +357,21 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 	}
 }
 
+func (g *gzipResponseWriter) startGzipLocked() {
+	g.committed = true
+	if g.Header().Get("Content-Encoding") != "" {
+		g.skipGzip = true
+		g.ResponseWriter.WriteHeader(g.statusCode)
+		return
+	}
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	g.ResponseWriter.WriteHeader(g.statusCode)
+	gz := dynamicGzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(g.ResponseWriter)
+	g.gz = gz
+}
+
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 	if !g.wroteHeader {
 		if g.Header().Get("Content-Type") == "" && len(b) > 0 {
@@ -341,24 +382,30 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
-	if !g.committed {
-		g.committed = true
-		if g.Header().Get("Content-Encoding") != "" {
-			g.skipGzip = true
-			g.ResponseWriter.WriteHeader(g.statusCode)
-		} else {
-			g.Header().Del("Content-Length")
-			g.Header().Set("Content-Encoding", "gzip")
-			g.ResponseWriter.WriteHeader(g.statusCode)
-		}
-	}
 	if g.skipGzip {
 		return g.ResponseWriter.Write(b)
 	}
-	if g.gz == nil {
-		gz := gzipWriterPool.Get().(*gzip.Writer)
-		gz.Reset(g.ResponseWriter)
-		g.gz = gz
+	if !g.committed {
+		if g.Header().Get("Content-Encoding") != "" {
+			g.skipGzip = true
+			g.committed = true
+			g.ResponseWriter.WriteHeader(g.statusCode)
+			return g.ResponseWriter.Write(b)
+		}
+		// Buffer small writes until we cross dynamicGzipMinBytes; tiny JSON/error responses skip gzip.
+		if len(g.buf)+len(b) < dynamicGzipMinBytes {
+			g.buf = append(g.buf, b...)
+			return len(b), nil
+		}
+		g.startGzipLocked()
+		if len(g.buf) > 0 {
+			if _, err := g.gz.Write(g.buf); err != nil {
+				g.buf = nil
+				return 0, err
+			}
+			g.buf = nil
+		}
+		return g.gz.Write(b)
 	}
 	return g.gz.Write(b)
 }
@@ -369,9 +416,21 @@ func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
 
 func (g *gzipResponseWriter) Flush() {
 	if g.wroteHeader && !g.committed {
-		g.committed = true
-		g.skipGzip = true
-		g.ResponseWriter.WriteHeader(g.statusCode)
+		if len(g.buf) > 0 && g.Header().Get("Content-Encoding") == "" {
+			g.startGzipLocked()
+			if g.gz != nil {
+				_, _ = g.gz.Write(g.buf)
+				g.buf = nil
+			}
+		} else {
+			g.committed = true
+			g.skipGzip = true
+			g.ResponseWriter.WriteHeader(g.statusCode)
+			if len(g.buf) > 0 {
+				_, _ = g.ResponseWriter.Write(g.buf)
+				g.buf = nil
+			}
+		}
 	}
 	if g.gz != nil {
 		_ = g.gz.Flush()
@@ -385,12 +444,19 @@ func (g *gzipResponseWriter) Close() {
 	if g.wroteHeader && !g.committed {
 		g.committed = true
 		g.skipGzip = true
+		if len(g.buf) > 0 && g.Header().Get("Content-Length") == "" {
+			g.Header().Set("Content-Length", strconv.Itoa(len(g.buf)))
+		}
 		g.ResponseWriter.WriteHeader(g.statusCode)
+		if len(g.buf) > 0 {
+			_, _ = g.ResponseWriter.Write(g.buf)
+			g.buf = nil
+		}
 	}
 	if g.gz != nil {
 		_ = g.gz.Close()
 		g.gz.Reset(io.Discard)
-		gzipWriterPool.Put(g.gz)
+		dynamicGzipWriterPool.Put(g.gz)
 		g.gz = nil
 	}
 }
@@ -424,7 +490,7 @@ func gzipMiddleware(next http.Handler) http.Handler {
 			} else if gw.gz != nil {
 				_ = gw.gz.Close()
 				gw.gz.Reset(io.Discard)
-				gzipWriterPool.Put(gw.gz)
+				dynamicGzipWriterPool.Put(gw.gz)
 				gw.gz = nil
 			}
 		}()

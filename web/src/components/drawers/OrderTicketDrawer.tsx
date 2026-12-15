@@ -324,6 +324,7 @@ export const OrderTicketDrawer: React.FC<{
               <Button
                 type="button"
                 size="lg"
+                aria-pressed={side === 'BUY'}
                 variant={side === 'BUY' ? 'market-buy' : 'ghost'}
                 disabled={Boolean(replaceId)}
                 onClick={() => {
@@ -338,6 +339,7 @@ export const OrderTicketDrawer: React.FC<{
               <Button
                 type="button"
                 size="lg"
+                aria-pressed={side === 'SELL'}
                 variant={side === 'SELL' ? 'market-sell' : 'ghost'}
                 disabled={Boolean(replaceId)}
                 onClick={() => {
@@ -354,7 +356,7 @@ export const OrderTicketDrawer: React.FC<{
             {/* Symbol Search + Live Quote Hero Strip */}
             <div className="hero-surface p-3.5 sm:p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label htmlFor="order-ticket-symbol-input" className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   美股/ETF（支持中文搜索）
                 </label>
                 {symbolDisplayName ? (
@@ -367,6 +369,8 @@ export const OrderTicketDrawer: React.FC<{
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <div className="flex-1 min-w-0">
                   <SymbolSearchInput
+                    inputId="order-ticket-symbol-input"
+                    ariaLabel="美股或 ETF 代码搜索"
                     size="md"
                     showSearchIcon={true}
                     disabled={Boolean(replaceId)}

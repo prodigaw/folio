@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Loader2, Search, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { AggregatedPosition, SymbolSearchItem } from '../../types/api';
 import { directionColor, fmtPct, fmtPrice } from '../../utils/format';
 import { isValidTickerSyntax, localPositionSearch } from '../../utils/fuzzySearch';
 import { Badge } from './Primitives';
+import { isTopOverlayToken, popOverlayToken, pushOverlayToken } from './primitives/overlayCore';
 import { TickerBadge } from './TickerBadge';
 
 export interface SymbolSearchInputProps {
@@ -15,6 +16,8 @@ export interface SymbolSearchInputProps {
   onSelect: (symbol: string, item?: SymbolSearchItem) => void;
   positions?: AggregatedPosition[];
   placeholder?: string;
+  ariaLabel?: string;
+  inputId?: string;
   disabled?: boolean;
   className?: string;
   inputClassName?: string;
@@ -30,6 +33,8 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
   onSelect,
   positions = [],
   placeholder = '代码 / 中文名 / 拼音（如 爱奇艺）',
+  ariaLabel,
+  inputId,
   disabled = false,
   className = '',
   inputClassName = '',
@@ -37,6 +42,7 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
   showSearchIcon = true,
   alignRight = false,
 }) => {
+  const listboxId = useId();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
@@ -46,38 +52,54 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
   const [remoteItems, setRemoteItems] = useState<SymbolSearchItem[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Close dropdown on outside click
+  // Register open dropdown on shared overlay stack so Escape only closes suggestions,
+  // never the parent drawer (e.g. OrderTicketDrawer) underneath.
   useEffect(() => {
+    if (!open || disabled) return;
+    const token = pushOverlayToken('symbol-search');
     const onDocDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
+    const onKeyCapture = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isTopOverlayToken(token)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setOpen(false);
+      }
+    };
     document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, []);
+    window.addEventListener('keydown', onKeyCapture, true);
+    return () => {
+      popOverlayToken(token);
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKeyCapture, true);
+    };
+  }, [open, disabled]);
 
-  // Debounced server fuzzy + Chinese search (/api/v1/search)
+  // Debounced server fuzzy + Chinese search (/api/v1/search) with AbortController cancellation
   useEffect(() => {
     if (!open || disabled) return;
     const q = value.trim();
-    let cancelled = false;
+    const ac = new AbortController();
     const timer = window.setTimeout(() => {
       setLoading(true);
       void api
-        .searchSymbols(q, 10)
+        .searchSymbols(q, 10, ac.signal)
         .then((res) => {
-          if (!cancelled) setRemoteItems(res.items ?? []);
+          if (!ac.signal.aborted) setRemoteItems(res.items ?? []);
         })
         .catch(() => {
-          if (!cancelled) setRemoteItems([]);
+          if (!ac.signal.aborted) setRemoteItems([]);
         })
         .finally(() => {
-          if (!cancelled) setLoading(false);
+          if (!ac.signal.aborted) setLoading(false);
         });
     }, q ? 160 : 0);
     return () => {
-      cancelled = true;
+      ac.abort();
       window.clearTimeout(timer);
     };
   }, [value, open, disabled]);
@@ -165,7 +187,14 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
           />
         )}
         <input
+          id={inputId}
           type="text"
+          role="combobox"
+          aria-label={ariaLabel || placeholder}
+          aria-autocomplete="list"
+          aria-expanded={open && !disabled}
+          aria-controls={open && !disabled ? listboxId : undefined}
+          aria-activedescendant={open && !disabled && items[activeIdx] ? `${listboxId}-opt-${activeIdx}` : undefined}
           disabled={disabled}
           value={value}
           onFocus={() => {
@@ -216,7 +245,13 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
             alignRight ? 'right-0' : 'left-0'
           }`}
         >
-          <div ref={listRef} className="max-h-76 overflow-y-auto p-1.5 space-y-0.5">
+          <div
+            ref={listRef}
+            id={listboxId}
+            role="listbox"
+            aria-label={ariaLabel || '股票搜索结果'}
+            className="max-h-76 overflow-y-auto p-1.5 space-y-0.5"
+          >
             {items.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 {loading ? '正在检索美股与中文名称…' : value.trim() ? '未找到匹配的美股或 ETF' : '输入代码、中文名或拼音搜索'}
@@ -227,7 +262,10 @@ export const SymbolSearchInput: React.FC<SymbolSearchInputProps> = ({
                 return (
                   <button
                     key={it.symbol}
+                    id={`${listboxId}-opt-${idx}`}
                     type="button"
+                    role="option"
+                    aria-selected={active}
                     data-idx={idx}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onMouseDown={(e) => {

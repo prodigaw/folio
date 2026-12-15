@@ -870,11 +870,8 @@ func (s *Server) mcpFullPortfolioSnapshotMode(ctx context.Context, includeTaxLot
 	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", includeTaxLots, isDemo)
 
 	now := time.Now()
-	cfg := s.cfgMgr.Current()
-	displayTime := now.UTC().Format(time.RFC3339)
-	if loc, err := time.LoadLocation(cfg.App.DisplayTimezone); err == nil {
-		displayTime = now.In(loc).Format(time.RFC3339)
-	}
+	cfg := s.cfgMgr.Snapshot()
+	displayTime := now.In(domain.LoadTimezoneCached(cfg.App.DisplayTimezone)).Format(time.RFC3339)
 	session := s.clock.EffectiveSession(now)
 
 	safeAccounts := make([]map[string]any, 0, len(pf.AccountDetails))
@@ -946,11 +943,8 @@ func (s *Server) mcpTodayAssetSummaryMode(ctx context.Context, isDemo bool) (map
 	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", false, isDemo)
 
 	now := time.Now()
-	cfg := s.cfgMgr.Current()
-	displayTime := now.UTC().Format(time.RFC3339)
-	if loc, err := time.LoadLocation(cfg.App.DisplayTimezone); err == nil {
-		displayTime = now.In(loc).Format(time.RFC3339)
-	}
+	cfg := s.cfgMgr.Snapshot()
+	displayTime := now.In(domain.LoadTimezoneCached(cfg.App.DisplayTimezone)).Format(time.RFC3339)
 	session := s.clock.EffectiveSession(now)
 
 	type mover struct {

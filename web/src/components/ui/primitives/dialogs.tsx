@@ -118,7 +118,7 @@ export const Drawer: React.FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={title && !header ? titleId : undefined}
-        aria-label={ariaLabel || title || '抽屉面板'}
+        aria-label={title && !header ? undefined : ariaLabel || title || '抽屉面板'}
         data-testid={dataTestId}
         tabIndex={-1}
         className={`anim-drawer popover-surface w-full ${mobileHeight} sm:h-dvh sm:max-h-none ${maxWidth} rounded-t-[28px] sm:rounded-none sm:rounded-l-[24px] flex flex-col overflow-hidden outline-none`}
@@ -171,7 +171,6 @@ export const Drawer: React.FC<{
 // --- Global ToastHost (portaled above all Drawers/Modals, invariant system status colors) ---
 export const ToastHost: React.FC = () => {
   const { toasts, dismissToast } = useOverlayNotifications();
-  if (!toasts.length) return null;
 
   const iconMap = {
     success: <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--status-success)' }} />,
@@ -188,11 +187,17 @@ export const ToastHost: React.FC = () => {
   };
 
   return renderPortal(
-    <div className="fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top)+12px)] md:left-auto md:translate-x-0 md:top-auto md:bottom-6 md:right-6 z-[75] flex flex-col gap-2 max-w-sm w-[calc(100vw-1.5rem)]">
+    <div
+      aria-live="polite"
+      aria-atomic="false"
+      className={`fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top)+12px)] md:left-auto md:translate-x-0 md:top-auto md:bottom-6 md:right-6 z-[75] flex flex-col gap-2 max-w-sm w-[calc(100vw-1.5rem)] ${
+        toasts.length === 0 ? 'pointer-events-none' : ''
+      }`}
+    >
       {toasts.map((t) => (
         <div
           key={t.id}
-          role="status"
+          role={t.tone === 'danger' ? 'alert' : 'status'}
           className="anim-pop glass-dock relative overflow-hidden flex items-center gap-3 rounded-2xl pl-4 pr-3 py-3 text-sm"
         >
           <span

@@ -190,7 +190,8 @@ export function SelectPopover<T extends string = string>({
     const el = triggerRef.current;
     if (!el || typeof window === 'undefined') return;
     const rect = el.getBoundingClientRect();
-    const width = Math.max(rect.width, popoverMinWidth);
+    const maxViewportW = Math.max(160, window.innerWidth - 16);
+    const width = Math.min(maxViewportW, Math.max(rect.width, popoverMinWidth));
     const estH = Math.min(320, options.length * 44 + 16);
     const spaceBelow = window.innerHeight - rect.bottom;
     const placeAbove = spaceBelow < estH && rect.top > estH;
@@ -241,6 +242,20 @@ export function SelectPopover<T extends string = string>({
         e.stopImmediatePropagation();
         setOpen(false);
         triggerRef.current?.focus();
+      } else if (e.key === 'Tab') {
+        setOpen(false);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        const firstEnabled = opts.findIndex((o) => !o.disabled);
+        if (firstEnabled >= 0) setFocusIdx(firstEnabled);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        for (let k = opts.length - 1; k >= 0; k--) {
+          if (!opts[k]?.disabled) {
+            setFocusIdx(k);
+            break;
+          }
+        }
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setFocusIdx((i) => {
@@ -301,6 +316,7 @@ export function SelectPopover<T extends string = string>({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && options[focusIdx] ? `${listId}-opt-${focusIdx}` : undefined}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         className={`press ${/\bhidden\b/.test(className) ? '' : 'inline-flex '}items-center justify-between gap-2 rounded-[var(--radius-control)] font-medium cursor-pointer transition-colors bg-[var(--surface)] text-[var(--text)] border ${
@@ -348,6 +364,7 @@ export function SelectPopover<T extends string = string>({
               return (
                 <button
                   key={opt.value}
+                  id={`${listId}-opt-${idx}`}
                   type="button"
                   role="option"
                   data-opt-idx={idx}

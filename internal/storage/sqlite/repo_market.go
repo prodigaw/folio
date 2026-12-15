@@ -96,6 +96,133 @@ func (s *Store) GetQuotes(ctx context.Context) (map[string]domain.Quote, error) 
 	return out, rows.Err()
 }
 
+// GetQuotesLite loads all quotes WITHOUT unmarshaling 32-field metrics_json blobs
+// (ideal for search typeahead, alerts, and rebalance pricing).
+func (s *Store) GetQuotesLite(ctx context.Context) (map[string]domain.Quote, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT symbol, last_price, prev_close, pre_price, post_price, night_price,
+		       session, source, as_of, error, name, cn_name
+		FROM quotes
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]domain.Quote{}
+	for rows.Next() {
+		q, err := scanQuoteLite(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[q.Symbol] = q
+	}
+	return out, rows.Err()
+}
+
+// GetQuotesBySymbols loads quotes strictly for the requested symbols in chunked IN clauses,
+// avoiding full-table scans and JSON unmarshal storms across historical searched symbols.
+func (s *Store) GetQuotesBySymbols(ctx context.Context, symbols []string, includeMetrics bool) (map[string]domain.Quote, error) {
+	uniq := dedupUpperSymbols(symbols)
+	out := make(map[string]domain.Quote, len(uniq))
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for i := 0; i < len(uniq); i += chunkSize {
+		end := i + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		chunk := uniq[i:end]
+		ph := placeholders(len(chunk))
+		args := make([]any, len(chunk))
+		for j, sym := range chunk {
+			args[j] = sym
+		}
+		var qSQL string
+		if includeMetrics {
+			qSQL = `SELECT symbol, last_price, prev_close, pre_price, post_price, night_price,
+			               session, source, as_of, error, name, cn_name, metrics_json
+			        FROM quotes WHERE symbol IN (` + ph + `)`
+		} else {
+			qSQL = `SELECT symbol, last_price, prev_close, pre_price, post_price, night_price,
+			               session, source, as_of, error, name, cn_name
+			        FROM quotes WHERE symbol IN (` + ph + `)`
+		}
+		rows, err := s.reader.QueryContext(ctx, qSQL, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var q domain.Quote
+			var scanErr error
+			if includeMetrics {
+				q, scanErr = scanQuote(rows)
+			} else {
+				q, scanErr = scanQuoteLite(rows)
+			}
+			if scanErr != nil {
+				rows.Close()
+				return nil, scanErr
+			}
+			out[q.Symbol] = q
+		}
+		rErr := rows.Err()
+		rows.Close()
+		if rErr != nil {
+			return nil, rErr
+		}
+	}
+	return out, nil
+}
+
+// CountPricedHeldSymbols returns (pricedCount, totalHeldSymbols) via a single SQL join without
+// scanning or JSON-decoding non-held quotes.
+func (s *Store) CountPricedHeldSymbols(ctx context.Context) (priced int, total int, err error) {
+	err = s.reader.QueryRowContext(ctx, `
+		SELECT
+			COUNT(DISTINCT CASE
+				WHEN q.last_price IS NOT NULL AND CAST(q.last_price AS REAL) > 0 THEN ap.symbol
+			END),
+			COUNT(DISTINCT ap.symbol)
+		FROM account_positions ap
+		LEFT JOIN quotes q ON q.symbol = ap.symbol
+		WHERE CAST(ap.quantity AS REAL) > 0
+	`).Scan(&priced, &total)
+	return priced, total, err
+}
+
+func dedupUpperSymbols(symbols []string) []string {
+	if len(symbols) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(symbols))
+	out := make([]string, 0, len(symbols))
+	for _, raw := range symbols {
+		s := strings.ToUpper(strings.TrimSpace(raw))
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n == 1 {
+		return "?"
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
 func (s *Store) GetQuote(ctx context.Context, symbol string) (domain.Quote, bool, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	row := s.reader.QueryRowContext(ctx, `
@@ -115,6 +242,23 @@ func (s *Store) GetQuote(ctx context.Context, symbol string) (domain.Quote, bool
 
 type rowScanner interface {
 	Scan(dest ...any) error
+}
+
+func scanQuoteLite(sc rowScanner) (domain.Quote, error) {
+	var q domain.Quote
+	var lastS, prevS, preS, postS, nightS sql.NullString
+	if err := sc.Scan(
+		&q.Symbol, &lastS, &prevS, &preS, &postS, &nightS,
+		&q.Session, &q.Source, &q.AsOf, &q.Error, &q.Name, &q.CNName,
+	); err != nil {
+		return domain.Quote{}, err
+	}
+	q.LastPrice = parseNullDec(lastS)
+	q.PrevClose = parseNullDec(prevS)
+	q.PrePrice = parseNullDec(preS)
+	q.PostPrice = parseNullDec(postS)
+	q.NightPrice = parseNullDec(nightS)
+	return q, nil
 }
 
 func scanQuote(sc rowScanner) (domain.Quote, error) {
@@ -305,6 +449,143 @@ func (s *Store) GetFundamentals(ctx context.Context) (map[string]domain.Fundamen
 	return out, rows.Err()
 }
 
+// GetFundamentalsBySymbols loads full fundamental profiles only for the requested symbols.
+func (s *Store) GetFundamentalsBySymbols(ctx context.Context, symbols []string) (map[string]domain.FundamentalData, error) {
+	uniq := dedupUpperSymbols(symbols)
+	out := make(map[string]domain.FundamentalData, len(uniq))
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for i := 0; i < len(uniq); i += chunkSize {
+		end := i + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		chunk := uniq[i:end]
+		args := make([]any, len(chunk))
+		for j, sym := range chunk {
+			args[j] = sym
+		}
+		rows, err := s.reader.QueryContext(ctx, `
+			SELECT symbol, sector, industry, plates_json, dividends_json, etf_holdings_json,
+			       etf_sectors_json, style_json, splits_json, buybacks_json, updated_at, actions_updated_at
+			FROM fundamentals WHERE symbol IN (`+placeholders(len(chunk))+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			f, err := scanFundamentalRow(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[f.Symbol] = f
+		}
+		rErr := rows.Err()
+		rows.Close()
+		if rErr != nil {
+			return nil, rErr
+		}
+	}
+	return out, nil
+}
+
+// GetFundamentalsLiteBySymbols loads lightweight fundamentals strictly for the requested symbols.
+func (s *Store) GetFundamentalsLiteBySymbols(ctx context.Context, symbols []string) (map[string]domain.FundamentalData, error) {
+	uniq := dedupUpperSymbols(symbols)
+	out := make(map[string]domain.FundamentalData, len(uniq))
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	cutoff18M := time.Now().UTC().AddDate(0, -18, 0).Format("2006-01-02")
+	const chunkSize = 200
+	for i := 0; i < len(uniq); i += chunkSize {
+		end := i + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		chunk := uniq[i:end]
+		args := make([]any, len(chunk))
+		for j, sym := range chunk {
+			args[j] = sym
+		}
+		rows, err := s.reader.QueryContext(ctx, `
+			SELECT symbol, sector, industry, style_json, dividends_json, updated_at
+			FROM fundamentals WHERE symbol IN (`+placeholders(len(chunk))+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			f, err := scanFundamentalLiteRow(rows, cutoff18M)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[f.Symbol] = f
+		}
+		rErr := rows.Err()
+		rows.Close()
+		if rErr != nil {
+			return nil, rErr
+		}
+	}
+	return out, nil
+}
+
+func scanFundamentalLiteRow(sc rowScanner, cutoff18M string) (domain.FundamentalData, error) {
+	var f domain.FundamentalData
+	var styleS, divS string
+	if err := sc.Scan(&f.Symbol, &f.Sector, &f.Industry, &styleS, &divS, &f.UpdatedAt); err != nil {
+		return domain.FundamentalData{}, err
+	}
+	var styleObj struct {
+		Style     string `json:"style"`
+		StyleCode int    `json:"style_code"`
+		StyleSize string `json:"style_size"`
+		StyleTone string `json:"style_tone"`
+	}
+	if styleS != "" && styleS != "{}" && json.Unmarshal([]byte(styleS), &styleObj) == nil {
+		f.Style = styleObj.Style
+		f.StyleCode = styleObj.StyleCode
+		f.StyleSize = styleObj.StyleSize
+		f.StyleTone = styleObj.StyleTone
+	}
+	var divObj struct {
+		DivPsTTM        float64                 `json:"div_ps_ttm"`
+		DivCount        int                     `json:"div_count"`
+		DivHistory      []domain.DividendRecord `json:"div_history"`
+		LastEx          string                  `json:"last_ex"`
+		NextEx          string                  `json:"next_ex"`
+		NextPs          float64                 `json:"next_ps"`
+		EstimatedNextPs float64                 `json:"estimated_next_ps"`
+	}
+	if divS != "" && divS != "{}" && json.Unmarshal([]byte(divS), &divObj) == nil {
+		f.DivPsTTM = divObj.DivPsTTM
+		f.DivCount = divObj.DivCount
+		f.LastEx = divObj.LastEx
+		f.NextEx = divObj.NextEx
+		f.NextPs = divObj.NextPs
+		f.EstimatedNextPs = divObj.EstimatedNextPs
+		if len(divObj.DivHistory) > 0 {
+			recent := make([]domain.DividendRecord, 0, 12)
+			for _, dh := range divObj.DivHistory {
+				d := dh.PayDate
+				if d == "" {
+					d = dh.ExDate
+				}
+				if d >= cutoff18M {
+					recent = append(recent, dh)
+				}
+			}
+			f.DivHistory = recent
+		}
+	}
+	return f, nil
+}
+
 // GetFundamentalsLite fetches lightweight classification/style fields plus recent (last 18 months + upcoming)
 // dividend records for fast slim polling, skipping full multi-decade histories, ETF holdings, splits, and buybacks.
 func (s *Store) GetFundamentalsLite(ctx context.Context) (map[string]domain.FundamentalData, error) {
@@ -320,52 +601,9 @@ func (s *Store) GetFundamentalsLite(ctx context.Context) (map[string]domain.Fund
 	cutoff18M := time.Now().UTC().AddDate(0, -18, 0).Format("2006-01-02")
 	out := map[string]domain.FundamentalData{}
 	for rows.Next() {
-		var f domain.FundamentalData
-		var styleS, divS string
-		if err := rows.Scan(&f.Symbol, &f.Sector, &f.Industry, &styleS, &divS, &f.UpdatedAt); err != nil {
+		f, err := scanFundamentalLiteRow(rows, cutoff18M)
+		if err != nil {
 			return nil, err
-		}
-		var styleObj struct {
-			Style     string `json:"style"`
-			StyleCode int    `json:"style_code"`
-			StyleSize string `json:"style_size"`
-			StyleTone string `json:"style_tone"`
-		}
-		if json.Unmarshal([]byte(styleS), &styleObj) == nil {
-			f.Style = styleObj.Style
-			f.StyleCode = styleObj.StyleCode
-			f.StyleSize = styleObj.StyleSize
-			f.StyleTone = styleObj.StyleTone
-		}
-		var divObj struct {
-			DivPsTTM        float64                 `json:"div_ps_ttm"`
-			DivCount        int                     `json:"div_count"`
-			DivHistory      []domain.DividendRecord `json:"div_history"`
-			LastEx          string                  `json:"last_ex"`
-			NextEx          string                  `json:"next_ex"`
-			NextPs          float64                 `json:"next_ps"`
-			EstimatedNextPs float64                 `json:"estimated_next_ps"`
-		}
-		if json.Unmarshal([]byte(divS), &divObj) == nil {
-			f.DivPsTTM = divObj.DivPsTTM
-			f.DivCount = divObj.DivCount
-			f.LastEx = divObj.LastEx
-			f.NextEx = divObj.NextEx
-			f.NextPs = divObj.NextPs
-			f.EstimatedNextPs = divObj.EstimatedNextPs
-			if len(divObj.DivHistory) > 0 {
-				recent := make([]domain.DividendRecord, 0, 12)
-				for _, dh := range divObj.DivHistory {
-					d := dh.PayDate
-					if d == "" {
-						d = dh.ExDate
-					}
-					if d >= cutoff18M {
-						recent = append(recent, dh)
-					}
-				}
-				f.DivHistory = recent
-			}
 		}
 		out[f.Symbol] = f
 	}
@@ -480,12 +718,19 @@ func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]doma
 	bars := make([]domain.KlineBar, 0, 512)
 	src := ""
 	var latestUpd time.Time
+	var prevBucket int64
+	needsNormalize := false
 	for rows.Next() {
 		var b domain.KlineBar
 		var rowSrc, updStr string
 		if err := rows.Scan(&b.Time, &b.Open, &b.High, &b.Low, &b.Close, &b.Volume, &rowSrc, &updStr); err != nil {
 			return nil, "", time.Time{}, err
 		}
+		bucket := domain.KlinePeriodBucket(b.Time, 2)
+		if len(bars) > 0 && bucket <= prevBucket {
+			needsNormalize = true
+		}
+		prevBucket = bucket
 		bars = append(bars, b)
 		if rowSrc != "" {
 			src = rowSrc
@@ -497,7 +742,10 @@ func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]doma
 	if err := rows.Err(); err != nil {
 		return nil, "", time.Time{}, err
 	}
-	return domain.NormalizeKlineBars(bars, 2), src, latestUpd, nil
+	if needsNormalize {
+		return domain.NormalizeKlineBars(bars, 2), src, latestUpd, nil
+	}
+	return bars, src, latestUpd, nil
 }
 
 // UpsertDailyKlineCache persists daily OHLCV bars for symbol. When replaceAll is true (e.g. split adjustment),

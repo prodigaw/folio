@@ -480,19 +480,19 @@ export const PortfolioPage: React.FC<{
       setRemoteSuggestions([]);
       return;
     }
-    let cancelled = false;
+    const ac = new AbortController();
     const timer = window.setTimeout(() => {
       void api
-        .searchSymbols(q, 5)
+        .searchSymbols(q, 5, ac.signal)
         .then((res) => {
-          if (!cancelled) setRemoteSuggestions(res.items ?? []);
+          if (!ac.signal.aborted) setRemoteSuggestions(res.items ?? []);
         })
         .catch(() => {
-          if (!cancelled) setRemoteSuggestions([]);
+          if (!ac.signal.aborted) setRemoteSuggestions([]);
         });
     }, 180);
     return () => {
-      cancelled = true;
+      ac.abort();
       window.clearTimeout(timer);
     };
   }, [search, filteredPositions.length]);

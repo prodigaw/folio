@@ -20,9 +20,11 @@ import (
 	"folio/internal/broker"
 	"folio/internal/config"
 	"folio/internal/domain"
+	"folio/internal/netx"
 	"folio/internal/security"
 	"folio/internal/storage/sqlite"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
 
 // APIError carries an HTTP status code from IBKR Gateway or Remote MCP so callers
@@ -54,6 +56,13 @@ type Client struct {
 	secureHTTPCli    *http.Client
 	conidMu          sync.RWMutex
 	conids           map[string]int64
+	tokCacheMu       sync.RWMutex
+	tokCache         MCPTokenSet
+	tokCacheSet      bool
+	tokCacheAt       time.Time
+	flowMu           sync.RWMutex
+	flowTypeCache    string
+	flowTypeAt       time.Time
 }
 
 var _ broker.Adapter = (*Client)(nil)
@@ -177,13 +186,10 @@ func (c *Client) httpClient() *http.Client {
 	}
 	c.httpCli = &http.Client{
 		Timeout: 25 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: insecure,
-			},
-		},
+		Transport: netx.NewTransport(&tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: insecure,
+		}, nil),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -204,13 +210,10 @@ func (c *Client) secureHTTPClient() *http.Client {
 	}
 	c.secureHTTPCli = &http.Client{
 		Timeout: 25 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: false,
-			},
-		},
+		Transport: netx.NewTransport(&tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: false,
+		}, nil),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -251,13 +254,16 @@ func (c *Client) doJSON(ctx context.Context, method, path string, bodyObj any) (
 		return nil, fmt.Errorf("IBKR Gateway 请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if readErr != nil {
+		return nil, fmt.Errorf("IBKR Gateway 读取响应失败: %w", readErr)
+	}
 	if resp.StatusCode >= 400 {
 		msg := strings.TrimSpace(string(body))
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		return nil, fmt.Errorf("IBKR HTTP %d: %s", resp.StatusCode, msg)
+		return nil, &APIError{Status: resp.StatusCode, Message: fmt.Sprintf("IBKR HTTP %d: %s", resp.StatusCode, msg)}
 	}
 	return body, nil
 }
@@ -459,27 +465,33 @@ func (c *Client) FetchTransactions(ctx context.Context, accountID string, start,
 	acctTrim := strings.TrimSpace(accountID)
 	isMCPPrimary := c.IsMCPMode() && (acctTrim == "" || strings.EqualFold(acctTrim, MCPPrimaryAccountID))
 
-	var flexTxs []domain.BrokerTransaction
-	var flexErr error
+	var flexTxs, liveTxs []domain.BrokerTransaction
+	var flexErr, liveErr error
+	var g errgroup.Group
 	if c.FlexConfigured() {
-		flexAcctFilter := accountID
-		if isMCPPrimary {
-			// MCP uses synthetic account ID "ibkr:mcp:primary", whereas Flex XML carries physical IBKR accountId (e.g. "U1234567").
-			flexAcctFilter = ""
-		}
-		flexTxs, flexErr = c.FetchFlexTransactions(ctx, flexAcctFilter)
-		if isMCPPrimary && len(flexTxs) > 0 {
-			flexTxs = remapFlexTransactionsForMCP(flexTxs, c.cfgMgr.Current().IBKR.AccountIDs)
-		}
+		g.Go(func() error {
+			flexAcctFilter := accountID
+			if isMCPPrimary {
+				// MCP uses synthetic account ID "ibkr:mcp:primary", whereas Flex XML carries physical IBKR accountId (e.g. "U1234567").
+				flexAcctFilter = ""
+			}
+			txs, err := c.FetchFlexTransactions(ctx, flexAcctFilter)
+			if isMCPPrimary && len(txs) > 0 {
+				txs = remapFlexTransactionsForMCP(txs, c.cfgMgr.Current().IBKR.AccountIDs)
+			}
+			flexTxs, flexErr = txs, err
+			return nil
+		})
 	}
-
-	var liveTxs []domain.BrokerTransaction
-	var liveErr error
-	if c.IsMCPMode() {
-		liveTxs, liveErr = c.fetchTransactionsMCP(ctx, accountID)
-	} else {
-		liveTxs, liveErr = c.fetchTransactionsGateway(ctx, accountID)
-	}
+	g.Go(func() error {
+		if c.IsMCPMode() {
+			liveTxs, liveErr = c.fetchTransactionsMCP(ctx, accountID)
+		} else {
+			liveTxs, liveErr = c.fetchTransactionsGateway(ctx, accountID)
+		}
+		return nil
+	})
+	_ = g.Wait()
 
 	if len(flexTxs) == 0 && len(liveTxs) == 0 {
 		if flexErr != nil && liveErr != nil {

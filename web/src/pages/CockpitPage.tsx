@@ -554,6 +554,7 @@ export const CockpitPage: React.FC<{
           auto: 285,
         });
         const isMobileOverviewReplaced = !editMode && tab === 'overview';
+        const mountDesktopCurve = isDesktopViewport || !isMobileOverviewReplaced;
         return (
           <div className={isMobileOverviewReplaced ? 'hidden md:block h-full' : 'h-full'}>
             <Card
@@ -562,25 +563,27 @@ export const CockpitPage: React.FC<{
               icon={<Activity className="h-4 w-4" />}
               action={<CopyAiMarkdownButton compact label="导出 AI 简报" className="hidden sm:inline-flex" />}
             >
-              {curveError && !curveData ? (
-                <QueryErrorPanel title="净值曲线加载失败" error={curveErrObj} onRetry={refetchCurve} />
-              ) : (
-                <EquityCurveChart
-                  rows={curveData?.rows ?? []}
-                  metrics={metrics}
-                  range={curveRange}
-                  onRangeChange={setCurveRange}
-                  benchmark={benchmark}
-                  onBenchmarkChange={setBenchmark}
-                  privacy={privacy}
-                  loading={curveLoading}
-                  chartHeight={chartHeight}
-                  compactHero={false}
-                  showSubChart={false}
-                  showAttribution={false}
-                  liveSummary={liveSummary}
-                />
-              )}
+              {mountDesktopCurve ? (
+                curveError && !curveData ? (
+                  <QueryErrorPanel title="净值曲线加载失败" error={curveErrObj} onRetry={refetchCurve} />
+                ) : (
+                  <EquityCurveChart
+                    rows={curveData?.rows ?? []}
+                    metrics={metrics}
+                    range={curveRange}
+                    onRangeChange={setCurveRange}
+                    benchmark={benchmark}
+                    onBenchmarkChange={setBenchmark}
+                    privacy={privacy}
+                    loading={curveLoading}
+                    chartHeight={chartHeight}
+                    compactHero={false}
+                    showSubChart={false}
+                    showAttribution={false}
+                    liveSummary={liveSummary}
+                  />
+                )
+              ) : null}
             </Card>
           </div>
         );
@@ -1318,8 +1321,8 @@ export const CockpitPage: React.FC<{
             })}
           </div>
 
-          {/* Scheme A Mobile Native Stream First Screen (< md, Overview Tab) */}
-          {!editMode && tab === 'overview' && (
+          {/* Scheme A Mobile Native Stream First Screen (< md, Overview Tab) — unmounted on desktop */}
+          {!editMode && tab === 'overview' && !isDesktopViewport && (
             <section
               data-testid="mobile-cockpit-stream"
               className="md:hidden -mx-3"

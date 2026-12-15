@@ -94,6 +94,16 @@ type Server struct {
 	spaRaw      []byte
 	spaBr       []byte
 	spaGz       []byte
+
+	staticMu    sync.RWMutex
+	staticCache map[string]staticAssetMeta
+}
+
+type staticAssetMeta struct {
+	fullPath  string
+	hasBr     bool
+	hasGz     bool
+	expiresAt time.Time
 }
 
 // ServerOption configures optional dependencies on Server without redundant allocations.
@@ -156,8 +166,9 @@ func NewServer(
 		mcpReqLimiter:    security.NewRequestRateLimiter(120, time.Minute, 1024),
 		aiTokenLastTouch: map[string]time.Time{},
 		logos:            newLogoProxy(),
-		ownerRespCache:   newResponseCache(defaultRespCacheMaxEntries),
-		demoRespCache:    newResponseCache(defaultRespCacheMaxEntries),
+		ownerRespCache:   newResponseCache(defaultRespCacheMaxEntries, ownerRespCacheMaxBytes),
+		demoRespCache:    newResponseCache(defaultRespCacheMaxEntries, demoRespCacheMaxBytes),
+		staticCache:      map[string]staticAssetMeta{},
 		sseByIP:          map[string]int{},
 		demoSSEByIP:      map[string]int{},
 		bgCtx:            bgCtx,
@@ -784,29 +795,82 @@ func staticContentTypeForFile(pathStr string) string {
 	}
 }
 
-func servePrecompressedStaticFile(w http.ResponseWriter, r *http.Request, cand string) {
-	if r.Header.Get("Range") == "" {
-		if acceptsEncoding(r, "br") {
+func (s *Server) resolveStaticAsset(distDir, reqPath string) (staticAssetMeta, bool) {
+	if s != nil {
+		key := distDir + "|" + reqPath
+		now := time.Now()
+		s.staticMu.RLock()
+		meta, ok := s.staticCache[key]
+		s.staticMu.RUnlock()
+		if ok && now.Before(meta.expiresAt) {
+			return meta, meta.fullPath != ""
+		}
+		cand, found := safeResolveUnderDir(distDir, reqPath)
+		ttl := 5 * time.Second
+		if strings.HasPrefix(reqPath, "/assets/") && found {
+			ttl = 60 * time.Second
+		}
+		res := staticAssetMeta{fullPath: cand, expiresAt: now.Add(ttl)}
+		if found {
 			if info, err := os.Stat(cand + ".br"); err == nil && !info.IsDir() && info.Size() > 0 {
-				if ct := staticContentTypeForFile(cand); ct != "" {
-					w.Header().Set("Content-Type", ct)
-				}
-				w.Header().Set("Content-Encoding", "br")
-				ensureVaryAcceptEncoding(w)
-				http.ServeFile(w, r, cand+".br")
-				return
+				res.hasBr = true
+			}
+			if info, err := os.Stat(cand + ".gz"); err == nil && !info.IsDir() && info.Size() > 0 {
+				res.hasGz = true
 			}
 		}
-		if acceptsEncoding(r, "gzip") {
-			if info, err := os.Stat(cand + ".gz"); err == nil && !info.IsDir() && info.Size() > 0 {
-				if ct := staticContentTypeForFile(cand); ct != "" {
-					w.Header().Set("Content-Type", ct)
+		s.staticMu.Lock()
+		if s.staticCache == nil {
+			s.staticCache = map[string]staticAssetMeta{}
+		}
+		if len(s.staticCache) >= 256 {
+			for k, v := range s.staticCache {
+				if now.After(v.expiresAt) {
+					delete(s.staticCache, k)
 				}
-				w.Header().Set("Content-Encoding", "gzip")
-				ensureVaryAcceptEncoding(w)
-				http.ServeFile(w, r, cand+".gz")
-				return
 			}
+			if len(s.staticCache) >= 256 {
+				clear(s.staticCache)
+			}
+		}
+		s.staticCache[key] = res
+		s.staticMu.Unlock()
+		return res, found
+	}
+	cand, found := safeResolveUnderDir(distDir, reqPath)
+	if !found {
+		return staticAssetMeta{}, false
+	}
+	res := staticAssetMeta{fullPath: cand}
+	if info, err := os.Stat(cand + ".br"); err == nil && !info.IsDir() && info.Size() > 0 {
+		res.hasBr = true
+	}
+	if info, err := os.Stat(cand + ".gz"); err == nil && !info.IsDir() && info.Size() > 0 {
+		res.hasGz = true
+	}
+	return res, true
+}
+
+func servePrecompressedStaticMeta(w http.ResponseWriter, r *http.Request, meta staticAssetMeta) {
+	cand := meta.fullPath
+	if r.Header.Get("Range") == "" {
+		if meta.hasBr && acceptsEncoding(r, "br") {
+			if ct := staticContentTypeForFile(cand); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.Header().Set("Content-Encoding", "br")
+			ensureVaryAcceptEncoding(w)
+			http.ServeFile(w, r, cand+".br")
+			return
+		}
+		if meta.hasGz && acceptsEncoding(r, "gzip") {
+			if ct := staticContentTypeForFile(cand); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			ensureVaryAcceptEncoding(w)
+			http.ServeFile(w, r, cand+".gz")
+			return
 		}
 	}
 	http.ServeFile(w, r, cand)
@@ -817,7 +881,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusNotFound, "not_found", "API 端点不存在")
 		return
 	}
-	distDir := s.cfgMgr.Current().Web.StaticDistDir
+	distDir := s.cfgMgr.Snapshot().Web.StaticDistDir
 	if distDir == "" {
 		distDir = "web/dist"
 	}
@@ -826,15 +890,15 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(reqPath, "/me/") {
 		reqPath = strings.TrimPrefix(reqPath, "/me")
 	}
-	if cand, ok := safeResolveUnderDir(distDir, reqPath); ok {
-		lowerCand := strings.ToLower(cand)
+	if meta, ok := s.resolveStaticAsset(distDir, reqPath); ok {
+		lowerCand := strings.ToLower(meta.fullPath)
 		if strings.HasSuffix(lowerCand, ".webmanifest") {
 			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 		}
 		if w.Header().Get("Cache-Control") == "" && !strings.HasSuffix(lowerCand, ".html") {
 			w.Header().Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
 		}
-		servePrecompressedStaticFile(w, r, cand)
+		servePrecompressedStaticMeta(w, r, meta)
 		return
 	}
 
@@ -866,6 +930,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(snap.br) > 0 && acceptsEncoding(r, "br") {
 		w.Header().Set("Content-Encoding", "br")
+		w.Header().Set("Content-Length", strconv.Itoa(len(snap.br)))
 		ensureVaryAcceptEncoding(w)
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -875,6 +940,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(snap.gz) > 0 && acceptsEncoding(r, "gzip") {
 		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(snap.gz)))
 		ensureVaryAcceptEncoding(w)
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -882,6 +948,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(snap.raw)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(snap.raw)

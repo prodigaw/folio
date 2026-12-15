@@ -113,8 +113,7 @@ func (s *Service) taxHarvestWithPortfolio(ctx context.Context, pf domain.Portfol
 		if strings.EqualFold(acctParam, "ALL") {
 			acctParam = ""
 		}
-		openLots, _ = s.ledgerSvc.OpenLots(ctx, "", acctParam, "", isDemo)
-		txs, _ = s.ledgerSvc.Transactions(ctx, "", "", "", 60, isDemo)
+		openLots, txs, _ = s.ledgerSvc.OpenLotsAndRecentTxs(ctx, acctParam, 60, isDemo)
 	}
 	return domain.ComputeTaxHarvest(pf, openLots, txs, stRate, ltRate, time.Now().UTC())
 }
@@ -137,7 +136,7 @@ func (s *Service) Rebalance(ctx context.Context, req domain.RebalanceRequest, is
 	if isDemo && s.demoSvc != nil {
 		qMap = s.demoSvc.GetQuotes(ctx)
 	} else if s.store != nil {
-		qMap, _ = s.store.GetQuotes(ctx)
+		qMap, _ = s.store.GetQuotesLite(ctx)
 	}
 	for sym, q := range qMap {
 		if q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {

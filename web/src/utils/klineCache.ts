@@ -169,7 +169,16 @@ function ensureIndexLoaded(): void {
       }
       valid.push({ key: item.key, ktype: item.ktype, savedAt: item.savedAt });
     }
-    indexOrder = valid.slice(-MAX_CACHE_ENTRIES);
+    if (valid.length > MAX_CACHE_ENTRIES) {
+      const dropped = valid.slice(0, valid.length - MAX_CACHE_ENTRIES);
+      for (const d of dropped) {
+        deletedKeys.add(d.key);
+      }
+      indexOrder = valid.slice(-MAX_CACHE_ENTRIES);
+      indexDirty = true;
+    } else {
+      indexOrder = valid;
+    }
     if (indexDirty) {
       schedulePersist();
     }
@@ -213,6 +222,10 @@ function loadEntryFromStorage(key: string): StoredKlineEntry | undefined {
 }
 
 function touchIndex(key: string, ktype: number, savedAt: number): void {
+  const last = indexOrder[indexOrder.length - 1];
+  if (last && last.key === key && last.ktype === ktype && last.savedAt === savedAt) {
+    return;
+  }
   const next = indexOrder.filter((it) => it.key !== key);
   next.push({ key, ktype, savedAt });
   while (next.length > MAX_CACHE_ENTRIES) {
@@ -271,16 +284,16 @@ export function flushPendingPersist(): void {
     try {
       localStorage.setItem(itemStorageKey(key), serialized);
     } catch {
-      // Quota exceeded: evict oldest half of shards and retry once
+      // Quota exceeded: evict oldest half of other shards and retry once without dropping `key`
       try {
-        const dropCount = Math.max(1, Math.floor(indexOrder.length / 2));
-        const dropped = indexOrder.splice(0, dropCount);
-        for (const d of dropped) {
-          if (d.key !== key) {
-            memCache.delete(d.key);
-            localStorage.removeItem(itemStorageKey(d.key));
-          }
+        const others = indexOrder.filter((it) => it.key !== key);
+        const dropCount = Math.max(1, Math.floor(others.length / 2));
+        const droppedSet = new Set(others.slice(0, dropCount).map((d) => d.key));
+        for (const dKey of droppedSet) {
+          memCache.delete(dKey);
+          localStorage.removeItem(itemStorageKey(dKey));
         }
+        indexOrder = indexOrder.filter((it) => !droppedSet.has(it.key));
         indexDirty = true;
         localStorage.setItem(itemStorageKey(key), serialized);
       } catch {
@@ -336,7 +349,8 @@ export function readCachedKlines(
   ktype: number,
   extended: boolean,
   isDemo: boolean,
-  num = 0
+  num = 0,
+  touch = true
 ): KlineResponse | undefined {
   const sym = symbol.trim().toUpperCase();
   if (!sym) return undefined;
@@ -364,10 +378,12 @@ export function readCachedKlines(
     return undefined;
   }
 
-  // Refresh LRU recency in memory & index
-  memCache.delete(key);
-  memCache.set(key, hit);
-  touchIndex(key, hit.ktype, hit.savedAt);
+  if (touch) {
+    // Refresh LRU recency in memory & index
+    memCache.delete(key);
+    memCache.set(key, hit);
+    touchIndex(key, hit.ktype, hit.savedAt);
+  }
 
   const bars = num > 0 && hit.bars.length > num ? hit.bars.slice(hit.bars.length - num) : hit.bars;
   return {

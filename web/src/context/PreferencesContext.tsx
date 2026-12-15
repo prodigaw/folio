@@ -341,7 +341,25 @@ interface KlineZoomContextValue {
   klineZoomResetSeq: number;
 }
 
+export interface PreferencesActionsValue {
+  toast: (message: string, tone?: ToastItem['tone']) => void;
+  dismissToast: (id: number) => void;
+  confirm: (opts: ConfirmOptions) => Promise<boolean>;
+  resolveConfirm: (ok: boolean) => void;
+  setTheme: (t: ThemeMode) => void;
+  cycleTheme: () => void;
+  setSurfaceSkin: (skin: SurfaceSkin) => void;
+  setAccentPreset: (a: AccentPreset) => void;
+  setEditorialSerif: (v: boolean) => void;
+  setUpdown: (m: UpDownMode) => void;
+  setPrivacy: (v: boolean) => void;
+  togglePrivacy: () => void;
+  setAccountScope: (scope: string) => void;
+  setSidebarCollapsed: (c: boolean) => void;
+}
+
 const PreferencesContext = createContext<PreferencesContextValue | null>(null);
+const PreferencesActionsContext = createContext<PreferencesActionsValue | null>(null);
 const OverlayNotificationsContext = createContext<OverlayNotificationsContextValue | null>(null);
 const KlineZoomContext = createContext<KlineZoomContextValue | null>(null);
 
@@ -668,12 +686,25 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       writeLS('folio.theme', 'dark');
     }
   }, []);
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
+  const klineParamsRef = useRef(klineParams);
+  klineParamsRef.current = klineParams;
+  const klineSettingsRef = useRef(klineSettings);
+  klineSettingsRef.current = klineSettings;
+
   const setAccentPreset = useCallback((a: AccentPreset) => { setAccentPresetState(a); writeLS('folio.accent', a); }, []);
   const setEditorialSerif = useCallback((v: boolean) => { setEditorialSerifState(v); writeLS('folio.editorialSerif', v ? '1' : '0'); }, []);
-  const cycleTheme = useCallback(() => { setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'); }, [resolvedTheme, setTheme]);
+  const cycleTheme = useCallback(() => { setTheme(resolvedThemeRef.current === 'dark' ? 'light' : 'dark'); }, [setTheme]);
   const setUpdown = useCallback((m: UpDownMode) => { setUpdownState(m); writeLS('folio.updown', m); }, []);
   const setPrivacy = useCallback((v: boolean) => { setPrivacyState(v); writeLS('folio.privacy', v ? '1' : '0'); }, []);
-  const togglePrivacy = useCallback(() => setPrivacy(!privacy), [privacy, setPrivacy]);
+  const togglePrivacy = useCallback(() => {
+    setPrivacyState((prev) => {
+      const next = !prev;
+      writeLS('folio.privacy', next ? '1' : '0');
+      return next;
+    });
+  }, []);
   const setRefreshSec = useCallback((s: number) => { setRefreshSecState(s); writeLS('folio.refreshSec', String(s)); }, []);
   const setTableView = useCallback((v: TableViewMode) => { setTableViewState(v); writeLS('folio.tableView', v); }, []);
   const setPosLayout = useCallback((v: 'table' | 'cards') => { setPosLayoutState(v); writeLS('folio.posLayout', v); }, []);
@@ -729,26 +760,25 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setKlineZoomResetSeq((n) => n + 1);
   }, []);
   const updateKlineParams = useCallback((patch: Partial<KlineIndicatorParams>) => {
-    setKlineParamsState((prev) => {
-      const next = { ...prev, ...patch };
-      writeLS(KLINE_PARAMS_LS_KEY, JSON.stringify(next));
-      return next;
-    });
+    const next = { ...klineParamsRef.current, ...patch };
+    klineParamsRef.current = next;
+    writeLS(KLINE_PARAMS_LS_KEY, JSON.stringify(next));
+    setKlineParamsState(next);
   }, []);
   const resetKlineParams = useCallback(() => {
     const next = { ...DEFAULT_KLINE_PARAMS };
+    klineParamsRef.current = next;
     setKlineParamsState(next);
     writeLS(KLINE_PARAMS_LS_KEY, JSON.stringify(next));
   }, []);
   const setSubInd = useCallback((s: SubIndicator) => { setSubIndState(s); writeLS('folio.subInd', s); }, []);
   const setSubInd2 = useCallback((s: SubIndicator) => { setSubInd2State(s); writeLS('folio.subInd2', s); }, []);
   const updateKlineSettings = useCallback((patch: Partial<KlineChartSettings>) => {
-    setKlineSettingsState((prev) => {
-      const next = { ...prev, ...patch };
-      writeLS(KLINE_SETTINGS_LS_KEY, JSON.stringify(next));
-      if (typeof patch.boll === 'boolean') writeLS('folio.boll', patch.boll ? '1' : '0');
-      return next;
-    });
+    const next = { ...klineSettingsRef.current, ...patch };
+    klineSettingsRef.current = next;
+    writeLS(KLINE_SETTINGS_LS_KEY, JSON.stringify(next));
+    if (typeof patch.boll === 'boolean') writeLS('folio.boll', patch.boll ? '1' : '0');
+    setKlineSettingsState(next);
   }, []);
   const setShowBoll = useCallback((b: boolean) => {
     updateKlineSettings({ boll: b });
@@ -912,12 +942,49 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     ]
   );
 
+  const actionsValue = useMemo<PreferencesActionsValue>(
+    () => ({
+      toast,
+      dismissToast,
+      confirm,
+      resolveConfirm,
+      setTheme,
+      cycleTheme,
+      setSurfaceSkin,
+      setAccentPreset,
+      setEditorialSerif,
+      setUpdown,
+      setPrivacy,
+      togglePrivacy,
+      setAccountScope,
+      setSidebarCollapsed,
+    }),
+    [
+      toast,
+      dismissToast,
+      confirm,
+      resolveConfirm,
+      setTheme,
+      cycleTheme,
+      setSurfaceSkin,
+      setAccentPreset,
+      setEditorialSerif,
+      setUpdown,
+      setPrivacy,
+      togglePrivacy,
+      setAccountScope,
+      setSidebarCollapsed,
+    ]
+  );
+
   return (
-    <PreferencesContext.Provider value={value}>
-      <KlineZoomContext.Provider value={klineZoomValue}>
-        <OverlayNotificationsContext.Provider value={notificationsValue}>{children}</OverlayNotificationsContext.Provider>
-      </KlineZoomContext.Provider>
-    </PreferencesContext.Provider>
+    <PreferencesActionsContext.Provider value={actionsValue}>
+      <PreferencesContext.Provider value={value}>
+        <KlineZoomContext.Provider value={klineZoomValue}>
+          <OverlayNotificationsContext.Provider value={notificationsValue}>{children}</OverlayNotificationsContext.Provider>
+        </KlineZoomContext.Provider>
+      </PreferencesContext.Provider>
+    </PreferencesActionsContext.Provider>
   );
 };
 
@@ -927,8 +994,14 @@ export function usePreferences() {
   return ctx;
 }
 
+export function usePreferencesActions() {
+  const ctx = useContext(PreferencesActionsContext);
+  if (!ctx) throw new Error('usePreferencesActions must be used within PreferencesProvider');
+  return ctx;
+}
+
 export function useOptionalToast() {
-  return useContext(PreferencesContext)?.toast;
+  return useContext(PreferencesActionsContext)?.toast;
 }
 
 export function useKlineZoom() {

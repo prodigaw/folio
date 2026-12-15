@@ -142,7 +142,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	alertSvc.AttachKeyRing(keys)
 	labSvc := lab.NewService(store, clock, demoSvc, engine, ledgerSvc)
 	coalescer := quotes.NewCoalescer(store, col, 3*time.Second, func() {
-		engine.InvalidateCache()
+		engine.InvalidateQuotes()
 	})
 	coalescer.Start()
 
@@ -381,9 +381,14 @@ func cmdServe(args []string) error {
 		httpapi.WithIBKR(bundle.ibkrCli),
 		httpapi.WithServices(bundle.metrics, bundle.labSvc, bundle.alertSvc),
 	)
+	defer apiSrv.ShutdownBackground()
+
+	reqBaseCtx, cancelReqBase := context.WithCancel(context.Background())
+	defer cancelReqBase()
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiSrv.Handler(),
+		BaseContext:       func(net.Listener) context.Context { return reqBaseCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -405,8 +410,9 @@ func cmdServe(args []string) error {
 	case <-ctx.Done():
 		slog.Info("shutting down Folio server...")
 		bundle.hub.CloseAll()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		cancelReqBase()
 		shutErr := httpSrv.Shutdown(shutCtx)
 		apiSrv.ShutdownBackground()
 		return shutErr

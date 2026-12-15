@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"folio/internal/adapters/moomoo"
@@ -50,9 +51,11 @@ type PulseItem struct {
 }
 
 type klineEntry struct {
-	fetchedAt time.Time
-	bars      []domain.KlineBar
-	source    string
+	fetchedAt    time.Time
+	lastUsedUnix atomic.Int64
+	bars         []domain.KlineBar
+	source       string
+	byteSize     int
 }
 
 type Service struct {
@@ -69,10 +72,14 @@ type Service struct {
 	pulseAt         time.Time
 	benchLiveQuotes map[string]domain.Quote
 	benchRecordedAt time.Time
-	authKlineCache  map[string]klineEntry
-	demoKlineCache  map[string]klineEntry
-	klineSF         singleflight.Group
-	benchSF         singleflight.Group
+
+	klineMu        sync.RWMutex
+	authKlineCache map[string]*klineEntry
+	demoKlineCache map[string]*klineEntry
+	authKlineBytes int
+	demoKlineBytes int
+	klineSF        singleflight.Group
+	benchSF        singleflight.Group
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -98,8 +105,8 @@ func NewService(
 		schwabCli:       sc,
 		hub:             hub,
 		benchLiveQuotes: map[string]domain.Quote{},
-		authKlineCache:  map[string]klineEntry{},
-		demoKlineCache:  map[string]klineEntry{},
+		authKlineCache:  map[string]*klineEntry{},
+		demoKlineCache:  map[string]*klineEntry{},
 		bgCtx:           bgCtx,
 		bgCancel:        bgCancel,
 	}
@@ -329,7 +336,7 @@ func (s *Service) Refresh(ctx context.Context, symbols []string, isolatedProbe b
 		}
 	}
 
-	stored, _ := s.store.GetQuotes(ctx)
+	stored, _ := s.store.GetQuotesBySymbols(ctx, uniq, false)
 	priced := 0
 	for _, sym := range uniq {
 		if q, ok := stored[sym]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
@@ -370,24 +377,13 @@ func (s *Service) LastRefreshStatus(ctx context.Context) map[string]any {
 	lr := s.lastRefresh
 	s.mu.RUnlock()
 
-	positions, _ := s.store.GetAccountPositions(ctx)
-	quotes, _ := s.store.GetQuotes(ctx)
-	syms := map[string]bool{}
-	for _, p := range positions {
-		syms[p.Symbol] = true
-	}
-	priced := 0
-	for sym := range syms {
-		if q, ok := quotes[sym]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
-			priced++
-		}
-	}
+	priced, total, _ := s.store.CountPricedHeldSymbols(ctx)
 	return map[string]any{
-		"provider":    s.cfgMgr.Current().Quotes.Provider,
+		"provider":    s.cfgMgr.Snapshot().Quotes.Provider,
 		"last_source": lr.Source,
 		"last_at":     lr.At,
 		"priced":      priced,
-		"total":       len(syms),
+		"total":       total,
 		"errors":      lr.Errors,
 	}
 }

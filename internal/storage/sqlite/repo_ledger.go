@@ -144,6 +144,12 @@ func (s *Store) ListBrokerTransactions(ctx context.Context, f TransactionFilter)
 // ListAllBrokerTransactions returns ALL matching broker_transactions ordered chronologically
 // (ORDER BY tx_time ASC, tx_id ASC) with no row-limit clamp, for full tax-lot & ledger replay.
 func (s *Store) ListAllBrokerTransactions(ctx context.Context, accountID string) ([]domain.BrokerTransaction, error) {
+	return s.ListSymbolBrokerTransactions(ctx, accountID, "")
+}
+
+// ListSymbolBrokerTransactions returns all transactions for an optional accountID and optional symbol,
+// ordered chronologically for exact tax-lot replay without scanning unrelated symbols.
+func (s *Store) ListSymbolBrokerTransactions(ctx context.Context, accountID, symbol string) ([]domain.BrokerTransaction, error) {
 	query := `
 		SELECT tx_id, broker, account_id, account_label, tx_type, sub_type, symbol, asset_type, side,
 		       quantity, price, net_amount, fees, currency, order_id, trade_date, settlement_date,
@@ -154,6 +160,10 @@ func (s *Store) ListAllBrokerTransactions(ctx context.Context, accountID string)
 	if acct := strings.TrimSpace(accountID); acct != "" && !strings.EqualFold(acct, "ALL") {
 		query += ` AND (account_id = ? OR account_label = ?)`
 		args = append(args, acct, acct)
+	}
+	if sym := strings.ToUpper(strings.TrimSpace(symbol)); sym != "" {
+		query += ` AND symbol = ?`
+		args = append(args, sym)
 	}
 	query += ` ORDER BY tx_time ASC, tx_id ASC`
 
@@ -178,13 +188,56 @@ func scanBrokerTransactionRows(rows *sql.Rows) ([]domain.BrokerTransaction, erro
 		); err != nil {
 			return nil, err
 		}
-		t.Quantity = domain.Float64(domain.D(qtyS), 4)
-		t.Price = domain.Float64(domain.D(pxS), 4)
-		t.NetAmount = domain.Float64(domain.D(netS), 2)
-		t.Fees = domain.Float64(domain.D(feeS), 2)
+		t.Quantity = parseFastFloat4(qtyS)
+		t.Price = parseFastFloat4(pxS)
+		t.NetAmount = parseFastFloat2(netS)
+		t.Fees = parseFastFloat2(feeS)
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// SumExternalCashFlowSince returns the summed net DEPOSIT/WITHDRAWAL rows on or after dayStr (YYYY-MM-DD)
+// in a single SQL query (used for 20s equity snapshot TWR cashflow tracking).
+func (s *Store) SumExternalCashFlowSince(ctx context.Context, dayStr string) (float64, error) {
+	if len(dayStr) < 10 {
+		return 0, nil
+	}
+	day := dayStr[:10]
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT tx_type, net_amount, trade_date, tx_time
+		FROM broker_transactions
+		WHERE tx_type IN ('DEPOSIT', 'WITHDRAWAL')
+		  AND (trade_date >= ? OR tx_time >= ?)
+	`, day, day)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	total := 0.0
+	for rows.Next() {
+		var txType, netS, tradeDate, txTime string
+		if err := rows.Scan(&txType, &netS, &tradeDate, &txTime); err != nil {
+			return 0, err
+		}
+		rowDay := ""
+		if len(tradeDate) >= 10 {
+			rowDay = tradeDate[:10]
+		} else if len(txTime) >= 10 {
+			rowDay = txTime[:10]
+		}
+		if rowDay != day {
+			continue
+		}
+		amt := parseFastFloat2(netS)
+		if txType == "WITHDRAWAL" && amt > 0 {
+			amt = -amt
+		} else if txType == "DEPOSIT" && amt < 0 {
+			amt = -amt
+		}
+		total += amt
+	}
+	return math.Round(total*100) / 100, rows.Err()
 }
 
 // ListInstrumentNames returns cached symbol -> English name pairs from the instruments table.
@@ -390,19 +443,19 @@ func (s *Store) ListMarginSnapshots(ctx context.Context) ([]domain.MarginSnapsho
 		}
 		m.IsDayTrader = pdt != 0
 		m.IsInCall = inCall != 0
-		m.Equity = domain.Float64(domain.D(eqS), 2)
-		m.CashBalance = domain.Float64(domain.D(cashS), 2)
-		m.BuyingPower = domain.Float64(domain.D(bpS), 2)
-		m.StockBP = domain.Float64(domain.D(sbpS), 2)
-		m.DayTradingBP = domain.Float64(domain.D(dtbpS), 2)
-		m.MarginBalance = domain.Float64(domain.D(mbS), 2)
-		m.MaintenanceReq = domain.Float64(domain.D(mreqS), 2)
-		m.MaintenanceCall = domain.Float64(domain.D(mcallS), 2)
-		m.RegTCall = domain.Float64(domain.D(regtS), 2)
-		m.SMA = domain.Float64(domain.D(smaS), 2)
-		m.AccruedInterest = domain.Float64(domain.D(accS), 2)
+		m.Equity = parseFastFloat2(eqS)
+		m.CashBalance = parseFastFloat2(cashS)
+		m.BuyingPower = parseFastFloat2(bpS)
+		m.StockBP = parseFastFloat2(sbpS)
+		m.DayTradingBP = parseFastFloat2(dtbpS)
+		m.MarginBalance = parseFastFloat2(mbS)
+		m.MaintenanceReq = parseFastFloat2(mreqS)
+		m.MaintenanceCall = parseFastFloat2(mcallS)
+		m.RegTCall = parseFastFloat2(regtS)
+		m.SMA = parseFastFloat2(smaS)
+		m.AccruedInterest = parseFastFloat2(accS)
 		if m.Equity > 0 && m.MarginBalance > 0 {
-			m.MarginUsagePct = domain.Float64(domain.D(m.MarginBalance).Div(domain.D(m.Equity)).Mul(domain.Hundred), 2)
+			m.MarginUsagePct = math.Round((m.MarginBalance/m.Equity)*10000) / 100
 		}
 		if m.Equity > 0 {
 			cushion := ((m.Equity - m.MaintenanceReq) / m.Equity) * 100
