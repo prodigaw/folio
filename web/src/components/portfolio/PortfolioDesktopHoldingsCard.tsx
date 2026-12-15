@@ -454,7 +454,7 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                         return (
                           <React.Fragment key={p.symbol}>
                             <tr
-                              ref={(el) => kbNav.registerRowRef(p.symbol, el)}
+                              ref={kbNav.getRowRef(p.symbol)}
                               data-kb-focused={isKbFocused ? 'true' : undefined}
                               {...getPrefetchHandlers(p.symbol)}
                               onClick={() => {

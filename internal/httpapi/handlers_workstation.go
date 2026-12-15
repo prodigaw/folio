@@ -108,6 +108,24 @@ func (s *Server) handlePulse(w http.ResponseWriter, r *http.Request) {
 
 // --- Ledger (Transactions, HIFO Tax Lots, Dividends) ---
 
+func isDemoCacheableLedgerMethod(method string) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "", "hifo", "fifo", "avg":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDemoCacheableLedgerDays(days int) bool {
+	switch days {
+	case 0, 30, 90, 180, 365, 730, 1095, 3650:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	method := clampQueryStr(r.URL.Query().Get("method"), 16)
@@ -121,6 +139,9 @@ func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 	ttl := 45 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
+	}
+	if id.IsDemo && (!isDemoCacheableLedgerMethod(method) || !isDemoCacheableAccountFilter(acct) || !isDemoCacheableLedgerDays(days)) {
+		ttl = 0
 	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
@@ -156,6 +177,9 @@ func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	if id.IsDemo && (!isDemoCacheableLedgerMethod(method) || !isDemoCacheableAccountFilter(acct) || !isDemoCacheableLedgerDays(days)) {
+		ttl = 0
+	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
 		ver = s.engine.LedgerVersion()
@@ -184,6 +208,10 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	if id.IsDemo && (sym != "" || !isDemoCacheableAccountFilter(acct) || !isDemoCacheableLedgerDays(days) ||
+		(txType != "" && !strings.EqualFold(txType, "TRADE") && !strings.EqualFold(txType, "DIVIDEND") && !strings.EqualFold(txType, "CASH") && !strings.EqualFold(txType, "SPLIT"))) {
+		ttl = 0
+	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
 		ver = s.engine.LedgerVersion()
@@ -208,6 +236,9 @@ func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 120 * time.Second
 	}
+	if id.IsDemo && !isDemoCacheableAccountFilter(acct) {
+		ttl = 0
+	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
 		ver = s.engine.LedgerVersion()
@@ -225,7 +256,7 @@ func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return nil, err
 			}
-			funds, _ = s.store.GetFundamentals(ctx)
+			funds = s.loadFundamentalsForPortfolio(ctx, pf, false)
 		}
 		return s.ledgerSvc.DividendsReport(ctx, pf, funds, acct, id.IsDemo)
 	}, func(err error) {
@@ -251,14 +282,6 @@ func (s *Server) handleLedgerSync(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Equity / ETF Research Workbench (Zero Options Endpoints) ---
-
-func (s *Server) demoQuotesIfDemo(r *http.Request) (bool, map[string]domain.Quote) {
-	id := GetIdentity(r)
-	if id.IsDemo {
-		return true, s.demoSvc.GetQuotes(r.Context())
-	}
-	return false, nil
-}
 
 func (s *Server) handleResearchOverview(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)

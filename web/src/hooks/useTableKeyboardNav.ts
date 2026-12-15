@@ -184,9 +184,26 @@ export function useTableKeyboardNav<T>({
     };
   }, [enabled]);
 
+  const rowRefCallbacks = useRef<Map<string, (el: HTMLTableRowElement | null) => void>>(new Map());
+
   const registerRowRef = useCallback((key: string, el: HTMLTableRowElement | null) => {
     if (el) rowRefs.current.set(key, el);
     else rowRefs.current.delete(key);
+  }, []);
+
+  const getRowRef = useCallback((key: string) => {
+    let cb = rowRefCallbacks.current.get(key);
+    if (!cb) {
+      cb = (el: HTMLTableRowElement | null) => {
+        if (el) rowRefs.current.set(key, el);
+        else rowRefs.current.delete(key);
+      };
+      if (rowRefCallbacks.current.size > 256) {
+        rowRefCallbacks.current.clear();
+      }
+      rowRefCallbacks.current.set(key, cb);
+    }
+    return cb;
   }, []);
 
   const activeKey = activeIndex >= 0 && items[activeIndex] ? getKey(items[activeIndex]) : null;
@@ -196,5 +213,6 @@ export function useTableKeyboardNav<T>({
     activeKey,
     setActiveIndex,
     registerRowRef,
+    getRowRef,
   };
 }

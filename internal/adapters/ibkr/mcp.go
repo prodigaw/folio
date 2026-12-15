@@ -119,7 +119,7 @@ func (c *Client) oauthOrigin() string {
 }
 
 func (c *Client) oauthScope() string {
-	s := strings.TrimSpace(c.cfgMgr.Current().IBKR.OAuthScope)
+	s := strings.TrimSpace(c.cfgMgr.Snapshot().IBKR.OAuthScope)
 	if s == "" {
 		return DefaultOAuthScope
 	}
@@ -132,13 +132,18 @@ func (c *Client) loadMCPTokensUncached(ctx context.Context) (MCPTokenSet, error)
 	if c.store == nil || c.keys == nil {
 		return MCPTokenSet{}, nil
 	}
+	c.tokCacheMu.RLock()
+	gen := c.tokCacheGen
+	c.tokCacheMu.RUnlock()
 	enc, ok, err := c.store.LoadBrokerToken(ctx, ibkrBrokerTokenKey)
 	if err != nil || !ok {
 		if err == nil && !ok {
 			c.tokCacheMu.Lock()
-			c.tokCache = MCPTokenSet{}
-			c.tokCacheSet = true
-			c.tokCacheAt = time.Now()
+			if c.tokCacheGen == gen {
+				c.tokCache = MCPTokenSet{}
+				c.tokCacheSet = true
+				c.tokCacheAt = time.Now()
+			}
 			c.tokCacheMu.Unlock()
 		}
 		return MCPTokenSet{}, err
@@ -152,9 +157,11 @@ func (c *Client) loadMCPTokensUncached(ctx context.Context) (MCPTokenSet, error)
 		return MCPTokenSet{}, err
 	}
 	c.tokCacheMu.Lock()
-	c.tokCache = ts
-	c.tokCacheSet = true
-	c.tokCacheAt = time.Now()
+	if c.tokCacheGen == gen {
+		c.tokCache = ts
+		c.tokCacheSet = true
+		c.tokCacheAt = time.Now()
+	}
 	c.tokCacheMu.Unlock()
 	return ts, nil
 }
@@ -194,6 +201,7 @@ func (c *Client) SaveMCPTokens(ctx context.Context, ts MCPTokenSet) error {
 		return err
 	}
 	c.tokCacheMu.Lock()
+	c.tokCacheGen++
 	c.tokCache = ts
 	c.tokCacheSet = true
 	c.tokCacheAt = time.Now()
@@ -203,6 +211,7 @@ func (c *Client) SaveMCPTokens(ctx context.Context, ts MCPTokenSet) error {
 
 func (c *Client) DeleteMCPTokens(ctx context.Context) error {
 	c.tokCacheMu.Lock()
+	c.tokCacheGen++
 	c.tokCache = MCPTokenSet{}
 	c.tokCacheSet = false
 	c.tokCacheAt = time.Time{}

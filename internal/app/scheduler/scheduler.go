@@ -401,12 +401,15 @@ func (s *Scheduler) runFundamentals(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.insightSv.RefreshFundamentals(ctx, pos, false)
+	res := s.insightSv.RefreshFundamentals(ctx, pos, false)
+	if updated, ok := res["updated"].(int); ok && updated > 0 && s.engine != nil {
+		s.engine.InvalidateFundamentals()
+	}
 	return nil
 }
 
 func (s *Scheduler) runInsights(ctx context.Context) error {
-	pf, err := s.engine.PortfolioSummary(ctx)
+	pf, err := s.engine.PortfolioSummaryLite(ctx)
 	if err != nil || pf.Count == 0 {
 		return err
 	}
@@ -417,7 +420,7 @@ func (s *Scheduler) runInsights(ctx context.Context) error {
 	}
 	s.insightSv.Calendar(ctx, syms, 14, false, false)
 	var watchSyms []string
-	cfg := s.cfgMgr.Current()
+	cfg := s.cfgMgr.Snapshot()
 	if items, wErr := s.store.ListWatchlistItems(ctx, "moomoo", cfg.Moomoo.Group); wErr == nil {
 		for sym, it := range items {
 			if it.Present {

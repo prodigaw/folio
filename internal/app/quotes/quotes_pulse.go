@@ -32,7 +32,7 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 		return append([]PulseItem(nil), pulse...)
 	}
 
-	v, _, _ := s.benchSF.Do("benchmarks", func() (any, error) {
+	ch := s.benchSF.DoChan("benchmarks", func() (any, error) {
 		parentCtx := s.bgCtx
 		if parentCtx == nil {
 			parentCtx = context.WithoutCancel(ctx)
@@ -204,8 +204,12 @@ func (s *Service) RefreshBenchmarks(ctx context.Context) []PulseItem {
 		}
 		return pulse, nil
 	})
-	if res, ok := v.([]PulseItem); ok {
-		return append([]PulseItem(nil), res...)
+	select {
+	case rslt := <-ch:
+		if res, ok := rslt.Val.([]PulseItem); ok {
+			return append([]PulseItem(nil), res...)
+		}
+	case <-ctx.Done():
 	}
 	return nil
 }

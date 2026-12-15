@@ -726,7 +726,55 @@ interface WorkspaceLayoutContextValue {
   ) => void;
 }
 
+export interface WorkspaceEditStateValue {
+  editMode: boolean;
+  catalogPage: PageKey | null;
+  featureManagerOpen: boolean;
+  editingWidget: EditingWidgetRef | null;
+}
+
+export interface WorkspaceLayoutActionsValue {
+  setEditMode: (v: boolean) => void;
+  toggleEditMode: () => void;
+  openCatalog: (page: PageKey) => void;
+  closeCatalog: () => void;
+  openFeatureManager: () => void;
+  closeFeatureManager: () => void;
+  openWidgetEditor: (page: PageKey, widgetId: string) => void;
+  closeWidgetEditor: () => void;
+  updateAppearance: (patch: Partial<WorkspaceAppearance>) => void;
+  updateTopBar: (patch: Partial<TopBarFeatures>) => void;
+  toggleNavItem: (id: PageKey) => void;
+  moveNavItem: (id: PageKey, dir: -1 | 1) => void;
+  renameNavItem: (id: PageKey, label: string, shortLabel?: string) => void;
+  toggleKpiItem: (key: KpiMetricKey) => void;
+  moveKpiItem: (key: KpiMetricKey, dir: -1 | 1) => void;
+  renameKpiItem: (key: KpiMetricKey, label: string) => void;
+  addWidget: (
+    page: PageKey,
+    type: WidgetType,
+    overrides?: Partial<Pick<WidgetInstance, 'title' | 'subtitle' | 'span' | 'size' | 'accent' | 'config'>>
+  ) => string;
+  removeWidget: (page: PageKey, widgetId: string) => void;
+  updateWidget: (page: PageKey, widgetId: string, patch: Partial<WidgetInstance>) => void;
+  reorderWidgets: (page: PageKey, sourceId: string, targetId: string) => void;
+  moveWidget: (page: PageKey, widgetId: string, dir: -1 | 1) => void;
+  duplicateWidget: (page: PageKey, widgetId: string) => void;
+  applyPreset: (preset: LayoutPresetId) => void;
+  resetPageLayout: (page: PageKey) => void;
+  resetAllLayouts: () => void;
+  exportConfigJson: () => string;
+  importConfigJson: (jsonText: string) => { ok: boolean; error?: string };
+  syncSessionMode: (
+    mode: SessionInfo['mode'],
+    bootLayout?: BootWorkspaceLayout | null,
+    options?: { isPlaceholder?: boolean }
+  ) => void;
+}
+
 const WorkspaceLayoutContext = createContext<WorkspaceLayoutContextValue | null>(null);
+const WorkspaceEditStateContext = createContext<WorkspaceEditStateValue | null>(null);
+const WorkspaceLayoutActionsContext = createContext<WorkspaceLayoutActionsValue | null>(null);
 
 export const WorkspaceLayoutProvider: React.FC<{
   children: React.ReactNode;
@@ -1312,7 +1360,7 @@ export const WorkspaceLayoutProvider: React.FC<{
     updateUserLayout(buildDefaultState());
   }, [updateUserLayout]);
 
-  const exportConfigJson = useCallback(() => JSON.stringify(layout, null, 2), [layout]);
+  const exportConfigJson = useCallback(() => JSON.stringify(latestLayoutRef.current, null, 2), []);
 
   const importConfigJson = useCallback(
     (jsonText: string): { ok: boolean; error?: string } => {
@@ -1405,11 +1453,96 @@ export const WorkspaceLayoutProvider: React.FC<{
     ]
   );
 
-  return <WorkspaceLayoutContext.Provider value={value}>{children}</WorkspaceLayoutContext.Provider>;
+  const editStateValue = useMemo<WorkspaceEditStateValue>(
+    () => ({ editMode, catalogPage, featureManagerOpen, editingWidget }),
+    [editMode, catalogPage, featureManagerOpen, editingWidget]
+  );
+
+  const actionsValue = useMemo<WorkspaceLayoutActionsValue>(
+    () => ({
+      setEditMode,
+      toggleEditMode,
+      openCatalog,
+      closeCatalog,
+      openFeatureManager,
+      closeFeatureManager,
+      openWidgetEditor,
+      closeWidgetEditor,
+      updateAppearance,
+      updateTopBar,
+      toggleNavItem,
+      moveNavItem,
+      renameNavItem,
+      toggleKpiItem,
+      moveKpiItem,
+      renameKpiItem,
+      addWidget,
+      removeWidget,
+      updateWidget,
+      reorderWidgets,
+      moveWidget,
+      duplicateWidget,
+      applyPreset,
+      resetPageLayout,
+      resetAllLayouts,
+      exportConfigJson,
+      importConfigJson,
+      syncSessionMode,
+    }),
+    [
+      toggleEditMode,
+      openCatalog,
+      closeCatalog,
+      openFeatureManager,
+      closeFeatureManager,
+      openWidgetEditor,
+      closeWidgetEditor,
+      updateAppearance,
+      updateTopBar,
+      toggleNavItem,
+      moveNavItem,
+      renameNavItem,
+      toggleKpiItem,
+      moveKpiItem,
+      renameKpiItem,
+      addWidget,
+      removeWidget,
+      updateWidget,
+      reorderWidgets,
+      moveWidget,
+      duplicateWidget,
+      applyPreset,
+      resetPageLayout,
+      resetAllLayouts,
+      exportConfigJson,
+      importConfigJson,
+      syncSessionMode,
+    ]
+  );
+
+  return (
+    <WorkspaceLayoutActionsContext.Provider value={actionsValue}>
+      <WorkspaceEditStateContext.Provider value={editStateValue}>
+        <WorkspaceLayoutContext.Provider value={value}>{children}</WorkspaceLayoutContext.Provider>
+      </WorkspaceEditStateContext.Provider>
+    </WorkspaceLayoutActionsContext.Provider>
+  );
 };
 
 export function useWorkspaceLayout() {
   const ctx = useContext(WorkspaceLayoutContext);
   if (!ctx) throw new Error('useWorkspaceLayout must be used within WorkspaceLayoutProvider');
+  return ctx;
+}
+
+export function useWorkspaceEditState() {
+  const ctx = useContext(WorkspaceEditStateContext);
+  if (!ctx) throw new Error('useWorkspaceEditState must be used within WorkspaceLayoutProvider');
+  return ctx;
+}
+
+export function useWorkspaceLayoutActions() {
+  const ctx = useContext(WorkspaceLayoutActionsContext);
+  if (!ctx) throw new Error('useWorkspaceLayoutActions must be used within WorkspaceLayoutProvider');
   return ctx;
 }

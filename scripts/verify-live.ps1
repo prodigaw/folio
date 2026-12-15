@@ -19,16 +19,44 @@ try {
         throw "Missing folio.exe at $exePath — run scripts/build.ps1 first"
     }
     Write-Host "==> Verifying CLI: hash-password" -ForegroundColor Cyan
-    $hash = & $exePath hash-password "TestPassword!2026"
+    $hash = "TestPassword!2026" | & $exePath hash-password
     if ($LASTEXITCODE -ne 0 -or -not $hash -or -not $hash.StartsWith('$argon2id$')) {
         throw "Unexpected hash-password exit ($LASTEXITCODE) or output: $hash"
     }
     Write-Host "    Argon2id hash OK: $($hash.Substring(0, 32))..."
 
-    $stderrLog = Join-Path ([System.IO.Path]::GetTempPath()) "folio-verify-stderr-$([guid]::NewGuid().ToString('N')).log"
-    Write-Host "==> Starting folio.exe serve --mock on $base" -ForegroundColor Cyan
+    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "folio-verify-$([guid]::NewGuid().ToString('N'))"
+    $tmpDataDir = Join-Path $tmpDir "data"
+    New-Item -ItemType Directory -Path $tmpDataDir -Force | Out-Null
+    $tmpCfg = Join-Path $tmpDir "verify-config.yaml"
+    $yamlDataDir = $tmpDataDir.Replace('\', '/')
+    $yamlDistDir = (Join-Path $root "web\dist").Replace('\', '/')
+    @(
+        'app:'
+        '  host: "127.0.0.1"'
+        "  port: $port"
+        "  data_dir: `"$yamlDataDir`""
+        '  log_level: "warn"'
+        'trading:'
+        '  enabled: true'
+        '  dry_run: true'
+        '  require_preview: true'
+        '  max_order_notional: 25000'
+        'web:'
+        "  static_dist_dir: `"$yamlDistDir`""
+        '  public_demo: false'
+    ) | Set-Content -Path $tmpCfg -Encoding UTF8
+
+    $savedEnv = @{}
+    foreach ($k in @("APP_HOST", "APP_PORT", "APP_DATA_DIR", "WEB_AUTH_USER", "WEB_AUTH_PASSWORD_HASH", "WEB_AUTH_PASSWORD_SHA256", "WEB_STATIC_DIST_DIR", "TRADING_ENABLED", "TRADING_DRY_RUN")) {
+        $savedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, "Process")
+        [System.Environment]::SetEnvironmentVariable($k, $null, "Process")
+    }
+
+    $stderrLog = Join-Path $tmpDir "stderr.log"
+    Write-Host "==> Starting folio.exe serve --mock on $base (isolated data_dir)" -ForegroundColor Cyan
     $proc = Start-Process -FilePath $exePath `
-        -ArgumentList @("serve", "--mock", "--host", "127.0.0.1", "--port", "$port") `
+        -ArgumentList @("serve", "--mock", "--config", $tmpCfg, "--host", "127.0.0.1", "--port", "$port") `
         -WorkingDirectory $root -RedirectStandardError $stderrLog -PassThru -WindowStyle Hidden
 
     try {
@@ -325,8 +353,11 @@ try {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             try { $null = $proc.WaitForExit(5000) } catch {}
         }
-        if ($stderrLog -and (Test-Path $stderrLog)) {
-            Remove-Item -Path $stderrLog -Force -ErrorAction SilentlyContinue
+        foreach ($k in $savedEnv.Keys) {
+            [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process")
+        }
+        if ($tmpDir -and (Test-Path $tmpDir)) {
+            Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }

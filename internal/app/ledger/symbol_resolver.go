@@ -248,10 +248,12 @@ func (s *Service) getCachedSymbolNameIndex(ctx context.Context) *symbolNameIndex
 	s.symResMu.RUnlock()
 
 	idx := s.buildSymbolNameIndex(ctx)
-	s.symResMu.Lock()
-	s.symIdx = idx
-	s.symIdxAt = time.Now()
-	s.symResMu.Unlock()
+	if ctx.Err() == nil {
+		s.symResMu.Lock()
+		s.symIdx = idx
+		s.symIdxAt = time.Now()
+		s.symResMu.Unlock()
+	}
 	return idx
 }
 
@@ -646,22 +648,31 @@ func (s *Service) resolveTransactionsSlice(ctx context.Context, txs []domain.Bro
 	return len(updates) > 0
 }
 
-func (s *Service) backfillEmptySymbols(ctx context.Context, allowRemote bool) {
+func (s *Service) backfillEmptySymbols(ctx context.Context, allowRemote bool) bool {
 	if s.store == nil || s.cfgMgr.IsMock() {
-		return
+		return true
 	}
 	rows, err := s.store.ListEmptySymbolTransactions(ctx, txTypesEligibleForSymbolResolution)
-	if err != nil || len(rows) == 0 {
-		return
+	if err != nil {
+		return false
+	}
+	if len(rows) == 0 {
+		return true
 	}
 	s.resolveTransactionsSlice(ctx, rows, allowRemote, true)
+	return ctx.Err() == nil
 }
 
 func (s *Service) ensureEmptySymbolsBackfilled(ctx context.Context) {
-	if s.store == nil || s.cfgMgr.IsMock() {
+	if s.store == nil || s.cfgMgr.IsMock() || s.backfillDone.Load() {
 		return
 	}
-	s.backfillOnce.Do(func() {
-		s.backfillEmptySymbols(ctx, false)
-	})
+	s.backfillMu.Lock()
+	defer s.backfillMu.Unlock()
+	if s.backfillDone.Load() {
+		return
+	}
+	if s.backfillEmptySymbols(ctx, false) {
+		s.backfillDone.Store(true)
+	}
 }

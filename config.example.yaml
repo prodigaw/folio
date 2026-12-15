@@ -65,7 +65,7 @@ sync:
   reconcile_seconds: 600
   debounce_seconds: 45
   dry_run: false
-  min_snapshot_coverage: 0.80 # 报价覆盖率低于 80% 时对缺失标的沿用前值，防止假回撤毛刺
+  min_snapshot_coverage: 0.80 # 报价覆盖率低于 80% 时跳过本次净值快照写入，防止假回撤毛刺污染曲线
 
 quotes:
   provider: auto             # auto (moomoo -> schwab) | moomoo | schwab | none

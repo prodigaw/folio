@@ -113,11 +113,36 @@ export const MiniSparklineChart: React.FC<{
   const strokeColor = directionColor(geometry?.changePct);
   const gradId = `mini-spark-${uid}-${mode}`;
 
-  const handlePointer = (clientX: number, rect: DOMRect) => {
-    if (!geometry || rect.width <= 0) return;
+  const svgRectRef = useRef<DOMRect | null>(null);
+  const hoverRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+    };
+  }, []);
+
+  const handlePointer = (clientX: number, targetSvg: SVGSVGElement) => {
+    if (!geometry) return;
+    const rect = svgRectRef.current ?? targetSvg.getBoundingClientRect();
+    svgRectRef.current = rect;
+    if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const idx = Math.round(ratio * (geometry.pts.length - 1));
-    setHoverIdx(idx);
+    if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = 0;
+      setHoverIdx((prev) => (prev === idx ? prev : idx));
+    });
+  };
+
+  const clearHover = () => {
+    svgRectRef.current = null;
+    if (hoverRafRef.current) {
+      cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = 0;
+    }
+    setHoverIdx((prev) => (prev === null ? prev : null));
   };
 
   const fmtHoverTime = (tsSec: number) => {
@@ -187,16 +212,20 @@ export const MiniSparklineChart: React.FC<{
             role="img"
             aria-label={mode === '5m' ? '近期 5 分钟分时走势图' : '近 60 日价格走势图'}
             className="w-full h-[104px] block select-none touch-none cursor-crosshair"
-            onMouseMove={(e) => handlePointer(e.clientX, e.currentTarget.getBoundingClientRect())}
-            onMouseLeave={() => setHoverIdx(null)}
+            onMouseEnter={(e) => {
+              svgRectRef.current = e.currentTarget.getBoundingClientRect();
+            }}
+            onMouseMove={(e) => handlePointer(e.clientX, e.currentTarget)}
+            onMouseLeave={clearHover}
             onTouchStart={(e) => {
-              if (e.touches[0]) handlePointer(e.touches[0].clientX, e.currentTarget.getBoundingClientRect());
+              svgRectRef.current = e.currentTarget.getBoundingClientRect();
+              if (e.touches[0]) handlePointer(e.touches[0].clientX, e.currentTarget);
             }}
             onTouchMove={(e) => {
-              if (e.touches[0]) handlePointer(e.touches[0].clientX, e.currentTarget.getBoundingClientRect());
+              if (e.touches[0]) handlePointer(e.touches[0].clientX, e.currentTarget);
             }}
-            onTouchEnd={() => setHoverIdx(null)}
-            onTouchCancel={() => setHoverIdx(null)}
+            onTouchEnd={clearHover}
+            onTouchCancel={clearHover}
           >
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">

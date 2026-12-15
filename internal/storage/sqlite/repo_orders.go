@@ -292,16 +292,21 @@ func (s *Store) RecordSeenFillsBatch(ctx context.Context, fills []SeenFillInput)
 				status = excluded.status,
 				filled_qty = excluded.filled_qty,
 				updated_at = excluded.updated_at
+			WHERE excluded.status <> seen_fills.status
+			   OR excluded.filled_qty <> seen_fills.filled_qty
 		`)
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 		for _, f := range dirty {
-			if _, err := stmt.ExecContext(ctx, f.OrderID, f.Status, f.FilledQty, nowISO); err != nil {
+			res, err := stmt.ExecContext(ctx, f.OrderID, f.Status, f.FilledQty, nowISO)
+			if err != nil {
 				return err
 			}
-			changed[f.OrderID] = true
+			if n, rErr := res.RowsAffected(); rErr == nil && n > 0 {
+				changed[f.OrderID] = true
+			}
 		}
 		return nil
 	})
@@ -338,20 +343,24 @@ func scanTradeOrder(sc rowScanner) (domain.TradeOrder, error) {
 }
 
 func hydrateOrderFields(o *domain.TradeOrder, qtyS string, cashS sql.NullString, fillS, remS string, pS, spS, afS sql.NullString, editI, cancI int) {
-	o.Quantity = domain.Float64(domain.D(qtyS), 4)
-	if c := parseNullDec(cashS); c != nil {
-		o.CashAmount = domain.Float64Ptr(c, 2)
+	o.Quantity = parseFastFloat4(qtyS)
+	if cashS.Valid && strings.TrimSpace(cashS.String) != "" {
+		v := parseFastFloat2(cashS.String)
+		o.CashAmount = &v
 	}
-	o.FilledQuantity = domain.Float64(domain.D(fillS), 4)
-	o.RemainingQuantity = domain.Float64(domain.D(remS), 4)
-	if p := parseNullDec(pS); p != nil {
-		o.Price = domain.Float64Ptr(p, 4)
+	o.FilledQuantity = parseFastFloat4(fillS)
+	o.RemainingQuantity = parseFastFloat4(remS)
+	if pS.Valid && strings.TrimSpace(pS.String) != "" {
+		v := parseFastFloat4(pS.String)
+		o.Price = &v
 	}
-	if sp := parseNullDec(spS); sp != nil {
-		o.StopPrice = domain.Float64Ptr(sp, 4)
+	if spS.Valid && strings.TrimSpace(spS.String) != "" {
+		v := parseFastFloat4(spS.String)
+		o.StopPrice = &v
 	}
-	if af := parseNullDec(afS); af != nil {
-		o.AvgFillPrice = domain.Float64Ptr(af, 4)
+	if afS.Valid && strings.TrimSpace(afS.String) != "" {
+		v := parseFastFloat4(afS.String)
+		o.AvgFillPrice = &v
 	}
 	o.StatusLabel = domain.OrderStatusLabel(o.Status)
 	o.Simulated = o.Mode != "live"

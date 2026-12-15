@@ -1,9 +1,9 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Briefcase, ChevronDown, ChevronUp, ExternalLink, ShieldCheck } from 'lucide-react';
-import { usePreferences } from '../context/PreferencesContext';
+import { useKlinePreferences, usePreferences } from '../context/PreferencesContext';
 import {
-  useWorkspaceLayout,
+  useWorkspaceEditState,
   type WidgetInstance,
   type WidgetSpan,
 } from '../context/WorkspaceLayoutContext';
@@ -54,27 +54,28 @@ const PositionExtrasPanel = lazy(() => loadResearchTabPanels().then((m) => ({ de
 export const ResearchPage: React.FC<{
   state?: StateResponse;
   canTrade: boolean;
+  sseConnected?: boolean;
   onOpenTrade: (draft?: TradeDraft) => void;
   onSync?: () => void;
-}> = ({ state, canTrade, onOpenTrade, onSync }) => {
+}> = ({ state, canTrade, sseConnected, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
   const params = useParams<{ symbol?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { privacy } = usePreferences();
   const {
     klineRange,
     klineExtendedHours,
     setKlineExtendedHours,
     klineCompare,
     klineSettings,
-    privacy,
-  } = usePreferences();
-  const { editMode } = useWorkspaceLayout();
+  } = useKlinePreferences();
+  const { editMode } = useWorkspaceEditState();
 
   const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
   const heldSymSet = useMemo(() => new Set(positions.map((p) => p.symbol.toUpperCase())), [positions]);
   const symbol = (params.symbol || positions[0]?.symbol || 'NVDA').toUpperCase();
   const heldPos = positions.find((p) => p.symbol.toUpperCase() === symbol);
-  const { prefetchNow } = useSymbolPrefetch(Boolean(state?.portfolio || symbol), canTrade);
+  const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio || symbol), canTrade);
 
   const rawTabParam = searchParams.get('tab') as ResearchSection | null;
   const activeSection: ResearchSection =
@@ -120,9 +121,13 @@ export const ResearchPage: React.FC<{
     setKlineExtendedHours(!klineExtendedHours);
   }, [klineExtendedHours, setKlineExtendedHours]);
 
-  // Obsidian Pro keyboard synergy: `[` and `]` step smoothly through held positions without leaving Research
+  // Obsidian Pro keyboard synergy: `[` and `]` step smoothly through held positions without leaving Research.
+  // Keep symbol order in a ref so live SSE price ticks never detach/re-attach the window keydown listener.
+  const heldOrderRef = useRef<string[]>([]);
+  heldOrderRef.current = positions.map((p) => p.symbol.toUpperCase());
+  const hasMultipleHeld = positions.length >= 2;
   useEffect(() => {
-    if (positions.length < 2) return;
+    if (!hasMultipleHeld) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || hasOpenOverlay()) return;
       const target = e.target as HTMLElement | null;
@@ -130,7 +135,8 @@ export const ResearchPage: React.FC<{
         return;
       }
       if (e.key !== '[' && e.key !== ']') return;
-      const syms = positions.map((p) => p.symbol.toUpperCase());
+      const syms = heldOrderRef.current;
+      if (syms.length < 2) return;
       const curIdx = syms.indexOf(symbol);
       const nextIdx =
         e.key === ']'
@@ -141,11 +147,41 @@ export const ResearchPage: React.FC<{
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [positions, symbol, handleSelectSymbol]);
+  }, [hasMultipleHeld, symbol, handleSelectSymbol]);
 
   const ktype = KLINE_RANGE_MAP[klineRange].ktype;
   const isIntraday = isIntradayKlineRange(klineRange);
-  const sseLive = Boolean(state && !state.is_demo && (state.status?.sse_clients ?? 0) > 0);
+  const sseLive = Boolean(
+    state && !state.is_demo && (sseConnected !== undefined ? sseConnected : (state.status?.sse_clients ?? 0) > 0)
+  );
+  const sortedHeldRailItems = useMemo(
+    () =>
+      [...positions]
+        .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0))
+        .map((p) => ({
+          symbol: p.symbol,
+          name: p.cn_name || p.description || '',
+          isEtf: p.asset_type === 'ETF',
+          price: p.last_price,
+          dayPct: p.day_change_pct,
+          sub: p.weight != null ? `权重 ${p.weight.toFixed(1)}%` : undefined,
+        })),
+    [positions]
+  );
+
+  const watchRailItems = useMemo(
+    () =>
+      (railWatchlist?.items ?? []).map((it) => ({
+        symbol: it.symbol,
+        name: it.name || '',
+        isEtf: false,
+        price: it.last_price,
+        dayPct: it.day_chg_pct,
+        sub: it.in_portfolio ? '持仓中' : undefined,
+      })),
+    [railWatchlist?.items]
+  );
+
   const marketSession = state?.status?.market_session;
   const isOffMarket = marketSession === 'closed' || marketSession === 'holiday';
   const activeCompare = klineCompare && klineCompare !== symbol ? klineCompare : '';
@@ -1073,26 +1109,7 @@ export const ResearchPage: React.FC<{
                     onRetry={() => void refetchRailWatch()}
                   />
                 ) : (() => {
-                  const railItems =
-                    railSource === 'held'
-                      ? [...positions]
-                          .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0))
-                          .map((p) => ({
-                            symbol: p.symbol,
-                            name: p.cn_name || p.description || '',
-                            isEtf: p.asset_type === 'ETF',
-                            price: p.last_price,
-                            dayPct: p.day_change_pct,
-                            sub: p.weight != null ? `权重 ${p.weight.toFixed(1)}%` : undefined,
-                          }))
-                      : (railWatchlist?.items ?? []).map((it) => ({
-                          symbol: it.symbol,
-                          name: it.name || '',
-                          isEtf: false,
-                          price: it.last_price,
-                          dayPct: it.day_chg_pct,
-                          sub: it.in_portfolio ? '持仓中' : undefined,
-                        }));
+                  const railItems = railSource === 'held' ? sortedHeldRailItems : watchRailItems;
 
                   if (railItems.length === 0) {
                     return <EmptyState compact title={railSource === 'held' ? '暂无持仓标的' : '美股自选池暂无标的'} />;
@@ -1106,7 +1123,7 @@ export const ResearchPage: React.FC<{
                           <button
                             key={it.symbol}
                             type="button"
-                            onMouseEnter={() => !isCur && prefetchNow(it.symbol)}
+                            {...(!isCur ? getPrefetchHandlers(it.symbol) : {})}
                             onClick={() => handleSelectSymbol(it.symbol)}
                             className="press row-hover w-full flex items-center justify-between gap-2.5 pl-3.5 pr-2.5 py-2 text-left cursor-pointer transition-colors"
                             style={{
@@ -1547,7 +1564,7 @@ export const ResearchPage: React.FC<{
             jumpInput={jumpInput}
             onJumpInputChange={setJumpInput}
             onSelectSymbol={handleSelectSymbol}
-            onPrefetchSymbol={prefetchNow}
+            getPrefetchHandlers={getPrefetchHandlers}
             onOpenTrade={onOpenTrade}
             newsCount={newsData?.items?.length}
             openLotCount={execData?.open_lots?.length}

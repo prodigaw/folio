@@ -191,6 +191,22 @@ func (c *responseCache) Set(key string, ent *respCacheEntry) {
 	c.mu.Unlock()
 }
 
+// Delete removes a single entry from this cache partition.
+func (c *responseCache) Delete(key string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if prev, ok := c.entries[key]; ok {
+		c.totalBytes -= prev.byteSize
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
+		}
+		delete(c.entries, key)
+	}
+	c.mu.Unlock()
+}
+
 // InvalidateAll purges all cached entries in this cache partition.
 func (c *responseCache) InvalidateAll() {
 	if c == nil {
@@ -199,24 +215,6 @@ func (c *responseCache) InvalidateAll() {
 	c.mu.Lock()
 	clear(c.entries)
 	c.totalBytes = 0
-	c.mu.Unlock()
-}
-
-// InvalidateOwner purges all cached owner/local responses immediately upon state mutation.
-func (c *responseCache) InvalidateOwner() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	for k, v := range c.entries {
-		if v.isOwner {
-			c.totalBytes -= v.byteSize
-			delete(c.entries, k)
-		}
-	}
-	if c.totalBytes < 0 {
-		c.totalBytes = 0
-	}
 	c.mu.Unlock()
 }
 
@@ -238,14 +236,14 @@ func computeWeakETag(scope string, raw []byte) string {
 	return `W/"` + hex.EncodeToString(h.Sum(nil)[:12]) + `"`
 }
 
-func writePayloadMaybeGzip(w http.ResponseWriter, r *http.Request, raw, gz []byte, rawLen int) {
+func writePayloadMaybeGzip(w http.ResponseWriter, r *http.Request, raw, gz []byte, rawLen int) bool {
 	if r != nil && r.Method != http.MethodHead && len(gz) > 0 && acceptsEncoding(r, "gzip") {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
 		ensureVaryAcceptEncoding(w)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(gz)
-		return
+		return true
 	}
 	if r != nil && r.Method == http.MethodHead {
 		if rawLen <= 0 {
@@ -255,38 +253,46 @@ func writePayloadMaybeGzip(w http.ResponseWriter, r *http.Request, raw, gz []byt
 			w.Header().Set("Content-Length", strconv.Itoa(rawLen))
 		}
 		w.WriteHeader(http.StatusOK)
-		return
+		return true
 	}
 	if len(raw) == 0 && len(gz) > 0 {
-		if unzipped, err := gunzipBytes(gz, rawLen); err == nil {
-			raw = unzipped
+		unzipped, err := gunzipBytes(gz, rawLen)
+		if err != nil {
+			return false
 		}
+		raw = unzipped
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+	return true
 }
 
-func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string, raw, gz []byte, rawLen int) {
+func writeCachedJSONResponse(w http.ResponseWriter, r *http.Request, etag string, raw, gz []byte, rawLen int) bool {
+	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-cache")
+		w.Header().Add("Vary", "Cookie")
+		w.Header().Add("Vary", "Authorization")
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	// Materialize plain bytes before writing response headers when gzip fallback is needed
+	// so a corrupt cached gzip payload never emits an empty HTTP 200.
+	if len(raw) == 0 && len(gz) > 0 && (r == nil || (r.Method != http.MethodHead && !acceptsEncoding(r, "gzip"))) {
+		unzipped, err := gunzipBytes(gz, rawLen)
+		if err != nil {
+			return false
+		}
+		raw = unzipped
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
 	w.Header().Add("Vary", "Authorization")
 	w.Header().Set("ETag", etag)
-
-	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	writePayloadMaybeGzip(w, r, raw, gz, rawLen)
-}
-
-func (s *Server) detachedSFContext() (context.Context, context.CancelFunc) {
-	base := context.Background()
-	if s != nil && s.bgCtx != nil {
-		base = s.bgCtx
-	}
-	return context.WithTimeout(base, respCacheSFTimeout)
+	return writePayloadMaybeGzip(w, r, raw, gz, rawLen)
 }
 
 // writeCachedEndpoint serves a private, identity-scoped, ETag-enabled JSON response backed by
@@ -331,8 +337,10 @@ func (s *Server) writeCachedEndpointVersioned(
 	cache := s.respCacheFor(isOwner)
 	if !skipCache && ttl > 0 && cache != nil {
 		if hit, ok := cache.Get(cacheKey, ver); ok {
-			writeCachedJSONResponse(w, r, hit.etag, hit.raw, hit.gz, hit.rawLen)
-			return
+			if writeCachedJSONResponse(w, r, hit.etag, hit.raw, hit.gz, hit.rawLen) {
+				return
+			}
+			cache.Delete(cacheKey)
 		}
 	}
 
@@ -388,7 +396,12 @@ func (s *Server) writeCachedEndpointVersioned(
 			if hit, ok := cache.Get(cacheKey, ver); ok {
 				return computedResp{raw: hit.raw, gz: hit.gz, rawLen: hit.rawLen, etag: hit.etag, cacheable: true}, nil
 			}
-			sfCtx, cancel := s.detachedSFContext()
+			baseCtx, ok := s.beginBGTask()
+			if !ok {
+				return computedResp{}, context.Canceled
+			}
+			defer s.endBGTask()
+			sfCtx, cancel := context.WithTimeout(baseCtx, respCacheSFTimeout)
 			defer cancel()
 			return build(sfCtx)
 		})
@@ -426,32 +439,14 @@ func (s *Server) writeCachedEndpointVersioned(
 	if !res.cacheable {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		writePayloadMaybeGzip(w, r, res.raw, res.gz, res.rawLen)
+		if !writePayloadMaybeGzip(w, r, res.raw, res.gz, res.rawLen) {
+			WriteError(w, http.StatusInternalServerError, "cache_decode_error", "缓存解压失败，请重试")
+		}
 		return
 	}
-	writeCachedJSONResponse(w, r, res.etag, res.raw, res.gz, res.rawLen)
-}
-
-// writeServerCachedNoStoreEndpoint accelerates heavy endpoints (such as /api/v1/bootstrap and
-// /api/v1/state) by caching pre-marshaled & pre-gzipped JSON envelopes strictly in server RAM
-// while preserving `Cache-Control: no-store` on the wire so auth/session payloads are never
-// written to browser or proxy HTTP caches.
-func (s *Server) writeServerCachedNoStoreEndpoint(
-	w http.ResponseWriter,
-	r *http.Request,
-	cacheKey string,
-	ttl time.Duration,
-	isOwner bool,
-	computeFn func() (any, error),
-	onErr func(error),
-) {
-	var ver int64
-	if isOwner && s.engine != nil {
-		ver = s.engine.CacheVersion()
+	if !writeCachedJSONResponse(w, r, res.etag, res.raw, res.gz, res.rawLen) {
+		WriteError(w, http.StatusInternalServerError, "cache_decode_error", "缓存解压失败，请重试")
 	}
-	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, isOwner, func(context.Context) (any, error) {
-		return computeFn()
-	}, onErr)
 }
 
 func (s *Server) writeServerCachedNoStoreEndpointVersioned(
@@ -467,12 +462,22 @@ func (s *Server) writeServerCachedNoStoreEndpointVersioned(
 	cache := s.respCacheFor(isOwner)
 	if ttl > 0 && cache != nil {
 		if hit, ok := cache.Get(cacheKey, ver); ok {
+			raw := hit.raw
+			if len(raw) == 0 && len(hit.gz) > 0 && (r == nil || (r.Method != http.MethodHead && !acceptsEncoding(r, "gzip"))) {
+				if unzipped, uErr := gunzipBytes(hit.gz, hit.rawLen); uErr == nil {
+					raw = unzipped
+				} else {
+					cache.Delete(cacheKey)
+					goto computeFresh
+				}
+			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
-			writePayloadMaybeGzip(w, r, hit.raw, hit.gz, hit.rawLen)
+			writePayloadMaybeGzip(w, r, raw, hit.gz, hit.rawLen)
 			return
 		}
 	}
+computeFresh:
 
 	type computedNoStore struct {
 		raw      []byte
@@ -521,7 +526,12 @@ func (s *Server) writeServerCachedNoStoreEndpointVersioned(
 			if hit, ok := cache.Get(cacheKey, ver); ok {
 				return computedNoStore{raw: hit.raw, gz: hit.gz, rawLen: hit.rawLen}, nil
 			}
-			sfCtx, cancel := s.detachedSFContext()
+			baseCtx, ok := s.beginBGTask()
+			if !ok {
+				return computedNoStore{}, context.Canceled
+			}
+			defer s.endBGTask()
+			sfCtx, cancel := context.WithTimeout(baseCtx, respCacheSFTimeout)
 			defer cancel()
 			return build(sfCtx)
 		})

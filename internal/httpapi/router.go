@@ -85,15 +85,16 @@ type Server struct {
 	bgCancel          context.CancelFunc
 	bgWG              sync.WaitGroup
 
-	spaMetaMu   sync.RWMutex
-	spaMetaPath string
-	spaMetaMod  time.Time
-	spaMetaSize int64
-	spaETag     string
-	spaLinks    []string
-	spaRaw      []byte
-	spaBr       []byte
-	spaGz       []byte
+	spaMetaMu        sync.RWMutex
+	spaMetaPath      string
+	spaMetaMod       time.Time
+	spaMetaSize      int64
+	spaMetaCheckedAt time.Time
+	spaETag          string
+	spaLinks         []string
+	spaRaw           []byte
+	spaBr            []byte
+	spaGz            []byte
 
 	staticMu    sync.RWMutex
 	staticCache map[string]staticAssetMeta
@@ -162,7 +163,7 @@ func NewServer(
 		tradeSvc:         tradeSvc,
 		sched:            sched,
 		schwabCli:        schwabCli,
-		mcpLimiter:       security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Current().App.TrustedProxies),
+		mcpLimiter:       security.NewLoginRateLimiter(10, 300*time.Second, cfgMgr.Snapshot().App.TrustedProxies),
 		mcpReqLimiter:    security.NewRequestRateLimiter(120, time.Minute, 1024),
 		aiTokenLastTouch: map[string]time.Time{},
 		logos:            newLogoProxy(),
@@ -194,14 +195,14 @@ func NewServer(
 	return s
 }
 
-func (s *Server) goBackground(name string, fn func(context.Context)) {
-	if s == nil || fn == nil {
-		return
+func (s *Server) beginBGTask() (context.Context, bool) {
+	if s == nil {
+		return context.Background(), true
 	}
 	s.bgMu.Lock()
 	if s.bgClosed {
 		s.bgMu.Unlock()
-		return
+		return nil, false
 	}
 	ctx := s.bgCtx
 	if ctx == nil {
@@ -209,8 +210,25 @@ func (s *Server) goBackground(name string, fn func(context.Context)) {
 	}
 	s.bgWG.Add(1)
 	s.bgMu.Unlock()
+	return ctx, true
+}
+
+func (s *Server) endBGTask() {
+	if s != nil {
+		s.bgWG.Done()
+	}
+}
+
+func (s *Server) goBackground(name string, fn func(context.Context)) bool {
+	if s == nil || fn == nil {
+		return false
+	}
+	ctx, ok := s.beginBGTask()
+	if !ok {
+		return false
+	}
 	go func() {
-		defer s.bgWG.Done()
+		defer s.endBGTask()
 		defer func() {
 			if rec := recover(); rec != nil {
 				slog.Error("background task panicked", "task", name, "panic", rec)
@@ -218,6 +236,7 @@ func (s *Server) goBackground(name string, fn func(context.Context)) {
 		}()
 		fn(ctx)
 	}()
+	return true
 }
 
 // ShutdownBackground cancels background server tasks and waits for them to exit.
@@ -501,7 +520,7 @@ func (s *Server) canonicalOriginForSecurityTxt(r *http.Request) string {
 	if s.cfgMgr == nil {
 		return ""
 	}
-	appCfg := s.cfgMgr.Current().App
+	appCfg := s.cfgMgr.Snapshot().App
 	if origin := normalizedPublicOrigin(appCfg.PublicURL); origin != "" {
 		return origin
 	}
@@ -525,7 +544,7 @@ func (s *Server) canonicalOriginForSecurityTxt(r *http.Request) string {
 func (s *Server) handleSecurityTxt(w http.ResponseWriter, r *http.Request) {
 	contact := "mailto:security@example.com"
 	if s.cfgMgr != nil {
-		contact = sanitizeSecurityContact(s.cfgMgr.Current().App.SecurityContact)
+		contact = sanitizeSecurityContact(s.cfgMgr.Snapshot().App.SecurityContact)
 	}
 	expires := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 180).Format(time.RFC3339)
 
@@ -586,7 +605,7 @@ func safeResolveUnderDir(baseDir, rawRel string) (string, bool) {
 }
 
 func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
-	cfg := s.cfgMgr.Current()
+	cfg := s.cfgMgr.Snapshot()
 	dir := strings.TrimSpace(cfg.Web.DownloadsDir)
 	if dir == "" {
 		dir = "data/downloads"
@@ -662,15 +681,12 @@ type spaIndexSnapshot struct {
 }
 
 func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) {
-	info, err := os.Stat(indexFile)
-	if err != nil || info.IsDir() {
-		return spaIndexSnapshot{}, false
-	}
+	now := time.Now()
 	s.spaMetaMu.RLock()
-	if s.spaMetaPath == indexFile && s.spaMetaMod.Equal(info.ModTime()) && s.spaMetaSize == info.Size() && len(s.spaRaw) > 0 {
+	if s.spaMetaPath == indexFile && len(s.spaRaw) > 0 && now.Sub(s.spaMetaCheckedAt) < 5*time.Second {
 		snap := spaIndexSnapshot{
 			etag:    s.spaETag,
-			links:   append([]string(nil), s.spaLinks...),
+			links:   s.spaLinks,
 			raw:     s.spaRaw,
 			br:      s.spaBr,
 			gz:      s.spaGz,
@@ -680,6 +696,26 @@ func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) 
 		return snap, true
 	}
 	s.spaMetaMu.RUnlock()
+
+	info, err := os.Stat(indexFile)
+	if err != nil || info.IsDir() {
+		return spaIndexSnapshot{}, false
+	}
+	s.spaMetaMu.Lock()
+	if s.spaMetaPath == indexFile && s.spaMetaMod.Equal(info.ModTime()) && s.spaMetaSize == info.Size() && len(s.spaRaw) > 0 {
+		s.spaMetaCheckedAt = now
+		snap := spaIndexSnapshot{
+			etag:    s.spaETag,
+			links:   s.spaLinks,
+			raw:     s.spaRaw,
+			br:      s.spaBr,
+			gz:      s.spaGz,
+			modTime: s.spaMetaMod,
+		}
+		s.spaMetaMu.Unlock()
+		return snap, true
+	}
+	s.spaMetaMu.Unlock()
 
 	raw, err := os.ReadFile(indexFile)
 	if err != nil {
@@ -714,8 +750,9 @@ func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) 
 	s.spaMetaPath = indexFile
 	s.spaMetaMod = info.ModTime()
 	s.spaMetaSize = info.Size()
+	s.spaMetaCheckedAt = now
 	s.spaETag = e
-	s.spaLinks = append([]string(nil), outLinks...)
+	s.spaLinks = outLinks
 	s.spaRaw = raw
 	s.spaBr = brBytes
 	s.spaGz = gzBytes
@@ -796,6 +833,12 @@ func staticContentTypeForFile(pathStr string) string {
 }
 
 func (s *Server) resolveStaticAsset(distDir, reqPath string) (staticAssetMeta, bool) {
+	// Fast-skip extensionless SPA routes (/cockpit, /portfolio, /research/NVDA)
+	// so they never touch disk syscalls or pollute staticCache.
+	base := path.Base(path.Clean("/" + reqPath))
+	if !strings.Contains(base, ".") {
+		return staticAssetMeta{}, false
+	}
 	if s != nil {
 		key := distDir + "|" + reqPath
 		now := time.Now()
@@ -806,18 +849,20 @@ func (s *Server) resolveStaticAsset(distDir, reqPath string) (staticAssetMeta, b
 			return meta, meta.fullPath != ""
 		}
 		cand, found := safeResolveUnderDir(distDir, reqPath)
-		ttl := 5 * time.Second
-		if strings.HasPrefix(reqPath, "/assets/") && found {
+		if !found {
+			// Do not cache negative 404 probes in staticCache so random URL scans cannot evict valid /assets/*.
+			return staticAssetMeta{}, false
+		}
+		ttl := 15 * time.Second
+		if strings.HasPrefix(reqPath, "/assets/") {
 			ttl = 60 * time.Second
 		}
 		res := staticAssetMeta{fullPath: cand, expiresAt: now.Add(ttl)}
-		if found {
-			if info, err := os.Stat(cand + ".br"); err == nil && !info.IsDir() && info.Size() > 0 {
-				res.hasBr = true
-			}
-			if info, err := os.Stat(cand + ".gz"); err == nil && !info.IsDir() && info.Size() > 0 {
-				res.hasGz = true
-			}
+		if info, err := os.Stat(cand + ".br"); err == nil && !info.IsDir() && info.Size() > 0 {
+			res.hasBr = true
+		}
+		if info, err := os.Stat(cand + ".gz"); err == nil && !info.IsDir() && info.Size() > 0 {
+			res.hasGz = true
 		}
 		s.staticMu.Lock()
 		if s.staticCache == nil {
@@ -835,7 +880,7 @@ func (s *Server) resolveStaticAsset(distDir, reqPath string) (staticAssetMeta, b
 		}
 		s.staticCache[key] = res
 		s.staticMu.Unlock()
-		return res, found
+		return res, true
 	}
 	cand, found := safeResolveUnderDir(distDir, reqPath)
 	if !found {
@@ -853,13 +898,15 @@ func (s *Server) resolveStaticAsset(distDir, reqPath string) (staticAssetMeta, b
 
 func servePrecompressedStaticMeta(w http.ResponseWriter, r *http.Request, meta staticAssetMeta) {
 	cand := meta.fullPath
+	if meta.hasBr || meta.hasGz {
+		ensureVaryAcceptEncoding(w)
+	}
 	if r.Header.Get("Range") == "" {
 		if meta.hasBr && acceptsEncoding(r, "br") {
 			if ct := staticContentTypeForFile(cand); ct != "" {
 				w.Header().Set("Content-Type", ct)
 			}
 			w.Header().Set("Content-Encoding", "br")
-			ensureVaryAcceptEncoding(w)
 			http.ServeFile(w, r, cand+".br")
 			return
 		}
@@ -868,7 +915,6 @@ func servePrecompressedStaticMeta(w http.ResponseWriter, r *http.Request, meta s
 				w.Header().Set("Content-Type", ct)
 			}
 			w.Header().Set("Content-Encoding", "gzip")
-			ensureVaryAcceptEncoding(w)
 			http.ServeFile(w, r, cand+".gz")
 			return
 		}
@@ -918,6 +964,9 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+	if len(snap.br) > 0 || len(snap.gz) > 0 {
+		ensureVaryAcceptEncoding(w)
+	}
 	if snap.etag != "" {
 		w.Header().Set("ETag", snap.etag)
 	}
@@ -931,7 +980,6 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if len(snap.br) > 0 && acceptsEncoding(r, "br") {
 		w.Header().Set("Content-Encoding", "br")
 		w.Header().Set("Content-Length", strconv.Itoa(len(snap.br)))
-		ensureVaryAcceptEncoding(w)
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
 			_, _ = w.Write(snap.br)
@@ -941,7 +989,6 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if len(snap.gz) > 0 && acceptsEncoding(r, "gzip") {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("Content-Length", strconv.Itoa(len(snap.gz)))
-		ensureVaryAcceptEncoding(w)
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
 			_, _ = w.Write(snap.gz)

@@ -263,10 +263,12 @@ func (c *Client) fetchPortfolioMCP(ctx context.Context) (broker.PortfolioResult,
 		res.Warnings = append(res.Warnings, fmt.Sprintf("IBKR MCP 已过滤 %d 只非目标币种持仓（%s）以保持美股净值口径一致", len(skippedNonCur), strings.Join(skippedNonCur, ", ")))
 	}
 
-	// Touch LastPingAt since we just performed live MCP calls
+	// Touch LastPingAt at most every 5 minutes (or immediately when clearing LastError)
+	// to avoid unnecessary encrypted SQLite writes on every 30s portfolio poll.
+	nowUnix := time.Now().Unix()
 	c.tokenMu.Lock()
-	if latest, lErr := c.LoadMCPTokens(ctx); lErr == nil && latest.RefreshToken != "" {
-		latest.LastPingAt = time.Now().Unix()
+	if latest, lErr := c.LoadMCPTokens(ctx); lErr == nil && latest.RefreshToken != "" && (latest.LastError != "" || nowUnix-latest.LastPingAt >= 300) {
+		latest.LastPingAt = nowUnix
 		latest.LastError = ""
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_ = c.SaveMCPTokens(saveCtx, latest)

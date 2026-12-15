@@ -254,11 +254,17 @@ func (s *Store) PurgeExpiredCaches(ctx context.Context) (HousekeepingStats, erro
 		}
 		st.ExpiredInsights, _ = res.RowsAffected()
 
-		res, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR (revoked_at <> '' AND revoked_at < ?)`, nowISO, revokedCutoff)
+		res, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, nowISO)
 		if err != nil {
-			return fmt.Errorf("purge sessions: %w", err)
+			return fmt.Errorf("purge expired sessions: %w", err)
 		}
-		st.ExpiredSessions, _ = res.RowsAffected()
+		nExp, _ := res.RowsAffected()
+		res, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE revoked_at <> '' AND revoked_at < ?`, revokedCutoff)
+		if err != nil {
+			return fmt.Errorf("purge revoked sessions: %w", err)
+		}
+		nRev, _ := res.RowsAffected()
+		st.ExpiredSessions = nExp + nRev
 
 		res, err = tx.ExecContext(ctx, `
 			DELETE FROM order_audit_events

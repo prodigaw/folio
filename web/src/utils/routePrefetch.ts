@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { CostBasisMethod, CurveRange, SessionInfo } from '../types/api';
-import type { BenchmarkSymbol, KlineRange } from '../context/PreferencesContext';
+import { getKlinePrefetchPrefs, type BenchmarkSymbol, type KlineRange } from '../context/PreferencesContext';
 import { writeCachedKlines } from './klineCache';
 import { safeDecodeURIComponent } from './url';
 
@@ -56,8 +56,8 @@ export interface RoutePrefetchContext {
   curveRange: CurveRange;
   benchmark: BenchmarkSymbol;
   ledgerMethod: CostBasisMethod;
-  klineRange: KlineRange;
-  klineExtendedHours: boolean;
+  klineRange?: KlineRange;
+  klineExtendedHours?: boolean;
   canTrade: boolean;
   defaultSymbol: string;
 }
@@ -134,8 +134,11 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
       ? rawPath.slice(3)
       : defaultSymbol;
     const sym = (safeDecodeURIComponent(rawSym, defaultSymbol) || defaultSymbol || 'NVDA').trim().toUpperCase();
-    const ktype = KLINE_KTYPE_BY_RANGE[klineRange] ?? 2;
-    const ext = INTRADAY_KLINE_RANGES.has(klineRange) && klineExtendedHours;
+    const liveKlinePrefs = getKlinePrefetchPrefs();
+    const effRange = klineRange ?? liveKlinePrefs.klineRange;
+    const effExtPref = klineExtendedHours ?? liveKlinePrefs.klineExtendedHours;
+    const ktype = KLINE_KTYPE_BY_RANGE[effRange] ?? 2;
+    const ext = INTRADAY_KLINE_RANGES.has(effRange) && effExtPref;
     const stage1Num = ktype === 2 ? 360 : ktype === 3 ? 160 : 0;
     const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
 

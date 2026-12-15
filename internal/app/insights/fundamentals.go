@@ -755,7 +755,7 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 			})
 		})
 	} else if !cacheHit {
-		v, _, _ := s.researchSF.Do(sfKey, func() (any, error) {
+		ch := s.researchSF.DoChan(sfKey, func() (any, error) {
 			if !force {
 				s.mu.RLock()
 				if hit, ok := s.detailCache[sym]; ok && time.Since(hit.at) < detailCacheTTL {
@@ -764,14 +764,22 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 				}
 				s.mu.RUnlock()
 			}
-			callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 18*time.Second)
+			parentCtx := s.bgCtx
+			if parentCtx == nil {
+				parentCtx = context.WithoutCancel(ctx)
+			}
+			callCtx, cancel := context.WithTimeout(parentCtx, 18*time.Second)
 			defer cancel()
 			return fetchDetail(callCtx, q), nil
 		})
-		if built, ok := v.(detailCacheEntry); ok {
-			entry = built
-		} else {
-			entry = fetchDetail(ctx, q)
+		select {
+		case rslt := <-ch:
+			if built, ok := rslt.Val.(detailCacheEntry); ok {
+				entry = built
+			} else {
+				entry = fetchDetail(ctx, q)
+			}
+		case <-ctx.Done():
 		}
 	}
 

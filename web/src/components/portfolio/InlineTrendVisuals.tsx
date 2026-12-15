@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { readCachedKlines } from '../../utils/klineCache';
+import { registerSparklineCleaner } from '../../utils/sessionCleanup';
 import { directionColor } from '../../utils/format';
 
 // Lightweight in-memory 20-day close cache so table sparklines hydrate real daily
@@ -62,6 +63,8 @@ export function clearSparklineMemoryCache(): void {
   sparkFailed.clear();
   sparkQueue.length = 0;
 }
+
+registerSparklineCleaner(clearSparklineMemoryCache);
 
 function sparkKey(symbol: string, isDemo: boolean): string {
   return `${isDemo ? 'd' : 'l'}:${symbol.trim().toUpperCase()}`;
@@ -252,7 +255,34 @@ export const InlineMomentumSparkline: React.FC<{
 
   const series = cachedSeries ?? fallbackSeries;
 
-  if (!series) {
+  const geometry = useMemo(() => {
+    if (!series) return null;
+    const { values, delta } = series;
+    const padX = 2;
+    const padY = 3;
+    const plotW = width - padX * 2;
+    const plotH = height - padY * 2;
+    const minVal = Math.min(...values);
+    const maxVal = Math.max(...values);
+    const span = maxVal - minVal || Math.max(1, Math.abs(minVal) * 0.02);
+
+    const coords = values.map((v, i) => {
+      const x = padX + (values.length === 1 ? plotW : (i / (values.length - 1)) * plotW);
+      const y = padY + (1 - (v - minVal) / span) * plotH;
+      return { x, y };
+    });
+
+    const linePath = coords
+      .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+      .join(' ');
+    const last = coords[coords.length - 1];
+    const first = coords[0];
+    const areaPath = `${linePath} L${last.x.toFixed(1)},${(height - 1).toFixed(1)} L${first.x.toFixed(1)},${(height - 1).toFixed(1)} Z`;
+    const stroke = directionColor(delta);
+    return { padX, linePath, areaPath, last, first, stroke };
+  }, [series, width, height]);
+
+  if (!geometry) {
     return (
       <span
         ref={hostRef}
@@ -264,28 +294,7 @@ export const InlineMomentumSparkline: React.FC<{
     );
   }
 
-  const { values, delta } = series;
-  const padX = 2;
-  const padY = 3;
-  const plotW = width - padX * 2;
-  const plotH = height - padY * 2;
-  const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const span = maxVal - minVal || Math.max(1, Math.abs(minVal) * 0.02);
-
-  const coords = values.map((v, i) => {
-    const x = padX + (values.length === 1 ? plotW : (i / (values.length - 1)) * plotW);
-    const y = padY + (1 - (v - minVal) / span) * plotH;
-    return { x, y };
-  });
-
-  const linePath = coords
-    .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
-    .join(' ');
-  const last = coords[coords.length - 1];
-  const first = coords[0];
-  const areaPath = `${linePath} L${last.x.toFixed(1)},${(height - 1).toFixed(1)} L${first.x.toFixed(1)},${(height - 1).toFixed(1)} Z`;
-  const stroke = directionColor(delta);
+  const { padX, linePath, areaPath, last, first, stroke } = geometry;
 
   return (
     <span ref={hostRef} className={`inline-flex items-center justify-end align-middle shrink-0 ${className}`}>

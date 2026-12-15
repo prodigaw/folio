@@ -305,7 +305,7 @@ describe('Strategy Lab, ErrorBoundary & XSS security', () => {
     // 3. Keyboard ArrowRight switches from harvest tab to rebalance tab
     const harvestTab = screen.getByRole('tab', { name: /税损收割/ });
     fireEvent.keyDown(harvestTab, { key: 'ArrowRight' });
-    expect(screen.getByText('目标权重与新入金设定（占总资产口径）')).toBeInTheDocument();
+    expect(await screen.findByText('目标权重与新入金设定（占总资产口径）')).toBeInTheDocument();
 
     // 4. Total-asset weight basis: VOO = 60%, QQQ = 30%, sum = 90.0%, target cash = 10.0% (NOT 100.1%!)
     expect(screen.getByText(/目标股票 90\.0% · 目标现金 10\.0%/)).toBeInTheDocument();
@@ -320,7 +320,7 @@ describe('Strategy Lab, ErrorBoundary & XSS security', () => {
 
     // 5. Switch to copilot tab and verify option calculator rejects empty spot without silent fallback
     fireEvent.click(screen.getByRole('tab', { name: /简报与测算/ }));
-    const spotInput = screen.getByLabelText('现价 ($)') as HTMLInputElement;
+    const spotInput = (await screen.findByLabelText('现价 ($)')) as HTMLInputElement;
     fireEvent.change(spotInput, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: /计算权利金与希腊字母/ }));
     expect(screen.getByText('现价不能为空且必须大于 0')).toBeInTheDocument();

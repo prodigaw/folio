@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -21,19 +21,22 @@ import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
 import { DataTableContainer } from '../components/ui/DataTable';
 import { InlineMomentumSparkline } from '../components/portfolio/InlineTrendVisuals';
 import {
-  CompareSymbolsDrawer,
   CompareTrayBar,
   MAX_COMPARE_SYMBOLS,
   snapshotFromWatchItem,
   type CompareSymbolSnapshot,
-} from '../components/portfolio/CompareSymbolsDrawer';
+} from '../components/portfolio/compareHelpers';
+
+const CompareSymbolsDrawer = lazy(() =>
+  import('../components/portfolio/CompareSymbolsDrawer').then((m) => ({ default: m.CompareSymbolsDrawer }))
+);
 import type { StateResponse } from '../types/api';
 import { directionColor, fmtCompactMoney, fmtInt, fmtPct, fmtPrice } from '../utils/format';
 import { scopePortfolio } from '../utils/portfolioScope';
 import { safeExternalUrl } from '../utils/url';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { usePreferences } from '../context/PreferencesContext';
-import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
+import { useWorkspaceEditState, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
 import { WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
@@ -71,7 +74,7 @@ export const RadarPage: React.FC<{
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { accountScope, privacy, toast } = usePreferences();
-  const { editMode } = useWorkspaceLayout();
+  const { editMode } = useWorkspaceEditState();
   const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
   const rawTab = searchParams.get('tab') as RadarTab | null;
   const tab: RadarTab = rawTab && RADAR_TABS.includes(rawTab) ? rawTab : 'movers';
@@ -173,6 +176,7 @@ export const RadarPage: React.FC<{
   };
 
   const compareSnapshots = useMemo(() => {
+    if (compareSymbols.length === 0) return {};
     const posBySym = new Map(positions.map((p) => [p.symbol.toUpperCase(), p]));
     const map: Record<string, CompareSymbolSnapshot> = {};
     for (const it of watchlist?.items ?? []) {
@@ -180,7 +184,7 @@ export const RadarPage: React.FC<{
       map[sym] = snapshotFromWatchItem(it, posBySym.get(sym));
     }
     return map;
-  }, [watchlist?.items, positions]);
+  }, [watchlist?.items, positions, compareSymbols.length]);
 
   const { sortedMoversGainers, sortedMoversLosers } = useMemo(() => {
     const g = [...positions]
@@ -798,7 +802,7 @@ export const RadarPage: React.FC<{
                         return (
                         <tr
                           key={it.symbol}
-                          ref={(el) => watchKb.registerRowRef(it.symbol, el)}
+                          ref={watchKb.getRowRef(it.symbol)}
                           data-kb-focused={watchKb.activeKey === it.symbol ? 'true' : undefined}
                           {...getPrefetchHandlers(it.symbol)}
                           onClick={() => {
@@ -1208,22 +1212,26 @@ export const RadarPage: React.FC<{
         />
       )}
 
-      <CompareSymbolsDrawer
-        open={compareOpen && compareSymbols.length >= 2}
-        symbols={compareSymbols}
-        snapshots={compareSnapshots}
-        privacy={privacy}
-        canTrade={canTrade}
-        onClose={() => setCompareOpen(false)}
-        onRemoveSymbol={(sym) =>
-          setCompareSymbols((prev) => {
-            const next = prev.filter((s) => s !== sym);
-            if (next.length < 2) setCompareOpen(false);
-            return next;
-          })
-        }
-        onOpenTrade={onOpenTrade}
-      />
+      {compareOpen && compareSymbols.length >= 2 && (
+        <Suspense fallback={null}>
+          <CompareSymbolsDrawer
+            open
+            symbols={compareSymbols}
+            snapshots={compareSnapshots}
+            privacy={privacy}
+            canTrade={canTrade}
+            onClose={() => setCompareOpen(false)}
+            onRemoveSymbol={(sym) =>
+              setCompareSymbols((prev) => {
+                const next = prev.filter((s) => s !== sym);
+                if (next.length < 2) setCompareOpen(false);
+                return next;
+              })
+            }
+            onOpenTrade={onOpenTrade}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

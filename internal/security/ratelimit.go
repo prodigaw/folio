@@ -138,41 +138,51 @@ func stripZone(host string) string {
 	return host
 }
 
-func stripIPPort(raw string) string {
+var ipv6Prefix64Mask = net.CIDRMask(64, 128)
+
+func stripIPPortParsed(raw string) (string, net.IP) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return ""
+		return "", nil
 	}
 	// Only strip :port when port is numeric AND host is a valid IP (v4 or v6).
 	// This prevents non-IP keys like "owner:admin" or "mfa:12345" from being silently truncated.
 	if host, port, err := net.SplitHostPort(s); err == nil && isValidNumericPort(port) {
 		cand := stripZone(strings.Trim(host, "[]"))
-		if cand != "" && net.ParseIP(cand) != nil {
-			return cand
+		if cand != "" {
+			if ip := net.ParseIP(cand); ip != nil {
+				return cand, ip
+			}
 		}
 	}
 	unwrapped := stripZone(strings.Trim(s, "[]"))
-	if unwrapped != "" && net.ParseIP(unwrapped) != nil {
-		return unwrapped
+	if unwrapped != "" {
+		if ip := net.ParseIP(unwrapped); ip != nil {
+			return unwrapped, ip
+		}
 	}
-	return s
+	return s, nil
+}
+
+func stripIPPort(raw string) string {
+	clean, _ := stripIPPortParsed(raw)
+	return clean
 }
 
 // NormalizeRateLimitKey normalizes IPv4 to canonical address and IPv6 to its /64 prefix
 // so attackers rotating interface IDs inside a /64 cannot bypass per-IP rate limits.
 func NormalizeRateLimitKey(ipStr string) string {
-	clean := stripIPPort(ipStr)
+	clean, ip := stripIPPortParsed(ipStr)
 	if clean == "" {
 		return ""
 	}
-	ip := net.ParseIP(clean)
 	if ip == nil {
 		return clean
 	}
 	if ip4 := ip.To4(); ip4 != nil {
 		return ip4.String()
 	}
-	masked := ip.Mask(net.CIDRMask(64, 128))
+	masked := ip.Mask(ipv6Prefix64Mask)
 	if masked == nil {
 		return ip.String()
 	}

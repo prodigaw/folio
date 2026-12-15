@@ -62,8 +62,15 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		return buildDemoRadarFeed(summary, s.Movers(ctx, summary, force, true))
 	}
 
+	symbols := pickRadarSymbols(summary, watchlist, 6)
+	session := "unknown"
+	if s.clock != nil {
+		session = s.clock.EffectiveSession(time.Now())
+	}
+	cacheKey := radarCacheKey + ":" + session + ":" + strings.Join(symbols, ",")
+
 	if !force {
-		if raw, _, expired, ok := s.store.LoadInsightCache(ctx, radarCacheKey); ok && !expired {
+		if raw, _, expired, ok := s.store.LoadInsightCache(ctx, cacheKey); ok && !expired {
 			var cached map[string]any
 			if json.Unmarshal(raw, &cached) == nil {
 				return cached
@@ -71,13 +78,13 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		}
 	}
 
-	sfKey := radarCacheKey
+	sfKey := cacheKey
 	if force {
 		sfKey += ":force"
 	}
 	ch := s.radarSF.DoChan(sfKey, func() (any, error) {
 		if !force {
-			if raw, _, expired, ok := s.store.LoadInsightCache(ctx, radarCacheKey); ok && !expired {
+			if raw, _, expired, ok := s.store.LoadInsightCache(ctx, cacheKey); ok && !expired {
 				var cached map[string]any
 				if json.Unmarshal(raw, &cached) == nil {
 					return cached, nil
@@ -87,7 +94,6 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 		defer cancel()
 
-		symbols := pickRadarSymbols(summary, watchlist, 6)
 		news := make([]map[string]any, 0, 24)
 		smartAlerts := make([]map[string]any, 0, 12)
 		macroFocus := []map[string]any{}
@@ -246,7 +252,7 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 			"updated_at":  time.Now().UTC().Format(time.RFC3339),
 		}
 		if callCtx.Err() == nil && upstreamSucceeded > 0 {
-			_ = s.store.SaveInsightCache(callCtx, radarCacheKey, payload, radarCacheTTL)
+			_ = s.store.SaveInsightCache(callCtx, cacheKey, payload, radarCacheTTL)
 		}
 		return payload, nil
 	})
@@ -346,7 +352,7 @@ func (s *Service) USWatchlist(ctx context.Context, summary domain.PortfolioSumma
 	if isDemo || s.cfgMgr.IsMock() {
 		qMap = demoQuotes
 	} else {
-		qMap, _ = s.store.GetQuotesBySymbols(ctx, syms, false)
+		qMap, _ = s.store.GetQuotesBySymbols(ctx, syms, true)
 		if qMap == nil {
 			qMap = map[string]domain.Quote{}
 		}

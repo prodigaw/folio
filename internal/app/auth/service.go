@@ -50,9 +50,15 @@ type cachedSession struct {
 	cachedAt time.Time
 }
 
+type cachedMFAEnabled struct {
+	enabled  bool
+	cachedAt time.Time
+}
+
 const (
 	sessionCacheTTL = 15 * time.Second
 	sessionCacheMax = 64
+	mfaCacheTTL     = 30 * time.Second
 )
 
 type Service struct {
@@ -68,10 +74,14 @@ type Service struct {
 	challenges        map[string]*mfaChallenge
 	sessMu            sync.RWMutex
 	sessCache         map[string]cachedSession
+	sessGen           uint64
+	mfaCacheMu        sync.RWMutex
+	mfaCache          map[string]cachedMFAEnabled
+	mfaCacheGen       uint64
 }
 
 func NewService(cfgMgr *config.Manager, store *sqlite.Store) *Service {
-	cfg := cfgMgr.Current()
+	cfg := cfgMgr.Snapshot()
 	return &Service{
 		cfgMgr:            cfgMgr,
 		store:             store,
@@ -83,11 +93,13 @@ func NewService(cfgMgr *config.Manager, store *sqlite.Store) *Service {
 		keys:              security.NewEphemeralKeyRing(),
 		challenges:        map[string]*mfaChallenge{},
 		sessCache:         map[string]cachedSession{},
+		mfaCache:          map[string]cachedMFAEnabled{},
 	}
 }
 
 func (s *Service) invalidateSessionCache(tokenHash string) {
 	s.sessMu.Lock()
+	s.sessGen++
 	if tokenHash == "" {
 		clear(s.sessCache)
 	} else {
@@ -98,6 +110,7 @@ func (s *Service) invalidateSessionCache(tokenHash string) {
 
 func (s *Service) invalidateOtherSessionCache(keepTokenHash string) {
 	s.sessMu.Lock()
+	s.sessGen++
 	for k := range s.sessCache {
 		if k != keepTokenHash {
 			delete(s.sessCache, k)
@@ -106,9 +119,25 @@ func (s *Service) invalidateOtherSessionCache(keepTokenHash string) {
 	s.sessMu.Unlock()
 }
 
+func (s *Service) invalidateMFACache() {
+	s.mfaCacheMu.Lock()
+	s.mfaCacheGen++
+	clear(s.mfaCache)
+	s.mfaCacheMu.Unlock()
+}
+
+func (s *Service) canonicalMFAUser(username string) string {
+	u := strings.ToLower(strings.TrimSpace(username))
+	if u == "" {
+		u = strings.ToLower(strings.TrimSpace(s.cfgMgr.Snapshot().Web.AuthUser))
+	}
+	return u
+}
+
 func (s *Service) lookupActiveSession(ctx context.Context, th string) (sqlite.SessionRecord, bool, error) {
 	now := time.Now().UTC()
 	s.sessMu.RLock()
+	gen := s.sessGen
 	if ent, ok := s.sessCache[th]; ok && now.Sub(ent.cachedAt) < sessionCacheTTL {
 		s.sessMu.RUnlock()
 		if !ent.rec.ExpiresAt.IsZero() && now.After(ent.rec.ExpiresAt) {
@@ -124,17 +153,19 @@ func (s *Service) lookupActiveSession(ctx context.Context, th string) (sqlite.Se
 		return sqlite.SessionRecord{}, false, err
 	}
 	s.sessMu.Lock()
-	if len(s.sessCache) >= sessionCacheMax {
-		for k, v := range s.sessCache {
-			if now.Sub(v.cachedAt) >= sessionCacheTTL {
-				delete(s.sessCache, k)
+	if s.sessGen == gen {
+		if len(s.sessCache) >= sessionCacheMax {
+			for k, v := range s.sessCache {
+				if now.Sub(v.cachedAt) >= sessionCacheTTL {
+					delete(s.sessCache, k)
+				}
+			}
+			if len(s.sessCache) >= sessionCacheMax {
+				clear(s.sessCache)
 			}
 		}
-		if len(s.sessCache) >= sessionCacheMax {
-			clear(s.sessCache)
-		}
+		s.sessCache[th] = cachedSession{rec: rec, cachedAt: now}
 	}
-	s.sessCache[th] = cachedSession{rec: rec, cachedAt: now}
 	s.sessMu.Unlock()
 	return rec, true, nil
 }
@@ -286,12 +317,33 @@ func (e *AuthError) Error() string { return e.Message }
 
 // IsMFAEnabled returns true when TOTP MFA is active for the specified username.
 func (s *Service) IsMFAEnabled(ctx context.Context, username string) bool {
-	u := strings.TrimSpace(username)
-	if u == "" || !s.AuthEnabled() {
+	if !s.AuthEnabled() {
 		return false
 	}
+	u := s.canonicalMFAUser(username)
+	if u == "" {
+		return false
+	}
+	now := time.Now().UTC()
+	s.mfaCacheMu.RLock()
+	gen := s.mfaCacheGen
+	if ent, ok := s.mfaCache[u]; ok && now.Sub(ent.cachedAt) < mfaCacheTTL {
+		s.mfaCacheMu.RUnlock()
+		return ent.enabled
+	}
+	s.mfaCacheMu.RUnlock()
+
 	rec, ok, err := s.store.GetAuthMFA(ctx, u)
-	return err == nil && ok && rec.Enabled && len(rec.SecretEnc) > 0
+	if err != nil {
+		return false
+	}
+	enabled := ok && rec.Enabled && len(rec.SecretEnc) > 0
+	s.mfaCacheMu.Lock()
+	if s.mfaCacheGen == gen {
+		s.mfaCache[u] = cachedMFAEnabled{enabled: enabled, cachedAt: now}
+	}
+	s.mfaCacheMu.Unlock()
+	return enabled
 }
 
 // Login validates credentials with rate limiting and constant-time KDF, then issues
@@ -302,7 +354,7 @@ func (s *Service) Login(ctx context.Context, r *http.Request, username, password
 
 // LoginWithCode supports both two-step MFA login (mfaCode == "") and single-step login with an inline TOTP/recovery code.
 func (s *Service) LoginWithCode(ctx context.Context, r *http.Request, username, password, mfaCode string) (LoginResult, error) {
-	wcfg := s.cfgMgr.Current().Web
+	wcfg := s.cfgMgr.Snapshot().Web
 	if !wcfg.AuthEnabled() {
 		return LoginResult{
 			Username:  "local",
@@ -584,7 +636,7 @@ func (s *Service) createMFAChallenge(username, ip string) (string, error) {
 }
 
 func (s *Service) issueSession(ctx context.Context, r *http.Request, canonUser, ip string, mfaVerified, usedRecovery bool, remCodes int) (LoginResult, error) {
-	wcfg := s.cfgMgr.Current().Web
+	wcfg := s.cfgMgr.Snapshot().Web
 	rawToken, err := security.RandomTokenHex(32)
 	if err != nil {
 		return LoginResult{}, err
@@ -689,10 +741,7 @@ func (s *Service) MFAStatus(ctx context.Context, username string) (MFAStatusResu
 	if !s.AuthEnabled() {
 		return MFAStatusResult{AuthEnabled: false, Enabled: false, Method: "totp"}, nil
 	}
-	u := strings.TrimSpace(username)
-	if u == "" {
-		u = strings.TrimSpace(s.cfgMgr.Current().Web.AuthUser)
-	}
+	u := s.canonicalMFAUser(username)
 	rec, ok, err := s.store.GetAuthMFA(ctx, u)
 	if err != nil {
 		return MFAStatusResult{}, err
@@ -718,10 +767,7 @@ func (s *Service) BeginMFASetup(ctx context.Context, username string) (MFASetupR
 			Message: "本地免密模式未开启账号密码认证，无需配置 MFA",
 		}
 	}
-	u := strings.TrimSpace(username)
-	if u == "" {
-		u = strings.TrimSpace(s.cfgMgr.Current().Web.AuthUser)
-	}
+	u := s.canonicalMFAUser(username)
 	if existing, ok, err := s.store.GetAuthMFA(ctx, u); err == nil && ok && existing.Enabled {
 		return MFASetupResult{}, &AuthError{
 			Status:  http.StatusConflict,
@@ -747,6 +793,7 @@ func (s *Service) BeginMFASetup(ctx context.Context, username string) (MFASetupR
 	}); err != nil {
 		return MFASetupResult{}, err
 	}
+	s.invalidateMFACache()
 	issuer := "Folio Workstation"
 	return MFASetupResult{
 		Secret:     secret,
@@ -759,7 +806,7 @@ func (s *Service) BeginMFASetup(ctx context.Context, username string) (MFASetupR
 // ConfirmMFAEnable verifies the owner's current password and first 6-digit TOTP code,
 // activates MFA, revokes other active sessions, and returns one-time recovery codes.
 func (s *Service) ConfirmMFAEnable(ctx context.Context, r *http.Request, username, currentTokenHash, password, code string) (MFAEnableResult, error) {
-	wcfg := s.cfgMgr.Current().Web
+	wcfg := s.cfgMgr.Snapshot().Web
 	if !wcfg.AuthEnabled() {
 		return MFAEnableResult{}, &AuthError{Status: http.StatusBadRequest, Code: "auth_disabled", Message: "未启用账号认证"}
 	}
@@ -845,6 +892,7 @@ func (s *Service) ConfirmMFAEnable(ctx context.Context, r *http.Request, usernam
 	if err := s.store.UpsertAuthMFA(ctx, rec); err != nil {
 		return MFAEnableResult{}, err
 	}
+	s.invalidateMFACache()
 	finishIP(false)
 	finishAcct(false)
 	s.limiter.Clear(ip)
@@ -863,7 +911,7 @@ func (s *Service) ConfirmMFAEnable(ctx context.Context, r *http.Request, usernam
 
 // RegenerateRecoveryCodes replaces all existing recovery codes after verifying password + current TOTP code.
 func (s *Service) RegenerateRecoveryCodes(ctx context.Context, r *http.Request, username, password, code string) ([]string, error) {
-	wcfg := s.cfgMgr.Current().Web
+	wcfg := s.cfgMgr.Snapshot().Web
 	if !wcfg.AuthEnabled() {
 		return nil, &AuthError{Status: http.StatusBadRequest, Code: "auth_disabled", Message: "未启用账号认证"}
 	}
@@ -925,7 +973,7 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, r *http.Request, 
 
 // DisableMFA removes TOTP 2FA after verifying admin password and either a valid TOTP code or recovery code.
 func (s *Service) DisableMFA(ctx context.Context, r *http.Request, username, currentTokenHash, password, code string) error {
-	wcfg := s.cfgMgr.Current().Web
+	wcfg := s.cfgMgr.Snapshot().Web
 	if !wcfg.AuthEnabled() {
 		return &AuthError{Status: http.StatusBadRequest, Code: "auth_disabled", Message: "未启用账号认证"}
 	}
@@ -973,6 +1021,7 @@ func (s *Service) DisableMFA(ctx context.Context, r *http.Request, username, cur
 	if err := s.store.DeleteAuthMFA(ctx, u); err != nil {
 		return err
 	}
+	s.invalidateMFACache()
 	finishIP(false)
 	finishAcct(false)
 	s.limiter.Clear(ip)

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { api, type BootstrapResponse } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { clearCachedKlines, readCachedKlines, writeCachedKlines } from '../utils/klineCache';
-import { clearSparklineMemoryCache } from '../components/portfolio/InlineTrendVisuals';
+import { clearSparklineMemoryCache } from '../utils/sessionCleanup';
 import {
   ACTIVE_ORDER_STATUSES,
   type CostBasisMethod,
@@ -646,12 +646,13 @@ export function useAlertsQuery(enabled = true) {
   });
 }
 
-let lastPortfolioInvalidateAt = 0;
+const lastPortfolioInvalidateByQC = new WeakMap<QueryClient, number>();
 
 export function invalidatePortfolioQueries(qc: QueryClient, force = false): void {
   const now = Date.now();
-  if (!force && now - lastPortfolioInvalidateAt < 500) return;
-  lastPortfolioInvalidateAt = now;
+  const prev = lastPortfolioInvalidateByQC.get(qc) ?? 0;
+  if (!force && now - prev < 500) return;
+  lastPortfolioInvalidateByQC.set(qc, now);
   void qc.invalidateQueries({ queryKey: ['state'] });
   void qc.invalidateQueries({ queryKey: ['equity-curve'] });
   void qc.invalidateQueries({ queryKey: ['xray'] });
@@ -671,6 +672,7 @@ export function invalidatePortfolioQueries(qc: QueryClient, force = false): void
 export function useInvalidatePortfolio() {
   const qc = useQueryClient();
   return useCallback(() => {
-    invalidatePortfolioQueries(qc);
+    // Explicit user-triggered mutations (trades, sync, CSV import, settings) must never be dropped by SSE throttling.
+    invalidatePortfolioQueries(qc, true);
   }, [qc]);
 }

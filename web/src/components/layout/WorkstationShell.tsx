@@ -260,11 +260,9 @@ export const WorkstationShell: React.FC<{
     curveRange,
     benchmark,
     ledgerMethod,
-    klineRange,
-    klineExtendedHours,
   } = usePreferences();
   const { layout, editMode, toggleEditMode, openFeatureManager, updateAppearance } = useWorkspaceLayout();
-  const [liveSidebarW, setLiveSidebarW] = useState<number | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
 
@@ -310,13 +308,11 @@ export const WorkstationShell: React.FC<{
             curveRange,
             benchmark,
             ledgerMethod,
-            klineRange,
-            klineExtendedHours,
             canTrade: !isDemo && canTrade,
             defaultSymbol: topHoldingSym,
           }
         : null,
-    [qc, hasState, accountScope, curveRange, benchmark, ledgerMethod, klineRange, klineExtendedHours, isDemo, canTrade, topHoldingSym]
+    [qc, hasState, accountScope, curveRange, benchmark, ledgerMethod, isDemo, canTrade, topHoldingSym]
   );
 
   const acctOptions = useMemo(
@@ -331,7 +327,7 @@ export const WorkstationShell: React.FC<{
   const dockItems = activeNavItems.slice(0, MOBILE_DOCK_MAX);
   const overflowItems = activeNavItems.slice(MOBILE_DOCK_MAX);
   const topBar = layout.features.topBar;
-  const sidebarW = Math.max(200, Math.min(300, liveSidebarW ?? layout.appearance.sidebarWidth));
+  const sidebarW = Math.max(200, Math.min(300, layout.appearance.sidebarWidth));
   const showTrade = topBar.showQuickTrade && !isDemo && canTrade;
 
   const isCockpitRoute =
@@ -397,19 +393,27 @@ export const WorkstationShell: React.FC<{
     const startX = e.clientX;
     const startW = sidebarW;
     let latestW = startW;
+    const asideEl = asideRef.current;
+    if (asideEl) {
+      asideEl.style.transition = 'none';
+    }
     const onMove = (ev: PointerEvent) => {
       latestW = Math.max(200, Math.min(300, Math.round(startW + (ev.clientX - startX))));
-      setLiveSidebarW(latestW);
+      if (asideEl) {
+        asideEl.style.width = `${latestW}px`;
+      }
     };
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (asideEl) {
+        asideEl.style.transition = '';
+      }
       resizeCleanupRef.current = null;
     };
     const onUp = () => {
       cleanup();
-      setLiveSidebarW(null);
       updateAppearance({ sidebarWidth: latestW });
     };
     resizeCleanupRef.current = cleanup;
@@ -477,9 +481,8 @@ export const WorkstationShell: React.FC<{
       </a>
       {/* ================= Desktop Sidebar ================= */}
       <aside
-        className={`hidden md:flex flex-col shrink-0 sticky top-0 h-dvh z-30 ${
-          liveSidebarW === null ? 'transition-[width] duration-200' : ''
-        }`}
+        ref={asideRef}
+        className="hidden md:flex flex-col shrink-0 sticky top-0 h-dvh z-30 transition-[width] duration-200"
         style={{
           width: sidebarCollapsed ? '66px' : `${sidebarW}px`,
           backgroundColor: 'color-mix(in srgb, var(--surface) 64%, var(--bg))',

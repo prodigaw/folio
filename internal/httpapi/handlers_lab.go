@@ -3,11 +3,13 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"folio/internal/app/auth"
 	"folio/internal/domain"
@@ -125,13 +127,24 @@ func (s *Server) handleLabTaxHarvest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := clampQueryStr(r.URL.Query().Get("account"), 128)
-	rep, err := s.labSvc.TaxHarvest(r.Context(), stRate, ltRate, account, id.IsDemo)
-	if err != nil {
+	ttl := 30 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
+	}
+	if id.IsDemo && !isDemoCacheableAccountFilter(account) {
+		ttl = 0
+	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	cacheKey := fmt.Sprintf("lab-tax-harvest:%s:%.2f:%.2f:%s", id.Mode, stRate, ltRate, account)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "lab-tax-harvest:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		return s.labSvc.TaxHarvest(ctx, stRate, ltRate, account, id.IsDemo)
+	}, func(err error) {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "lab_error", "策略分析计算失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, rep)
+	})
 }
 
 func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
@@ -177,13 +190,24 @@ func (s *Server) handleLabRebalance(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLabStressTest(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	account := clampQueryStr(r.URL.Query().Get("account"), 128)
-	rep, err := s.labSvc.StressTest(r.Context(), account, id.IsDemo)
-	if err != nil {
+	ttl := 30 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
+	}
+	if id.IsDemo && !isDemoCacheableAccountFilter(account) {
+		ttl = 0
+	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	cacheKey := fmt.Sprintf("lab-stress:%s:%s", id.Mode, account)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "lab-stress:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		return s.labSvc.StressTest(ctx, account, id.IsDemo)
+	}, func(err error) {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "lab_error", "策略分析计算失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, rep)
+	})
 }
 
 func (s *Server) handleLabOptionOverlay(w http.ResponseWriter, r *http.Request) {
@@ -232,13 +256,24 @@ func (s *Server) handleLabBriefing(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	useLLM := r.URL.Query().Get("llm") == "1"
 	account := clampQueryStr(r.URL.Query().Get("account"), 128)
-	rep, err := s.labSvc.Briefing(r.Context(), useLLM, account, id.IsDemo)
-	if err != nil {
+	ttl := 30 * time.Second
+	if id.IsDemo || s.isOffMarketNow() {
+		ttl = 120 * time.Second
+	}
+	if useLLM || (id.IsDemo && !isDemoCacheableAccountFilter(account)) {
+		ttl = 0
+	}
+	var ver int64
+	if !id.IsDemo && s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	cacheKey := fmt.Sprintf("lab-briefing:%s:%v:%s", id.Mode, useLLM, account)
+	s.writeCachedEndpointVersioned(w, r, cacheKey, "lab-briefing:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+		return s.labSvc.Briefing(ctx, useLLM, account, id.IsDemo)
+	}, func(err error) {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)
 		WriteError(w, http.StatusInternalServerError, "lab_error", "策略分析计算失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, rep)
+	})
 }
 
 // --- P4: Multi-Channel Real-Time Alerts ---
@@ -290,15 +325,33 @@ func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEvaluateAlerts(w http.ResponseWriter, r *http.Request) {
-	pf, err := s.engine.PortfolioSummaryLite(r.Context())
+	ctx := r.Context()
+	pf, err := s.engine.PortfolioSummaryLite(ctx)
 	if err != nil {
 		slog.Error("evaluate alerts portfolio error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "alert_eval_error", "评估告警失败")
 		return
 	}
-	qMap, _ := s.store.GetQuotes(r.Context())
-	margins, _ := s.store.ListMarginSnapshots(r.Context())
-	fired, err := s.alertSvc.Evaluate(r.Context(), pf, qMap, margins)
+	rules, _ := s.store.ListAlertRules(ctx)
+	syms := make([]string, 0, len(pf.Positions)+len(rules))
+	seen := make(map[string]bool, len(pf.Positions)+len(rules))
+	for _, p := range pf.Positions {
+		u := strings.ToUpper(strings.TrimSpace(p.Symbol))
+		if u != "" && !seen[u] {
+			seen[u] = true
+			syms = append(syms, u)
+		}
+	}
+	for _, rule := range rules {
+		u := strings.ToUpper(strings.TrimSpace(rule.Symbol))
+		if u != "" && !seen[u] {
+			seen[u] = true
+			syms = append(syms, u)
+		}
+	}
+	qMap, _ := s.store.GetQuotesBySymbols(ctx, syms, false)
+	margins, _ := s.store.ListMarginSnapshots(ctx)
+	fired, err := s.alertSvc.Evaluate(ctx, pf, qMap, margins)
 	if err != nil {
 		slog.Error("evaluate alerts error", "err", err)
 		WriteError(w, http.StatusInternalServerError, "alert_eval_error", "评估告警失败")

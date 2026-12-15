@@ -13,7 +13,7 @@ import {
   Timer,
   Type,
 } from 'lucide-react';
-import { useKlineZoom, usePreferences, type BenchmarkSymbol, type KlineRange, type SubIndicator } from '../../context/PreferencesContext';
+import { useKlinePreferences, useKlineZoom, usePreferences, type BenchmarkSymbol, type KlineRange, type SubIndicator } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type CanvasWidthMode, type DensityMode, type FontScaleMode } from '../../context/WorkspaceLayoutContext';
 import type { CostBasisMethod } from '../../types/api';
 import { Button, SectionHeader, SegmentedControl, Switch } from '../ui/Primitives';
@@ -31,6 +31,12 @@ export const SettingsPrefsTab: React.FC = () => {
   const {
     refreshSec,
     setRefreshSec,
+    benchmark,
+    setBenchmark,
+    ledgerMethod,
+    setLedgerMethod,
+  } = usePreferences();
+  const {
     klineRange,
     setKlineRange,
     klineRememberZoom,
@@ -39,11 +45,7 @@ export const SettingsPrefsTab: React.FC = () => {
     setSubInd,
     subInd2,
     klineSettings,
-    benchmark,
-    setBenchmark,
-    ledgerMethod,
-    setLedgerMethod,
-  } = usePreferences();
+  } = useKlinePreferences();
   const { klineZoomScales, resetKlineZoomScales } = useKlineZoom();
   const { layout, updateAppearance, setEditMode, openFeatureManager } = useWorkspaceLayout();
   const [indicatorModalOpen, setIndicatorModalOpen] = useState(false);

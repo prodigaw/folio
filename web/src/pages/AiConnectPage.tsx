@@ -24,7 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import { usePreferences } from '../context/PreferencesContext';
+import { usePreferencesActions } from '../context/PreferencesContext';
 import type {
   AIEndpointSpec,
   AIPlaygroundResponse,
@@ -68,7 +68,7 @@ export const AiConnectPage: React.FC<{
 }> = ({ isDemo }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { toast, confirm } = usePreferences();
+  const { toast, confirm } = usePreferencesActions();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const rawTab = searchParams.get('tab') as AiTab | null;

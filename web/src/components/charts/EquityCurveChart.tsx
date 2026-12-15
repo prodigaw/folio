@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDownRight,
@@ -21,10 +21,13 @@ import {
   type LivePortfolioSummary,
   type SubChartMode,
 } from './equityCurveMath';
-import {
-  EquityCurveAttributionCards,
-  EquityCurveSubChartPanel,
-} from './EquityCurveSubCharts';
+const loadEquityCurveSubCharts = () => import('./EquityCurveSubCharts');
+const EquityCurveSubChartPanel = lazy(() =>
+  loadEquityCurveSubCharts().then((m) => ({ default: m.EquityCurveSubChartPanel }))
+);
+const EquityCurveAttributionCards = lazy(() =>
+  loadEquityCurveSubCharts().then((m) => ({ default: m.EquityCurveAttributionCards }))
+);
 
 export type { LivePortfolioSummary } from './equityCurveMath';
 
@@ -174,14 +177,43 @@ export const EquityCurveChart: React.FC<{
     ]
   );
 
+  const svgRectRef = useRef<DOMRect | null>(null);
+  const hoverRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+    };
+  }, []);
+
   const handlePointer = (clientX: number, targetSvg?: SVGSVGElement | null) => {
     const el = targetSvg ?? svgRef.current;
     if (!el || !computed) return;
-    const rect = el.getBoundingClientRect();
+    const rect =
+      targetSvg && targetSvg !== svgRef.current
+        ? targetSvg.getBoundingClientRect()
+        : (svgRectRef.current ?? el.getBoundingClientRect());
+    if (!targetSvg || targetSvg === svgRef.current) {
+      svgRectRef.current = rect;
+    }
     if (rect.width <= 0) return;
     const relX = ((clientX - rect.left) / rect.width) * width;
     const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
-    setHoverIdx(Math.round(ratio * (computed.pts.length - 1)));
+    const idx = Math.round(ratio * (computed.pts.length - 1));
+    if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = 0;
+      setHoverIdx((prev) => (prev === idx ? prev : idx));
+    });
+  };
+
+  const clearHover = () => {
+    svgRectRef.current = null;
+    if (hoverRafRef.current) {
+      cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = 0;
+    }
+    setHoverIdx((prev) => (prev === null ? prev : null));
   };
 
   const activePt = useMemo(() => {
@@ -609,16 +641,20 @@ export const EquityCurveChart: React.FC<{
             viewBox={`0 0 ${width} ${height}`}
             style={{ height: `${height}px` }}
             className="w-full select-none touch-pan-y overflow-visible cursor-crosshair"
+            onMouseEnter={() => {
+              svgRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
+            }}
             onMouseMove={(e) => handlePointer(e.clientX)}
-            onMouseLeave={() => setHoverIdx(null)}
+            onMouseLeave={clearHover}
             onTouchStart={(e) => {
+              svgRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
               if (e.touches[0]) handlePointer(e.touches[0].clientX);
             }}
             onTouchMove={(e) => {
               if (e.touches[0]) handlePointer(e.touches[0].clientX);
             }}
-            onTouchEnd={() => setHoverIdx(null)}
-            onTouchCancel={() => setHoverIdx(null)}
+            onTouchEnd={clearHover}
+            onTouchCancel={clearHover}
           >
             <defs>
               <linearGradient id={gradTotalId} x1="0" y1="0" x2="0" y2="1">
@@ -1204,41 +1240,45 @@ export const EquityCurveChart: React.FC<{
 
           {/* 4. Synchronized Sub-Chart Strip inside Soft Container */}
           {showSubChart && (!mobileStream || detailsExpanded) && (
-            <EquityCurveSubChartPanel
-              computed={computed}
-              metrics={metrics}
-              monthlyList={monthlyList}
-              subMode={subMode}
-              setSubMode={setSubMode}
-              width={width}
-              subHeight={subHeight}
-              padL={padL}
-              plotW={plotW}
-              isHovering={isHovering}
-              hoverIdx={hoverIdx}
-              activePt={activePt}
-              privacy={privacy}
-              handlePointer={handlePointer}
-              setHoverIdx={setHoverIdx}
-            />
+            <Suspense fallback={null}>
+              <EquityCurveSubChartPanel
+                computed={computed}
+                metrics={metrics}
+                monthlyList={monthlyList}
+                subMode={subMode}
+                setSubMode={setSubMode}
+                width={width}
+                subHeight={subHeight}
+                padL={padL}
+                plotW={plotW}
+                isHovering={isHovering}
+                hoverIdx={hoverIdx}
+                activePt={activePt}
+                privacy={privacy}
+                handlePointer={handlePointer}
+                setHoverIdx={setHoverIdx}
+              />
+            </Suspense>
           )}
         </div>
       )}
 
       {/* 5. Soft Bento Analytical Attribution Cards */}
       {computed && showAttribution && (!mobileStream || detailsExpanded) && (
-        <EquityCurveAttributionCards
-          computed={computed}
-          metrics={metrics}
-          attrColsClass={attrColsClass}
-          activeRangeMeta={activeRangeMeta}
-          twrPct={twrPct}
-          alphaPct={alphaPct}
-          benchRetPct={benchRetPct}
-          activeBenchSym={activeBenchSym}
-          isSubAccountScoped={isSubAccountScoped}
-          privacy={privacy}
-        />
+        <Suspense fallback={null}>
+          <EquityCurveAttributionCards
+            computed={computed}
+            metrics={metrics}
+            attrColsClass={attrColsClass}
+            activeRangeMeta={activeRangeMeta}
+            twrPct={twrPct}
+            alphaPct={alphaPct}
+            benchRetPct={benchRetPct}
+            activeBenchSym={activeBenchSym}
+            isSubAccountScoped={isSubAccountScoped}
+            privacy={privacy}
+          />
+        </Suspense>
       )}
     </div>
   );

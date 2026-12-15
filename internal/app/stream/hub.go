@@ -3,6 +3,7 @@ package stream
 import (
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,10 +23,12 @@ type subscriber struct {
 // Hub is a lightweight fan-out pub-sub broker for /api/v1/stream (SSE)
 // with strict owner/demo isolation and clean shutdown draining.
 type Hub struct {
-	mu      sync.RWMutex
-	nextID  int64
-	closed  bool
-	clients map[int64]*subscriber
+	mu         sync.RWMutex
+	nextID     int64
+	closed     bool
+	clients    map[int64]*subscriber
+	ownerCount atomic.Int64
+	demoCount  atomic.Int64
 }
 
 func NewHub() *Hub {
@@ -47,12 +50,22 @@ func (h *Hub) Subscribe(isDemo ...bool) (<-chan Event, func()) {
 	h.nextID++
 	id := h.nextID
 	h.clients[id] = &subscriber{ch: ch, isDemo: demo}
+	if demo {
+		h.demoCount.Add(1)
+	} else {
+		h.ownerCount.Add(1)
+	}
 	h.mu.Unlock()
 
 	return ch, func() {
 		h.mu.Lock()
 		if existing, ok := h.clients[id]; ok {
 			delete(h.clients, id)
+			if existing.isDemo {
+				h.demoCount.Add(-1)
+			} else {
+				h.ownerCount.Add(-1)
+			}
 			close(existing.ch)
 		}
 		h.mu.Unlock()
@@ -81,6 +94,13 @@ func (h *Hub) BroadcastPublic(eventType string, data any) {
 
 func (h *Hub) fanout(eventType string, data any, ownerOnly bool) {
 	if h == nil {
+		return
+	}
+	if ownerOnly {
+		if h.ownerCount.Load() <= 0 {
+			return
+		}
+	} else if h.ownerCount.Load()+h.demoCount.Load() <= 0 {
 		return
 	}
 	evt := Event{
@@ -116,6 +136,8 @@ func (h *Hub) CloseAll() {
 		delete(h.clients, id)
 		close(sub.ch)
 	}
+	h.ownerCount.Store(0)
+	h.demoCount.Store(0)
 }
 
 func (h *Hub) ClientCount() int {

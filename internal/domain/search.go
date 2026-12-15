@@ -527,9 +527,18 @@ func levenshteinRunes(a, b []rune, maxDist int) int {
 	if lb == 0 {
 		return la
 	}
-	prev2 := make([]int, lb+1)
-	prev := make([]int, lb+1)
-	curr := make([]int, lb+1)
+	// Use stack-allocated DP rows for typical ticker/name lengths (<=63 runes) to avoid 3 heap allocs per comparison.
+	var prev2Buf, prevBuf, currBuf [64]int
+	var prev2, prev, curr []int
+	if lb+1 <= len(prevBuf) {
+		prev2 = prev2Buf[:lb+1]
+		prev = prevBuf[:lb+1]
+		curr = currBuf[:lb+1]
+	} else {
+		prev2 = make([]int, lb+1)
+		prev = make([]int, lb+1)
+		curr = make([]int, lb+1)
+	}
 	for j := 0; j <= lb; j++ {
 		prev[j] = j
 	}

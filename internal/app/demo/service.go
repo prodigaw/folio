@@ -36,6 +36,10 @@ type Service struct {
 	quoteCacheAt time.Time
 	failUntil    time.Time
 	refreshing   bool
+	pfCache      domain.PortfolioSummary
+	pfCacheQuote time.Time
+	pfCacheDay   string
+	pfCacheValid bool
 
 	bgMu     sync.Mutex
 	bgClosed bool
@@ -509,7 +513,19 @@ func (s *Service) MarginSnapshots(ctx context.Context) []domain.MarginSnapshot {
 // PortfolioSummary builds Visitor Demo portfolio using the EXACT same domain serializer as Live.
 func (s *Service) PortfolioSummary(ctx context.Context) domain.PortfolioSummary {
 	qMap := s.GetQuotes(ctx)
-	fMap := BaseFundamentals(s.clock.NowET())
+	nowET := s.clock.NowET()
+	dayKey := nowET.Format("2006-01-02")
+
+	s.mu.Lock()
+	qAt := s.quoteCacheAt
+	if s.pfCacheValid && s.pfCacheDay == dayKey && s.pfCacheQuote.Equal(qAt) && !qAt.IsZero() {
+		cached := s.pfCache
+		s.mu.Unlock()
+		return cached
+	}
+	s.mu.Unlock()
+
+	fMap := BaseFundamentals(nowET)
 	pf := domain.BuildPortfolioSummary(BasePositions(), qMap, fMap, BaseCash())
 	snaps := BuildDemoMarginSnapshots(pf)
 	snapByID := map[string]domain.MarginSnapshot{}
@@ -537,6 +553,16 @@ func (s *Service) PortfolioSummary(ctx context.Context) domain.PortfolioSummary 
 			v := c
 			pf.Positions[i].HifoNextCost = &v
 		}
+	}
+	if !qAt.IsZero() {
+		s.mu.Lock()
+		if s.quoteCacheAt.Equal(qAt) {
+			s.pfCache = pf
+			s.pfCacheQuote = qAt
+			s.pfCacheDay = dayKey
+			s.pfCacheValid = true
+		}
+		s.mu.Unlock()
 	}
 	return pf
 }

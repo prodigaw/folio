@@ -119,7 +119,9 @@ func (s *Store) ReplaceBrokerPositions(ctx context.Context, brokerFilter string,
 }
 
 func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter string, incoming []domain.AccountPosition) (PositionDiff, error) {
-	now := time.Now().UTC().Format(time.RFC3339)
+	nowTime := time.Now().UTC()
+	now := nowTime.Format(time.RFC3339)
+	verifyRefreshCutoff := nowTime.Add(-5 * time.Minute).Format(time.RFC3339)
 	diff := PositionDiff{
 		Added:   []string{},
 		Updated: []string{},
@@ -131,13 +133,14 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 		sym  string
 	}
 	type existingRow struct {
-		assetType string
-		desc      string
-		qty       string
-		avgCost   string
-		currency  string
-		source    string
-		changedAt string
+		assetType  string
+		desc       string
+		qty        string
+		avgCost    string
+		currency   string
+		source     string
+		changedAt  string
+		verifiedAt string
 	}
 
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -161,15 +164,20 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 			}
 			acctSeen[p.AccountID] = acctMeta{label: lbl, broker: brk}
 		}
+		acctStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO accounts (id, broker, account_number_masked, display_name, currency, is_active, created_at, updated_at)
+			VALUES (?, ?, ?, ?, 'USD', 1, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				broker = CASE WHEN excluded.broker <> '' THEN excluded.broker ELSE accounts.broker END,
+				account_number_masked = excluded.account_number_masked,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer acctStmt.Close()
 		for acctID, meta := range acctSeen {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO accounts (id, broker, account_number_masked, display_name, currency, is_active, created_at, updated_at)
-				VALUES (?, ?, ?, ?, 'USD', 1, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					broker = CASE WHEN excluded.broker <> '' THEN excluded.broker ELSE accounts.broker END,
-					account_number_masked = excluded.account_number_masked,
-					updated_at = excluded.updated_at
-			`, acctID, meta.broker, meta.label, meta.label, now, now); err != nil {
+			if _, err := acctStmt.ExecContext(ctx, acctID, meta.broker, meta.label, meta.label, now, now); err != nil {
 				return err
 			}
 		}
@@ -177,17 +185,16 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 		// Load current rows (scoped to brokerFilter if specified!)
 		existing := map[posKey]existingRow{}
 		var rows *sql.Rows
-		var err error
 		if brokerFilter != "" {
 			rows, err = tx.QueryContext(ctx, `
-				SELECT p.account_id, p.symbol, p.asset_type, p.description, p.quantity, p.avg_cost, p.currency, p.source, p.position_changed_at
+				SELECT p.account_id, p.symbol, p.asset_type, p.description, p.quantity, p.avg_cost, p.currency, p.source, p.position_changed_at, p.last_verified_at
 				FROM account_positions p
 				JOIN accounts a ON a.id = p.account_id
 				WHERE LOWER(a.broker) = ?
 			`, brokerFilter)
 		} else {
 			rows, err = tx.QueryContext(ctx, `
-				SELECT account_id, symbol, asset_type, description, quantity, avg_cost, currency, source, position_changed_at
+				SELECT account_id, symbol, asset_type, description, quantity, avg_cost, currency, source, position_changed_at, last_verified_at
 				FROM account_positions
 			`)
 		}
@@ -197,7 +204,7 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 		for rows.Next() {
 			var k posKey
 			var r existingRow
-			if err := rows.Scan(&k.acct, &k.sym, &r.assetType, &r.desc, &r.qty, &r.avgCost, &r.currency, &r.source, &r.changedAt); err != nil {
+			if err := rows.Scan(&k.acct, &k.sym, &r.assetType, &r.desc, &r.qty, &r.avgCost, &r.currency, &r.source, &r.changedAt, &r.verifiedAt); err != nil {
 				rows.Close()
 				return err
 			}
@@ -303,8 +310,12 @@ func (s *Store) replacePositionsInternal(ctx context.Context, brokerFilter strin
 				addedSyms[k.sym] = struct{}{}
 			}
 
-			if _, err := posStmt.ExecContext(ctx, k.acct, k.sym, p.AssetType, p.Description, qtyStr, costStr, p.Currency, p.Source, changedAt, now); err != nil {
-				return err
+			// Skip redundant SQLite WAL row rewrites on unchanged 30s polls while keeping
+			// last_verified_at refreshed at least every 5 minutes.
+			if !same || prev.verifiedAt == "" || prev.verifiedAt < verifyRefreshCutoff {
+				if _, err := posStmt.ExecContext(ctx, k.acct, k.sym, p.AssetType, p.Description, qtyStr, costStr, p.Currency, p.Source, changedAt, now); err != nil {
+					return err
+				}
 			}
 
 			// Skip redundant instruments upsert when the existing row is completely unchanged.
@@ -427,6 +438,34 @@ func (s *Store) saveCashBalancesInternal(ctx context.Context, brokerFilter strin
 			}
 		}
 
+		cashAcctStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO accounts (id, broker, account_number_masked, display_name, currency, is_active, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				broker = CASE WHEN excluded.broker <> '' THEN excluded.broker ELSE accounts.broker END,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer cashAcctStmt.Close()
+
+		cashBalStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO cash_balances (account_id, currency, amount, buying_power, liquidation_value, source, is_stale, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+			ON CONFLICT(account_id, currency) DO UPDATE SET
+				amount = excluded.amount,
+				buying_power = excluded.buying_power,
+				liquidation_value = excluded.liquidation_value,
+				source = excluded.source,
+				is_stale = 0,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer cashBalStmt.Close()
+
 		for _, b := range balances {
 			lbl := b.AccountLabel
 			if lbl == "" {
@@ -444,29 +483,13 @@ func (s *Store) saveCashBalancesInternal(ctx context.Context, brokerFilter strin
 					brk = "schwab"
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO accounts (id, broker, account_number_masked, display_name, currency, is_active, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					broker = CASE WHEN excluded.broker <> '' THEN excluded.broker ELSE accounts.broker END,
-					updated_at = excluded.updated_at
-			`, b.AccountID, brk, lbl, lbl, cur, nowISO, nowISO); err != nil {
+			if _, err := cashAcctStmt.ExecContext(ctx, b.AccountID, brk, lbl, lbl, cur, nowISO, nowISO); err != nil {
 				return err
 			}
 			amt := domain.Q2(b.Amount)
 			bp := domain.Q2(b.BuyingPower)
 			liq := domain.Q2(b.LiquidationValue)
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO cash_balances (account_id, currency, amount, buying_power, liquidation_value, source, is_stale, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-				ON CONFLICT(account_id, currency) DO UPDATE SET
-					amount = excluded.amount,
-					buying_power = excluded.buying_power,
-					liquidation_value = excluded.liquidation_value,
-					source = excluded.source,
-					is_stale = 0,
-					updated_at = excluded.updated_at
-			`, b.AccountID, cur, amt.StringFixed(2), bp.StringFixed(2), liq.StringFixed(2), source, nowISO); err != nil {
+			if _, err := cashBalStmt.ExecContext(ctx, b.AccountID, cur, amt.StringFixed(2), bp.StringFixed(2), liq.StringFixed(2), source, nowISO); err != nil {
 				return err
 			}
 		}

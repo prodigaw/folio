@@ -43,7 +43,9 @@ export const LabRebalancePanel: React.FC<LabRebalancePanelProps> = ({
   const { privacy, toast } = usePreferences();
 
   // --- Tab 2: Multi-Broker Rebalancer (total-assets unified basis + strict validation) ---
-  const [targetWeightTexts, setTargetWeightTexts] = useState<Record<string, string>>({});
+  const [targetWeightTexts, setTargetWeightTexts] = useState<Record<string, string>>(() =>
+    positions.length > 0 ? buildAssetWeightDrafts(positions, totalAssets) : {}
+  );
   const [extraCashText, setExtraCashText] = useState('0');
   const [driftThresholdText, setDriftThresholdText] = useState('1.0');
   const [rebalSearch, setRebalSearch] = useState('');

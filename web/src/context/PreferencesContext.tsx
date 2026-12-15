@@ -270,6 +270,27 @@ interface PreferencesContextValue {
   benchmark: BenchmarkSymbol;
   setBenchmark: (b: BenchmarkSymbol) => void;
 
+  setKlineZoomScale: (range: KlineRange, barSpace: number) => void;
+  clearKlineZoomScale: (range: KlineRange) => void;
+  resetKlineZoomScales: () => void;
+
+  accountScope: string;
+  setAccountScope: (scope: string) => void;
+
+  sidebarCollapsed: boolean;
+  setSidebarCollapsed: (c: boolean) => void;
+
+  ledgerMethod: CostBasisMethod;
+  setLedgerMethod: (m: CostBasisMethod) => void;
+
+  toast: (message: string, tone?: ToastItem['tone']) => void;
+  dismissToast: (id: number) => void;
+
+  confirm: (opts: ConfirmOptions) => Promise<boolean>;
+  resolveConfirm: (ok: boolean) => void;
+}
+
+export interface KlinePreferencesContextValue {
   klineRange: KlineRange;
   setKlineRange: (r: KlineRange) => void;
 
@@ -288,10 +309,6 @@ interface PreferencesContextValue {
   klineRememberZoom: boolean;
   setKlineRememberZoom: (v: boolean) => void;
 
-  setKlineZoomScale: (range: KlineRange, barSpace: number) => void;
-  clearKlineZoomScale: (range: KlineRange) => void;
-  resetKlineZoomScales: () => void;
-
   klineParams: KlineIndicatorParams;
   updateKlineParams: (patch: Partial<KlineIndicatorParams>) => void;
   resetKlineParams: () => void;
@@ -309,21 +326,6 @@ interface PreferencesContextValue {
   updateKlineSettings: (patch: Partial<KlineChartSettings>) => void;
   resetKlineSettings: () => void;
   applyKlinePreset: (preset: KlineIndicatorPreset) => void;
-
-  accountScope: string;
-  setAccountScope: (scope: string) => void;
-
-  sidebarCollapsed: boolean;
-  setSidebarCollapsed: (c: boolean) => void;
-
-  ledgerMethod: CostBasisMethod;
-  setLedgerMethod: (m: CostBasisMethod) => void;
-
-  toast: (message: string, tone?: ToastItem['tone']) => void;
-  dismissToast: (id: number) => void;
-
-  confirm: (opts: ConfirmOptions) => Promise<boolean>;
-  resolveConfirm: (ok: boolean) => void;
 }
 
 interface OverlayNotificationsContextValue {
@@ -359,9 +361,21 @@ export interface PreferencesActionsValue {
 }
 
 const PreferencesContext = createContext<PreferencesContextValue | null>(null);
+const KlinePreferencesContext = createContext<KlinePreferencesContextValue | null>(null);
 const PreferencesActionsContext = createContext<PreferencesActionsValue | null>(null);
 const OverlayNotificationsContext = createContext<OverlayNotificationsContextValue | null>(null);
 const KlineZoomContext = createContext<KlineZoomContextValue | null>(null);
+
+// Imperative snapshot of current K-line prefetch settings so Shell / prefetchers never
+// subscribe to KlinePreferencesContext and never re-render on indicator/timeframe changes.
+let latestKlinePrefetchPrefs: { klineRange: KlineRange; klineExtendedHours: boolean } = {
+  klineRange: 'day',
+  klineExtendedHours: true,
+};
+
+export function getKlinePrefetchPrefs(): { klineRange: KlineRange; klineExtendedHours: boolean } {
+  return latestKlinePrefetchPrefs;
+}
 
 function readLS<T extends string>(key: string, fallback: T): T {
   try {
@@ -885,6 +899,34 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [klineZoomScales, setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales, klineZoomResetSeq]
   );
 
+  latestKlinePrefetchPrefs = { klineRange, klineExtendedHours };
+
+  const klinePrefsValue = useMemo<KlinePreferencesContextValue>(
+    () => ({
+      klineRange, setKlineRange,
+      klineExtendedHours, setKlineExtendedHours,
+      klineScale, setKlineScale,
+      klineStyle, setKlineStyle,
+      klineCompare, setKlineCompare,
+      klineRememberZoom, setKlineRememberZoom,
+      klineParams, updateKlineParams, resetKlineParams,
+      subInd, setSubInd,
+      subInd2, setSubInd2,
+      showBoll, setShowBoll,
+      klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
+    }),
+    [
+      klineRange, setKlineRange,
+      klineExtendedHours, setKlineExtendedHours,
+      klineScale, setKlineScale, klineStyle, setKlineStyle,
+      klineCompare, setKlineCompare,
+      klineRememberZoom, setKlineRememberZoom,
+      klineParams, updateKlineParams, resetKlineParams,
+      subInd, setSubInd, subInd2, setSubInd2, showBoll, setShowBoll,
+      klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
+    ]
+  );
+
   const value = useMemo<PreferencesContextValue>(
     () => ({
       theme, resolvedTheme, setTheme, cycleTheme,
@@ -898,20 +940,9 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       posLayout, setPosLayout,
       curveRange, setCurveRange,
       benchmark, setBenchmark,
-      klineRange, setKlineRange,
-      klineExtendedHours, setKlineExtendedHours,
-      klineScale, setKlineScale,
-      klineStyle, setKlineStyle,
-      klineCompare, setKlineCompare,
-      klineRememberZoom, setKlineRememberZoom,
       setKlineZoomScale,
       clearKlineZoomScale,
       resetKlineZoomScales,
-      klineParams, updateKlineParams, resetKlineParams,
-      subInd, setSubInd,
-      subInd2, setSubInd2,
-      showBoll, setShowBoll,
-      klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope,
       sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
@@ -927,15 +958,8 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       updown, setUpdown, privacy, setPrivacy, togglePrivacy,
       refreshSec, setRefreshSec, tableView, setTableView,
       posLayout, setPosLayout, curveRange, setCurveRange,
-      benchmark, setBenchmark, klineRange, setKlineRange,
-      klineExtendedHours, setKlineExtendedHours,
-      klineScale, setKlineScale, klineStyle, setKlineStyle,
-      klineCompare, setKlineCompare,
-      klineRememberZoom, setKlineRememberZoom,
+      benchmark, setBenchmark,
       setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales,
-      klineParams, updateKlineParams, resetKlineParams,
-      subInd, setSubInd, subInd2, setSubInd2, showBoll, setShowBoll,
-      klineSettings, updateKlineSettings, resetKlineSettings, applyKlinePreset,
       accountScope, setAccountScope, sidebarCollapsed, setSidebarCollapsed,
       ledgerMethod, setLedgerMethod,
       toast, dismissToast, confirm, resolveConfirm,
@@ -980,9 +1004,11 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   return (
     <PreferencesActionsContext.Provider value={actionsValue}>
       <PreferencesContext.Provider value={value}>
-        <KlineZoomContext.Provider value={klineZoomValue}>
-          <OverlayNotificationsContext.Provider value={notificationsValue}>{children}</OverlayNotificationsContext.Provider>
-        </KlineZoomContext.Provider>
+        <KlinePreferencesContext.Provider value={klinePrefsValue}>
+          <KlineZoomContext.Provider value={klineZoomValue}>
+            <OverlayNotificationsContext.Provider value={notificationsValue}>{children}</OverlayNotificationsContext.Provider>
+          </KlineZoomContext.Provider>
+        </KlinePreferencesContext.Provider>
       </PreferencesContext.Provider>
     </PreferencesActionsContext.Provider>
   );
@@ -991,6 +1017,12 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
 export function usePreferences() {
   const ctx = useContext(PreferencesContext);
   if (!ctx) throw new Error('usePreferences must be used within PreferencesProvider');
+  return ctx;
+}
+
+export function useKlinePreferences() {
+  const ctx = useContext(KlinePreferencesContext);
+  if (!ctx) throw new Error('useKlinePreferences must be used within PreferencesProvider');
   return ctx;
 }
 

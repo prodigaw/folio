@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowUpRight, ExternalLink, Layers, Newspaper, ShieldCheck, X } from 'lucide-react';
-import { usePreferences } from '../../context/PreferencesContext';
+import { useKlinePreferences, usePreferences } from '../../context/PreferencesContext';
 import {
   useKlinesQuery,
   useResearchExecutionsQuery,
@@ -23,11 +23,14 @@ export const QuickPeekDrawer: React.FC<{
   symbol: string | null;
   position?: AggregatedPosition;
   canTrade: boolean;
+  sseConnected?: boolean;
+  isOffMarket?: boolean;
   onClose: () => void;
   onOpenTrade: (draft: TradeDraft) => void;
-}> = ({ symbol, position, canTrade, onClose, onOpenTrade }) => {
+}> = ({ symbol, position, canTrade, sseConnected = false, isOffMarket = false, onClose, onOpenTrade }) => {
   const navigate = useNavigate();
-  const { privacy, klineExtendedHours } = usePreferences();
+  const { privacy } = usePreferences();
+  const { klineExtendedHours } = useKlinePreferences();
   const open = Boolean(symbol);
   const sym = symbol ? symbol.toUpperCase() : '';
   const [tab, setTab] = useState<PeekTab>('book');
@@ -38,14 +41,23 @@ export const QuickPeekDrawer: React.FC<{
     if (open) setTab('book');
   }, [open, sym]);
 
+  // Request 360 bars in daily mode to share the Stage-1 Research/hover-prefetch query cache key,
+  // then slice the last 90 bars locally for the compact sparkline.
   const { data: miniKlines, isLoading: miniLoading } = useKlinesQuery(
     sym,
     miniMode === '5m' ? 6 : 2,
     open,
     miniMode === '5m' && klineExtendedHours,
-    90
+    miniMode === 'day' ? 360 : 90,
+    '',
+    sseConnected,
+    isOffMarket
   );
-  const { data: book, isLoading: bookLoading } = useResearchOrderBookQuery(sym, open && tab === 'book');
+  const miniBars = useMemo(() => {
+    const raw = miniKlines?.bars ?? [];
+    return raw.length > 90 ? raw.slice(-90) : raw;
+  }, [miniKlines?.bars]);
+  const { data: book, isLoading: bookLoading } = useResearchOrderBookQuery(sym, open && tab === 'book', isOffMarket);
   const { data: execs, isLoading: execLoading } = useResearchExecutionsQuery(sym, open && tab === 'lots');
   const { data: news, isLoading: newsLoading } = useResearchNewsQuery(sym, open && tab === 'news');
 
@@ -292,7 +304,7 @@ export const QuickPeekDrawer: React.FC<{
 
           {/* Lightweight Interactive Mini Trend Sparkline (5m / Daily + Avg Cost Line) */}
           <MiniSparklineChart
-            bars={miniKlines?.bars ?? []}
+            bars={miniBars}
             loading={miniLoading}
             mode={miniMode}
             onModeChange={setMiniMode}

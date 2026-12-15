@@ -52,16 +52,39 @@ type Service struct {
 	keys       *security.KeyRing
 	evalMu     sync.Mutex
 	webhookSem chan struct{}
+	bgMu       sync.Mutex
+	bgClosed   bool
+	bgCtx      context.Context
+	bgCancel   context.CancelFunc
+	bgWG       sync.WaitGroup
 }
 
 func NewService(store *sqlite.Store, hub *stream.Hub, m *metrics.Collector) *Service {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Service{
 		store:      store,
 		hub:        hub,
 		metrics:    m,
 		httpCli:    security.NewSSRFProtectedHTTPClient(8 * time.Second),
 		webhookSem: make(chan struct{}, 4),
+		bgCtx:      bgCtx,
+		bgCancel:   bgCancel,
 	}
+}
+
+// Close cancels and drains any in-flight asynchronous webhook deliveries before SQLite closes.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.bgMu.Lock()
+	s.bgClosed = true
+	cancel := s.bgCancel
+	s.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.bgWG.Wait()
 }
 
 // AttachKeyRing binds the persistent AES-256-GCM master key ring used to encrypt webhook URLs at rest.
@@ -330,9 +353,11 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 			CreatedAt:      nowISO,
 		}
 		evID, recErr := s.store.RecordAlertEventReturningID(ctx, ev)
-		if recErr == nil {
-			ev.ID = evID
+		if recErr != nil {
+			slog.Warn("record alert event failed", "rule_id", r.ID, "symbol", r.Symbol, "err", recErr)
+			continue
 		}
+		ev.ID = evID
 		s.store.AddSystemEvent(ctx, "warn", "alert", pfItem.msg, map[string]any{"rule_id": r.ID, "symbol": r.Symbol, "value": pfItem.val})
 		s.metrics.RecordAlertTriggered()
 		if s.hub != nil {
@@ -347,10 +372,31 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 	if len(jobs) > 0 {
 		for _, job := range jobs {
 			job := job
+			s.bgMu.Lock()
+			if s.bgClosed {
+				s.bgMu.Unlock()
+				break
+			}
+			bgCtx := s.bgCtx
+			if bgCtx == nil {
+				bgCtx = context.Background()
+			}
+			s.bgWG.Add(1)
+			s.bgMu.Unlock()
 			go func() {
-				s.webhookSem <- struct{}{}
+				defer s.bgWG.Done()
+				defer func() {
+					if rec := recover(); rec != nil {
+						slog.Error("alert webhook goroutine panic", "event_id", job.evID, "panic", rec)
+					}
+				}()
+				select {
+				case s.webhookSem <- struct{}{}:
+				case <-bgCtx.Done():
+					return
+				}
 				defer func() { <-s.webhookSem }()
-				wCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+				wCtx, cancel := context.WithTimeout(bgCtx, 8*time.Second)
 				defer cancel()
 				deliv := true
 				errMsg := ""
@@ -358,7 +404,10 @@ func (s *Service) Evaluate(ctx context.Context, pf domain.PortfolioSummary, quot
 					deliv = false
 					errMsg = sanitizeWebhookErr(err)
 				}
-				uCtx, uCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				if bgCtx.Err() != nil {
+					return
+				}
+				uCtx, uCancel := context.WithTimeout(bgCtx, 5*time.Second)
 				defer uCancel()
 				if err := s.store.UpdateAlertEventDelivery(uCtx, job.evID, deliv, errMsg); err != nil {
 					slog.Warn("update alert webhook delivery failed", "event_id", job.evID, "err", err)

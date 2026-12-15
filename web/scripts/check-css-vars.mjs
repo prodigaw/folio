@@ -4,19 +4,25 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.resolve(__dirname, '..', 'src');
-const cssFile = path.join(srcDir, 'styles', 'index.css');
+const stylesDir = path.join(srcDir, 'styles');
+const styleFiles = fs
+  .readdirSync(stylesDir, { withFileTypes: true })
+  .filter((e) => e.isFile() && e.name.endsWith('.css'))
+  .map((e) => path.join(stylesDir, e.name));
 
-const cssText = fs.readFileSync(cssFile, 'utf8');
-const strippedCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
 const rootDefined = new Set();
-for (const blockMatch of strippedCss.matchAll(/(?:^|\n)\s*(?::root|@theme)\s*\{([^}]*)\}/g)) {
-  for (const propMatch of blockMatch[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
-    rootDefined.add(propMatch[1]);
-  }
-}
 const allDefined = new Set();
-for (const match of strippedCss.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
-  allDefined.add(match[1]);
+for (const cssFile of styleFiles) {
+  const cssText = fs.readFileSync(cssFile, 'utf8');
+  const strippedCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const blockMatch of strippedCss.matchAll(/(?:^|\n)[^\n{}]*(?::root(?=\s*[,{])|@theme(?=\s*\{))[^\n{}]*\{([^}]*)\}/g)) {
+    for (const propMatch of blockMatch[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+      rootDefined.add(propMatch[1]);
+    }
+  }
+  for (const match of strippedCss.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+    allDefined.add(match[1]);
+  }
 }
 
 const missing = new Map();
@@ -64,4 +70,4 @@ if (missing.size > 0 || missingInRoot.size > 0) {
   process.exit(1);
 }
 
-console.log(`CSS variable check passed: 0 undefined tokens (${rootDefined.size} base :root/@theme tokens, ${allDefined.size} total in src/styles/index.css).`);
+console.log(`CSS variable check passed: 0 undefined tokens (${rootDefined.size} base :root/@theme tokens, ${allDefined.size} total across ${styleFiles.length} file(s) in src/styles/).`);

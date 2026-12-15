@@ -91,7 +91,7 @@ describe('UI Primitives regression fixes', () => {
     expect(fuzzyMatchScore('标普500', 'VOO', '标普500 ETF', 'Vanguard S&P 500 ETF')).toBeGreaterThan(800);
   });
 
-  it('renders Total Assets (including Cash) EquityCurveChart with composition breakdown and attribution cards', () => {
+  it('renders Total Assets (including Cash) EquityCurveChart with composition breakdown and attribution cards', async () => {
     const snapshots: EquitySnapshot[] = [
       {
         granularity: 'daily',
@@ -189,7 +189,7 @@ describe('UI Primitives regression fixes', () => {
     expect(screen.getAllByText('$173,620.50').length).toBeGreaterThan(0);
     expect(screen.getAllByText('$158,200.00').length).toBeGreaterThan(0);
     expect(screen.getAllByText('$15,420.50').length).toBeGreaterThan(0);
-    expect(screen.getByText('区间高 / 低净值')).toBeInTheDocument();
+    expect(await screen.findByText('区间高 / 低净值')).toBeInTheDocument();
     expect(screen.getByText('最大回撤')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '1日' })).toHaveAttribute('title', expect.stringContaining('10 分钟'));
     expect(screen.getByRole('button', { name: '1周' })).toHaveAttribute('title', expect.stringContaining('1 小时'));

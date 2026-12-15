@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { CheckCircle2, Download, FileSpreadsheet, FileText, Sparkles, Upload, X } from 'lucide-react';
 import { api, ApiError, downloadEndpointFile } from '../../api/client';
-import { usePreferences } from '../../context/PreferencesContext';
+import { usePreferencesActions } from '../../context/PreferencesContext';
 import { useInvalidatePortfolio } from '../../hooks/useAppQueries';
 import type { CSVPreviewResponse } from '../../types/api';
 import { AlertBanner, Badge, Button, Modal, SelectPopover } from '../ui/Primitives';
@@ -18,7 +18,7 @@ const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> 
 ];
 
 export const ImportCsvModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { toast } = usePreferences();
+  const { toast } = usePreferencesActions();
   const invalidate = useInvalidatePortfolio();
   const fileRef = useRef<HTMLInputElement | null>(null);
 

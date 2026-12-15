@@ -358,16 +358,26 @@ func (s *Service) RefreshFundamentals(ctx context.Context, positions []domain.Ac
 		s.mu.Unlock()
 	}()
 
-	existing, _ := s.store.GetFundamentals(ctx)
+	symSet := make(map[string]struct{}, len(positions))
+	heldSyms := make([]string, 0, len(positions))
+	for _, p := range positions {
+		sym := strings.ToUpper(strings.TrimSpace(p.Symbol))
+		if sym == "" {
+			continue
+		}
+		if _, dup := symSet[sym]; !dup {
+			symSet[sym] = struct{}{}
+			heldSyms = append(heldSyms, sym)
+		}
+	}
+	existing, _ := s.store.GetFundamentalsBySymbols(ctx, heldSyms)
 	isFundMap := map[string]bool{}
-	symSet := map[string]struct{}{}
 	var symbols []string
 	for _, p := range positions {
 		sym := strings.ToUpper(strings.TrimSpace(p.Symbol))
 		if sym == "" {
 			continue
 		}
-		symSet[sym] = struct{}{}
 		at := strings.ToUpper(p.AssetType)
 		prev := existing[sym]
 		cat, hasCat := domain.LookupCatalogEntry(sym)

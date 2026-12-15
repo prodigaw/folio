@@ -28,6 +28,7 @@ import (
 	"folio/internal/storage/sqlite"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -67,6 +68,7 @@ type Service struct {
 	inflightIdem map[string]bool
 	acctCacheAt  time.Time
 	acctCache    []domain.TradeAccount
+	acctSF       singleflight.Group
 
 	acctLocksMu  sync.Mutex
 	acctLocks    map[string]*sync.Mutex
@@ -242,6 +244,24 @@ func (s *Service) requireEnabled() error {
 }
 
 // ListAccounts returns eligible multi-broker trading accounts with buying power, capabilities, and per-account holdings.
+func cloneTradeAccounts(in []domain.TradeAccount) []domain.TradeAccount {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]domain.TradeAccount, len(in))
+	for i, a := range in {
+		if a.Positions != nil {
+			posCopy := make(map[string]float64, len(a.Positions))
+			for k, v := range a.Positions {
+				posCopy[k] = v
+			}
+			a.Positions = posCopy
+		}
+		out[i] = a
+	}
+	return out
+}
+
 func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain.TradeAccount, error) {
 	if err := s.requireEnabled(); err != nil {
 		return nil, err
@@ -249,12 +269,46 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 
 	s.mu.Lock()
 	if !forceRefresh && len(s.acctCache) > 0 && time.Since(s.acctCacheAt) < accountCacheTTL {
-		out := append([]domain.TradeAccount(nil), s.acctCache...)
+		out := cloneTradeAccounts(s.acctCache)
 		s.mu.Unlock()
 		return out, nil
 	}
 	s.mu.Unlock()
 
+	sfKey := "accounts"
+	if forceRefresh {
+		sfKey = "accounts:force"
+	}
+	ch := s.acctSF.DoChan(sfKey, func() (any, error) {
+		if !forceRefresh {
+			s.mu.Lock()
+			if len(s.acctCache) > 0 && time.Since(s.acctCacheAt) < accountCacheTTL {
+				out := cloneTradeAccounts(s.acctCache)
+				s.mu.Unlock()
+				return out, nil
+			}
+			s.mu.Unlock()
+		}
+		baseCtx := s.bgCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		fetchCtx, cancel := context.WithTimeout(baseCtx, 20*time.Second)
+		defer cancel()
+		return s.loadTradeAccountsUncached(fetchCtx)
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return cloneTradeAccounts(res.Val.([]domain.TradeAccount)), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Service) loadTradeAccountsUncached(ctx context.Context) ([]domain.TradeAccount, error) {
 	var accounts []domain.TradeAccount
 	var partialErr error
 	mode := s.Mode()
@@ -371,7 +425,7 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 	})
 	if partialErr == nil {
 		s.mu.Lock()
-		s.acctCache = append([]domain.TradeAccount(nil), accounts...)
+		s.acctCache = cloneTradeAccounts(accounts)
 		s.acctCacheAt = time.Now()
 		s.mu.Unlock()
 	}
@@ -983,6 +1037,9 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 					Message: "模拟成交写入本地账本失败：" + fillErr.Error(),
 				}
 			}
+			if s.engine != nil {
+				s.engine.InvalidateCache()
+			}
 		} else if prevToReplace != nil {
 			if err := s.store.ReplaceTradeOrder(ctx, *prevToReplace, map[string]any{"by": idem, "new_order_id": order.OrderID}, order, idem, fp, "submitted_"+mode, map[string]any{"notional": estNotional, "broker": acct.Broker, "replace": replaceOrderID}); err != nil {
 				return SubmitResult{}, err
@@ -1222,11 +1279,23 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 		unstagedBuy := 0.0
 		prevNotional := 0.0
 		var quoteCache map[string]domain.Quote
-		quoteFor := func(sym string) float64 {
-			if quoteCache == nil && s.store != nil {
-				quoteCache, _ = s.store.GetQuotes(ctx)
+		needQuoteSyms := make([]string, 0, len(orders))
+		needSeen := make(map[string]bool, len(orders))
+		for _, o := range orders {
+			if o.Side != "BUY" || (o.CashAmount != nil && *o.CashAmount > 0) || (o.Price != nil && *o.Price > 0) || (o.StopPrice != nil && *o.StopPrice > 0) {
+				continue
 			}
-			if q, ok := quoteCache[sym]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
+			u := strings.ToUpper(strings.TrimSpace(o.Symbol))
+			if u != "" && !needSeen[u] {
+				needSeen[u] = true
+				needQuoteSyms = append(needQuoteSyms, u)
+			}
+		}
+		quoteFor := func(sym string) float64 {
+			if quoteCache == nil && s.store != nil && len(needQuoteSyms) > 0 {
+				quoteCache, _ = s.store.GetQuotesBySymbols(ctx, needQuoteSyms, false)
+			}
+			if q, ok := quoteCache[strings.ToUpper(strings.TrimSpace(sym))]; ok && q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {
 				return domain.Float64(*q.LastPrice, 4)
 			}
 			return 0
@@ -1586,14 +1655,6 @@ func (s *Service) commitMockFilledOrder(
 			}
 		}
 		return applyMockFillInTx(ctx, tx, acct, spec, fillShares, fillPrice, order.OrderID)
-	})
-}
-
-func (s *Service) applyMockFillToLedger(ctx context.Context, acct domain.TradeAccount, spec domain.OrderSpec, fillShares, fillPrice float64, orderID string) error {
-	s.mockLedgerMu.Lock()
-	defer s.mockLedgerMu.Unlock()
-	return s.store.WithTx(ctx, func(tx *sql.Tx) error {
-		return applyMockFillInTx(ctx, tx, acct, spec, fillShares, fillPrice, orderID)
 	})
 }
 

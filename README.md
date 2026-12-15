@@ -146,7 +146,7 @@ flowchart LR
     QT["Quotes Coalescer & Insights"]
     LD["HIFO / FIFO / AVG Ledger & Lab"]
     TR["Guarded Trading Engine"]
-    DB[("SQLite WAL<br/>Schema v8")]
+    DB[("SQLite WAL<br/>Schema v10")]
     API["HTTP API · SSE · /mcp · /api/ai/v1"]
   end
 
@@ -166,8 +166,8 @@ flowchart LR
 | 层级 | 技术选型 | 职责 |
 | :--- | :--- | :--- |
 | 后端 / CLI | Go 1.26 · `net/http` · `shopspring/decimal` · `gorilla/websocket` | 单静态二进制（内嵌 tzdata 与 Schema）、同步调度、风控委托、SSE、只读 MCP |
-| 存储 | SQLite（WAL）via `modernc.org/sqlite` | 28 张规范化表（Schema v8）、4 路只读连接池 + 串行写连接、券商 / 账户隔离 |
-| 前端 | React 19 · TypeScript strict · Vite 6 · Tailwind v4 · TanStack Query v5 · KLineChart v10 | Meridian 私行极简设计系统（4 套表面皮肤 × 4 套强调色）、bootstrap 预取、ETag / 预压缩、Network-First Service Worker v4.20 |
+| 存储 | SQLite（WAL）via `modernc.org/sqlite` | 28 张规范化表（Schema v10）、4 路只读连接池 + 串行写连接、增量空闲页回收、券商 / 账户隔离 |
+| 前端 | React 19 · TypeScript strict · Vite 6 · Tailwind v4 · TanStack Query v5 · KLineChart v10 | Meridian 私行极简设计系统（4 套表面皮肤 × 4 套强调色）、bootstrap 预取、ETag / 预压缩、Network-First Service Worker v4.21 |
 | 安全 | Argon2id · AES-256-GCM · TOTP · CSRF · SSRF 防护 · 分级限流 | 单用户强认证、密钥加密落盘、可吊销会话 |
 
 > [!TIP]
@@ -200,7 +200,8 @@ cp config.example.yaml config.yaml   # config.yaml 已被 .gitignore 忽略
 | Schwab | `SCHWAB_MODE` `SCHWAB_CLIENT_ID` `SCHWAB_CLIENT_SECRET` `SCHWAB_REDIRECT_URI` `SCHWAB_PROXY` |
 | IBKR | `IBKR_ENABLED` `IBKR_MODE` `IBKR_BASE_URL` `IBKR_MCP_URL` `IBKR_OAUTH_REDIRECT_URI` `IBKR_OAUTH_SCOPE` `IBKR_KEEPALIVE_SECONDS` `IBKR_ACCOUNT_IDS` `IBKR_VERIFY_SSL` `IBKR_FRACTIONAL_ENABLED` `IBKR_AUTO_CONFIRM_WARNINGS` `IBKR_FLEX_TOKEN` `IBKR_FLEX_QUERY_ID` |
 | moomoo | `MOOMOO_ENABLED` `MOOMOO_APPKEY_ID` `MOOMOO_APPKEY_PEM` `MOOMOO_GROUP` |
-| 交易与安全 | `TRADING_ENABLED` `TRADING_DRY_RUN` `TRADING_MAX_ORDER_NOTIONAL` `WEB_AUTH_USER` `WEB_AUTH_PASSWORD_HASH` `WEB_AUTH_TTL_DAYS` `WEB_STATIC_DIST_DIR` `MCP_ENABLED` `MCP_READONLY_TOKEN` |
+| 交易与安全 | `TRADING_ENABLED` `TRADING_DRY_RUN` `TRADING_MAX_ORDER_NOTIONAL` `WEB_AUTH_USER` `WEB_AUTH_PASSWORD_HASH` `WEB_AUTH_TTL_DAYS` `WEB_STATIC_DIST_DIR` `MCP_ENABLED` `MCP_READONLY_TOKEN` `FOLIO_MASTER_KEY` |
+| 可选 LLM 简报 | `AI_API_KEY` `AI_BASE_URL` `AI_MODEL`（`/lab` 诊断简报可选 OpenAI 兼容增强） |
 
 </details>
 
@@ -301,8 +302,9 @@ python scripts/deploy.py rollback-prev  # 回滚到上一版本
 │   ├── config/             # 配置加载、环境变量覆盖与运行时设置
 │   ├── domain/             # 领域模型、税务批次、绩效归因、X-Ray、模糊检索
 │   ├── httpapi/            # REST、SSE、MCP、安全中间件与集成测试
+│   ├── netx/               # 共享 HTTP/TLS 客户端池与抗 SSRF 安全拨号
 │   ├── security/           # Argon2id、TOTP、AES-GCM、CSRF、SSRF、限流
-│   └── storage/sqlite/     # Schema v7 与仓储实现
+│   └── storage/sqlite/     # Schema v10 与仓储实现
 ├── web/                    # React 前端 SPA / PWA
 ├── scripts/                # 构建、端到端验收与部署脚本
 ├── docs/                   # 架构、演进记录与归档

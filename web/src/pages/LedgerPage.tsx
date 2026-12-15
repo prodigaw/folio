@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CalendarClock,
@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
-import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
+import { useWorkspaceEditState, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import {
   useInvalidatePortfolio,
   useLedgerDividendsQuery,
@@ -73,7 +73,7 @@ export const LedgerPage: React.FC<{
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { privacy, accountScope, ledgerMethod, setLedgerMethod, toast } = usePreferences();
-  const { editMode } = useWorkspaceLayout();
+  const { editMode } = useWorkspaceEditState();
   const invalidate = useInvalidatePortfolio();
   const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
 
@@ -82,8 +82,24 @@ export const LedgerPage: React.FC<{
   const [days, setDays] = useState(0);
   const [txType, setTxType] = useState('ALL');
   const [txSymbol, setTxSymbol] = useState('');
+  const [debouncedTxSymbol, setDebouncedTxSymbol] = useState('');
   const [expandedTrade, setExpandedTrade] = useState<Record<string, boolean>>({});
   const [syncingTx, setSyncingTx] = useState(false);
+
+  useEffect(() => {
+    const trimmed = txSymbol.trim();
+    if (!trimmed) {
+      setDebouncedTxSymbol('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedTxSymbol(trimmed), 250);
+    return () => window.clearTimeout(timer);
+  }, [txSymbol]);
+
+  const scopedPositions = useMemo(
+    () => scopePortfolio(state?.portfolio, { accountScope })?.positions ?? [],
+    [state?.portfolio, accountScope]
+  );
 
   const changeTab = (next: LedgerTab) => {
     const p = new URLSearchParams(searchParams);
@@ -111,7 +127,7 @@ export const LedgerPage: React.FC<{
     error: txErrObj,
     refetch: refetchTx,
   } = useLedgerTransactionsQuery(
-    { type: txType, symbol: txSymbol, account: accountScope, days },
+    { type: txType, symbol: debouncedTxSymbol, account: accountScope, days },
     tab === 'transactions' || editMode
   );
   const {
@@ -1159,14 +1175,13 @@ export const LedgerPage: React.FC<{
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 190, lg: 250, xl: 310, auto: 184 });
-        const scopedPos = scopePortfolio(state?.portfolio, { accountScope })?.positions ?? [];
         return (
           <Card
             icon={<Coins className="h-4 w-4" />}
             title={widget.title || '近 12 个月派息现金流柱图'}
             subtitle={widget.subtitle || '按月度汇总持仓历史与预估现金派息'}
           >
-            <DividendBarChart positions={scopedPos} privacy={privacy} height={h} />
+            <DividendBarChart positions={scopedPositions} privacy={privacy} height={h} />
           </Card>
         );
       }

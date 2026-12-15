@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../api/client';
-import { usePreferences } from '../../context/PreferencesContext';
+import { usePreferencesActions } from '../../context/PreferencesContext';
 import type { MFASetupResponse, SessionInfo } from '../../types/api';
 import { fmtRelativeTime } from '../../utils/format';
 import { Badge, Button, Card, IconButton, QueryErrorPanel, Skeleton } from '../ui/Primitives';
@@ -23,7 +23,7 @@ export const MfaSecurityCard: React.FC<{
   isDemo: boolean;
 }> = ({ session, isDemo }) => {
   const qc = useQueryClient();
-  const { toast } = usePreferences();
+  const { toast } = usePreferencesActions();
 
   const canManage = !isDemo && Boolean(session?.auth_enabled);
   const { data: status, isLoading, isError, error, refetch } = useQuery({

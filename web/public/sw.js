@@ -10,7 +10,7 @@
 // - Static brand icons: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.20';
+const SHELL_CACHE = 'folio-shell-v4.21';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
 const NAV_NETWORK_TIMEOUT_MS = 1800;
@@ -79,7 +79,7 @@ function isValidHtmlResponse(res) {
   return ct.includes('text/html');
 }
 
-async function revalidateShell(req, previousHtml, preloadPromise) {
+async function revalidateShell(req, previousHtmlPromise, preloadPromise, waitUntil) {
   try {
     const reqUrl = new URL(req.url);
     const isLegacyRedirect = reqUrl.pathname === '/me' || reqUrl.pathname === '/m' || reqUrl.pathname === '/m/';
@@ -103,20 +103,33 @@ async function revalidateShell(req, previousHtml, preloadPromise) {
       return netRes;
     }
 
+    // Clone before returning immediately so navigation TTFB never blocks on Cache Storage I/O.
     const copyForCache = netRes.clone();
-    const freshHtml = await netRes.clone().text();
-    const cache = await caches.open(SHELL_CACHE);
-    await cache.put('/index.html', copyForCache);
-
-    if (previousHtml) {
-      const prevMatch = previousHtml.match(ENTRY_SCRIPT_RE);
-      const nextMatch = freshHtml.match(ENTRY_SCRIPT_RE);
-      if (prevMatch && nextMatch && prevMatch[0] !== nextMatch[0]) {
-        const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-        for (const client of clients) {
-          client.postMessage({ type: 'FOLIO_APP_UPDATED', entry: nextMatch[0] });
+    const copyForDiff = netRes.clone();
+    const persistTask = (async () => {
+      try {
+        const [cache, previousHtml, freshHtml] = await Promise.all([
+          caches.open(SHELL_CACHE),
+          previousHtmlPromise,
+          copyForDiff.text(),
+        ]);
+        await cache.put('/index.html', copyForCache);
+        if (previousHtml) {
+          const prevMatch = previousHtml.match(ENTRY_SCRIPT_RE);
+          const nextMatch = freshHtml.match(ENTRY_SCRIPT_RE);
+          if (prevMatch && nextMatch && prevMatch[0] !== nextMatch[0]) {
+            const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+            for (const client of clients) {
+              client.postMessage({ type: 'FOLIO_APP_UPDATED', entry: nextMatch[0] });
+            }
+          }
         }
+      } catch {
+        // ignore background cache write / broadcast errors
       }
+    })();
+    if (typeof waitUntil === 'function') {
+      waitUntil(persistTask);
     }
     return netRes;
   } catch {
@@ -199,23 +212,36 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     (async () => {
-      const cache = await caches.open(SHELL_CACHE);
-      const cached = await cache.match('/index.html');
-      const cachedHtml = cached ? await cached.clone().text().catch(() => '') : '';
-      const netPromise = revalidateShell(req, cachedHtml, event.preloadResponse);
+      // Kick off cache lookup and network/preload revalidation concurrently so fresh HTML
+      // returns immediately without waiting for Cache Storage disk reads or writes.
+      const cachedPromise = caches
+        .open(SHELL_CACHE)
+        .then((cache) => cache.match('/index.html'))
+        .catch(() => undefined);
+      const cachedHtmlPromise = cachedPromise.then((res) =>
+        res ? res.clone().text().catch(() => '') : ''
+      );
+      const netPromise = revalidateShell(
+        req,
+        cachedHtmlPromise,
+        event.preloadResponse,
+        (p) => event.waitUntil(p)
+      );
 
+      let timerId = null;
+      const raced = await Promise.race([
+        netPromise.then((res) => ({ kind: 'net', res })),
+        new Promise((resolve) => {
+          timerId = setTimeout(() => resolve({ kind: 'timeout', res: null }), NAV_NETWORK_TIMEOUT_MS);
+        }),
+      ]);
+      if (timerId !== null) clearTimeout(timerId);
+      if (raced.kind === 'net' && isValidHtmlResponse(raced.res)) {
+        return raced.res;
+      }
+
+      const cached = await cachedPromise;
       if (cached) {
-        let timerId = null;
-        const raced = await Promise.race([
-          netPromise.then((res) => ({ kind: 'net', res })),
-          new Promise((resolve) => {
-            timerId = setTimeout(() => resolve({ kind: 'timeout', res: null }), NAV_NETWORK_TIMEOUT_MS);
-          }),
-        ]);
-        if (timerId !== null) clearTimeout(timerId);
-        if (raced.kind === 'net' && isValidHtmlResponse(raced.res)) {
-          return raced.res;
-        }
         // Slow or offline network: paint cached shell immediately while network finishes revalidating
         event.waitUntil(netPromise.catch(() => null));
         return cached;

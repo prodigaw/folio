@@ -150,6 +150,7 @@ type Client struct {
 	tokCache    TokenSet
 	tokCacheSet bool
 	tokCacheAt  time.Time
+	tokCacheGen uint64
 }
 
 var _ broker.Adapter = (*Client)(nil)
@@ -183,7 +184,7 @@ func (c *Client) retryDelay(attempt int) time.Duration {
 func (c *Client) ID() string    { return "schwab" }
 func (c *Client) Label() string { return "Charles Schwab" }
 func (c *Client) Enabled() bool {
-	sc := c.cfgMgr.Current().Schwab
+	sc := c.cfgMgr.Snapshot().Schwab
 	return sc.Enabled && strings.EqualFold(sc.Mode, "api")
 }
 func (c *Client) Capabilities() domain.BrokerCapabilities {
@@ -191,7 +192,7 @@ func (c *Client) Capabilities() domain.BrokerCapabilities {
 }
 
 func (c *Client) Status(ctx context.Context) map[string]any {
-	sc := c.cfgMgr.Current().Schwab
+	sc := c.cfgMgr.Snapshot().Schwab
 	out := map[string]any{
 		"broker":       "schwab",
 		"label":        "Charles Schwab",
@@ -224,7 +225,7 @@ func allowInsecureTLSForURL(rawURL string, verifySSL bool) bool {
 }
 
 func (c *Client) httpClient() *http.Client {
-	scfg := c.cfgMgr.Current().Schwab
+	scfg := c.cfgMgr.Snapshot().Schwab
 	base := c.baseURL()
 	verify := scfg.VerifySSL
 	proxyStr := strings.TrimSpace(scfg.Proxy)
@@ -262,7 +263,7 @@ func (c *Client) httpClient() *http.Client {
 }
 
 func (c *Client) baseURL() string {
-	b := strings.TrimRight(strings.TrimSpace(c.cfgMgr.Current().Schwab.BaseURL), "/")
+	b := strings.TrimRight(strings.TrimSpace(c.cfgMgr.Snapshot().Schwab.BaseURL), "/")
 	if b == "" {
 		return DefaultAPIBase
 	}
@@ -270,7 +271,7 @@ func (c *Client) baseURL() string {
 }
 
 func (c *Client) BuildAuthURL(state string) string {
-	scfg := c.cfgMgr.Current().Schwab
+	scfg := c.cfgMgr.Snapshot().Schwab
 	if state == "" {
 		state = "folio-oauth"
 	}
@@ -293,6 +294,7 @@ const schwabTokenCacheTTL = 15 * time.Second
 // InvalidateTokenCache drops the short-lived in-memory decrypted token cache.
 func (c *Client) InvalidateTokenCache() {
 	c.tokCacheMu.Lock()
+	c.tokCacheGen++
 	c.tokCache = TokenSet{}
 	c.tokCacheSet = false
 	c.tokCacheAt = time.Time{}
@@ -300,13 +302,18 @@ func (c *Client) InvalidateTokenCache() {
 }
 
 func (c *Client) loadTokensUncached(ctx context.Context) (TokenSet, error) {
+	c.tokCacheMu.RLock()
+	gen := c.tokCacheGen
+	c.tokCacheMu.RUnlock()
 	enc, ok, err := c.store.LoadBrokerToken(ctx, "schwab")
 	if err != nil || !ok {
 		if err == nil && !ok {
 			c.tokCacheMu.Lock()
-			c.tokCache = TokenSet{}
-			c.tokCacheSet = true
-			c.tokCacheAt = time.Now()
+			if c.tokCacheGen == gen {
+				c.tokCache = TokenSet{}
+				c.tokCacheSet = true
+				c.tokCacheAt = time.Now()
+			}
 			c.tokCacheMu.Unlock()
 		}
 		return TokenSet{}, err
@@ -320,9 +327,11 @@ func (c *Client) loadTokensUncached(ctx context.Context) (TokenSet, error) {
 		return TokenSet{}, err
 	}
 	c.tokCacheMu.Lock()
-	c.tokCache = ts
-	c.tokCacheSet = true
-	c.tokCacheAt = time.Now()
+	if c.tokCacheGen == gen {
+		c.tokCache = ts
+		c.tokCacheSet = true
+		c.tokCacheAt = time.Now()
+	}
 	c.tokCacheMu.Unlock()
 	return ts, nil
 }
@@ -356,6 +365,7 @@ func (c *Client) SaveTokens(ctx context.Context, ts TokenSet) error {
 		return err
 	}
 	c.tokCacheMu.Lock()
+	c.tokCacheGen++
 	c.tokCache = ts
 	c.tokCacheSet = true
 	c.tokCacheAt = time.Now()

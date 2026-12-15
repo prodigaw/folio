@@ -46,7 +46,7 @@ export interface KlineToolbarProps {
   setIsFullscreen: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
-export const KlineToolbar: React.FC<KlineToolbarProps> = ({
+export const KlineToolbar: React.FC<KlineToolbarProps> = React.memo(({
   title,
   subtitle,
   klineRange,
@@ -400,4 +400,4 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = ({
         </div>
       )}
   </>
-);
+));

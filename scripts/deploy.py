@@ -10,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import os
 import shlex
@@ -358,10 +359,6 @@ def scp(local: Path, remote: str, *, proxy: str, allow_fallback: bool = True) ->
         except Exception as exc:
             errors.append(f"{cand}: {exc}")
             print(f"[WARN] Upload via {_CHANNEL_LABELS.get(cand, cand)} failed: {exc}", flush=True)
-            try:
-                ssh(f"rm -f {shlex.quote(remote)} {shlex.quote(remote + '.part')}", proxy=cand, check=False, timeout=15)
-            except Exception:
-                pass
     raise RuntimeError("All upload channels failed:\n  " + "\n  ".join(errors))
 
 
@@ -421,7 +418,7 @@ def build_linux_bundle(arch: str, tag: str) -> Path:
         raise RuntimeError("Missing web/dist/index.html — run frontend build first")
 
     out_tgz = ROOT / "build" / f"folio-v4-{tag}.tgz"
-    with tarfile.open(out_tgz, "w:gz") as tf:
+    with tarfile.open(out_tgz, "w:gz", compresslevel=6) as tf:
         info = tf.gettarinfo(str(bin_path), arcname="folio")
         info.mode = 0o755
         with open(bin_path, "rb") as f:
@@ -443,27 +440,66 @@ def cmd_deploy(args) -> int:
     arch = ssh("uname -m", proxy=proxy).stdout.strip()
     print(f"[INFO] Remote architecture: {arch}")
 
-    # 2. Run local frontend & backend test/build gates
+    # 2. Run local frontend & backend test/build gates (in parallel)
     npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
     if not args.skip_tests:
-        print("[INFO] Running frontend lint, CSS check, tests, and production build...")
-        for script_name in ("lint", "check:css", "test", "build"):
-            rf = subprocess.run([npm_cmd, "run", script_name], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-            if rf.returncode != 0:
-                raise RuntimeError(f"Frontend npm run {script_name} failed:\n{rf.stdout}\n{rf.stderr}")
-        print("[ OK ] Frontend lint + check:css + tests + typecheck/build passed")
+        def _run_frontend_gates() -> None:
+            for script_name in ("lint", "check:css", "test", "build"):
+                rf = subprocess.run(
+                    [npm_cmd, "run", script_name],
+                    cwd=ROOT / "web",
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=300,
+                )
+                if rf.returncode != 0:
+                    raise RuntimeError(f"Frontend npm run {script_name} failed:\n{rf.stdout}\n{rf.stderr}")
+            print("[ OK ] Frontend lint + check:css + tests + typecheck/build passed", flush=True)
 
-        print("[INFO] Running gofmt, Go vet & backend tests...")
-        rfmt = subprocess.run(["gofmt", "-l", "cmd", "internal"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        if rfmt.returncode != 0 or rfmt.stdout.strip():
-            raise RuntimeError(f"Unformatted Go files:\n{rfmt.stdout}\n{rfmt.stderr}")
-        rv = subprocess.run(["go", "vet", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        if rv.returncode != 0:
-            raise RuntimeError(f"go vet failed:\n{rv.stdout}\n{rv.stderr}")
-        r = subprocess.run(["go", "test", "./..."], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        if r.returncode != 0:
-            raise RuntimeError(f"Go tests failed:\n{r.stdout}\n{r.stderr}")
-        print("[ OK ] All gofmt, Go vet & tests passed")
+        def _run_backend_gates() -> None:
+            rfmt = subprocess.run(
+                ["gofmt", "-l", "cmd", "internal"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if rfmt.returncode != 0 or rfmt.stdout.strip():
+                raise RuntimeError(f"Unformatted Go files:\n{rfmt.stdout}\n{rfmt.stderr}")
+            rv = subprocess.run(
+                ["go", "vet", "./..."],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+            )
+            if rv.returncode != 0:
+                raise RuntimeError(f"go vet failed:\n{rv.stdout}\n{rv.stderr}")
+            rt = subprocess.run(
+                ["go", "test", "./..."],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
+            )
+            if rt.returncode != 0:
+                raise RuntimeError(f"Go tests failed:\n{rt.stdout}\n{rt.stderr}")
+            print("[ OK ] All gofmt, Go vet & tests passed", flush=True)
+
+        print("[INFO] Running frontend & backend verification gates concurrently...", flush=True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            fe_fut = pool.submit(_run_frontend_gates)
+            be_fut = pool.submit(_run_backend_gates)
+            fe_fut.result()
+            be_fut.result()
     elif not args.skip_build:
         print("[INFO] --skip-tests set; rebuilding frontend production bundle to prevent stale web/dist...")
         rf = subprocess.run([npm_cmd, "run", "build"], cwd=ROOT / "web", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
@@ -489,7 +525,12 @@ export LEGACY={q_legacy}
 export TAG={q_tag}
 export TGZ={q_tgz}
 sudo mkdir -p "$DIR/releases/$TAG" "$DIR/data/downloads" "$DIR/backups"
-sudo chown -R $(id -un):$(id -gn) "$DIR"
+if [ "$(stat -c %U "$DIR" 2>/dev/null || true)" != "$(id -un)" ]; then
+  sudo chown -R $(id -un):$(id -gn) "$DIR"
+else
+  sudo chown $(id -un):$(id -gn) "$DIR" "$DIR/releases" "$DIR/data" "$DIR/data/downloads" "$DIR/backups"
+  sudo chown -R $(id -un):$(id -gn) "$DIR/releases/$TAG"
+fi
 
 # 0. Record current release before making any changes (for atomic rollback)
 PREV_RELEASE="$(readlink -f "$DIR/current" 2>/dev/null || true)"
@@ -733,13 +774,12 @@ fi
 echo "$TAG" > "$DIR/VERSION"
 echo "[ OK ] Folio Workstation v4 (folio-v3.service) is LIVE and HEALTHY on 127.0.0.1:8787"
 
-# 10. Prune old releases & DB backups to prevent VPS disk exhaustion
+# 10. Prune old releases, failed releases & DB backups to prevent VPS disk exhaustion
 ls -1dt "$DIR"/releases/* 2>/dev/null | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
+ls -1dt "$DIR"/failed-releases/* 2>/dev/null | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
 ls -1t "$DIR"/backups/folio-db-pre-*.db 2>/dev/null | tail -n +{KEEP_BACKUPS + 1} | xargs -r rm -f || true
-echo "[ OK ] Retained latest {KEEP_RELEASES} releases & {KEEP_BACKUPS} DB backups"
+echo "[ OK ] Retained latest {KEEP_RELEASES} releases/failed-releases & {KEEP_BACKUPS} DB backups"
 set +eo pipefail
-echo "--- DOCTOR ---"
-"$DIR/current/folio" doctor --config "$DIR/config.yaml"
 echo "--- LOCAL VERIFY ---"
 echo "HEALTH=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/health)"
 echo "SESSION=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:8787/api/v1/auth/session)"
@@ -753,6 +793,8 @@ echo "WATCHLIST=$(curl -s --connect-timeout 3 --max-time 10 http://127.0.0.1:878
 echo "DOWNLOAD_STATUS=$(curl -s --connect-timeout 3 --max-time 10 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8787/static/download/latest.json)"
 echo "SSE_LOCAL_FIRST=$(curl -sN --max-time 3 http://127.0.0.1:8787/api/v1/stream 2>/dev/null | head -n 4 | tr '\\n' ' ')"
 echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/dev/null || echo ?)"
+echo "--- DOCTOR ---"
+"$DIR/current/folio" doctor --config "$DIR/config.yaml"
 """
 
     r = ssh(setup_script, proxy=proxy, check=False, timeout=240)
@@ -826,13 +868,21 @@ echo "MEM_RSS=$(ps -o rss= -p $(systemctl show -p MainPID --value folio-v3) 2>/d
             pub_failures.append(f"ssh_rc={pub.returncode}")
         if kv.get("PUB_COCKPIT") != "200":
             pub_failures.append(f"PUB_COCKPIT={kv.get('PUB_COCKPIT')!r} (expected '200')")
+        if kv.get("PUB_SEC_TXT") != "200":
+            pub_failures.append(f"PUB_SEC_TXT={kv.get('PUB_SEC_TXT')!r} (expected '200')")
         if '"ok":true' not in kv.get("PUB_HEALTH", ""):
             pub_failures.append(f"PUB_HEALTH missing '\"ok\":true': {kv.get('PUB_HEALTH')!r}")
+        if '"ok":true' not in kv.get("PUB_SESSION", ""):
+            pub_failures.append(f"PUB_SESSION missing '\"ok\":true': {kv.get('PUB_SESSION')!r}")
         if kv.get("PUB_UNUSUAL") != "404":
             pub_failures.append(f"PUB_UNUSUAL={kv.get('PUB_UNUSUAL')!r} (expected '404')")
+        if '"ok":' not in kv.get("PUB_BENCH", ""):
+            pub_failures.append(f"PUB_BENCH invalid API JSON: {kv.get('PUB_BENCH')!r}")
+        if kv.get("PUB_DOWNLOAD") not in ("200", "404"):
+            pub_failures.append(f"PUB_DOWNLOAD={kv.get('PUB_DOWNLOAD')!r} (expected '200' or '404')")
         if not pub_failures:
             print(out_text)
-            print("[ OK ] Public HTTPS verification passed (cockpit=200, health=ok, unusual=404)", flush=True)
+            print("[ OK ] Public HTTPS verification passed (cockpit=200, security.txt=200, health=ok, session=ok, unusual=404)", flush=True)
             return 0
         if attempt < 3:
             print(f"[WARN] Public HTTPS check attempt {attempt}/3 failed ({'; '.join(pub_failures)}); retrying in 3s...", flush=True)

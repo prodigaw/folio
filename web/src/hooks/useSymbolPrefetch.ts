@@ -1,7 +1,5 @@
 import { useCallback, useContext, useMemo } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
-import { usePreferences } from '../context/PreferencesContext';
-import type { SessionInfo } from '../types/api';
 import {
   cancelSymbolHoverPrefetch,
   isConstrainedNetwork,
@@ -16,25 +14,22 @@ import {
  */
 export function useSymbolPrefetch(enabled = true, canTrade = false) {
   const qc = useContext(QueryClientContext);
-  const { klineRange, klineExtendedHours } = usePreferences();
 
   const ctx = useMemo<RoutePrefetchContext | null>(() => {
     if (!qc || !enabled || isConstrainedNetwork()) return null;
-    const sess = qc.getQueryData<SessionInfo>(['session']);
+    // Deliberately omit `isDemo`, `klineRange`, and `klineExtendedHours` so routePrefetch always
+    // reads fresh session & K-line preferences at prefetch time without subscribing callers to context churn.
     return {
       qc,
       enabled,
-      isDemo: Boolean(sess?.is_demo),
       accountScope: 'ALL',
       curveRange: '1m',
       benchmark: '',
       ledgerMethod: 'hifo',
-      klineRange,
-      klineExtendedHours,
       canTrade,
       defaultSymbol: 'NVDA',
     };
-  }, [qc, enabled, klineRange, klineExtendedHours, canTrade]);
+  }, [qc, enabled, canTrade]);
 
   const getPrefetchHandlers = useCallback(
     (symbol: string) => ({

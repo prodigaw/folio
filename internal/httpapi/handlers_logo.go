@@ -419,6 +419,12 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 		if data, ct, etag, ok := s.logos.getRAM(ramKey); ok {
 			return data, ct, etag, true, false
 		}
+		s.logos.mu.Lock()
+		missAt, isMiss := s.logos.misses[sym]
+		s.logos.mu.Unlock()
+		if isMiss && time.Since(missAt) < logoMissTTL {
+			return nil, "", "", false, false
+		}
 	}
 	if data, ct, ok := readCachedLogo(cacheDir, sym); ok {
 		etag := computeLogoETag(data)
@@ -460,79 +466,90 @@ func (s *Server) resolveLogo(ctx context.Context, sym string, allowUpstream bool
 	lp.inflight[sym] = call
 	lp.mu.Unlock()
 
-	acquired := false
-	if lp.fetchSem != nil {
-		select {
-		case lp.fetchSem <- struct{}{}:
-			acquired = true
-		case <-ctx.Done():
-		}
-	} else {
-		acquired = true
-	}
-
-	var data []byte
-	var ct, ext, etag string
-	var ok bool
-	if acquired {
+	// Decouple upstream fetch & semaphore wait from caller 1's request context so
+	// an aborted tab/prefetch never poisons waiting siblings with a cached 404.
+	runFetch := func(parentCtx context.Context) {
+		var data []byte
+		var ct, ext, etag string
+		var ok bool
+		acquired := false
 		if lp.fetchSem != nil {
-			defer func() { <-lp.fetchSem }()
-		}
-		parentCtx := s.bgCtx
-		if parentCtx == nil {
-			parentCtx = context.Background()
-		}
-		fetchCtx, cancel := context.WithTimeout(parentCtx, logoFetchTimeout*time.Duration(len(lp.sources)+1))
-		data, ct, ext, ok = lp.fetchUpstream(fetchCtx, sym)
-		cancel()
-		if ok {
-			etag = computeLogoETag(data)
-			writeCachedLogo(cacheDir, sym, ext, data)
-			lp.putRAM(ramKey, data, ct, etag)
-			if lp.writes.Add(1)%logoPruneInterval == 0 && lp.pruning.CompareAndSwap(false, true) {
-				s.goBackground("logo-cache-prune", func(context.Context) {
-					defer lp.pruning.Store(false)
-					pruneLogoCache(cacheDir, logoDiskMaxFiles, logoDiskMaxBytes)
-				})
+			select {
+			case lp.fetchSem <- struct{}{}:
+				acquired = true
+			case <-parentCtx.Done():
 			}
+		} else {
+			acquired = true
 		}
-	}
-
-	lp.mu.Lock()
-	call.data = data
-	call.ct = ct
-	call.etag = etag
-	call.ok = ok
-	if ok {
-		delete(lp.misses, sym)
-	} else if acquired {
-		now := time.Now()
-		for k, ts := range lp.misses {
-			if now.Sub(ts) >= logoMissTTL {
-				delete(lp.misses, k)
+		if acquired {
+			if lp.fetchSem != nil {
+				defer func() { <-lp.fetchSem }()
 			}
-		}
-		for len(lp.misses) >= logoMaxMissCache {
-			var oldestKey string
-			var oldestAt time.Time
-			for k, ts := range lp.misses {
-				if oldestKey == "" || ts.Before(oldestAt) {
-					oldestKey = k
-					oldestAt = ts
+			fetchCtx, cancel := context.WithTimeout(parentCtx, logoFetchTimeout*time.Duration(len(lp.sources)+1))
+			data, ct, ext, ok = lp.fetchUpstream(fetchCtx, sym)
+			cancel()
+			if ok {
+				etag = computeLogoETag(data)
+				writeCachedLogo(cacheDir, sym, ext, data)
+				lp.putRAM(ramKey, data, ct, etag)
+				if lp.writes.Add(1)%logoPruneInterval == 0 && lp.pruning.CompareAndSwap(false, true) {
+					s.goBackground("logo-cache-prune", func(context.Context) {
+						defer lp.pruning.Store(false)
+						pruneLogoCache(cacheDir, logoDiskMaxFiles, logoDiskMaxBytes)
+					})
 				}
 			}
-			if oldestKey == "" {
-				break
-			}
-			delete(lp.misses, oldestKey)
 		}
-		lp.misses[sym] = now
+		lp.mu.Lock()
+		call.data = data
+		call.ct = ct
+		call.etag = etag
+		call.ok = ok
+		if ok {
+			delete(lp.misses, sym)
+		} else if acquired && parentCtx.Err() == nil {
+			now := time.Now()
+			for k, ts := range lp.misses {
+				if now.Sub(ts) >= logoMissTTL {
+					delete(lp.misses, k)
+				}
+			}
+			for len(lp.misses) >= logoMaxMissCache {
+				var oldestKey string
+				var oldestAt time.Time
+				for k, ts := range lp.misses {
+					if oldestKey == "" || ts.Before(oldestAt) {
+						oldestKey = k
+						oldestAt = ts
+					}
+				}
+				if oldestKey == "" {
+					break
+				}
+				delete(lp.misses, oldestKey)
+			}
+			lp.misses[sym] = now
+		}
+		delete(lp.inflight, sym)
+		close(call.done)
+		lp.mu.Unlock()
 	}
-	delete(lp.inflight, sym)
-	close(call.done)
-	lp.mu.Unlock()
 
-	return data, ct, etag, ok, false
+	if !s.goBackground("logo-fetch", runFetch) {
+		lp.mu.Lock()
+		delete(lp.inflight, sym)
+		close(call.done)
+		lp.mu.Unlock()
+		return nil, "", "", false, false
+	}
+
+	select {
+	case <-call.done:
+		return call.data, call.ct, call.etag, call.ok, false
+	case <-ctx.Done():
+		return nil, "", "", false, false
+	}
 }
 
 func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
@@ -542,9 +559,10 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := GetIdentity(r)
+	isPublicCatalog := (s.demoSvc != nil && s.demoSvc.SymbolAllowedInDemo(sym)) || domain.IsKnownCatalogSymbol(sym)
 	allowUpstream := true
 	if id.IsDemo {
-		allowUpstream = (s.demoSvc != nil && s.demoSvc.SymbolAllowedInDemo(sym)) || domain.IsKnownCatalogSymbol(sym)
+		allowUpstream = isPublicCatalog
 		if !allowUpstream {
 			// Prevent demo visitors from probing owner-cached private symbols on disk.
 			w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -553,6 +571,7 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	privateCache := id.AuthEnabled && !isPublicCatalog
 	ip := ""
 	if s.authSvc != nil {
 		ip = s.authSvc.ClientIP(r)
@@ -565,7 +584,12 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found || len(data) == 0 {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		if privateCache {
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+			w.Header().Add("Vary", "Cookie")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -574,7 +598,13 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 		etag = computeLogoETag(data)
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+	if privateCache {
+		// Non-catalog owner symbols must never be cached in shared CDN/proxy caches.
+		w.Header().Set("Cache-Control", "private, max-age=604800")
+		w.Header().Add("Vary", "Cookie")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 

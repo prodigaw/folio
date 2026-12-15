@@ -400,9 +400,24 @@ html[data-theme="dark"][data-updown="cn"] {
     background-repeat: no-repeat;
   }
 
+  /* Use a fixed GPU-composited backdrop layer on desktop instead of body { background-attachment: fixed }
+     so Chromium/WebKit preserves fast compositor-thread scrolling across long tables. */
   @media (min-width: 768px) {
     body {
-      background-attachment: fixed;
+      background-image: none;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-image:
+        radial-gradient(1100px 440px at 12% -12%, var(--bg-glow), transparent 68%),
+        radial-gradient(840px 380px at 96% -8%, var(--bg-glow), transparent 65%);
+      background-repeat: no-repeat;
+      transform: translateZ(0);
     }
   }
 

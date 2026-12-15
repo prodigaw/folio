@@ -317,12 +317,14 @@ export function computeCrosshairPctFromLatest(
   };
 }
 
+import { DRAWINGS_LS_PREFIX, clearPersistedDrawings } from '../../utils/sessionCleanup';
+export { clearPersistedDrawings };
+
 export interface PersistedDrawing {
   name: string;
   points: Array<{ timestamp?: number; value?: number }>;
 }
 
-const DRAWINGS_LS_PREFIX = 'folio.klineDrawings.v1.';
 const ALLOWED_DRAWING_TOOLS = new Set(DRAWING_TOOLS.map((t) => t.id));
 
 function isValidDrawingPoint(pt: unknown): pt is { timestamp?: number; value?: number } {
@@ -383,24 +385,6 @@ export function savePersistedDrawings(symbol: string, drawings: PersistedDrawing
     }
   } catch {
     // ignore storage quota errors
-  }
-}
-
-export function clearPersistedDrawings() {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    const toRemove: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith(DRAWINGS_LS_PREFIX)) {
-        toRemove.push(k);
-      }
-    }
-    for (const k of toRemove) {
-      localStorage.removeItem(k);
-    }
-  } catch {
-    // ignore storage errors
   }
 }
 

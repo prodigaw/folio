@@ -15,8 +15,8 @@ import {
   Zap,
 } from 'lucide-react';
 import type { StateResponse } from '../../types/api';
-import { usePreferences } from '../../context/PreferencesContext';
-import { useWorkspaceLayout, type PageKey, type WidgetInstance } from '../../context/WorkspaceLayoutContext';
+import { usePreferences, usePreferencesActions } from '../../context/PreferencesContext';
+import { useWorkspaceLayoutActions, type PageKey, type WidgetInstance } from '../../context/WorkspaceLayoutContext';
 import { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
 import { fmtMoney, fmtPct, fmtPrice } from '../../utils/format';
 import { isValidTickerSyntax } from '../../utils/fuzzySearch';
@@ -89,8 +89,8 @@ const CustomWatchlistWidget: React.FC<{
   onOpenTrade?: (draft?: TradeDraft) => void;
 }> = ({ page, widget, state, canTrade, onQuickPeek, onOpenTrade }) => {
   const navigate = useNavigate();
-  const { toast } = usePreferences();
-  const { updateWidget } = useWorkspaceLayout();
+  const { toast } = usePreferencesActions();
+  const { updateWidget } = useWorkspaceLayoutActions();
   const { getPrefetchHandlers } = useSymbolPrefetch(true, canTrade);
   const [input, setInput] = useState('');
 
@@ -256,7 +256,7 @@ const CustomChecklistWidget: React.FC<{
   page: PageKey;
   widget: WidgetInstance;
 }> = ({ page, widget }) => {
-  const { updateWidget } = useWorkspaceLayout();
+  const { updateWidget } = useWorkspaceLayoutActions();
   const [newText, setNewText] = useState('');
 
   const items = useMemo<ChecklistItem[]>(() => {
@@ -416,7 +416,7 @@ const CustomMemoWidget: React.FC<{
   page: PageKey;
   widget: WidgetInstance;
 }> = ({ page, widget }) => {
-  const { updateWidget } = useWorkspaceLayout();
+  const { updateWidget } = useWorkspaceLayoutActions();
   const stored = typeof widget.config?.content === 'string' ? widget.config.content : '';
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(stored);
@@ -584,7 +584,7 @@ const CustomShortcutsWidget: React.FC<{
   onSync?: () => void;
 }> = ({ widget, canTrade, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
-  const { togglePrivacy, cycleTheme, toast } = usePreferences();
+  const { togglePrivacy, cycleTheme, toast } = usePreferencesActions();
 
   const links = useMemo<ShortcutLink[]>(() => {
     const raw = widget.config?.links;

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"folio/internal/app/demo"
@@ -16,12 +17,35 @@ import (
 	"folio/internal/storage/sqlite"
 )
 
+var (
+	divK1Syms = map[string]bool{
+		"EPD": true, "ET": true, "MPLX": true, "PAA": true, "USO": true, "UNG": true, "UVXY": true,
+		"WES": true, "SUN": true, "CQP": true, "BIP": true, "BEP": true, "DBC": true, "DBA": true,
+		"DBB": true, "UUP": true, "SVXY": true, "VIXY": true, "BOIL": true, "KOLD": true, "AGQ": true, "UGL": true,
+	}
+	divForeignDomiciledSyms = map[string]bool{"VWRA": true, "CSPX": true, "VUAA": true, "VWCE": true, "EIMI": true, "IUIT": true, "SGLN": true}
+	divUSIntlETFSyms        = map[string]bool{
+		"EWS": true, "EWJ": true, "EWG": true, "EUFN": true, "VXUS": true, "VEA": true, "VWO": true,
+		"EFA": true, "EEM": true, "VYMI": true, "INDA": true, "MCHI": true, "FXI": true, "KWEB": true,
+	}
+	divADRSyms = map[string]bool{
+		"TSM": true, "ASML": true, "BABA": true, "PDD": true, "JD": true, "BIDU": true, "NTES": true,
+		"NIO": true, "LI": true, "XPEV": true, "NVO": true, "SE": true, "GRAB": true, "ZTO": true,
+		"TCOM": true, "TME": true, "BEKE": true, "VIPS": true, "MNSO": true, "HSAI": true, "FUTU": true,
+		"AZN": true, "ARM": true, "SAP": true, "SONY": true, "TM": true,
+		"HSBC": true, "RY": true, "TD": true, "BP": true, "SHEL": true, "UL": true, "WB": true,
+		"IQ": true, "EDU": true, "TAL": true, "YUMC": true, "ONC": true, "ZLAB": true, "HTHT": true,
+		"QFIN": true, "FINV": true, "YMM": true, "BZ": true,
+	}
+)
+
 type Service struct {
 	cfgMgr           *config.Manager
 	store            *sqlite.Store
 	clock            *domain.MarketClock
 	registry         *broker.Registry
-	backfillOnce     sync.Once
+	backfillMu       sync.Mutex
+	backfillDone     atomic.Bool
 	symResMu         sync.RWMutex
 	symIdx           *symbolNameIndex
 	symIdxAt         time.Time
@@ -91,8 +115,9 @@ func (s *Service) SyncTransactions(ctx context.Context, days int) map[string]any
 		}
 	}
 	s.invalidateSymbolResolverCache()
-	s.backfillEmptySymbols(ctx, true)
-	s.backfillOnce.Do(func() {})
+	if s.backfillEmptySymbols(ctx, true) && ctx.Err() == nil {
+		s.backfillDone.Store(true)
+	}
 
 	return map[string]any{
 		"ok":     len(errs) == 0,
@@ -532,25 +557,10 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 	upcoming := make([]domain.UpcomingDividendItem, 0)
 	proj45D := 0.0
 
-	k1Syms := map[string]bool{
-		"EPD": true, "ET": true, "MPLX": true, "PAA": true, "USO": true, "UNG": true, "UVXY": true,
-		"WES": true, "SUN": true, "CQP": true, "BIP": true, "BEP": true, "DBC": true, "DBA": true,
-		"DBB": true, "UUP": true, "SVXY": true, "VIXY": true, "BOIL": true, "KOLD": true, "AGQ": true, "UGL": true,
-	}
-	foreignDomiciledSyms := map[string]bool{"VWRA": true, "CSPX": true, "VUAA": true, "VWCE": true, "EIMI": true, "IUIT": true, "SGLN": true}
-	usIntlETFSyms := map[string]bool{
-		"EWS": true, "EWJ": true, "EWG": true, "EUFN": true, "VXUS": true, "VEA": true, "VWO": true,
-		"EFA": true, "EEM": true, "VYMI": true, "INDA": true, "MCHI": true, "FXI": true, "KWEB": true,
-	}
-	adrSyms := map[string]bool{
-		"TSM": true, "ASML": true, "BABA": true, "PDD": true, "JD": true, "BIDU": true, "NTES": true,
-		"NIO": true, "LI": true, "XPEV": true, "NVO": true, "SE": true, "GRAB": true, "ZTO": true,
-		"TCOM": true, "TME": true, "BEKE": true, "VIPS": true, "MNSO": true, "HSAI": true, "FUTU": true,
-		"AZN": true, "ARM": true, "SAP": true, "SONY": true, "TM": true,
-		"HSBC": true, "RY": true, "TD": true, "BP": true, "SHEL": true, "UL": true, "WB": true,
-		"IQ": true, "EDU": true, "TAL": true, "YUMC": true, "ONC": true, "ZLAB": true, "HTHT": true,
-		"QFIN": true, "FINV": true, "YMM": true, "BZ": true,
-	}
+	k1Syms := divK1Syms
+	foreignDomiciledSyms := divForeignDomiciledSyms
+	usIntlETFSyms := divUSIntlETFSyms
+	adrSyms := divADRSyms
 	var k1Hits, foreignHits, usIntlETFHits, adrHits []string
 	adrFeeTotal := 0.0
 	cutoff365 := nowET.AddDate(0, 0, -365).Format("2006-01-02")

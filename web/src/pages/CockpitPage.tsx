@@ -1043,7 +1043,7 @@ export const CockpitPage: React.FC<{
                       {topList.map((p, rowIdx) => (
                         <tr
                           key={p.symbol}
-                          ref={(el) => topHoldingsKb.registerRowRef(p.symbol, el)}
+                          ref={topHoldingsKb.getRowRef(p.symbol)}
                           data-kb-focused={topHoldingsKb.activeKey === p.symbol ? 'true' : undefined}
                           {...getPrefetchHandlers(p.symbol)}
                           onClick={() => {

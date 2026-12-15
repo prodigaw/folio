@@ -86,12 +86,21 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 		return false
 	}
 
-	enabled, staticConfigured := s.aiHasAuthEnabled(r.Context())
-	if !enabled {
-		if isMCP {
-			return fail(http.StatusNotFound, -32004, "ai_disabled", "MCP endpoint is disabled")
+	cfg := s.cfgMgr.Snapshot().MCP
+	staticConfigured := cfg.Enabled && strings.TrimSpace(cfg.ReadOnlyToken) != ""
+
+	// Fast path when a Bearer token is presented: verify static token or DB token hash directly
+	// to avoid an extra CountActiveAITokens SQLite query on every authenticated AI/MCP request.
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	hasBearer := len(authz) >= 8 && strings.EqualFold(authz[:7], "Bearer ")
+	if !hasBearer {
+		enabled, _ := s.aiHasAuthEnabled(r.Context())
+		if !enabled {
+			if isMCP {
+				return fail(http.StatusNotFound, -32004, "ai_disabled", "MCP endpoint is disabled")
+			}
+			return fail(http.StatusNotFound, -32004, "ai_disabled", "AI 只读接口尚未启用：请先在工作台「AI 开放接口」页面创建只读访问密钥")
 		}
-		return fail(http.StatusNotFound, -32004, "ai_disabled", "AI 只读接口尚未启用：请先在工作台「AI 开放接口」页面创建只读访问密钥")
 	}
 
 	ip := s.authSvc.ClientIP(r)
@@ -118,21 +127,28 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 		}
 	}()
 
-	authz := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authz) < 8 || !strings.EqualFold(authz[:7], "Bearer ") {
+	if !hasBearer {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="folio-ai"`)
 		return fail(http.StatusUnauthorized, -32001, "missing_token", "Missing or invalid Bearer token")
 	}
 
 	got := strings.TrimSpace(authz[7:])
 	if got == "" || len(got) > 512 {
+		if !staticConfigured {
+			if enabled, _ := s.aiHasAuthEnabled(r.Context()); !enabled {
+				authFailed = false
+				if isMCP {
+					return fail(http.StatusNotFound, -32004, "ai_disabled", "MCP endpoint is disabled")
+				}
+				return fail(http.StatusNotFound, -32004, "ai_disabled", "AI 只读接口尚未启用：请先在工作台「AI 开放接口」页面创建只读访问密钥")
+			}
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="folio-ai", error="invalid_token"`)
 		return fail(http.StatusUnauthorized, -32001, "invalid_token", "Invalid read-only AI token")
 	}
 
 	// 1. Check static config.yaml MCP token (constant-time SHA-256 comparison)
 	if staticConfigured {
-		cfg := s.cfgMgr.Snapshot().MCP
 		gotHash := sha256.Sum256([]byte(got))
 		wantHash := sha256.Sum256([]byte(cfg.ReadOnlyToken))
 		if subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) == 1 {
@@ -154,6 +170,15 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 			}
 			s.touchAITokenThrottled(rec.ID)
 			return true
+		}
+		if !staticConfigured {
+			if n, err := s.store.CountActiveAITokens(r.Context()); err == nil && n == 0 {
+				authFailed = false
+				if isMCP {
+					return fail(http.StatusNotFound, -32004, "ai_disabled", "MCP endpoint is disabled")
+				}
+				return fail(http.StatusNotFound, -32004, "ai_disabled", "AI 只读接口尚未启用：请先在工作台「AI 开放接口」页面创建只读访问密钥")
+			}
 		}
 	}
 

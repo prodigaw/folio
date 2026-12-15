@@ -24,7 +24,7 @@ func ApplySecurityHeadersForRequest(w http.ResponseWriter, r *http.Request, trus
 	h.Set("X-Robots-Tag", "noindex, nofollow")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	csp := "default-src 'self'; " +
-		"script-src 'self' 'sha256-pUTlctyUjB/Oywb7J/d9RbjAlKe5o1yib3cB7uTJ168=' https://static.cloudflareinsights.com; " +
+		"script-src 'self' 'sha256-CyhAxHH15/dHLS6fO39bjoDrQ1Xt5neQoCczRNnrqCo=' https://static.cloudflareinsights.com; " +
 		"style-src 'self' 'unsafe-inline'; " +
 		"img-src 'self' data: blob:; " +
 		"font-src 'self' data:; " +

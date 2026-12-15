@@ -1,18 +1,27 @@
-import React, { useMemo } from 'react';
+import React, { Suspense, lazy, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Bell, Bot, Flame, Scale, Scissors, Sparkles } from 'lucide-react';
 import { usePreferences } from '../context/PreferencesContext';
 import { useAlertsQuery } from '../hooks/useAppQueries';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import { TaxHarvestPanel } from '../components/tax/TaxHarvestPanel';
-import { LabRebalancePanel } from '../components/lab/LabRebalancePanel';
-import { LabStressPanel } from '../components/lab/LabStressPanel';
-import { LabAlertsPanel } from '../components/lab/LabAlertsPanel';
-import { LabCopilotPanel } from '../components/lab/LabCopilotPanel';
 import type { AggregatedPosition, StateResponse } from '../types/api';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { scopePortfolio } from '../utils/portfolioScope';
-import { Badge, PageHeaderCard } from '../components/ui/Primitives';
+import { Badge, PageHeaderCard, Skeleton } from '../components/ui/Primitives';
+
+const LabRebalancePanel = lazy(() =>
+  import('../components/lab/LabRebalancePanel').then((m) => ({ default: m.LabRebalancePanel }))
+);
+const LabStressPanel = lazy(() =>
+  import('../components/lab/LabStressPanel').then((m) => ({ default: m.LabStressPanel }))
+);
+const LabAlertsPanel = lazy(() =>
+  import('../components/lab/LabAlertsPanel').then((m) => ({ default: m.LabAlertsPanel }))
+);
+const LabCopilotPanel = lazy(() =>
+  import('../components/lab/LabCopilotPanel').then((m) => ({ default: m.LabCopilotPanel }))
+);
 
 type LabTab = 'harvest' | 'rebalance' | 'stress' | 'alerts' | 'copilot';
 const LAB_TABS: LabTab[] = ['harvest', 'rebalance', 'stress', 'alerts', 'copilot'];
@@ -101,35 +110,44 @@ export const LabPage: React.FC<{
         />
       )}
 
-      {tab === 'rebalance' && (
-        <LabRebalancePanel
-          positions={positions}
-          totalAssets={totalAssets}
-          currentCashPct={currentCashPct}
-          accountScope={accountScope}
-          canTrade={canTrade}
-          onOpenTrade={onOpenTrade}
-          getPrefetchHandlers={getPrefetchHandlers}
-        />
-      )}
+      <Suspense
+        fallback={
+          <div className="space-y-3" aria-busy="true">
+            <Skeleton className="h-36 rounded-[var(--radius-card)]" />
+            <Skeleton className="h-44 rounded-[var(--radius-card)]" />
+          </div>
+        }
+      >
+        {tab === 'rebalance' && (
+          <LabRebalancePanel
+            positions={positions}
+            totalAssets={totalAssets}
+            currentCashPct={currentCashPct}
+            accountScope={accountScope}
+            canTrade={canTrade}
+            onOpenTrade={onOpenTrade}
+            getPrefetchHandlers={getPrefetchHandlers}
+          />
+        )}
 
-      {tab === 'stress' && <LabStressPanel accountScope={accountScope} enabled={tab === 'stress'} />}
+        {tab === 'stress' && <LabStressPanel accountScope={accountScope} enabled={tab === 'stress'} />}
 
-      {tab === 'alerts' && (
-        <LabAlertsPanel
-          positions={positions}
-          isDemo={isDemo}
-          alertsData={alertsData}
-          alertsLoading={alertsLoading}
-          alertsError={alertsError}
-          alertsErrObj={alertsErrObj}
-          refetchAlerts={refetchAlerts}
-        />
-      )}
+        {tab === 'alerts' && (
+          <LabAlertsPanel
+            positions={positions}
+            isDemo={isDemo}
+            alertsData={alertsData}
+            alertsLoading={alertsLoading}
+            alertsError={alertsError}
+            alertsErrObj={alertsErrObj}
+            refetchAlerts={refetchAlerts}
+          />
+        )}
 
-      {tab === 'copilot' && (
-        <LabCopilotPanel positions={positions} accountScope={accountScope} enabled={tab === 'copilot'} />
-      )}
+        {tab === 'copilot' && (
+          <LabCopilotPanel positions={positions} accountScope={accountScope} enabled={tab === 'copilot'} />
+        )}
+      </Suspense>
     </div>
   );
 };

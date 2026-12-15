@@ -60,9 +60,22 @@ type Client struct {
 	tokCache         MCPTokenSet
 	tokCacheSet      bool
 	tokCacheAt       time.Time
+	tokCacheGen      uint64
+	flexCacheMu      sync.RWMutex
+	flexCache        flexCredCacheEntry
+	flexCacheSet     bool
+	flexCacheAt      time.Time
+	flexCacheGen     uint64
 	flowMu           sync.RWMutex
 	flowTypeCache    string
 	flowTypeAt       time.Time
+}
+
+type flexCredCacheEntry struct {
+	token     string
+	queryID   string
+	source    string
+	updatedAt string
 }
 
 var _ broker.Adapter = (*Client)(nil)
@@ -78,12 +91,13 @@ func NewClient(cfgMgr *config.Manager) *Client {
 func (c *Client) AttachTokenStore(store *sqlite.Store, keys *security.KeyRing) {
 	c.store = store
 	c.keys = keys
+	c.invalidateFlexCache()
 }
 
 func (c *Client) ID() string    { return "ibkr" }
 func (c *Client) Label() string { return "Interactive Brokers" }
 func (c *Client) Enabled() bool {
-	return c.cfgMgr.Current().IBKR.Enabled
+	return c.cfgMgr.Snapshot().IBKR.Enabled
 }
 func (c *Client) Capabilities() domain.BrokerCapabilities {
 	caps := domain.BrokerCapabilitiesFor("ibkr")
@@ -93,14 +107,14 @@ func (c *Client) Capabilities() domain.BrokerCapabilities {
 		caps.Note = "盈透远程 MCP（免本地网关，OAuth 2.1 自动续期）：实时同步多币种碎股持仓与资金；MCP 下单仅支持整股"
 		return caps
 	}
-	frac := c.cfgMgr.Current().IBKR.FractionalEnabled
+	frac := c.cfgMgr.Snapshot().IBKR.FractionalEnabled
 	caps.FractionalShares = frac
 	caps.DollarOrders = frac
 	return caps
 }
 
 func (c *Client) Status(ctx context.Context) map[string]any {
-	ic := c.cfgMgr.Current().IBKR
+	ic := c.cfgMgr.Snapshot().IBKR
 	mode := strings.ToLower(strings.TrimSpace(ic.Mode))
 	if mode == "" {
 		mode = "mcp"

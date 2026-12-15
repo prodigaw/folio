@@ -287,7 +287,9 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 			if !usedIncremental {
 				bars, err = s.schwabCli.GetPriceHistory(fetchCtx, sym, ktype, reqNum, extended, endStr)
 				if err == nil && len(bars) > 0 && ktype == 2 && endStr == "" && !isDemo && reqNum == 0 && s.store != nil {
-					_ = s.store.UpsertDailyKlineCache(fetchCtx, sym, bars, "schwab", len(persistedDaily) > 0)
+					// Full history fetch replaces the symbol's cached daily bars in one DELETE + bulk INSERT
+					// instead of issuing thousands of per-bar same-day DELETE statements.
+					_ = s.store.UpsertDailyKlineCache(fetchCtx, sym, bars, "schwab", true)
 				}
 			}
 
@@ -490,14 +492,25 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		}
 	}
 
-	v, sfErr, _ := s.klineSF.Do(sfKey, func() (any, error) {
-		return runFetch(ctx, num, false)
+	ch := s.klineSF.DoChan(sfKey, func() (any, error) {
+		parentCtx := s.bgCtx
+		if parentCtx == nil {
+			parentCtx = context.WithoutCancel(ctx)
+		}
+		sfCtx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+		defer cancel()
+		return runFetch(sfCtx, num, false)
 	})
-	if sfErr != nil {
-		return nil, "", sfErr
+	select {
+	case rslt := <-ch:
+		if rslt.Err != nil {
+			return nil, "", rslt.Err
+		}
+		res := rslt.Val.(sfRes)
+		return append([]domain.KlineBar(nil), res.bars...), res.source, nil
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
 	}
-	res := v.(sfRes)
-	return append([]domain.KlineBar(nil), res.bars...), res.source, nil
 }
 
 // WarmHeldKlines proactively populates RAM & SQLite K-line caches for top held symbols

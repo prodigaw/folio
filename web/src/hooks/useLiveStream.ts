@@ -104,8 +104,17 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
   const nextPositions = old.portfolio.positions.map((cur) => {
     const upd = priceMap.get(cur.symbol.toUpperCase());
     if (!upd) return cur;
-    changed = true;
     const px = upd.last_price;
+    const nextSource = upd.source || cur.quote_source || 'schwab-wss';
+    if (
+      cur.last_price !== null &&
+      cur.last_price !== undefined &&
+      Math.abs(px - cur.last_price) < 1e-6 &&
+      nextSource === cur.quote_source
+    ) {
+      return cur;
+    }
+    changed = true;
     const mv = Math.round(cur.quantity * px * 100) / 100;
     const pl = Math.round((mv - cur.cost_basis) * 100) / 100;
     const plPct = cur.cost_basis > 0 ? Math.round((pl / cur.cost_basis) * 10000) / 100 : cur.unrealized_pct;
@@ -125,7 +134,7 @@ export function applyLiveQuotesToState(old: StateResponse | undefined, updates: 
       day_change: dayChg,
       day_change_pct: dayPct,
       lots: updatedLots,
-      quote_source: upd.source || cur.quote_source || 'schwab-wss',
+      quote_source: nextSource,
     };
   });
 

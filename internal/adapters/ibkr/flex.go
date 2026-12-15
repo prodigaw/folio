@@ -127,7 +127,28 @@ type flexCorporateAction struct {
 	ActionID      string `xml:"actionID,attr"`
 }
 
+const ibkrFlexCacheTTL = 30 * time.Second
+
+func (c *Client) invalidateFlexCache() {
+	c.flexCacheMu.Lock()
+	c.flexCacheGen++
+	c.flexCache = flexCredCacheEntry{}
+	c.flexCacheSet = false
+	c.flexCacheAt = time.Time{}
+	c.flexCacheMu.Unlock()
+}
+
 func (c *Client) resolveFlexCredentials(ctx context.Context) (token, queryID, source, updatedAt string) {
+	c.flexCacheMu.RLock()
+	gen := c.flexCacheGen
+	if c.flexCacheSet && time.Since(c.flexCacheAt) < ibkrFlexCacheTTL {
+		ent := c.flexCache
+		c.flexCacheMu.RUnlock()
+		return ent.token, ent.queryID, ent.source, ent.updatedAt
+	}
+	c.flexCacheMu.RUnlock()
+
+	var resolved flexCredCacheEntry
 	if c.store != nil && c.keys != nil {
 		if row, ok, err := c.store.LoadBrokerToken(ctx, ibkrFlexTokenKey); err == nil && ok && len(row.EncryptedBlob) > 0 {
 			if plain, decErr := c.keys.Decrypt(row.EncryptedBlob); decErr == nil {
@@ -140,19 +161,28 @@ func (c *Client) resolveFlexCredentials(ctx context.Context) (token, queryID, so
 						if upd == "" {
 							upd = row.UpdatedAt
 						}
-						return t, q, "web", upd
+						resolved = flexCredCacheEntry{token: t, queryID: q, source: "web", updatedAt: upd}
 					}
 				}
 			}
 		}
 	}
-	ic := c.cfgMgr.Current().IBKR
-	t := strings.TrimSpace(ic.FlexToken)
-	q := strings.TrimSpace(ic.FlexQueryID)
-	if t != "" && q != "" {
-		return t, q, "config", ""
+	if resolved.token == "" {
+		ic := c.cfgMgr.Snapshot().IBKR
+		t := strings.TrimSpace(ic.FlexToken)
+		q := strings.TrimSpace(ic.FlexQueryID)
+		if t != "" && q != "" {
+			resolved = flexCredCacheEntry{token: t, queryID: q, source: "config"}
+		}
 	}
-	return "", "", "", ""
+	c.flexCacheMu.Lock()
+	if c.flexCacheGen == gen {
+		c.flexCache = resolved
+		c.flexCacheSet = true
+		c.flexCacheAt = time.Now()
+	}
+	c.flexCacheMu.Unlock()
+	return resolved.token, resolved.queryID, resolved.source, resolved.updatedAt
 }
 
 func validateFlexCredentialInputs(token, queryID string) error {
@@ -251,14 +281,19 @@ func (c *Client) SaveFlexCredentials(ctx context.Context, token, queryID string)
 	if err != nil {
 		return fmt.Errorf("加密 Flex 凭证失败: %w", err)
 	}
-	return c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
+	if err := c.store.SaveBrokerToken(ctx, sqlite.EncryptedBrokerToken{
 		Broker:        ibkrFlexTokenKey,
 		EncryptedBlob: enc,
-	})
+	}); err != nil {
+		return err
+	}
+	c.invalidateFlexCache()
+	return nil
 }
 
 // ClearFlexCredentials removes web-configured IBKR Flex credentials from encrypted SQLite storage.
 func (c *Client) ClearFlexCredentials(ctx context.Context) error {
+	c.invalidateFlexCache()
 	if c.store == nil {
 		return nil
 	}

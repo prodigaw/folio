@@ -18,7 +18,9 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const CurrentSchemaVersion = 9
+const CurrentSchemaVersion = 10
+
+var memDBSeq atomic.Int64
 
 // Store manages a normalized WAL SQLite database with concurrent read connections
 // and a serialized writer handle (preventing SQLITE_BUSY under WAL without blocking reads!).
@@ -53,8 +55,9 @@ func Open(dbPath string) (*Store, error) {
 			escaped,
 		)
 	} else {
-		writerDSN = "file::memory:?cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)&_txlock=immediate"
-		readerDSN = "file::memory:?cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)"
+		memName := fmt.Sprintf("memdb_%d", memDBSeq.Add(1))
+		writerDSN = "file:" + memName + "?mode=memory&cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)&_txlock=immediate"
+		readerDSN = "file:" + memName + "?mode=memory&cache=shared&_pragma=foreign_keys(ON)&_pragma=busy_timeout(30000)"
 	}
 
 	writer, err := sql.Open("sqlite", writerDSN)
@@ -216,6 +219,16 @@ func (s *Store) migrate() error {
 
 	if _, err := s.writer.Exec(`DROP INDEX IF EXISTS idx_kline_daily_cache_sym_ts`); err != nil {
 		return fmt.Errorf("drop redundant kline index: %w", err)
+	}
+
+	// v10: Existing databases created prior to auto_vacuum=INCREMENTAL ignore the PRAGMA until
+	// a one-time VACUUM rewrites the freelist mode, enabling incremental_vacuum() during housekeeping.
+	if curVersion > 0 && curVersion < 10 && s.path != ":memory:" {
+		var avMode int
+		if err := s.writer.QueryRow(`PRAGMA auto_vacuum`).Scan(&avMode); err == nil && avMode != 2 {
+			_, _ = s.writer.Exec(`PRAGMA auto_vacuum = INCREMENTAL`)
+			_, _ = s.writer.Exec(`VACUUM`)
+		}
 	}
 
 	if _, err := s.writer.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {

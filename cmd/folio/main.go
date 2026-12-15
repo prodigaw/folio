@@ -241,6 +241,9 @@ func (b *runtimeBundle) Close() {
 	if b.tradeSvc != nil {
 		b.tradeSvc.Shutdown()
 	}
+	if b.alertSvc != nil {
+		b.alertSvc.Close()
+	}
 	if b.insightSv != nil {
 		b.insightSv.Close()
 	}

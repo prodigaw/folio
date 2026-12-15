@@ -49,10 +49,14 @@ export function SegmentedControl<T extends string>({
     if (!container) return;
     const activeBtn = container.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]');
     if (!activeBtn || activeBtn.offsetWidth <= 0) {
-      setThumb(null);
+      setThumb((prev) => (prev === null ? prev : null));
       return;
     }
-    setThumb({ left: activeBtn.offsetLeft, width: activeBtn.offsetWidth });
+    const nextLeft = activeBtn.offsetLeft;
+    const nextWidth = activeBtn.offsetWidth;
+    setThumb((prev) =>
+      prev && prev.left === nextLeft && prev.width === nextWidth ? prev : { left: nextLeft, width: nextWidth }
+    );
   }, []);
 
   useLayoutEffect(() => {
@@ -198,7 +202,15 @@ export function SelectPopover<T extends string = string>({
     let left = align === 'right' ? rect.right - width : rect.left;
     left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
     const top = placeAbove ? Math.max(8, rect.top - 6) : Math.min(window.innerHeight - 16, rect.bottom + 6);
-    setCoords({ top, left, width, placeAbove });
+    setCoords((prev) =>
+      prev &&
+      Math.abs(prev.top - top) < 0.5 &&
+      Math.abs(prev.left - left) < 0.5 &&
+      Math.abs(prev.width - width) < 0.5 &&
+      prev.placeAbove === placeAbove
+        ? prev
+        : { top, left, width, placeAbove }
+    );
   }, [align, options.length, popoverMinWidth]);
 
   const prevOpenRef = useRef(false);
@@ -232,7 +244,14 @@ export function SelectPopover<T extends string = string>({
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
-    const onScrollOrResize = () => updatePosition();
+    let posRaf = 0;
+    const onScrollOrResize = () => {
+      if (posRaf) return;
+      posRaf = requestAnimationFrame(() => {
+        posRaf = 0;
+        updatePosition();
+      });
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isTopOverlayToken(token)) return;
       const opts = optionsRef.current;
@@ -289,6 +308,7 @@ export function SelectPopover<T extends string = string>({
     window.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
+      if (posRaf) cancelAnimationFrame(posRaf);
       popOverlayToken(token);
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('resize', onScrollOrResize);

@@ -39,7 +39,7 @@ func NewTransport(tlsCfg *tls.Config, proxyFunc func(*http.Request) (*url.URL, e
 
 	if tlsCfg != nil {
 		cloned := tlsCfg.Clone()
-		if cloned.MinVersion == 0 {
+		if cloned.MinVersion < tls.VersionTLS12 {
 			cloned.MinVersion = tls.VersionTLS12
 		}
 		tr.TLSClientConfig = cloned

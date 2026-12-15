@@ -9,8 +9,8 @@
 | 层级 | 技术选型 | 选型理由与职责 |
 | :--- | :--- | :--- |
 | **后端服务与 CLI** | **Go 1.26** (`net/http` + `shopspring/decimal` + `gorilla/websocket` + `golang.org/x/crypto` + `golang.org/x/sync` + `gopkg.in/yaml.v3`) | 单静态二进制（内嵌 `time/tzdata` 与 `schema.sql`）、极低内存占用、原生并发调度、Ed25519 签名与 AES-256-GCM 令牌加密 |
-| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **28 张关系表**（Schema v8）、4 路并发只读池 + 串行 `BEGIN IMMEDIATE` 写连接、多券商持仓/流水物理隔离 |
-| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Meridian 私行极简设计系统（4 套表面皮肤：Warm Paper / Porcelain 浅色与 Graphite / Midnight 暗色 + 4 套强调色预设，默认日间浅色）、内联首屏 `/api/v1/bootstrap` 预取、悬停数据预加载与两段式 K 线、5 大可拖拽 12 列网格工作台 + `/lab`、KLineChart v10 交互看盘、移动端高密矩阵与 Portal 抽屉、SSE 实时流、Network-First Hybrid Service Worker v4.20（Navigation Preload + 1.8s 快速回退 + 5xx 自动回退缓存壳 + `FOLIO_APP_UPDATED` 更新提示条）与 Brotli/GZip 预压缩 |
+| **持久化存储** | **SQLite (WAL) via `modernc.org/sqlite`**（纯 Go 零 CGO） | 规范化 **28 张关系表**（Schema v10）、4 路并发只读池 + 串行 `BEGIN IMMEDIATE` 写连接、增量真空回收、多券商持仓/流水物理隔离 |
+| **前端 SPA & PWA** | **React 19 + TypeScript (Strict) + Vite 6 + Tailwind CSS v4 + TanStack Query v5 + KLineChart v10** | Meridian 私行极简设计系统（4 套表面皮肤：Warm Paper / Porcelain 浅色与 Graphite / Midnight 暗色 + 4 套强调色预设，默认日间浅色）、内联首屏 `/api/v1/bootstrap` 预取、悬停意图预加载与两段式 K 线、5 大可拖拽 12 列网格工作台 + `/lab`、KLineChart v10 交互看盘、移动端高密矩阵与 Portal 抽屉、SSE 实时流、Network-First Hybrid Service Worker v4.21（Navigation Preload + 并发缓存查找与异步更新 + 5xx 自动回退缓存壳 + `FOLIO_APP_UPDATED` 更新提示条）与 Brotli/GZip 预压缩 |
 | **自动化验证** | Go `vet` + `testing` + `httptest` + Vitest + React Testing Library + `verify-live.ps1` | 后端单元/HTTP 契约测试、前端组件/安全回归测试与本地模拟进程全链路验收 |
 
 ---
@@ -30,7 +30,7 @@
    - **`insights` & `analytics`**：面向持仓与非持仓标的的统一投研与归因服务，提供按时段自适应 TTL 的实时报价缓存与批量补全、自动淘汰过期快照价、基于 `kline_daily_cache` 的增量日线缓存与跨数据源双时间戳去重归一化（`domain/kline.go`）、moomoo 夜盘分时融合、NYSE 半日市与夜盘区间处理、非持仓标的按需拉取分红/拆合股/ETF 十大重仓与基础资料回退、Schwab 百万美元口径市值归一化、搜索结果实时报价补全，以及 `1D`（滚动 24h / 10m）/ `1W`（1h）休市平线连续延展与活跃交易时段基准对齐。
    - **`trading`**：五模式（`mock` / `disabled` / `unavailable` / `dry_run` / `live`）多层风控现货交易，含 64 位大整数订单/流水 ID 精确保真、单笔金额上限、分账户防做空、购买力核验、180s 单次预检令牌与 600s 参数指纹幂等锁。
    - **`alerts` & `metrics`**：后台周期巡检价格/涨跌/回撤/保证金缓冲阈值，支持站内与抗 SSRF 的 AES-256-GCM 加密 Webhook 告警推送，以及 Prometheus 文本/JSON 双格式遥测指标。
-4. **HTTP 网关与安全边界 (`internal/httpapi`, `internal/security`)**
+4. **HTTP 网关、安全边界与传输层 (`internal/httpapi`, `internal/security`, `internal/netx`)**
    - **外到内安全中间件链**：`Recovery -> Metrics -> SecurityHeaders (CSP/HSTS/COOP/CORP/X-Frame/X-Robots-Tag) -> CORS -> Pooled GZip (SSE & 图片显式旁路) -> CacheHeaders -> CSRF Origin -> IdentityResolver -> DemoRateLimit`（支持受信任代理后的 Cloudflare `CF-Connecting-IP` 校验以防源站直连伪造 IP）。
    - **静态资源、加速缓存、认证与安全端点**：内置 **RFC 6238 TOTP 双因素认证**（`internal/security/totp.go`、`/api/v1/auth/mfa/*`、防重放步长与 8 枚一次性恢复码）；提供 `GET /api/v1/bootstrap` 首屏聚合端点（单 RTT 并行组装 `session`/`state`/`workspace_layout`/`equity_curve`）与 `resp_cache.go` 服务端短 TTL 响应缓存；SPA 入口支持强/弱 `ETag` 304 协商缓存与 HTTP `Link` preload/modulepreload 预加载头；提供 `/.well-known/security.txt`、`/robots.txt` 与全局 `X-Robots-Tag: noindex, nofollow` 防索引；缺失静态资源（`/assets/*` 及常见静态后缀）严格返回 `404` + `Cache-Control: no-store`（绝不回退为 `200` SPA HTML）；`/static/download/` 对 `latest.json` 与 `folio-latest.apk` 强制 `no-cache, no-store, must-revalidate` 绕过 CDN 缓存。
    - **同源股票 Logo 代理 (`/api/v1/logo/{symbol}`)**：`singleflight` 并发去重 + 本地 `data/logos/` 30 天磁盘缓存 + ETag 协商缓存，并对上游纯白透明单色 PNG 自动重着色以保障浅色底板清晰可见。
@@ -46,9 +46,9 @@
 
 ---
 
-## 4. 数据库规范化设计（28 张物理表，Schema v8）
+## 4. 数据库规范化设计（28 张物理表，Schema v10）
 
-SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与单路串行写连接（`BEGIN IMMEDIATE`），当前 `PRAGMA user_version = 8`，共 **28 张物理表**：
+SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与单路串行写连接（`BEGIN IMMEDIATE`），当前 `PRAGMA user_version = 10`，共 **28 张物理表**：
 
 - **v1 核心账本、行情与安全基线（1–18）**：
   `accounts`、`instruments`、`account_positions`、`cash_balances`、`cash_ledger`、`quotes`、`fundamentals`、`watchlist_items`、`equity_snapshots`、`trade_orders`、`order_audit_events`、`seen_fills`、`sessions`、`broker_tokens`、`runtime_settings`、`insight_cache`、`trading_calendar_days`、`system_events`
@@ -71,3 +71,5 @@ SQLite 采用 WAL 模式，分离 4 路只读连接池（`query_only=ON`）与�
   - 一次性清洗 `kline_daily_cache` 中因 Schwab EST/CST 跨时区时间戳产生的同日重复 K 线行，配合写入侧按交易日去重归一化保证日/周/月/季/年 K 线连续唯一
 - **v8 交易幂等唯一索引与查询索引加固**：
   - 将 `idx_trade_orders_idem` 升级为部分唯一索引（`WHERE idempotency_key <> ''`）配合实盘 write-ahead `PENDING_SUBMIT` 意图行防双单；新增 `broker_transactions(symbol, tx_time DESC)`、`(tx_time DESC)` 与 `benchmark_bars(granularity, ts)` 索引；将 `migrateScientificBrokerIDs` 纳入版本门控避免每次启动全表扫描
+- **v9–v10 索引精简、增量回收与高频查询加速**：
+  - 清理 5 个冗余二级索引（`idx_watchlist_group`、`idx_sessions_token_hash`、`idx_system_events_id`、`idx_alert_events_created`、`idx_kline_daily_cache_sym_ts`）以降低 WAL 写放大；新增 `idx_quotes_as_of` 与 `idx_broker_tx_acct_label` 索引，并对存量库一次性启用 `PRAGMA auto_vacuum = INCREMENTAL` + `VACUUM`，配合周期 housekeeping 回收空闲页与 `PRAGMA optimize`

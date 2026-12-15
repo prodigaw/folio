@@ -135,8 +135,20 @@ export const OrderTicketDrawer: React.FC<{
   }, [accounts, accountHash]);
 
   const cleanSym = symbol.trim().toUpperCase();
-  const validTicker = isValidTickerSyntax(cleanSym);
-  const { data: bookData } = useResearchOrderBookQuery(cleanSym, open && validTicker);
+  const [debouncedSym, setDebouncedSym] = useState(cleanSym);
+  useEffect(() => {
+    if (!open || !cleanSym) {
+      setDebouncedSym(cleanSym);
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSym(cleanSym), 250);
+    return () => window.clearTimeout(timer);
+  }, [open, cleanSym]);
+
+  const marketSession = state?.status?.market_session;
+  const isOffMarket = marketSession === 'closed' || marketSession === 'holiday';
+  const validDebouncedTicker = isValidTickerSyntax(debouncedSym);
+  const { data: bookData } = useResearchOrderBookQuery(debouncedSym, open && validDebouncedTicker, isOffMarket);
 
   const matchedAcct = accounts.find((a) => a.account_hash === accountHash);
   const explicitAcctMissing = Boolean(accountHash) && accounts.length > 0 && !matchedAcct;
@@ -165,7 +177,7 @@ export const OrderTicketDrawer: React.FC<{
     [state?.portfolio?.positions, cleanSym]
   );
 
-  const { data: overviewData } = useResearchOverviewQuery(cleanSym, open && validTicker && !matchedPos);
+  const { data: overviewData } = useResearchOverviewQuery(debouncedSym, open && validDebouncedTicker && !matchedPos, isOffMarket);
 
   const quotePrice = useMemo(() => {
     if (matchedPos?.last_price && matchedPos.last_price > 0) return matchedPos.last_price;

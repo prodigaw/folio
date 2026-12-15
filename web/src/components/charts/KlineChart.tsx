@@ -7,6 +7,7 @@ import {
   KLINE_BAR_SPACE_MIN,
   clampKlineBarSpace,
   countActiveKlineIndicators,
+  useKlinePreferences,
   useKlineZoom,
   usePreferences,
   type KlineCompareSymbol,
@@ -122,6 +123,8 @@ export const KlineChart: React.FC<{
     accentPreset,
     updown,
     privacy,
+  } = usePreferences();
+  const {
     klineRange,
     setKlineRange,
     klineScale,
@@ -134,7 +137,7 @@ export const KlineChart: React.FC<{
     subInd,
     subInd2,
     klineSettings,
-  } = usePreferences();
+  } = useKlinePreferences();
   const {
     klineZoomScales,
     setKlineZoomScale,
@@ -1007,10 +1010,10 @@ export const KlineChart: React.FC<{
       list[list.length - 1] = updated;
       cb(updated);
       if (activeCrosshairYRef.current !== null) {
-        syncCrosshairPctBadge(activeCrosshairYRef.current);
+        scheduleCrosshairPctRefresh();
       }
     });
-  }, [symbol, syncCrosshairPctBadge]);
+  }, [symbol, scheduleCrosshairPctRefresh]);
 
   // 2c. Restore persisted user drawings when switching symbol or mounting canvas
   const hasBars = bars.length > 0;

@@ -51,6 +51,7 @@ type RestClient struct {
 	privKey         ed25519.PrivateKey
 	loadedPath      string
 	loadedModTime   time.Time
+	keyCheckedAt    time.Time
 	modMu           sync.Mutex
 	lastModify      time.Time
 	resSem          chan struct{}
@@ -100,12 +101,12 @@ func (c *RestClient) retryWait(msPerAttempt, attempt int) time.Duration {
 }
 
 func (c *RestClient) Enabled() bool {
-	mc := c.cfgMgr.Current().Moomoo
+	mc := c.cfgMgr.Snapshot().Moomoo
 	return mc.Enabled && strings.TrimSpace(mc.AppKeyID) != "" && strings.TrimSpace(mc.AppKeyPEM) != ""
 }
 
 func (c *RestClient) baseURL() (string, error) {
-	base := strings.TrimRight(strings.TrimSpace(c.cfgMgr.Current().Moomoo.BaseURL), "/")
+	base := strings.TrimRight(strings.TrimSpace(c.cfgMgr.Snapshot().Moomoo.BaseURL), "/")
 	if base == "" {
 		base = DefaultBaseURL
 	}
@@ -121,14 +122,19 @@ func (c *RestClient) baseURL() (string, error) {
 }
 
 func (c *RestClient) privateKey() (ed25519.PrivateKey, error) {
-	pemPath := strings.TrimSpace(c.cfgMgr.Current().Moomoo.AppKeyPEM)
+	pemPath := strings.TrimSpace(c.cfgMgr.Snapshot().Moomoo.AppKeyPEM)
 	if pemPath == "" {
 		return nil, &Error{Message: "未配置 moomoo.appkey_pem", Fatal: true}
 	}
-	st, statErr := os.Stat(pemPath)
+	now := time.Now()
 	c.keyMu.Lock()
 	defer c.keyMu.Unlock()
+	if c.privKey != nil && c.loadedPath == pemPath && now.Sub(c.keyCheckedAt) < 30*time.Second {
+		return c.privKey, nil
+	}
+	st, statErr := os.Stat(pemPath)
 	if c.privKey != nil && c.loadedPath == pemPath && statErr == nil && st.ModTime().Equal(c.loadedModTime) {
+		c.keyCheckedAt = now
 		return c.privKey, nil
 	}
 	raw, err := os.ReadFile(pemPath)
@@ -149,6 +155,7 @@ func (c *RestClient) privateKey() (ed25519.PrivateKey, error) {
 	}
 	c.privKey = ed
 	c.loadedPath = pemPath
+	c.keyCheckedAt = now
 	if statErr == nil {
 		c.loadedModTime = st.ModTime()
 	}
@@ -157,7 +164,7 @@ func (c *RestClient) privateKey() (ed25519.PrivateKey, error) {
 
 // RequestJSON performs an Ed25519-signed request with retry backoff on 429/439/502/503/504 and ret=-11.
 func (c *RestClient) RequestJSON(ctx context.Context, method, path string, params url.Values, body any) (map[string]any, error) {
-	mc := c.cfgMgr.Current().Moomoo
+	mc := c.cfgMgr.Snapshot().Moomoo
 	appKey := strings.TrimSpace(mc.AppKeyID)
 	if appKey == "" {
 		return nil, &Error{Message: "未配置 moomoo.appkey_id", Fatal: true}

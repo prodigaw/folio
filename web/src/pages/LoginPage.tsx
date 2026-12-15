@@ -22,7 +22,7 @@ import { clearCachedState } from '../hooks/useAppQueries';
 import { AlertBanner, Badge, Button, IconButton } from '../components/ui/Primitives';
 import { BrandMark } from '../components/ui/BrandMark';
 import { clearLogoMemoryCache } from '../components/ui/TickerBadge';
-import { clearPersistedDrawings } from '../components/charts/klineUtils';
+import { clearPersistedDrawings } from '../utils/sessionCleanup';
 
 export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = true }) => {
   const navigate = useNavigate();

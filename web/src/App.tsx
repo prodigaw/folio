@@ -3,8 +3,12 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, X } from 'lucide-react';
 import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler } from './api/client';
-import { usePreferences } from './context/PreferencesContext';
-import { clearOwnerWorkspaceCache, useWorkspaceLayout } from './context/WorkspaceLayoutContext';
+import { usePreferencesActions } from './context/PreferencesContext';
+import {
+  clearOwnerWorkspaceCache,
+  useWorkspaceEditState,
+  useWorkspaceLayoutActions,
+} from './context/WorkspaceLayoutContext';
 import {
   clearCachedState,
   useBootstrapQuery,
@@ -21,7 +25,7 @@ import { BrandMark } from './components/ui/BrandMark';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { clearLogoMemoryCache } from './components/ui/TickerBadge';
-import { clearPersistedDrawings } from './components/charts/klineUtils';
+import { clearPersistedDrawings } from './utils/sessionCleanup';
 import {
   isConstrainedNetwork,
   loadAiConnectPage,
@@ -34,7 +38,6 @@ import {
   loadResearchPage,
   loadSettingsPage,
   prefetchRoute,
-  prefetchSymbolResearch,
 } from './utils/routePrefetch';
 import { safeDecodeURIComponent } from './utils/url';
 
@@ -83,18 +86,9 @@ export const App: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const {
-    toast,
-    confirm,
-    accountScope,
-    setAccountScope,
-    curveRange,
-    benchmark,
-    ledgerMethod,
-    klineRange,
-    klineExtendedHours,
-  } = usePreferences();
-  const { syncSessionMode, editMode, catalogPage, featureManagerOpen, editingWidget } = useWorkspaceLayout();
+  const { toast, confirm, setAccountScope } = usePreferencesActions();
+  const { syncSessionMode } = useWorkspaceLayoutActions();
+  const { editMode, catalogPage, featureManagerOpen, editingWidget } = useWorkspaceEditState();
   const invalidate = useInvalidatePortfolio();
   const prevModeRef = useRef<string | null>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -134,56 +128,20 @@ export const App: React.FC = () => {
   }, [location.pathname]);
 
   const hasState = Boolean(state);
-  const prefetchTopSym = state?.portfolio?.positions?.[0]?.symbol || '';
   const prefetchIsDemo = Boolean(session?.is_demo || state?.is_demo);
-  const prefetchCanTrade = !prefetchIsDemo && Boolean(state?.status?.trading?.can_trade);
   const siblingPrefetchKeyRef = useRef<string>('');
-  const prefetchPrefsRef = useRef({
-    accountScope,
-    curveRange,
-    benchmark,
-    ledgerMethod,
-    klineRange,
-    klineExtendedHours,
-    pathname: location.pathname,
-  });
-  prefetchPrefsRef.current = {
-    accountScope,
-    curveRange,
-    benchmark,
-    ledgerMethod,
-    klineRange,
-    klineExtendedHours,
-    pathname: location.pathname,
-  };
 
-  // Idle-time background prefetch of high-frequency sibling tabs once per session/mode.
-  // Heavy klinecharts chunk (~238 KB) stays deferred until hover/touch or Research navigation.
+  // Idle-time background prefetch of lightweight sibling tabs once per session/mode.
+  // Heavy ResearchPage (~125 KB) + klinecharts engine (~243 KB) stay strictly deferred
+  // until hover/touch intent or direct /research navigation.
   useEffect(() => {
     if (!canLoadPortfolio || !hasState || isConstrainedNetwork()) return;
-    const key = `${prefetchIsDemo ? 'd' : 'l'}:${prefetchTopSym}`;
+    const key = prefetchIsDemo ? 'd' : 'l';
     if (siblingPrefetchKeyRef.current === key) return;
     const warmSiblings = () => {
       siblingPrefetchKeyRef.current = key;
-      const p = prefetchPrefsRef.current;
       prefetchRoute('/portfolio');
-      prefetchRoute('/research');
       prefetchRoute('/ledger');
-      if (prefetchTopSym && !p.pathname.startsWith('/research')) {
-        prefetchSymbolResearch(prefetchTopSym, {
-          qc,
-          enabled: true,
-          isDemo: prefetchIsDemo,
-          accountScope: p.accountScope,
-          curveRange: p.curveRange,
-          benchmark: p.benchmark,
-          ledgerMethod: p.ledgerMethod,
-          klineRange: p.klineRange,
-          klineExtendedHours: p.klineExtendedHours,
-          canTrade: prefetchCanTrade,
-          defaultSymbol: prefetchTopSym,
-        });
-      }
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -195,7 +153,7 @@ export const App: React.FC = () => {
     }
     const timer = window.setTimeout(warmSiblings, 1800);
     return () => window.clearTimeout(timer);
-  }, [canLoadPortfolio, hasState, prefetchTopSym, prefetchIsDemo, prefetchCanTrade, qc]);
+  }, [canLoadPortfolio, hasState, prefetchIsDemo]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -470,6 +428,8 @@ export const App: React.FC = () => {
   const isDemo = Boolean(session?.is_demo || state?.is_demo);
   const canTrade = !isDemo && Boolean(state?.status?.trading?.can_trade);
   const isCsvMode = state?.status?.mode === 'csv';
+  const marketSession = state?.status?.market_session;
+  const isOffMarket = marketSession === 'closed' || marketSession === 'holiday';
   const positions = state?.portfolio?.positions ?? [];
 
   return (
@@ -526,6 +486,7 @@ export const App: React.FC = () => {
                   <ResearchPage
                     state={state}
                     canTrade={canTrade}
+                    sseConnected={sseConnected}
                     onOpenTrade={handleOpenTrade}
                     onSync={handleSyncFull}
                   />
@@ -537,6 +498,7 @@ export const App: React.FC = () => {
                   <ResearchPage
                     state={state}
                     canTrade={canTrade}
+                    sseConnected={sseConnected}
                     onOpenTrade={handleOpenTrade}
                     onSync={handleSyncFull}
                   />
@@ -641,6 +603,8 @@ export const App: React.FC = () => {
             symbol={globalPeekSymbol}
             position={positions.find((p) => p.symbol.toUpperCase() === globalPeekSymbol)}
             canTrade={canTrade}
+            sseConnected={sseConnected}
+            isOffMarket={isOffMarket}
             onClose={() => setGlobalPeekSymbol(null)}
             onOpenTrade={handleOpenTrade}
           />

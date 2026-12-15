@@ -297,7 +297,7 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, req mcpRPCRequest) (mcp
 				},
 			}, true
 		}
-		encoded, _ := json.MarshalIndent(result, "", "  ")
+		encoded, _ := json.Marshal(result)
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -535,7 +535,7 @@ func (s *Server) executeReadOnlyAITool(ctx context.Context, name string, rawArgs
 		if err != nil {
 			return nil, fmt.Errorf("failed to load portfolio: %w", err)
 		}
-		funds, _ := s.store.GetFundamentals(ctx)
+		funds := s.loadFundamentalsForPortfolio(ctx, pf, true)
 		return domain.ComputeXRay(pf, funds, strings.TrimSpace(args.Account)), nil
 	case "get_symbol_research":
 		var args struct {
@@ -786,7 +786,7 @@ func (s *Server) loadAIPortfolioAndFunds(ctx context.Context, isDemo bool) (doma
 	if err != nil {
 		return domain.PortfolioSummary{}, nil, err
 	}
-	funds, _ := s.store.GetFundamentals(ctx)
+	funds := s.loadFundamentalsForPortfolio(ctx, pf, true)
 	return pf, funds, nil
 }
 
@@ -1139,7 +1139,14 @@ func (s *Server) mcpSymbolResearchMode(ctx context.Context, symbol string, isDem
 
 	// Attach user's current holding snapshot if held (without raw account IDs)
 	var holding map[string]any
-	if pf, _, err := s.loadAIPortfolioAndFunds(ctx, isDemo); err == nil {
+	var pf domain.PortfolioSummary
+	var pfErr error
+	if isDemo && s.demoSvc != nil {
+		pf = s.demoSvc.PortfolioSummary(ctx)
+	} else if s.engine != nil {
+		pf, pfErr = s.engine.PortfolioSummaryLite(ctx)
+	}
+	if pfErr == nil {
 		for _, p := range pf.Positions {
 			if strings.EqualFold(p.Symbol, sym) {
 				holding = map[string]any{

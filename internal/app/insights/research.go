@@ -1228,10 +1228,7 @@ func absNonZero(v float64) float64 {
 }
 
 func demoSPXMovers(posBySym map[string]domain.AggregatedPosition, tzName string) map[string]any {
-	loc, err := time.LoadLocation(tzName)
-	if err != nil || strings.TrimSpace(tzName) == "" {
-		loc = time.UTC
-	}
+	loc := domain.LoadTimezoneCached(tzName)
 	type item struct {
 		sym, desc string
 		pct, last float64

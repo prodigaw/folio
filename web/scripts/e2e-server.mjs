@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -80,25 +80,50 @@ const args = existingBin
 
 const childEnv = { ...process.env };
 for (const key of [
-  'WEB_AUTH_USER',
-  'WEB_AUTH_PASSWORD_HASH',
-  'WEB_AUTH_TTL_DAYS',
-  'WEB_STATIC_DIST_DIR',
   'APP_HOST',
   'APP_PORT',
+  'APP_LOG_LEVEL',
   'APP_DATA_DIR',
+  'APP_DISPLAY_TIMEZONE',
   'APP_PUBLIC_URL',
+  'APP_SECURITY_CONTACT',
+  'LEDGER_COST_BASIS_METHOD',
+  'SCHWAB_MODE',
+  'SCHWAB_CLIENT_ID',
+  'SCHWAB_CLIENT_SECRET',
+  'SCHWAB_REDIRECT_URI',
+  'SCHWAB_PROXY',
+  'IBKR_ENABLED',
+  'IBKR_MODE',
+  'IBKR_BASE_URL',
+  'IBKR_MCP_URL',
+  'IBKR_OAUTH_REDIRECT_URI',
+  'IBKR_OAUTH_SCOPE',
+  'IBKR_KEEPALIVE_SECONDS',
+  'IBKR_ACCOUNT_IDS',
+  'IBKR_VERIFY_SSL',
+  'IBKR_FRACTIONAL_ENABLED',
+  'IBKR_AUTO_CONFIRM_WARNINGS',
+  'IBKR_FLEX_TOKEN',
+  'IBKR_FLEX_QUERY_ID',
+  'MOOMOO_ENABLED',
+  'MOOMOO_APPKEY_ID',
+  'MOOMOO_APPKEY_PEM',
+  'MOOMOO_GROUP',
   'TRADING_ENABLED',
   'TRADING_DRY_RUN',
   'TRADING_MAX_ORDER_NOTIONAL',
+  'WEB_AUTH_USER',
+  'WEB_AUTH_PASSWORD_HASH',
+  'WEB_AUTH_PASSWORD_SHA256',
+  'WEB_AUTH_TTL_DAYS',
+  'WEB_STATIC_DIST_DIR',
   'MCP_ENABLED',
   'MCP_READONLY_TOKEN',
-  'SCHWAB_MODE',
-  'IBKR_ENABLED',
-  'MOOMOO_ENABLED',
-  'FOLIO_AUTH_USER',
-  'FOLIO_AUTH_PASSWORD_HASH',
-  'FOLIO_CONFIG',
+  'FOLIO_MASTER_KEY',
+  'AI_API_KEY',
+  'AI_BASE_URL',
+  'AI_MODEL',
 ]) {
   delete childEnv[key];
 }
@@ -118,8 +143,12 @@ const cleanup = () => {
 };
 
 const forwardSignal = (sig) => {
-  if (!child.killed) {
-    child.kill(sig);
+  if (!child.killed && child.pid) {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } else {
+      child.kill(sig);
+    }
   }
 };
 

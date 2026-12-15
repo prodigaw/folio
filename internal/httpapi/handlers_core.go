@@ -86,12 +86,11 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := GetIdentity(r)
-	sessionPayload := s.buildSessionPayload(ctx, id)
 
 	canLoad := id.Mode == auth.ModeLocal || id.Mode == auth.ModeOwner || id.Mode == auth.ModeDemo
 	if !canLoad {
 		WriteOK(w, http.StatusOK, map[string]any{
-			"session":          sessionPayload,
+			"session":          s.buildSessionPayload(ctx, id),
 			"state":            nil,
 			"workspace_layout": nil,
 			"equity_curve":     nil,
@@ -115,8 +114,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if !id.IsDemo && s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
-	cacheKey := fmt.Sprintf("bootstrap:%s:%s:%v:%s:%s", id.Mode, id.Username, slim, curveRange, curveBench)
+	cacheKey := fmt.Sprintf("bootstrap:%s:%s:%v:%v:%s:%s", id.Mode, id.Username, id.HasAuthHint, slim, curveRange, curveBench)
 	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(computeCtx context.Context) (any, error) {
+		sessionPayload := s.buildSessionPayload(computeCtx, id)
 		var (
 			wg            sync.WaitGroup
 			statePayload  map[string]any
@@ -710,8 +710,11 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 		ttl = 5 * time.Minute
 	}
 	// Pure market data: version 0 survives 3s WSS portfolio quote ticks (bounded by TTL).
-	// Skip demo RAM cache for arbitrary custom date windows to prevent eviction churn.
+	// Disable demo RAM cache (ttl = 0) for arbitrary custom date windows to prevent eviction churn.
 	skipCache := id.IsDemo && (startDate != "" || endDate != "")
+	if skipCache {
+		ttl = 0
+	}
 	cacheKey := fmt.Sprintf("klines:%s:%s:%d:%d:%v:%s:%s", id.Mode, strings.ToUpper(sym), ktype, num, extended, startDate, endDate)
 	s.writeCachedEndpointVersioned(w, r, cacheKey, "klines:"+string(id.Mode), ttl, 0, !id.IsDemo, skipCache, func(ctx context.Context) (any, error) {
 		var bars []domain.KlineBar
@@ -745,12 +748,64 @@ func (s *Server) handleKlines(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) loadFundamentalsForPortfolio(ctx context.Context, pf domain.PortfolioSummary, includeETFConstituents bool) map[string]domain.FundamentalData {
+	if s.store == nil || len(pf.Positions) == 0 {
+		return map[string]domain.FundamentalData{}
+	}
+	syms := make([]string, 0, len(pf.Positions))
+	seen := make(map[string]bool, len(pf.Positions))
+	for _, p := range pf.Positions {
+		u := strings.ToUpper(strings.TrimSpace(p.Symbol))
+		if u != "" && !seen[u] {
+			seen[u] = true
+			syms = append(syms, u)
+		}
+	}
+	funds, err := s.store.GetFundamentalsBySymbols(ctx, syms)
+	if err != nil || funds == nil {
+		funds = map[string]domain.FundamentalData{}
+	}
+	if !includeETFConstituents {
+		return funds
+	}
+	var extra []string
+	for _, f := range funds {
+		for _, h := range f.Holdings {
+			u := strings.ToUpper(strings.TrimSpace(domain.PlainCode(h.Code)))
+			if u != "" && !seen[u] {
+				seen[u] = true
+				extra = append(extra, u)
+			}
+		}
+	}
+	if len(extra) > 0 {
+		if extraFunds, eErr := s.store.GetFundamentalsBySymbols(ctx, extra); eErr == nil {
+			for k, v := range extraFunds {
+				funds[k] = v
+			}
+		}
+	}
+	return funds
+}
+
+func isDemoCacheableAccountFilter(acct string) bool {
+	switch strings.ToUpper(strings.TrimSpace(acct)) {
+	case "", "ALL", "SCHWAB", "IBKR", "DEMO-SCHWAB-1", "DEMO-IBKR-1":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
 	acctFilter := clampQueryStr(r.URL.Query().Get("account"), 128)
 	ttl := 60 * time.Second
 	if id.IsDemo || s.isOffMarketNow() {
 		ttl = 180 * time.Second
+	}
+	if id.IsDemo && !isDemoCacheableAccountFilter(acctFilter) {
+		ttl = 0
 	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
@@ -765,7 +820,7 @@ func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		funds, _ := s.store.GetFundamentals(ctx)
+		funds := s.loadFundamentalsForPortfolio(ctx, pf, true)
 		return domain.ComputeXRay(pf, funds, acctFilter), nil
 	}, func(err error) {
 		slog.Error("xray portfolio error", "err", err)
@@ -887,6 +942,9 @@ func (s *Server) handleSymbolDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFundamentalsRefresh(w http.ResponseWriter, r *http.Request) {
 	pos, _ := s.store.GetAccountPositions(r.Context())
 	res := s.insightSv.RefreshFundamentals(r.Context(), pos, true)
+	if s.engine != nil {
+		s.engine.InvalidateFundamentals()
+	}
 	s.invalidateOwnerRespCache()
 	WriteOK(w, http.StatusOK, res)
 }
@@ -917,7 +975,11 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	case "watchlist":
 		WriteOK(w, http.StatusOK, s.engine.SyncWatchlist(ctx, true))
 	case "transactions":
-		WriteOK(w, http.StatusOK, s.ledgerSvc.SyncTransactions(ctx, 90))
+		res := s.ledgerSvc.SyncTransactions(ctx, 90)
+		if s.engine != nil {
+			s.engine.InvalidateLedger()
+		}
+		WriteOK(w, http.StatusOK, res)
 	case "benchmarks":
 		WriteOK(w, http.StatusOK, map[string]any{"items": s.quoteSvc.RefreshBenchmarks(ctx)})
 	default:

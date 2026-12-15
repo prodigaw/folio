@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Briefcase,
@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
-import { useWorkspaceLayout, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
+import { useWorkspaceEditState, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
 import {
   useCalendarQuery,
   useInvalidatePortfolio,
@@ -48,12 +48,15 @@ import {
   usePersistedColumns,
 } from '../components/ui/DataTable';
 import {
-  CompareSymbolsDrawer,
   CompareTrayBar,
   MAX_COMPARE_SYMBOLS,
   snapshotFromPosition,
   type CompareSymbolSnapshot,
-} from '../components/portfolio/CompareSymbolsDrawer';
+} from '../components/portfolio/compareHelpers';
+
+const CompareSymbolsDrawer = lazy(() =>
+  import('../components/portfolio/CompareSymbolsDrawer').then((m) => ({ default: m.CompareSymbolsDrawer }))
+);
 import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
 import { DividendTaxBreakdownBar } from '../components/tax/DividendTaxBreakdownBar';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
@@ -90,7 +93,7 @@ export const PortfolioPage: React.FC<{
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { privacy, accountScope, toast, confirm } = usePreferences();
-  const { editMode } = useWorkspaceLayout();
+  const { editMode } = useWorkspaceEditState();
   const invalidate = useInvalidatePortfolio();
   const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
 
@@ -140,14 +143,23 @@ export const PortfolioPage: React.FC<{
 
   const scopedView = useMemo(
     () =>
-      scopePortfolio(portfolio, {
-        accountScope: acctQuery || 'ALL',
-        brokerFilter,
-      }),
-    [portfolio, acctQuery, brokerFilter]
+      brokerFilter === 'ALL'
+        ? acctScopedView
+        : scopePortfolio(portfolio, {
+            accountScope: acctQuery || 'ALL',
+            brokerFilter,
+          }),
+    [acctScopedView, portfolio, acctQuery, brokerFilter]
   );
 
-  const acctScopedPositions = acctScopedView?.positions ?? positions;
+  const acctScopedPositions = useMemo(() => acctScopedView?.positions ?? positions, [acctScopedView, positions]);
+  const dividendPayers = useMemo(
+    () =>
+      [...acctScopedPositions]
+        .filter((p) => (p.annual_dividend ?? 0) > 0 || (p.dividend_yield ?? 0) > 0)
+        .sort((a, b) => (b.annual_dividend ?? 0) - (a.annual_dividend ?? 0)),
+    [acctScopedPositions]
+  );
   const scopedPositions = scopedView?.positions ?? positions;
   const slicedCash = scopedView?.cash ?? 0;
 
@@ -529,12 +541,13 @@ export const PortfolioPage: React.FC<{
   };
 
   const compareSnapshots = useMemo(() => {
+    if (compareSymbols.length === 0) return {};
     const map: Record<string, CompareSymbolSnapshot> = {};
     for (const p of positions) {
       map[p.symbol.toUpperCase()] = snapshotFromPosition(p);
     }
     return map;
-  }, [positions]);
+  }, [positions, compareSymbols.length]);
   const {
     data: ordersData,
     isLoading: ordersLoading,
@@ -794,9 +807,6 @@ export const PortfolioPage: React.FC<{
 
       case 'dividend_bars': {
         const h = resolveWidgetChartHeight(widget, { sm: 150, md: 184, lg: 240, xl: 300, auto: 184 });
-        const dividendPayers = [...acctScopedPositions]
-          .filter((p) => (p.annual_dividend ?? 0) > 0 || (p.dividend_yield ?? 0) > 0)
-          .sort((a, b) => (b.annual_dividend ?? 0) - (a.annual_dividend ?? 0));
         return (
           <Card
             icon={<Coins className="h-4 w-4" />}
@@ -1021,22 +1031,26 @@ export const PortfolioPage: React.FC<{
         />
       )}
 
-      <CompareSymbolsDrawer
-        open={compareOpen && compareSymbols.length >= 2}
-        symbols={compareSymbols}
-        snapshots={compareSnapshots}
-        privacy={privacy}
-        canTrade={canTrade}
-        onClose={() => setCompareOpen(false)}
-        onRemoveSymbol={(sym) =>
-          setCompareSymbols((prev) => {
-            const next = prev.filter((s) => s !== sym);
-            if (next.length < 2) setCompareOpen(false);
-            return next;
-          })
-        }
-        onOpenTrade={onOpenTrade}
-      />
+      {compareOpen && compareSymbols.length >= 2 && (
+        <Suspense fallback={null}>
+          <CompareSymbolsDrawer
+            open
+            symbols={compareSymbols}
+            snapshots={compareSnapshots}
+            privacy={privacy}
+            canTrade={canTrade}
+            onClose={() => setCompareOpen(false)}
+            onRemoveSymbol={(sym) =>
+              setCompareSymbols((prev) => {
+                const next = prev.filter((s) => s !== sym);
+                if (next.length < 2) setCompareOpen(false);
+                return next;
+              })
+            }
+            onOpenTrade={onOpenTrade}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

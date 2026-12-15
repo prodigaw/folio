@@ -75,7 +75,6 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined;
           const norm = id.replace(/\\/g, '/');
           if (norm.includes('/node_modules/klinecharts/')) return 'charts';
-          if (norm.includes('/node_modules/lucide-react/')) return 'icons';
           if (norm.includes('/node_modules/qrcode/')) return 'qrcode';
           if (
             norm.includes('/node_modules/react/') ||

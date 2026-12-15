@@ -98,6 +98,11 @@ export const ResearchHeroHeader: React.FC<{
   onJumpInputChange: (val: string) => void;
   onSelectSymbol: (sym: string) => void;
   onPrefetchSymbol?: (sym: string) => void;
+  getPrefetchHandlers?: (sym: string) => {
+    onMouseEnter: () => void;
+    onMouseLeave: () => void;
+    onTouchStart: () => void;
+  };
   onOpenTrade: (draft?: TradeDraft) => void;
   newsCount?: number;
   openLotCount?: number;
@@ -121,6 +126,7 @@ export const ResearchHeroHeader: React.FC<{
   onJumpInputChange,
   onSelectSymbol,
   onPrefetchSymbol,
+  getPrefetchHandlers,
   onOpenTrade,
   newsCount,
   openLotCount,
@@ -719,8 +725,14 @@ export const ResearchHeroHeader: React.FC<{
                   key={sym}
                   type="button"
                   data-symbol={sym}
-                  onMouseEnter={!active && onPrefetchSymbol ? () => onPrefetchSymbol(sym) : undefined}
-                  onTouchStart={!active && onPrefetchSymbol ? () => onPrefetchSymbol(sym) : undefined}
+                  {...(!active && getPrefetchHandlers
+                    ? getPrefetchHandlers(sym)
+                    : !active && onPrefetchSymbol
+                    ? {
+                        onMouseEnter: () => onPrefetchSymbol(sym),
+                        onTouchStart: () => onPrefetchSymbol(sym),
+                      }
+                    : {})}
                   onClick={() => onSelectSymbol(sym)}
                   style={{
                     boxShadow: active ? 'var(--shadow-control)' : 'inset 0 0 0 1px var(--border)',

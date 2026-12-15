@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Cpu, Link2, Save, SlidersHorizontal } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -6,10 +6,15 @@ import { api, ApiError } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { useInvalidatePortfolio, useSettingsQuery } from '../hooks/useAppQueries';
 import type { HotSettings, SessionInfo, StateResponse } from '../types/api';
-import { Badge, Button, PageHeaderCard } from '../components/ui/Primitives';
+import { Badge, Button, PageHeaderCard, Skeleton } from '../components/ui/Primitives';
 import { SettingsPrefsTab } from '../components/settings/SettingsPrefsTab';
-import { SettingsBrokersTab } from '../components/settings/SettingsBrokersTab';
-import { SettingsSystemTab } from '../components/settings/SettingsSystemTab';
+
+const SettingsBrokersTab = lazy(() =>
+  import('../components/settings/SettingsBrokersTab').then((m) => ({ default: m.SettingsBrokersTab }))
+);
+const SettingsSystemTab = lazy(() =>
+  import('../components/settings/SettingsSystemTab').then((m) => ({ default: m.SettingsSystemTab }))
+);
 
 type SettingsTab = 'prefs' | 'brokers' | 'system';
 const SETTINGS_TABS: SettingsTab[] = ['prefs', 'brokers', 'system'];
@@ -199,37 +204,46 @@ export const SettingsPage: React.FC<{
 
       <div className="space-y-4">
         {tab === 'prefs' && <SettingsPrefsTab />}
-        {tab === 'brokers' && (
-          <SettingsBrokersTab
-            state={state}
-            isDemo={isDemo}
-            form={form}
-            setForm={setForm}
-            settingsData={settingsData}
-            settingsLoading={settingsLoading}
-            settingsError={settingsError}
-            settingsErrObj={settingsErrObj}
-            refetchSettings={refetchSettings}
-            saving={saving}
-            handleResetSettings={handleResetSettings}
-            busyAction={busyAction}
-            runDataOp={runDataOp}
-          />
-        )}
-        {tab === 'system' && (
-          <SettingsSystemTab
-            session={session}
-            state={state}
-            isDemo={isDemo}
-            sseConnected={sseConnected}
-            busyAction={busyAction}
-            runDataOp={runDataOp}
-            onSync={onSync}
-            onExportCsv={onExportCsv}
-            onOpenImportCsv={onOpenImportCsv}
-            onLogout={onLogout}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="space-y-3" aria-busy="true">
+              <Skeleton className="h-36 rounded-[var(--radius-card)]" />
+              <Skeleton className="h-44 rounded-[var(--radius-card)]" />
+            </div>
+          }
+        >
+          {tab === 'brokers' && (
+            <SettingsBrokersTab
+              state={state}
+              isDemo={isDemo}
+              form={form}
+              setForm={setForm}
+              settingsData={settingsData}
+              settingsLoading={settingsLoading}
+              settingsError={settingsError}
+              settingsErrObj={settingsErrObj}
+              refetchSettings={refetchSettings}
+              saving={saving}
+              handleResetSettings={handleResetSettings}
+              busyAction={busyAction}
+              runDataOp={runDataOp}
+            />
+          )}
+          {tab === 'system' && (
+            <SettingsSystemTab
+              session={session}
+              state={state}
+              isDemo={isDemo}
+              sseConnected={sseConnected}
+              busyAction={busyAction}
+              runDataOp={runDataOp}
+              onSync={onSync}
+              onExportCsv={onExportCsv}
+              onOpenImportCsv={onOpenImportCsv}
+              onLogout={onLogout}
+            />
+          )}
+        </Suspense>
       </div>
 
       {/* Floating Unsaved Dirty Bar (clears mobile dock cleanly) */}

@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueries } from '@tanstack/react-query';
-import { CandlestickChart, GitCompareArrows, Plus, RefreshCw, X } from 'lucide-react';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { CandlestickChart, Plus, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
-import type { AggregatedPosition, KlineResponse, USWatchlistResponse } from '../../types/api';
+import type { KlineResponse, SessionInfo } from '../../types/api';
+import { readCachedKlines } from '../../utils/klineCache';
 import {
   directionColor,
   fmtCompactMoney,
@@ -24,158 +25,24 @@ import {
   Skeleton,
 } from '../ui/Primitives';
 import { TickerBadge } from '../ui/TickerBadge';
+import {
+  COMPARE_COLORS,
+  CompareTrayBar,
+  MAX_COMPARE_SYMBOLS,
+  snapshotFromPosition,
+  snapshotFromWatchItem,
+  type CompareSymbolSnapshot,
+} from './compareHelpers';
 
-const COMPARE_COLORS = ['var(--pk-line-1)', 'var(--pk-line-2)', 'var(--pk-line-3)', 'var(--pk-line-4)'];
-const COMPARE_DASHES: Array<string | undefined> = [undefined, '7 3.5', '2.5 3', '9 3 2.5 3'];
-
-export const MAX_COMPARE_SYMBOLS = 4;
-
-export interface CompareSymbolSnapshot {
-  symbol: string;
-  name?: string;
-  isEtf?: boolean;
-  lastPrice?: number | null;
-  dayPct?: number | null;
-  chg5d?: number | null;
-  chg20d?: number | null;
-  chgYtd?: number | null;
-  pe?: number | null;
-  marketCap?: number | null;
-  beta?: number | null;
-  divYield?: number | null;
-  w52l?: number | null;
-  w52h?: number | null;
-  quantity?: number | null;
-  weight?: number | null;
-  unrealizedPl?: number | null;
-  unrealizedPct?: number | null;
-  accountHash?: string;
-}
-
-export function snapshotFromPosition(p: AggregatedPosition): CompareSymbolSnapshot {
-  return {
-    symbol: p.symbol,
-    name: p.cn_name || p.description,
-    isEtf: p.asset_type === 'ETF',
-    lastPrice: p.last_price,
-    dayPct: p.day_change_pct,
-    chg5d: p.momentum?.['5d'] ?? null,
-    chg20d: p.momentum?.['20d'] ?? null,
-    chgYtd: p.momentum?.['ytd'] ?? null,
-    pe: p.fund?.pe !== undefined && p.fund?.pe !== null ? Number(p.fund.pe) : null,
-    marketCap: p.fund?.mcap !== undefined && p.fund?.mcap !== null ? Number(p.fund.mcap) : null,
-    beta: p.fund?.beta !== undefined && p.fund?.beta !== null ? Number(p.fund.beta) : null,
-    divYield: p.dividend_yield,
-    w52l: p.fund?.w52l ?? null,
-    w52h: p.fund?.w52h ?? null,
-    quantity: p.quantity,
-    weight: p.weight,
-    unrealizedPl: p.unrealized_pl,
-    unrealizedPct: p.unrealized_pct,
-    accountHash: p.lots[0]?.account_id,
-  };
-}
-
-export function snapshotFromWatchItem(
-  it: USWatchlistResponse['items'][number],
-  pos?: AggregatedPosition
-): CompareSymbolSnapshot {
-  if (pos) return snapshotFromPosition(pos);
-  return {
-    symbol: it.symbol,
-    name: it.name,
-    isEtf: false,
-    lastPrice: it.last_price,
-    dayPct: it.day_chg_pct,
-    chg5d: it.chg_5d,
-    chg20d: it.chg_20d,
-    chgYtd: it.chg_ytd,
-    pe: it.pe ?? null,
-    marketCap: it.mv ?? null,
-    beta: null,
-    divYield: null,
-    w52l: null,
-    w52h: null,
-  };
-}
-
-/**
- * Floating Meridian glass compare dock shown when user selects 1-4 symbols to PK compare.
- */
-export const CompareTrayBar: React.FC<{
-  symbols: string[];
-  onRemove: (symbol: string) => void;
-  onClear: () => void;
-  onOpenDrawer: () => void;
-}> = ({ symbols, onRemove, onClear, onOpenDrawer }) => {
-  if (symbols.length === 0) return null;
-  const ready = symbols.length >= 2;
-
-  return (
-    <div
-      data-testid="compare-tray-bar"
-      className="anim-pop fixed bottom-[calc(var(--dock-h)+env(safe-area-inset-bottom)+14px+var(--update-banner-offset))] md:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-dock rounded-full pl-3 pr-2 py-1.5 flex items-center gap-2 max-w-[calc(100vw-1.25rem)]"
-    >
-      <span
-        className="hidden sm:inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
-        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-      >
-        <GitCompareArrows className="h-3.5 w-3.5" />
-      </span>
-
-      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-[46vw] sm:max-w-[340px]">
-        {symbols.map((sym, idx) => (
-          <span
-            key={sym}
-            className="num inline-flex items-center gap-1 rounded-full pl-2 pr-1 py-0.5 text-[11.5px] font-bold shrink-0"
-            style={{
-              backgroundColor: 'var(--surface)',
-              boxShadow: 'inset 0 0 0 1px var(--border)',
-              color: 'var(--text)',
-            }}
-          >
-            <span
-              className="h-2 w-2 rounded-full shrink-0"
-              style={{ backgroundColor: COMPARE_COLORS[idx % COMPARE_COLORS.length] }}
-            />
-            <span>{sym}</span>
-            <button
-              type="button"
-              aria-label={`移除对比标的 ${sym}`}
-              onClick={() => onRemove(sym)}
-              className="inline-flex h-4 w-4 items-center justify-center rounded-full cursor-pointer hover:bg-[var(--surface-hover)]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              <X className="h-2.5 w-2.5" />
-            </button>
-          </span>
-        ))}
-      </div>
-
-      <Button
-        variant="primary"
-        size="xs"
-        disabled={!ready}
-        onClick={onOpenDrawer}
-        className="rounded-full px-3 shrink-0"
-        data-testid="compare-tray-open-btn"
-      >
-        <GitCompareArrows className="h-3.5 w-3.5" />
-        <span>{ready ? `横向 PK (${symbols.length})` : `再选 1 只 PK`}</span>
-      </Button>
-
-      <button
-        type="button"
-        onClick={onClear}
-        aria-label="清空对比标的"
-        className="press h-7 px-2 rounded-full text-[11.5px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] shrink-0"
-        style={{ color: 'var(--text-muted)' }}
-      >
-        清空
-      </button>
-    </div>
-  );
+export {
+  CompareTrayBar,
+  MAX_COMPARE_SYMBOLS,
+  snapshotFromPosition,
+  snapshotFromWatchItem,
+  type CompareSymbolSnapshot,
 };
+
+const COMPARE_DASHES: Array<string | undefined> = [undefined, '7 3.5', '2.5 3', '9 3 2.5 3'];
 
 type CompareWindow = '30' | '90' | '180' | '250';
 
@@ -274,20 +141,48 @@ export const CompareSymbolsDrawer: React.FC<{
   onOpenTrade: (draft?: TradeDraft) => void;
 }> = ({ open, symbols, snapshots, privacy, canTrade, onClose, onRemoveSymbol, onOpenTrade }) => {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [windowDays, setWindowDays] = useState<CompareWindow>('90');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [focusedSym, setFocusedSym] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const svgRectRef = useRef<DOMRect | null>(null);
+  const hoverRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+    };
+  }, []);
 
   const numBars = Number(windowDays);
   const klineQueries = useQueries({
-    queries: symbols.map((sym) => ({
-      queryKey: ['compare-klines', sym.toUpperCase(), numBars],
-      enabled: open && symbols.length >= 2,
-      staleTime: 5 * 60_000,
-      retry: 1,
-      queryFn: () => api.klines(sym, 2, numBars, false),
-    })),
+    queries: symbols.map((sym) => {
+      const upper = sym.toUpperCase();
+      return {
+        queryKey: ['compare-klines', upper, numBars],
+        enabled: open && symbols.length >= 2,
+        staleTime: 5 * 60_000,
+        retry: 1,
+        queryFn: async () => {
+          // Reuse already-fetched Stage-1 (360-bar) or full daily K-lines from React Query or localStorage LRU.
+          const cachedStage1 =
+            qc.getQueryData<KlineResponse>(['klines', upper, 2, 'reg', 360, 'latest']) ??
+            qc.getQueryData<KlineResponse>(['klines', upper, 2, 'reg', 'all', 'latest']);
+          if (cachedStage1?.bars && cachedStage1.bars.length >= Math.min(numBars, 20)) {
+            return { ...cachedStage1, bars: cachedStage1.bars.slice(-numBars) };
+          }
+          const sess = qc.getQueryData<SessionInfo>(['session']);
+          if (sess !== undefined) {
+            const localHit = readCachedKlines(upper, 2, false, Boolean(sess.is_demo), numBars, false);
+            if (localHit?.bars && localHit.bars.length >= Math.min(numBars, 20)) {
+              return { ...localHit, bars: localHit.bars.slice(-numBars) };
+            }
+          }
+          return api.klines(upper, 2, numBars, false);
+        },
+      };
+    }),
   });
 
   const loadingAny = klineQueries.some((q) => q.isLoading);
@@ -363,12 +258,26 @@ export const CompareSymbolsDrawer: React.FC<{
 
   const handlePointer = (clientX: number) => {
     if (!aligned || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
+    const rect = svgRectRef.current ?? svgRef.current.getBoundingClientRect();
+    svgRectRef.current = rect;
     if (rect.width <= 0) return;
     const relX = ((clientX - rect.left) / rect.width) * chartW;
     const norm = Math.max(0, Math.min(1, (relX - padL) / plotW));
     const idx = Math.round(norm * (aligned.dates.length - 1));
-    setHoverIdx(idx);
+    if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = 0;
+      setHoverIdx((prev) => (prev === idx ? prev : idx));
+    });
+  };
+
+  const clearHover = () => {
+    svgRectRef.current = null;
+    if (hoverRafRef.current) {
+      cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = 0;
+    }
+    setHoverIdx((prev) => (prev === null ? prev : null));
   };
 
   const activeIdx = hoverIdx !== null && aligned ? Math.min(aligned.dates.length - 1, hoverIdx) : null;
@@ -579,11 +488,18 @@ export const CompareSymbolsDrawer: React.FC<{
                   ref={svgRef}
                   viewBox={`0 0 ${chartW} ${chartH}`}
                   className="w-full aspect-[640/232] h-auto select-none cursor-crosshair overflow-visible"
+                  onMouseEnter={() => {
+                    svgRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
+                  }}
                   onMouseMove={(e) => handlePointer(e.clientX)}
-                  onMouseLeave={() => setHoverIdx(null)}
-                  onTouchStart={(e) => e.touches[0] && handlePointer(e.touches[0].clientX)}
+                  onMouseLeave={clearHover}
+                  onTouchStart={(e) => {
+                    svgRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
+                    if (e.touches[0]) handlePointer(e.touches[0].clientX);
+                  }}
                   onTouchMove={(e) => e.touches[0] && handlePointer(e.touches[0].clientX)}
-                  onTouchEnd={() => setHoverIdx(null)}
+                  onTouchEnd={clearHover}
+                  onTouchCancel={clearHover}
                 >
                   {/* Grid lines + left Y-axis ticks */}
                   {[0, 0.333, 0.667, 1].map((t, idx) => {

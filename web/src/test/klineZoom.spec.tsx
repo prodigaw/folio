@@ -117,7 +117,7 @@ vi.mock('klinecharts', () => ({
 }));
 
 import { KlineChart } from '../components/charts/KlineChart';
-import { PreferencesProvider, usePreferences, type KlineRange } from '../context/PreferencesContext';
+import { PreferencesProvider, useKlinePreferences, type KlineRange } from '../context/PreferencesContext';
 
 function makeDailyBars(count: number, startSec = 1700000000): KlineBar[] {
   return Array.from({ length: count }, (_, i) => {
@@ -127,7 +127,7 @@ function makeDailyBars(count: number, startSec = 1700000000): KlineBar[] {
 }
 
 const RangeSwitcher: React.FC = () => {
-  const { klineRange, setKlineRange, klineRememberZoom, setKlineRememberZoom } = usePreferences();
+  const { klineRange, setKlineRange, klineRememberZoom, setKlineRememberZoom } = useKlinePreferences();
   return (
     <div>
       <span data-testid="active-range">{klineRange}</span>

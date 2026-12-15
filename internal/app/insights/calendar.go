@@ -246,11 +246,8 @@ func (s *Service) Calendar(ctx context.Context, symbols []string, days int, forc
 }
 
 func (s *Service) fetchMacro(ctx context.Context, errs *[]string) ([]map[string]any, bool) {
-	tzName := s.cfgMgr.Current().App.DisplayTimezone
-	loc, err := time.LoadLocation(tzName)
-	if err != nil {
-		loc = time.UTC
-	}
+	tzName := s.cfgMgr.Snapshot().App.DisplayTimezone
+	loc := domain.LoadTimezoneCached(tzName)
 	today := time.Now().In(loc)
 	data, err := s.moomooCli.GetData(ctx, "/api/v1.0/quote/economic-calendar/list", url.Values{
 		"begin_date": {today.Format("2006-01-02")},
@@ -333,11 +330,16 @@ func (s *Service) fetchMacro(ctx context.Context, errs *[]string) ([]map[string]
 
 func (s *Service) buildLocalOnlyCalendar(ctx context.Context, symbols []string, days int) map[string]any {
 	today := s.clock.NowET()
-	wanted := map[string]bool{}
+	wanted := make(map[string]bool, len(symbols))
+	normSyms := make([]string, 0, len(symbols))
 	for _, sym := range symbols {
-		wanted[strings.ToUpper(sym)] = true
+		u := strings.ToUpper(strings.TrimSpace(sym))
+		if u != "" && !wanted[u] {
+			wanted[u] = true
+			normSyms = append(normSyms, u)
+		}
 	}
-	funds, _ := s.store.GetFundamentals(ctx)
+	funds, _ := s.store.GetFundamentalsBySymbols(ctx, normSyms)
 	items := collectLocalCorporateEvents(wanted, funds, today.Format("2006-01-02"), today.AddDate(0, 0, days).Format("2006-01-02"))
 	return assembleCalendarPayload(days, items, []map[string]any{}, []string{})
 }

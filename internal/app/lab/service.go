@@ -135,8 +135,25 @@ func (s *Service) Rebalance(ctx context.Context, req domain.RebalanceRequest, is
 	var qMap map[string]domain.Quote
 	if isDemo && s.demoSvc != nil {
 		qMap = s.demoSvc.GetQuotes(ctx)
-	} else if s.store != nil {
-		qMap, _ = s.store.GetQuotesLite(ctx)
+	} else if s.store != nil && len(req.Targets) > 0 {
+		heldSyms := make(map[string]bool, len(pf.Positions))
+		for _, p := range pf.Positions {
+			if p.LastPrice != nil && *p.LastPrice > 0 {
+				heldSyms[strings.ToUpper(strings.TrimSpace(p.Symbol))] = true
+			}
+		}
+		needSyms := make([]string, 0, len(req.Targets))
+		seen := make(map[string]bool, len(req.Targets))
+		for _, t := range req.Targets {
+			u := strings.ToUpper(strings.TrimSpace(t.Symbol))
+			if u != "" && !heldSyms[u] && !seen[u] {
+				seen[u] = true
+				needSyms = append(needSyms, u)
+			}
+		}
+		if len(needSyms) > 0 {
+			qMap, _ = s.store.GetQuotesBySymbols(ctx, needSyms, false)
+		}
 	}
 	for sym, q := range qMap {
 		if q.LastPrice != nil && q.LastPrice.GreaterThan(domain.Zero) {

@@ -15,6 +15,7 @@ import {
   DEFAULT_KLINE_PARAMS,
   KLINE_INDICATOR_PRESETS,
   countActiveKlineIndicators,
+  useKlinePreferences,
   useKlineZoom,
   usePreferences,
   type KlineCandleStyle,
@@ -127,9 +128,8 @@ export const ChartIndicatorModal: React.FC<{
   timezoneLabel = '北京时间 (UTC+8)',
   degradedSourceHint,
 }) => {
+  const { resolvedTheme, privacy } = usePreferences();
   const {
-    resolvedTheme,
-    privacy,
     klineExtendedHours,
     setKlineExtendedHours,
     klineScale,
@@ -151,7 +151,7 @@ export const ChartIndicatorModal: React.FC<{
     setSubInd,
     subInd2,
     setSubInd2,
-  } = usePreferences();
+  } = useKlinePreferences();
   const { klineZoomScales, resetKlineZoomScales } = useKlineZoom();
 
   const [tab, setTab] = useState<ModalTab>('indicators');

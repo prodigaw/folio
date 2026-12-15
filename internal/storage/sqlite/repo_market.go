@@ -717,7 +717,7 @@ func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]doma
 
 	bars := make([]domain.KlineBar, 0, 512)
 	src := ""
-	var latestUpd time.Time
+	maxUpdStr := ""
 	var prevBucket int64
 	needsNormalize := false
 	for rows.Next() {
@@ -735,12 +735,18 @@ func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]doma
 		if rowSrc != "" {
 			src = rowSrc
 		}
-		if t, err := time.Parse(time.RFC3339, updStr); err == nil && t.After(latestUpd) {
-			latestUpd = t
+		if updStr > maxUpdStr {
+			maxUpdStr = updStr
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", time.Time{}, err
+	}
+	var latestUpd time.Time
+	if maxUpdStr != "" {
+		if t, err := time.Parse(time.RFC3339, maxUpdStr); err == nil {
+			latestUpd = t
+		}
 	}
 	if needsNormalize {
 		return domain.NormalizeKlineBars(bars, 2), src, latestUpd, nil

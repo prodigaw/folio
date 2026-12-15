@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"folio/internal/adapters/moomoo"
@@ -74,8 +73,9 @@ type Engine struct {
 	cashFlowVal     float64
 	summarySF       singleflight.Group
 
-	fillsRunning atomic.Bool
-	fillsDirty   atomic.Bool
+	fillsMu      sync.Mutex
+	fillsRunning bool
+	fillsDirty   bool
 }
 
 func NewEngine(
@@ -108,7 +108,7 @@ func (e *Engine) ModeName() string {
 	if e.cfgMgr.IsMock() {
 		return "mock"
 	}
-	if e.cfgMgr.Current().Schwab.Mode == "api" || (e.registry != nil && len(e.registry.Enabled()) > 0) {
+	if e.cfgMgr.Snapshot().Schwab.Mode == "api" || (e.registry != nil && len(e.registry.Enabled()) > 0) {
 		return "api"
 	}
 	return "csv"
@@ -137,6 +137,31 @@ func (e *Engine) InvalidateLedger() {
 	e.hifoHintsAt = time.Time{}
 	e.hifoHints = nil
 	e.cashFlowDay = ""
+	e.cacheMu.Unlock()
+}
+
+// InvalidateFundamentals clears cached full portfolio summaries when fundamentals change,
+// without wiping ledger/HIFO tax-lot hints.
+func (e *Engine) InvalidateFundamentals() {
+	e.cacheMu.Lock()
+	e.quoteVersion++
+	e.fullCacheAt = time.Time{}
+	e.cacheMu.Unlock()
+}
+
+// InvalidatePositions updates read-model versions after a position/cash poll.
+// When positions actually changed, it bumps positionVersion; on unchanged 30s polls
+// it only refreshes cached summaries + quoteVersion (for cash/margin updates) so
+// ledgerVersion, HIFO hints, and PositionVersion-keyed caches remain warm.
+func (e *Engine) InvalidatePositions(changed bool) {
+	e.cacheMu.Lock()
+	if changed {
+		e.positionVersion++
+	} else {
+		e.quoteVersion++
+	}
+	e.fullCacheAt = time.Time{}
+	e.liteCacheAt = time.Time{}
 	e.cacheMu.Unlock()
 }
 
@@ -456,6 +481,7 @@ func (e *Engine) FullSync(ctx context.Context, trigger string) map[string]any {
 	var txRes any
 	if e.ledgerSvc != nil {
 		txRes = e.ledgerSvc.SyncTransactions(ctx, 90)
+		e.InvalidateLedger()
 	}
 	var pulse any
 	if e.quoteSvc != nil {
@@ -571,7 +597,10 @@ func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[strin
 			}
 		}
 		if diff.Changed {
+			e.InvalidateCache()
 			e.markWatchDirty()
+		} else {
+			e.InvalidatePositions(false)
 		}
 		e.setLastError("")
 		res := map[string]any{
@@ -655,7 +684,7 @@ func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[strin
 				mergedDiff.Changed = true
 			}
 		}
-		e.InvalidateCache()
+		e.InvalidatePositions(mergedDiff.Changed)
 
 		if mergedDiff.Changed {
 			e.markWatchDirty()
@@ -1186,19 +1215,28 @@ func (e *Engine) CheckFills(ctx context.Context) int {
 	if e.ModeName() != "api" {
 		return 0
 	}
-	if !e.fillsRunning.CompareAndSwap(false, true) {
-		e.fillsDirty.Store(true)
+	e.fillsMu.Lock()
+	if e.fillsRunning {
+		e.fillsDirty = true
+		e.fillsMu.Unlock()
 		return 0
 	}
-	defer e.fillsRunning.Store(false)
+	e.fillsRunning = true
+	e.fillsDirty = false
+	e.fillsMu.Unlock()
 
 	totalNewFills := 0
 	for {
-		e.fillsDirty.Store(false)
 		totalNewFills += e.checkFillsOnce(ctx)
-		if !e.fillsDirty.Load() || ctx.Err() != nil {
+		e.fillsMu.Lock()
+		if !e.fillsDirty || ctx.Err() != nil {
+			e.fillsRunning = false
+			e.fillsDirty = false
+			e.fillsMu.Unlock()
 			break
 		}
+		e.fillsDirty = false
+		e.fillsMu.Unlock()
 	}
 	return totalNewFills
 }
