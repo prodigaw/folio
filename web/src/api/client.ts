@@ -175,8 +175,11 @@ declare global {
       hasLocalBundle?: () => boolean;
       getBootstrapSnapshot?: () => string;
       saveBootstrapSnapshot?: (json: string) => void;
+      saveInstantPreview?: (json: string) => void;
       clearBootstrapSnapshot?: () => void;
       setBootPrefs?: (curveRange: string, benchmark: string) => void;
+      setDisplayPrefs?: (privacy: boolean, updown: string, accent: string) => void;
+      onAppReady?: () => void;
     };
     __FOLIO_BOOT_PREFETCH__?: {
       cr: string;

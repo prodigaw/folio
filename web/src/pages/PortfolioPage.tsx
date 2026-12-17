@@ -155,6 +155,16 @@ export const PortfolioPage: React.FC<{
   const [orderStatus, setOrderStatus] = useState<'ALL' | 'ACTIVE' | 'FILLED' | 'CLOSED'>('ALL');
   const [orderDays, setOrderDays] = useState(14);
   const [cancelingId, setCancelingId] = useState('');
+  const [isNarrowMobile, setIsNarrowMobile] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsNarrowMobile(window.innerWidth < 768);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const acctQuery = searchParams.get('acct') || (accountScope !== 'ALL' ? accountScope : '');
   const portfolio = state?.portfolio;
@@ -720,43 +730,45 @@ export const PortfolioPage: React.FC<{
               renderMobileCell={renderMobileCell}
             />
 
-            <PortfolioDesktopHoldingsCard
-              widget={widget}
-              state={state}
-              acctQuery={acctQuery}
-              positions={positions}
-              scopedPositions={scopedPositions}
-              filteredPositions={filteredPositions}
-              sortedPositions={sortedPositions}
-              filteredStats={filteredStats}
-              maxAbsUnrealized={maxAbsUnrealized}
-              search={search}
-              setSearch={setSearch}
-              brokerFilter={brokerFilter}
-              setBrokerFilter={setBrokerFilter}
-              viewMode={viewMode}
-              setViewMode={setViewMode}
-              quickFilter={quickFilter}
-              setQuickFilter={setQuickFilter}
-              quickFilterCounts={quickFilterCounts}
-              desktopCols={desktopCols}
-              toggleDesktopCol={toggleDesktopCol}
-              resetDesktopCols={resetDesktopCols}
-              isDesktopColsCustom={isDesktopColsCustom}
-              expanded={expanded}
-              setExpanded={setExpanded}
-              compareSymbols={compareSymbols}
-              toggleCompareSymbol={toggleCompareSymbol}
-              remoteSuggestions={remoteSuggestions}
-              kbNav={kbNav}
-              canTrade={canTrade}
-              privacy={privacy}
-              onQuickPeek={onQuickPeek}
-              onOpenTrade={onOpenTrade}
-              getPrefetchHandlers={getPrefetchHandlers}
-              renderSortBtn={renderSortBtn}
-              renderShortBadge={renderShortBadge}
-            />
+            {!isNarrowMobile && (
+              <PortfolioDesktopHoldingsCard
+                widget={widget}
+                state={state}
+                acctQuery={acctQuery}
+                positions={positions}
+                scopedPositions={scopedPositions}
+                filteredPositions={filteredPositions}
+                sortedPositions={sortedPositions}
+                filteredStats={filteredStats}
+                maxAbsUnrealized={maxAbsUnrealized}
+                search={search}
+                setSearch={setSearch}
+                brokerFilter={brokerFilter}
+                setBrokerFilter={setBrokerFilter}
+                viewMode={viewMode}
+                setViewMode={setViewMode}
+                quickFilter={quickFilter}
+                setQuickFilter={setQuickFilter}
+                quickFilterCounts={quickFilterCounts}
+                desktopCols={desktopCols}
+                toggleDesktopCol={toggleDesktopCol}
+                resetDesktopCols={resetDesktopCols}
+                isDesktopColsCustom={isDesktopColsCustom}
+                expanded={expanded}
+                setExpanded={setExpanded}
+                compareSymbols={compareSymbols}
+                toggleCompareSymbol={toggleCompareSymbol}
+                remoteSuggestions={remoteSuggestions}
+                kbNav={kbNav}
+                canTrade={canTrade}
+                privacy={privacy}
+                onQuickPeek={onQuickPeek}
+                onOpenTrade={onOpenTrade}
+                getPrefetchHandlers={getPrefetchHandlers}
+                renderSortBtn={renderSortBtn}
+                renderShortBadge={renderShortBadge}
+              />
+            )}
           </>
         );
 

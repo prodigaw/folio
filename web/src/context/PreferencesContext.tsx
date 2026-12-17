@@ -694,6 +694,14 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, [curveRange, benchmark]);
 
+  useEffect(() => {
+    try {
+      window.FolioApp?.setDisplayPrefs?.(privacy, updown, accentPreset);
+    } catch {
+      // Older Android APK builds may not expose setDisplayPrefs
+    }
+  }, [privacy, updown, accentPreset]);
+
   const setTheme = useCallback((m: ThemeMode) => { setThemeState(m); writeLS('folio.theme', m); }, []);
   const setSurfaceSkin = useCallback((skin: SurfaceSkin) => {
     if (skin === 'paper' || skin === 'porcelain') {

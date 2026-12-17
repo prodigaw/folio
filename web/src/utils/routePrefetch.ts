@@ -7,7 +7,7 @@ import { safeDecodeURIComponent } from './url';
 
 // Route-level chunk loaders shared between React.lazy and eager/hover prefetching.
 
-export const loadCockpitPage = () => import('../pages/CockpitPage');
+export const loadCockpitPage = () => Promise.resolve();
 export const loadPortfolioPage = () => import('../pages/PortfolioPage');
 export const loadResearchPage = () => import('../pages/ResearchPage');
 export const loadLedgerPage = () => import('../pages/LedgerPage');

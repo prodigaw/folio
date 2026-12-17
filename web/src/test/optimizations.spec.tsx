@@ -471,4 +471,155 @@ describe('Full-Stack Optimization Regressions', () => {
     });
     expect(screen.getAllByText('MSFT').length).toBeGreaterThan(0);
   });
+
+  it('App mounts Cockpit synchronously without lazy fallback flash, notifies FolioApp.onAppReady, and saves compact instant preview', async () => {
+    const saveInstantPreview = vi.fn();
+    const onAppReady = vi.fn();
+    const setDisplayPrefs = vi.fn();
+    window.FolioApp = {
+      hasLocalBundle: () => true,
+      getBootstrapSnapshot: () => '',
+      saveBootstrapSnapshot: vi.fn(),
+      saveInstantPreview,
+      clearBootstrapSnapshot: vi.fn(),
+      setBootPrefs: vi.fn(),
+      setDisplayPrefs,
+      onAppReady,
+    };
+
+    const mockBoot = {
+      session: {
+        mode: 'owner' as const,
+        authenticated: true,
+        auth_enabled: true,
+        is_demo: false,
+        has_auth_hint: true,
+        user: 'admin',
+        public_demo: true,
+        mock: false,
+        display_tz: 'Asia/Shanghai',
+        refresh_seconds: 5,
+        ledger_method: 'hifo' as const,
+        version: '4.2.0',
+      },
+      state: {
+        is_demo: false,
+        status: { market_session: 'regular', market_label: '盘中交易', mode: 'live', trading: { can_trade: true } },
+        pulse: [],
+        margin_snapshots: [],
+        portfolio: {
+          count: 1,
+          priced_count: 1,
+          cash: 2000,
+          market_value: 8000,
+          cost_basis: 7000,
+          priced_cost_basis: 7000,
+          total_assets: 10000,
+          unrealized_pl: 1000,
+          unrealized_pct: 14.29,
+          day_change: 120,
+          day_change_pct: 1.52,
+          annual_dividend: 0,
+          monthly_dividend: 0,
+          portfolio_yield: 0,
+          top5_concentration: 100,
+          accounts: ['Schwab'],
+          account_details: [],
+          positions: [
+            {
+              symbol: 'AAPL',
+              cn_name: '苹果',
+              description: 'Apple Inc.',
+              asset_type: 'EQUITY',
+              quantity: 40,
+              quantity_text: '40',
+              avg_cost: 175,
+              cost_basis: 7000,
+              last_price: 200,
+              prev_close: 197,
+              market_value: 8000,
+              unrealized_pl: 1000,
+              unrealized_pct: 14.29,
+              day_change: 120,
+              day_change_pct: 1.52,
+              weight: 100,
+              annual_dividend: 0,
+              dividend_yield: 0,
+              lots: [],
+            },
+          ],
+        },
+      } as unknown as StateResponse,
+      workspace_layout: null,
+      equity_curve: {
+        range: '1m' as const,
+        benchmark: 'SPY',
+        rows: [
+          {
+            granularity: 'daily' as const,
+            bucket_key: '2026-11-17',
+            day: '2026-11-17',
+            ts: 1794873600,
+            market_value: 7500,
+            cost_basis: 7000,
+            unrealized_pl: 500,
+            day_change: 50,
+            cash: 2000,
+            total: 9500,
+            priced_count: 1,
+            total_count: 1,
+            coverage_ratio: 1,
+            net_cash_flow: 0,
+          },
+          {
+            granularity: 'daily' as const,
+            bucket_key: '2026-12-17',
+            day: '2026-12-17',
+            ts: 1797465600,
+            market_value: 8000,
+            cost_basis: 7000,
+            unrealized_pl: 1000,
+            day_change: 120,
+            cash: 2000,
+            total: 10000,
+            priced_count: 1,
+            total_count: 1,
+            coverage_ratio: 1,
+            net_cash_flow: 0,
+          },
+        ],
+        metrics: null,
+      },
+    };
+    vi.spyOn(api, 'bootstrap').mockResolvedValue(mockBoot);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider disableCloudSync>
+            <MemoryRouter initialEntries={['/cockpit']}>
+              <App />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    // Synchronous mount: Cockpit skeleton paints on very first render without lazy "正在加载工作台模块…" flash
+    expect(screen.getByTestId('cockpit-loading-skeleton')).toBeInTheDocument();
+    expect(screen.queryByText('正在加载工作台模块…')).not.toBeInTheDocument();
+    expect(setDisplayPrefs).toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(onAppReady).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(saveInstantPreview).toHaveBeenCalled();
+    });
+    const preview = JSON.parse(saveInstantPreview.mock.calls[saveInstantPreview.mock.calls.length - 1][0]);
+    expect(preview.totalAssets).toBe(10000);
+    expect(preview.curvePoints).toEqual([0, 1]);
+    expect(preview.topHoldings[0].sym).toBe('AAPL');
+  });
 });

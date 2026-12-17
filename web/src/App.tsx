@@ -20,6 +20,7 @@ import {
 import { useLiveStream } from './hooks/useLiveStream';
 import { useGlobalHotkeys } from './hooks/useHotkeys';
 import { WorkstationShell } from './components/layout/WorkstationShell';
+import { CockpitPage } from './pages/CockpitPage';
 import type { TradeDraft } from './components/drawers/OrderTicketDrawer';
 import { BrandMark } from './components/ui/BrandMark';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
@@ -29,7 +30,6 @@ import { clearPersistedDrawings } from './utils/sessionCleanup';
 import {
   isConstrainedNetwork,
   loadAiConnectPage,
-  loadCockpitPage,
   loadLabPage,
   loadLedgerPage,
   loadLoginPage,
@@ -41,8 +41,7 @@ import {
 } from './utils/routePrefetch';
 import { safeDecodeURIComponent } from './utils/url';
 
-// Route-level & heavy modal/drawer code splitting (shared with routePrefetch for eager/hover loading)
-const CockpitPage = lazy(() => loadCockpitPage().then((m) => ({ default: m.CockpitPage })));
+// Route-level & heavy modal/drawer code splitting (CockpitPage is eagerly bundled for 0ms home mount & zero fallback flash)
 const PortfolioPage = lazy(() => loadPortfolioPage().then((m) => ({ default: m.PortfolioPage })));
 const ResearchPage = lazy(() => loadResearchPage().then((m) => ({ default: m.ResearchPage })));
 const LedgerPage = lazy(() => loadLedgerPage().then((m) => ({ default: m.LedgerPage })));
@@ -95,8 +94,39 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onUpdated = () => setUpdateAvailable(true);
+    const onNativeNav = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ path?: string }>).detail;
+      const target = typeof detail?.path === 'string' ? detail.path.trim() : '';
+      if (target.startsWith('/') && !target.startsWith('//') && target !== location.pathname) {
+        navigate(target);
+      }
+    };
     window.addEventListener('folio:app-updated', onUpdated);
-    return () => window.removeEventListener('folio:app-updated', onUpdated);
+    window.addEventListener('folio:native-navigate', onNativeNav);
+    return () => {
+      window.removeEventListener('folio:app-updated', onUpdated);
+      window.removeEventListener('folio:native-navigate', onNativeNav);
+    };
+  }, [location.pathname, navigate]);
+
+  const appReadyNotifiedRef = useRef(false);
+  useEffect(() => {
+    if (appReadyNotifiedRef.current) return;
+    appReadyNotifiedRef.current = true;
+    const notify = () => {
+      try {
+        window.FolioApp?.onAppReady?.();
+      } catch {
+        // Older Android APK builds may not expose onAppReady
+      }
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      const raf1 = window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(notify);
+      });
+      return () => window.cancelAnimationFrame(raf1);
+    }
+    notify();
   }, []);
 
   const isLoginRoute = location.pathname === '/login';

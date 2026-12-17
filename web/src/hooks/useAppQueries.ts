@@ -98,6 +98,75 @@ function readNativeAndroidSnapshot(isDemo: boolean): StoredSessionSnapshot | und
   return hit;
 }
 
+function buildInstantPreviewPayload(snap: StoredSessionSnapshot): string | null {
+  const pf = snap.data?.portfolio;
+  if (!pf) return null;
+  const positions = Array.isArray(pf.positions) ? pf.positions : [];
+  const topHoldings = [...positions]
+    .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0))
+    .slice(0, 6)
+    .map((p) => ({
+      sym: p.symbol,
+      name: p.cn_name || p.description || '',
+      price: typeof p.last_price === 'number' && Number.isFinite(p.last_price) ? Number(p.last_price.toFixed(2)) : null,
+      mv: typeof p.market_value === 'number' && Number.isFinite(p.market_value) ? Number(p.market_value.toFixed(2)) : 0,
+      dayPct: typeof p.day_change_pct === 'number' && Number.isFinite(p.day_change_pct) ? Number(p.day_change_pct.toFixed(2)) : null,
+      qty: p.quantity_text || (Number.isFinite(p.quantity) ? String(Number(p.quantity.toFixed(4))) : ''),
+    }));
+
+  const rawRows = snap.equityCurve?.data?.rows ?? [];
+  const curveVals: number[] = [];
+  for (const r of rawRows) {
+    const v =
+      typeof r.total === 'number' && Number.isFinite(r.total) && r.total > 0
+        ? r.total
+        : typeof r.market_value === 'number' && Number.isFinite(r.market_value) && r.market_value > 0
+        ? r.market_value
+        : null;
+    if (v !== null) curveVals.push(v);
+  }
+  const maxSamples = 36;
+  const sampled: number[] = [];
+  if (curveVals.length >= 2) {
+    if (curveVals.length <= maxSamples) {
+      sampled.push(...curveVals);
+    } else {
+      for (let i = 0; i < maxSamples; i++) {
+        const idx = Math.round((i * (curveVals.length - 1)) / (maxSamples - 1));
+        sampled.push(curveVals[idx]);
+      }
+    }
+  }
+  let curvePoints: number[] = [];
+  let curveUp = (pf.day_change ?? 0) >= 0;
+  if (sampled.length >= 2) {
+    const minV = Math.min(...sampled);
+    const maxV = Math.max(...sampled);
+    const span = maxV - minV;
+    curvePoints = sampled.map((v) =>
+      span > 1e-6 ? Number(((v - minV) / span).toFixed(3)) : 0.5
+    );
+    curveUp = sampled[sampled.length - 1] >= sampled[0];
+  }
+
+  return JSON.stringify({
+    savedAt: snap.savedAt,
+    isDemo: snap.isDemo,
+    marketLabel: snap.data?.status?.market_label || '',
+    totalAssets: Number.isFinite(pf.total_assets) ? Number(pf.total_assets.toFixed(2)) : 0,
+    marketValue: Number.isFinite(pf.market_value) ? Number(pf.market_value.toFixed(2)) : 0,
+    cash: Number.isFinite(pf.cash) ? Number(pf.cash.toFixed(2)) : 0,
+    dayChange: Number.isFinite(pf.day_change) ? Number(pf.day_change.toFixed(2)) : 0,
+    dayChangePct: typeof pf.day_change_pct === 'number' && Number.isFinite(pf.day_change_pct) ? Number(pf.day_change_pct.toFixed(2)) : null,
+    unrealizedPl: typeof pf.unrealized_pl === 'number' && Number.isFinite(pf.unrealized_pl) ? Number(pf.unrealized_pl.toFixed(2)) : null,
+    unrealizedPct: typeof pf.unrealized_pct === 'number' && Number.isFinite(pf.unrealized_pct) ? Number(pf.unrealized_pct.toFixed(2)) : null,
+    positionCount: positions.length,
+    curvePoints,
+    curveUp,
+    topHoldings,
+  });
+}
+
 function flushPendingSnapshotWrite(): void {
   if (snapFlushHandle !== null && typeof window !== 'undefined') {
     window.clearTimeout(snapFlushHandle);
@@ -123,6 +192,16 @@ function flushPendingSnapshotWrite(): void {
   if (typeof window.FolioApp?.saveBootstrapSnapshot === 'function' && job.payload.session && job.payload.data) {
     try {
       window.FolioApp.saveBootstrapSnapshot(serialized);
+    } catch {
+      // ignore Android bridge errors
+    }
+  }
+  if (typeof window.FolioApp?.saveInstantPreview === 'function' && job.payload.session && job.payload.data) {
+    try {
+      const previewJson = buildInstantPreviewPayload(job.payload);
+      if (previewJson) {
+        window.FolioApp.saveInstantPreview(previewJson);
+      }
     } catch {
       // ignore Android bridge errors
     }
