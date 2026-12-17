@@ -172,6 +172,11 @@ declare global {
       versionCode?: () => number;
       checkUpdate?: () => void;
       setSystemBars?: (bgColor: string, isLightSurface: boolean) => void;
+      hasLocalBundle?: () => boolean;
+      getBootstrapSnapshot?: () => string;
+      saveBootstrapSnapshot?: (json: string) => void;
+      clearBootstrapSnapshot?: () => void;
+      setBootPrefs?: (curveRange: string, benchmark: string) => void;
     };
     __FOLIO_BOOT_PREFETCH__?: {
       cr: string;

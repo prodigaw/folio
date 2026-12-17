@@ -11,7 +11,7 @@
 // - Static brand icons: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.22';
+const SHELL_CACHE = 'folio-shell-v4.23';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
 const ICON_PATHS = new Set([

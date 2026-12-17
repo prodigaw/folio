@@ -69,13 +69,117 @@ const MOBILE_METRIC_LABEL: Record<MobileHoldingMetric, string> = {
   mv: '持仓市值',
 };
 
+const CockpitLoadingSkeleton: React.FC = () => (
+  <div data-testid="cockpit-loading-skeleton" aria-busy="true" className="space-y-4">
+    {/* Mobile native stream skeleton */}
+    <div className="md:hidden -mx-3 space-y-3">
+      <div className="px-3 py-2 flex items-center gap-1.5" style={{ borderBottom: '1px solid var(--border)' }}>
+        <Skeleton className="h-8 w-22 rounded-full" />
+        <Skeleton className="h-8 w-20 rounded-full" />
+        <Skeleton className="h-8 w-20 rounded-full" />
+      </div>
+      <div className="px-3.5 pt-1 pb-2 space-y-2">
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-3.5 w-28" />
+          <Skeleton className="h-5 w-16 rounded-full" />
+        </div>
+        <Skeleton className="h-9 w-48" />
+        <Skeleton className="h-4.5 w-40" />
+      </div>
+      <div className="px-3 pb-3 space-y-2.5" style={{ borderBottom: '1px solid var(--border)' }}>
+        <Skeleton className="h-[172px] w-full rounded-2xl" />
+        <div className="flex items-center justify-between gap-1.5">
+          <Skeleton className="h-6 flex-1 rounded-full" />
+          <Skeleton className="h-6 flex-1 rounded-full" />
+          <Skeleton className="h-6 flex-1 rounded-full" />
+          <Skeleton className="h-6 flex-1 rounded-full" />
+          <Skeleton className="h-6 flex-1 rounded-full" />
+        </div>
+      </div>
+      <div className="grid grid-cols-3 divide-x border-b">
+        <div className="px-3 py-2.5 space-y-1.5">
+          <Skeleton className="h-3 w-12" />
+          <Skeleton className="h-4.5 w-16" />
+          <Skeleton className="h-3 w-10" />
+        </div>
+        <div className="px-3 py-2.5 space-y-1.5">
+          <Skeleton className="h-3 w-14" />
+          <Skeleton className="h-4.5 w-16" />
+          <Skeleton className="h-3 w-10" />
+        </div>
+        <div className="px-3 py-2.5 space-y-1.5">
+          <Skeleton className="h-3 w-12" />
+          <Skeleton className="h-4.5 w-16" />
+          <Skeleton className="h-3 w-12" />
+        </div>
+      </div>
+      <div className="px-3.5 pt-1 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-3.5 w-16" />
+        </div>
+        {[0, 1, 2, 3, 4].map((idx) => (
+          <div key={idx} className="flex items-center justify-between py-2" style={{ borderBottom: '1px solid var(--border)' }}>
+            <div className="flex items-center gap-2.5">
+              <Skeleton className="h-8 w-8 rounded-xl shrink-0" />
+              <div className="space-y-1.5">
+                <Skeleton className="h-3.5 w-16" />
+                <Skeleton className="h-3 w-24" />
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <div className="space-y-1 text-right">
+                <Skeleton className="h-3.5 w-14 ml-auto" />
+                <Skeleton className="h-3 w-12 ml-auto" />
+              </div>
+              <Skeleton className="h-7 w-[68px] rounded-lg" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    {/* Desktop Bento skeleton */}
+    <div className="hidden md:block space-y-4">
+      <div className="bento-hero p-6 space-y-4">
+        <div className="flex items-end justify-between gap-4">
+          <div className="space-y-2.5">
+            <Skeleton className="h-3.5 w-32" />
+            <Skeleton className="h-10 w-56" />
+          </div>
+          <div className="flex gap-2.5">
+            <Skeleton className="h-14 w-36 rounded-xl" />
+            <Skeleton className="h-14 w-36 rounded-xl" />
+          </div>
+        </div>
+        <div className="grid grid-cols-4 gap-4 pt-3 border-t">
+          <Skeleton className="h-14" />
+          <Skeleton className="h-14" />
+          <Skeleton className="h-14" />
+          <Skeleton className="h-14" />
+        </div>
+      </div>
+      <div className="grid grid-cols-12 gap-4">
+        <Skeleton className="col-span-8 h-[320px] rounded-[var(--radius-card)]" />
+        <Skeleton className="col-span-4 h-[320px] rounded-[var(--radius-card)]" />
+      </div>
+      <div className="grid grid-cols-12 gap-4">
+        <Skeleton className="col-span-6 h-[240px] rounded-[var(--radius-card)]" />
+        <Skeleton className="col-span-6 h-[240px] rounded-[var(--radius-card)]" />
+      </div>
+    </div>
+  </div>
+);
+
 export const CockpitPage: React.FC<{
   state?: StateResponse;
   canTrade: boolean;
+  loadingData?: boolean;
+  liveDataReady?: boolean;
   onQuickPeek: (symbol: string) => void;
   onOpenTrade: (draft?: TradeDraft) => void;
   onSync?: () => void;
-}> = ({ state, canTrade, onQuickPeek, onOpenTrade, onSync }) => {
+}> = ({ state, canTrade, loadingData = false, liveDataReady = true, onQuickPeek, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { privacy, accountScope, curveRange, setCurveRange, benchmark, setBenchmark, ledgerMethod } = usePreferences();
@@ -143,15 +247,16 @@ export const CockpitPage: React.FC<{
   const cockpitWidgets = layout.pages.cockpit ?? [];
   const hasWidget = (t: WidgetInstance['type']) => cockpitWidgets.some((w) => w.type === t);
   const hasRealizedKpi = layout.features.cockpitKpis.some((k) => k.key === 'realized_pl' && k.enabled);
-  const needLedgerSummary = Boolean(portfolio && (editMode || !isDesktopViewport || hasRealizedKpi));
+  const canQueryLive = Boolean(portfolio && liveDataReady);
+  const needLedgerSummary = Boolean(canQueryLive && (editMode || !isDesktopViewport || hasRealizedKpi));
   const needCalendar = Boolean(
-    portfolio &&
+    canQueryLive &&
       (editMode ||
         (hasWidget('catalysts') && (isDesktopViewport || tab === 'activity')) ||
         (hasWidget('portfolio_pulse') && (isDesktopViewport || tab === 'accounts')))
   );
-  const needMovers = Boolean(portfolio && (editMode || (hasWidget('movers') && (isDesktopViewport || tab === 'holdings'))));
-  const needOrders = Boolean(portfolio && canTrade && (editMode || (hasWidget('recent_orders') && (isDesktopViewport || tab === 'activity'))));
+  const needMovers = Boolean(canQueryLive && (editMode || (hasWidget('movers') && (isDesktopViewport || tab === 'holdings'))));
+  const needOrders = Boolean(canQueryLive && canTrade && (editMode || (hasWidget('recent_orders') && (isDesktopViewport || tab === 'activity'))));
 
   const {
     data: curveData,
@@ -162,7 +267,7 @@ export const CockpitPage: React.FC<{
   } = useEquityCurveQuery(
     curveRange,
     benchmark || 'SPY',
-    Boolean(portfolio)
+    canQueryLive
   );
   const { data: ledgerData } = useLedgerSummaryQuery(
     ledgerMethod,
@@ -1265,6 +1370,10 @@ export const CockpitPage: React.FC<{
         ]
       : []),
   ];
+
+  if (loadingData && !portfolio) {
+    return <CockpitLoadingSkeleton />;
+  }
 
   return (
     <WorkspaceGrid

@@ -1,10 +1,19 @@
 import React from 'react';
-import { act, render, renderHook } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
+import { App } from '../App';
 import { PreferencesProvider, useKlinePreferences, usePreferences } from '../context/PreferencesContext';
-import { invalidatePortfolioQueries, useInvalidatePortfolio, useKlinesQuery } from '../hooks/useAppQueries';
+import { WorkspaceLayoutProvider } from '../context/WorkspaceLayoutContext';
+import {
+  clearCachedState,
+  invalidatePortfolioQueries,
+  readCachedBootstrap,
+  useInvalidatePortfolio,
+  useKlinesQuery,
+} from '../hooks/useAppQueries';
 import { applyLiveQuotesToState } from '../hooks/useLiveStream';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { SessionInfo, StateResponse } from '../types/api';
@@ -20,6 +29,8 @@ function makeWrapper(qc: QueryClient): React.FC<{ children: React.ReactNode }> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  delete window.FolioApp;
+  clearCachedState();
   clearCachedKlines();
 });
 
@@ -217,5 +228,247 @@ describe('Full-Stack Optimization Regressions', () => {
     expect(result.current.data?.bars).toHaveLength(2);
     expect(result.current.data?.bars[0].c).toBe(110);
     expect(result.current.data?.bars[1].c).toBe(116);
+  });
+
+  it('App opens WorkstationShell and Cockpit skeleton immediately before bootstrap resolves (App-First boot)', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Keep bootstrap pending to simulate slow/cold mobile network
+    vi.spyOn(api, 'bootstrap').mockReturnValue(new Promise(() => {}));
+    const stateSpy = vi.spyOn(api, 'state');
+
+    render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider disableCloudSync>
+            <MemoryRouter initialEntries={['/cockpit']}>
+              <App />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    // Topbar & navigation open immediately without blocking full-screen initialization spinner
+    expect(screen.getByTestId('workstation-topbar')).toBeInTheDocument();
+    expect(screen.getByTestId('topbar-market-status')).toHaveTextContent('加载数据中…');
+    expect(screen.queryByText(/正在初始化 Folio/)).not.toBeInTheDocument();
+    // Cockpit tailored skeleton renders (after lazy chunk resolves) without firing premature /api/v1/state
+    await waitFor(() => {
+      expect(screen.getByTestId('cockpit-loading-skeleton')).toBeInTheDocument();
+    });
+    expect(stateSpy).not.toHaveBeenCalled();
+  });
+
+  it('Android FolioApp private snapshot hydrates 0ms cold boot, avoids duplicate /api/v1/state, and wipes cleanly', async () => {
+    const ownerSession: SessionInfo = {
+      mode: 'owner',
+      authenticated: true,
+      auth_enabled: true,
+      is_demo: false,
+      has_auth_hint: true,
+      user: 'admin',
+      public_demo: true,
+      mock: false,
+      display_tz: 'Asia/Shanghai',
+      refresh_seconds: 5,
+      ledger_method: 'hifo',
+      version: '4.2.0',
+    };
+    const cachedState = {
+      is_demo: false,
+      status: { market_session: 'regular', market_label: '盘中交易', mode: 'live', trading: { can_trade: true } },
+      pulse: [],
+      margin_snapshots: [],
+      portfolio: {
+        count: 1,
+        priced_count: 1,
+        cash: 2500,
+        market_value: 12500,
+        cost_basis: 10000,
+        priced_cost_basis: 10000,
+        total_assets: 15000,
+        unrealized_pl: 2500,
+        unrealized_pct: 25,
+        day_change: 150,
+        day_change_pct: 1.2,
+        annual_dividend: 0,
+        monthly_dividend: 0,
+        portfolio_yield: 0,
+        top5_concentration: 100,
+        accounts: ['Schwab'],
+        account_details: [],
+        positions: [
+          {
+            symbol: 'NVDA',
+            description: 'NVIDIA Corp',
+            asset_type: 'EQUITY',
+            quantity: 100,
+            quantity_text: '100',
+            avg_cost: 100,
+            cost_basis: 10000,
+            last_price: 125,
+            prev_close: 123.5,
+            market_value: 12500,
+            unrealized_pl: 2500,
+            unrealized_pct: 25,
+            day_change: 150,
+            day_change_pct: 1.2,
+            weight: 100,
+            annual_dividend: 0,
+            dividend_yield: 0,
+            lots: [],
+          },
+        ],
+      },
+    } as unknown as StateResponse;
+
+    const nativeJson = JSON.stringify({
+      savedAt: Date.now() - 60_000,
+      isDemo: false,
+      session: ownerSession,
+      data: cachedState,
+      workspaceLayout: null,
+      equityCurve: null,
+    });
+    const clearBootstrapSnapshot = vi.fn();
+    const saveBootstrapSnapshot = vi.fn();
+    window.FolioApp = {
+      hasLocalBundle: () => true,
+      getBootstrapSnapshot: () => nativeJson,
+      saveBootstrapSnapshot,
+      clearBootstrapSnapshot,
+      setBootPrefs: vi.fn(),
+    };
+
+    // sessionStorage is empty (simulating Android cold process restart)
+    sessionStorage.clear();
+    const hydrated = readCachedBootstrap('1m', 'SPY');
+    expect(hydrated?.session.mode).toBe('owner');
+    expect(hydrated?.state?.portfolio.total_assets).toBe(15000);
+
+    // Keep network bootstrap pending -> app renders cached snapshot immediately + "更新中" badge, ZERO duplicate state fetch
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.spyOn(api, 'bootstrap').mockReturnValue(new Promise(() => {}));
+    const stateSpy = vi.spyOn(api, 'state');
+
+    render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider disableCloudSync>
+            <MemoryRouter initialEntries={['/cockpit']}>
+              <App />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByTestId('topbar-market-status')).toHaveTextContent('更新中');
+    await waitFor(() => {
+      expect(screen.getAllByText('NVDA').length).toBeGreaterThan(0);
+    });
+    expect(stateSpy).not.toHaveBeenCalled();
+
+    // Clearing cached state (logout / session expiry) must immediately wipe native snapshot
+    clearCachedState();
+    expect(clearBootstrapSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('App keeps cached Android snapshot visible with offline retry banner when bootstrap fails offline', async () => {
+    const ownerSession: SessionInfo = {
+      mode: 'owner',
+      authenticated: true,
+      auth_enabled: true,
+      is_demo: false,
+      has_auth_hint: true,
+      user: 'admin',
+      public_demo: true,
+      mock: false,
+      display_tz: 'Asia/Shanghai',
+      refresh_seconds: 5,
+      ledger_method: 'hifo',
+      version: '4.2.0',
+    };
+    const cachedState = {
+      is_demo: false,
+      status: { market_session: 'closed', market_label: '休市中', mode: 'live', trading: { can_trade: false } },
+      pulse: [],
+      margin_snapshots: [],
+      portfolio: {
+        count: 1,
+        priced_count: 1,
+        cash: 1000,
+        market_value: 5000,
+        cost_basis: 4500,
+        priced_cost_basis: 4500,
+        total_assets: 6000,
+        unrealized_pl: 500,
+        unrealized_pct: 11.11,
+        day_change: 0,
+        day_change_pct: 0,
+        annual_dividend: 0,
+        monthly_dividend: 0,
+        portfolio_yield: 0,
+        top5_concentration: 100,
+        accounts: ['IBKR'],
+        account_details: [],
+        positions: [
+          {
+            symbol: 'MSFT',
+            description: 'Microsoft Corp',
+            asset_type: 'EQUITY',
+            quantity: 10,
+            quantity_text: '10',
+            avg_cost: 450,
+            cost_basis: 4500,
+            last_price: 500,
+            prev_close: 500,
+            market_value: 5000,
+            unrealized_pl: 500,
+            unrealized_pct: 11.11,
+            day_change: 0,
+            day_change_pct: 0,
+            weight: 100,
+            annual_dividend: 0,
+            dividend_yield: 0,
+            lots: [],
+          },
+        ],
+      },
+    } as unknown as StateResponse;
+
+    window.FolioApp = {
+      getBootstrapSnapshot: () =>
+        JSON.stringify({
+          savedAt: Date.now() - 120_000,
+          isDemo: false,
+          session: ownerSession,
+          data: cachedState,
+          workspaceLayout: null,
+          equityCurve: null,
+        }),
+      clearBootstrapSnapshot: vi.fn(),
+    };
+    sessionStorage.clear();
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
+    vi.spyOn(api, 'bootstrap').mockRejectedValue(new Error('offline'));
+
+    render(
+      <QueryClientProvider client={qc}>
+        <PreferencesProvider>
+          <WorkspaceLayoutProvider disableCloudSync>
+            <MemoryRouter initialEntries={['/cockpit']}>
+              <App />
+            </MemoryRouter>
+          </WorkspaceLayoutProvider>
+        </PreferencesProvider>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('offline-cache-banner')).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('MSFT').length).toBeGreaterThan(0);
   });
 });

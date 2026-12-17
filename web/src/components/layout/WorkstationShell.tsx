@@ -225,6 +225,10 @@ export const WorkstationShell: React.FC<{
   livePulse?: PulseItem[] | null;
   sseConnected: boolean;
   isDemo: boolean;
+  isBootstrapping?: boolean;
+  isRefreshing?: boolean;
+  offlineBanner?: boolean;
+  onRetryConnect?: () => void;
   syncing: boolean;
   onSync: () => void;
   onOpenPalette: () => void;
@@ -237,6 +241,10 @@ export const WorkstationShell: React.FC<{
   livePulse,
   sseConnected,
   isDemo,
+  isBootstrapping = false,
+  isRefreshing = false,
+  offlineBanner = false,
+  onRetryConnect,
   syncing,
   onSync,
   onOpenPalette,
@@ -702,28 +710,49 @@ export const WorkstationShell: React.FC<{
               </button>
               <span
                 title={
-                  topBar.showSseBadge
+                  isBootstrapping
+                    ? '正在后台加载账户与最新行情…'
+                    : isRefreshing
+                    ? `${marketLabel} · 正在后台同步最新行情`
+                    : topBar.showSseBadge
                     ? `${marketLabel} · ${sseConnected ? 'SSE 实时推送已连接' : '定时轮询刷新'}`
                     : marketLabel
                 }
+                data-testid="topbar-market-status"
                 className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-2.5 h-6 md:h-7 text-[11px] md:text-[11.5px] font-semibold"
                 style={{ backgroundColor: sessionTone.bg, color: sessionTone.color }}
               >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    topBar.showSseBadge && sseConnected
-                      ? 'pulse-dot'
-                      : sessionKey === 'regular'
-                      ? 'pulse-dot'
-                      : ''
-                  }`}
-                  style={{
-                    backgroundColor:
-                      topBar.showSseBadge && sseConnected ? 'var(--status-success)' : 'currentColor',
-                  }}
-                />
-                <span className="truncate max-w-[92px] sm:max-w-none">{marketLabel}</span>
-                {topBar.showSseBadge && (
+                {isRefreshing && !isBootstrapping ? (
+                  <RefreshCw className="h-3 w-3 animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+                ) : (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isBootstrapping
+                        ? 'pulse-dot'
+                        : topBar.showSseBadge && sseConnected
+                        ? 'pulse-dot'
+                        : sessionKey === 'regular'
+                        ? 'pulse-dot'
+                        : ''
+                    }`}
+                    style={{
+                      backgroundColor: isBootstrapping
+                        ? 'var(--accent)'
+                        : topBar.showSseBadge && sseConnected
+                        ? 'var(--status-success)'
+                        : 'currentColor',
+                    }}
+                  />
+                )}
+                <span className="truncate max-w-[96px] sm:max-w-none">
+                  {isBootstrapping ? '加载数据中…' : marketLabel}
+                </span>
+                {isRefreshing && !isBootstrapping && (
+                  <span className="text-[10px] font-medium opacity-80 pl-0.5" style={{ color: 'var(--accent)' }}>
+                    · 更新中
+                  </span>
+                )}
+                {!isBootstrapping && !isRefreshing && topBar.showSseBadge && (
                   <span
                     className="hidden xl:inline text-[10px] font-medium opacity-75 pl-0.5"
                     style={{ color: sseConnected ? 'var(--status-success)' : 'var(--text-muted)' }}
@@ -842,6 +871,35 @@ export const WorkstationShell: React.FC<{
             className="md:hidden sticky top-0 z-30 safe-top"
             style={{ backgroundColor: 'var(--bg)' }}
           />
+        )}
+
+        {/* Offline Cached Snapshot Banner */}
+        {offlineBanner && (
+          <div className="px-3 sm:px-5 lg:px-6 pt-2 md:pt-3" data-testid="offline-cache-banner">
+            <div
+              className="mx-auto flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-[12px]"
+              style={{
+                backgroundColor: 'var(--status-warning-soft)',
+                color: 'var(--text)',
+                boxShadow: 'inset 0 0 0 1px var(--border)',
+              }}
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <WifiOff className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--status-warning)' }} />
+                <span className="truncate">网络暂不可用，当前显示上次缓存快照</span>
+              </span>
+              {onRetryConnect && (
+                <button
+                  type="button"
+                  onClick={onRetryConnect}
+                  className="press shrink-0 rounded-lg px-2.5 h-7 text-[11.5px] font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--surface)', color: 'var(--text)', boxShadow: 'inset 0 0 0 1px var(--border-strong)' }}
+                >
+                  重试
+                </button>
+              )}
+            </div>
+          </div>
         )}
 
         {/* Visitor Demo Strip */}

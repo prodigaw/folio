@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, X } from 'lucide-react';
-import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler } from './api/client';
+import { api, ApiError, downloadEndpointFile, registerSessionExpiredHandler, type BootstrapResponse } from './api/client';
 import { usePreferencesActions } from './context/PreferencesContext';
 import {
   clearOwnerWorkspaceCache,
@@ -104,23 +104,40 @@ export const App: React.FC = () => {
   const {
     data: bootData,
     isLoading: bootLoading,
+    isFetching: bootFetching,
     isError: bootFailed,
     isPlaceholderData: bootIsPlaceholder,
     refetch: refetchBoot,
   } = useBootstrapQuery(!isLoginRoute);
-  const { data: fallbackSession, isLoading: fallbackSessionLoading, refetch: refetchSession } = useSessionQuery(isLoginRoute || bootFailed);
-  const session = bootData?.session ?? fallbackSession;
-  const sessionLoading = (!session && (bootLoading || fallbackSessionLoading));
+  const lastBootRef = useRef<BootstrapResponse | undefined>(undefined);
+  if (bootData) {
+    lastBootRef.current = bootData;
+  }
+  const effectiveBoot = bootData ?? (bootFailed ? lastBootRef.current : undefined);
+  const usingOfflineCachedBoot = Boolean(!bootData && bootFailed && effectiveBoot);
+  const {
+    data: fallbackSession,
+    isLoading: fallbackSessionLoading,
+    refetch: refetchSession,
+  } = useSessionQuery(isLoginRoute || (bootFailed && !usingOfflineCachedBoot));
+  const session = effectiveBoot?.session ?? fallbackSession;
+  const isBootstrapping = !session && (bootLoading || fallbackSessionLoading);
 
   const canLoadPortfolio = Boolean(
     session && (session.authenticated || session.is_demo) && !isLoginRoute
   );
-  const { connected: sseConnected } = useLiveStream(canLoadPortfolio, Boolean(session?.is_demo));
-  const { data: state, isLoading: stateLoading } = useStateQuery(
-    canLoadPortfolio,
+  // Gate live secondary streams/queries until fresh bootstrap validates session so cold launch fires 1 RTT
+  // (no duplicate /api/v1/state or premature SSE while cached snapshot renders instantaneously).
+  const isLiveSessionReady = canLoadPortfolio && !bootIsPlaceholder && !usingOfflineCachedBoot;
+  const { connected: sseConnected } = useLiveStream(isLiveSessionReady, Boolean(session?.is_demo));
+  const { data: liveState, isLoading: stateLoading } = useStateQuery(
+    isLiveSessionReady,
     Boolean(session?.is_demo),
     sseConnected
   );
+  const state = liveState ?? effectiveBoot?.state ?? undefined;
+  const isDataLoading = isBootstrapping || (canLoadPortfolio && !state && (stateLoading || bootFetching));
+  const isDataRefreshing = Boolean(!isBootstrapping && bootFetching && (bootIsPlaceholder || !state));
 
   // Warm the active route chunk immediately during bootstrap so JS and data arrive in parallel.
   useEffect(() => {
@@ -135,7 +152,7 @@ export const App: React.FC = () => {
   // Warming ResearchPage (32KB br) + klinecharts (54KB br) during browser idle guarantees 0ms
   // JS chunk latency when tapping any stock on mobile/Android WebView (where hover does not exist).
   useEffect(() => {
-    if (!canLoadPortfolio || !hasState || isConstrainedNetwork()) return;
+    if (!isLiveSessionReady || !hasState || isConstrainedNetwork()) return;
     const key = prefetchIsDemo ? 'd' : 'l';
     if (siblingPrefetchKeyRef.current === key) return;
     let researchTimer: number | null = null;
@@ -164,7 +181,7 @@ export const App: React.FC = () => {
       window.clearTimeout(timer);
       if (researchTimer !== null) window.clearTimeout(researchTimer);
     };
-  }, [canLoadPortfolio, hasState, prefetchIsDemo]);
+  }, [isLiveSessionReady, hasState, prefetchIsDemo]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -178,6 +195,7 @@ export const App: React.FC = () => {
   }, [location.pathname]);
 
   const clearClientSessionArtifacts = useCallback(() => {
+    lastBootRef.current = undefined;
     clearCachedState();
     clearOwnerWorkspaceCache();
     clearLogoMemoryCache();
@@ -191,13 +209,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!session) return;
     // Isolate Demo vs Owner workspace layouts & wipe cross-mode React Query cache on any identity transition
-    syncSessionMode(session.mode, bootData?.workspace_layout, { isPlaceholder: bootIsPlaceholder });
+    syncSessionMode(session.mode, effectiveBoot?.workspace_layout, {
+      isPlaceholder: bootIsPlaceholder || usingOfflineCachedBoot,
+    });
     if (prevModeRef.current && prevModeRef.current !== session.mode) {
       if (wasSessionHydratedByBootstrap(session)) {
         // useBootstrapQuery.queryFn already cleared stale mode storage/queries before hydrating fresh payloads;
         // preserve freshly populated state & equity-curve while pruning any lingering opposite-mode queries.
         const activeStateTag = session.is_demo ? 'demo' : 'live';
-        const activeCurve = bootData?.equity_curve;
+        const activeCurve = effectiveBoot?.equity_curve;
         qc.removeQueries({
           predicate: (q) => {
             const root = q.queryKey[0];
@@ -215,6 +235,7 @@ export const App: React.FC = () => {
     prevModeRef.current = session.mode;
 
     if (location.pathname !== '/login' && (session.mode === 'expired' || session.mode === 'anonymous')) {
+      lastBootRef.current = undefined;
       if (session.mode === 'expired') {
         clearClientSessionArtifacts();
       } else {
@@ -224,9 +245,10 @@ export const App: React.FC = () => {
     }
   }, [
     session,
-    bootData?.workspace_layout,
-    bootData?.equity_curve,
+    effectiveBoot?.workspace_layout,
+    effectiveBoot?.equity_curve,
     bootIsPlaceholder,
+    usingOfflineCachedBoot,
     location.pathname,
     navigate,
     qc,
@@ -366,6 +388,13 @@ export const App: React.FC = () => {
     void handleLogout();
   }, [handleLogout]);
 
+  const handleRetryConnect = useCallback(() => {
+    void refetchBoot();
+    if (!usingOfflineCachedBoot) {
+      void refetchSession();
+    }
+  }, [refetchBoot, refetchSession, usingOfflineCachedBoot]);
+
   if (location.pathname === '/login') {
     return (
       <ErrorBoundary>
@@ -377,25 +406,7 @@ export const App: React.FC = () => {
     );
   }
 
-  if (sessionLoading || (canLoadPortfolio && stateLoading && !state)) {
-    return (
-      <div className="min-h-dvh flex flex-col items-center justify-center gap-4" style={{ color: 'var(--text-muted)' }}>
-        <BrandMark size={44} />
-        <div
-          className="h-[3px] w-32 rounded-full overflow-hidden"
-          style={{ backgroundColor: 'var(--surface-hover)' }}
-        >
-          <span
-            className="block h-full w-1/2 rounded-full animate-pulse"
-            style={{ backgroundColor: 'var(--accent)' }}
-          />
-        </div>
-        <span className="text-[12.5px] font-medium tracking-wide">正在初始化 Folio · Meridian Ledger…</span>
-      </div>
-    );
-  }
-
-  if (!session && !sessionLoading && bootFailed) {
+  if (!session && !isBootstrapping && bootFailed) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-4 px-6 text-center">
         <BrandMark size={44} />
@@ -410,10 +421,7 @@ export const App: React.FC = () => {
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => {
-              void refetchBoot();
-              void refetchSession();
-            }}
+            onClick={handleRetryConnect}
             className="press rounded-[var(--radius-control)] h-9 px-4 text-[13px] font-semibold cursor-pointer"
             style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-text)' }}
           >
@@ -437,7 +445,7 @@ export const App: React.FC = () => {
   }
 
   const isDemo = Boolean(session?.is_demo || state?.is_demo);
-  const canTrade = !isDemo && Boolean(state?.status?.trading?.can_trade);
+  const canTrade = !isDemo && isLiveSessionReady && Boolean(state?.status?.trading?.can_trade);
   const isCsvMode = state?.status?.mode === 'csv';
   const marketSession = state?.status?.market_session;
   const isOffMarket = marketSession === 'closed' || marketSession === 'holiday';
@@ -450,6 +458,10 @@ export const App: React.FC = () => {
         state={state}
         sseConnected={sseConnected}
         isDemo={isDemo}
+        isBootstrapping={isBootstrapping}
+        isRefreshing={isDataRefreshing}
+        offlineBanner={usingOfflineCachedBoot}
+        onRetryConnect={handleRetryConnect}
         syncing={syncing}
         onSync={handleSyncFull}
         onOpenPalette={handleOpenPalette}
@@ -474,6 +486,8 @@ export const App: React.FC = () => {
                   <CockpitPage
                     state={state}
                     canTrade={canTrade}
+                    loadingData={isDataLoading}
+                    liveDataReady={isLiveSessionReady}
                     onQuickPeek={handleQuickPeek}
                     onOpenTrade={handleOpenTrade}
                     onSync={handleSyncFull}
@@ -486,6 +500,8 @@ export const App: React.FC = () => {
                   <PortfolioPage
                     state={state}
                     canTrade={canTrade}
+                    loadingData={isDataLoading}
+                    liveDataReady={isLiveSessionReady}
                     onQuickPeek={handleQuickPeek}
                     onOpenTrade={handleOpenTrade}
                     onSync={handleSyncFull}
@@ -495,86 +511,114 @@ export const App: React.FC = () => {
               <Route
                 path="/research"
                 element={
-                  <ResearchPage
-                    state={state}
-                    canTrade={canTrade}
-                    sseConnected={sseConnected}
-                    onOpenTrade={handleOpenTrade}
-                    onSync={handleSyncFull}
-                  />
+                  isBootstrapping ? (
+                    <PageFallback />
+                  ) : (
+                    <ResearchPage
+                      state={state}
+                      canTrade={canTrade}
+                      sseConnected={sseConnected}
+                      onOpenTrade={handleOpenTrade}
+                      onSync={handleSyncFull}
+                    />
+                  )
                 }
               />
               <Route
                 path="/research/:symbol"
                 element={
-                  <ResearchPage
-                    state={state}
-                    canTrade={canTrade}
-                    sseConnected={sseConnected}
-                    onOpenTrade={handleOpenTrade}
-                    onSync={handleSyncFull}
-                  />
+                  isBootstrapping ? (
+                    <PageFallback />
+                  ) : (
+                    <ResearchPage
+                      state={state}
+                      canTrade={canTrade}
+                      sseConnected={sseConnected}
+                      onOpenTrade={handleOpenTrade}
+                      onSync={handleSyncFull}
+                    />
+                  )
                 }
               />
               <Route
                 path="/ledger"
                 element={
-                  <LedgerPage
-                    state={state}
-                    isDemo={isDemo}
-                    canTrade={canTrade}
-                    onQuickPeek={handleQuickPeek}
-                    onOpenTrade={handleOpenTrade}
-                    onSync={handleSyncFull}
-                  />
+                  isBootstrapping ? (
+                    <PageFallback />
+                  ) : (
+                    <LedgerPage
+                      state={state}
+                      isDemo={isDemo}
+                      canTrade={canTrade}
+                      onQuickPeek={handleQuickPeek}
+                      onOpenTrade={handleOpenTrade}
+                      onSync={handleSyncFull}
+                    />
+                  )
                 }
               />
               <Route
                 path="/radar"
                 element={
-                  <RadarPage
-                    state={state}
-                    canTrade={canTrade}
-                    onQuickPeek={handleQuickPeek}
-                    onOpenTrade={handleOpenTrade}
-                    onSync={handleSyncFull}
-                  />
+                  isBootstrapping ? (
+                    <PageFallback />
+                  ) : (
+                    <RadarPage
+                      state={state}
+                      canTrade={canTrade}
+                      onQuickPeek={handleQuickPeek}
+                      onOpenTrade={handleOpenTrade}
+                      onSync={handleSyncFull}
+                    />
+                  )
                 }
               />
               <Route
                 path="/lab"
                 element={
-                  <LabPage
-                    state={state}
-                    isDemo={isDemo}
-                    canTrade={canTrade}
-                    onOpenTrade={handleOpenTrade}
-                  />
+                  isBootstrapping ? (
+                    <PageFallback />
+                  ) : (
+                    <LabPage
+                      state={state}
+                      isDemo={isDemo}
+                      canTrade={canTrade}
+                      onOpenTrade={handleOpenTrade}
+                    />
+                  )
                 }
               />
               <Route
                 path="/ai"
                 element={
-                  <AiConnectPage
-                    session={session}
-                    state={state}
-                    isDemo={isDemo}
-                  />
+                  isBootstrapping ? (
+                    <PageFallback />
+                  ) : (
+                    <AiConnectPage
+                      session={session}
+                      state={state}
+                      isDemo={isDemo}
+                    />
+                  )
                 }
               />
               <Route
                 path="/settings"
                 element={
-                  <SettingsPage
-                    session={session}
-                    state={state}
-                    isDemo={isDemo}
-                    sseConnected={sseConnected}
-                    onSync={handleSync}
-                    onExportCsv={handleExportCsv}
-                    onOpenImportCsv={handleOpenImportCsv}
-                    onLogout={handleLogoutClick}
-                  />
+                  isBootstrapping ? (
+                    <PageFallback />
+                  ) : (
+                    <SettingsPage
+                      session={session}
+                      state={state}
+                      isDemo={isDemo}
+                      sseConnected={sseConnected}
+                      onSync={handleSync}
+                      onExportCsv={handleExportCsv}
+                      onOpenImportCsv={handleOpenImportCsv}
+                      onLogout={handleLogoutClick}
+                    />
+                  )
                 }
               />
               <Route path="*" element={<Navigate to="/cockpit" replace />} />

@@ -11,13 +11,30 @@
       html[data-theme="light"][data-skin="porcelain"],html[data-theme="light"][data-skin="porcelain"] body{background:#f5f7fa;color:#0f172a}
       html[data-theme="dark"],html[data-theme="dark"] body{background:#0e0e0d;color:#f4f1ea}
       html[data-theme="dark"][data-skin="midnight"],html[data-theme="dark"][data-skin="midnight"] body{background:#0b1120;color:#f1f5f9}
-      .folio-boot{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
-      .folio-boot-mark{width:44px;height:44px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;filter:drop-shadow(0 8px 20px rgba(20,18,15,.22))}
-      .folio-boot-bar{width:136px;height:3px;border-radius:999px;overflow:hidden;background:rgba(28,25,23,.09)}
-      html[data-theme="dark"] .folio-boot-bar{background:rgba(245,240,232,.1)}
-      .folio-boot-bar>span{display:block;height:100%;width:45%;border-radius:999px;background:#8a5d24;animation:fb 1.1s ease-in-out infinite}
-      html[data-theme="dark"] .folio-boot-bar>span{background:#d9a760}
-      @keyframes fb{0%{transform:translateX(-110%)}100%{transform:translateX(240%)}}
+      .fb-shell{min-height:100dvh;display:flex;flex-direction:column;--fb-surf:#ffffff;--fb-sub:#efede7;--fb-bd:rgba(24,23,21,.08);--fb-sh:rgba(24,23,21,.07);--fb-acc:#8a5d24;--fb-mut:rgba(24,23,21,.52)}
+      html[data-theme="light"][data-skin="porcelain"] .fb-shell{--fb-surf:#ffffff;--fb-sub:#e8edf5;--fb-bd:rgba(15,23,42,.08);--fb-sh:rgba(15,23,42,.07);--fb-mut:rgba(15,23,42,.52)}
+      html[data-theme="dark"] .fb-shell{--fb-surf:#171715;--fb-sub:#201f1c;--fb-bd:rgba(244,241,234,.09);--fb-sh:rgba(244,241,234,.08);--fb-acc:#d9a760;--fb-mut:rgba(244,241,234,.55)}
+      html[data-theme="dark"][data-skin="midnight"] .fb-shell{--fb-surf:#11192c;--fb-sub:#18233a;--fb-bd:rgba(241,245,249,.09);--fb-sh:rgba(241,245,249,.08);--fb-mut:rgba(241,245,249,.55)}
+      .fb-top{height:54px;padding:env(safe-area-inset-top,0px) 14px 0;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--fb-bd);background:var(--fb-surf)}
+      .fb-brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;letter-spacing:-.02em}
+      .fb-pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font-size:11px;font-weight:600;background:var(--fb-sub);color:var(--fb-mut)}
+      .fb-dot{width:6px;height:6px;border-radius:999px;background:var(--fb-acc);animation:fb-p 1.2s ease-in-out infinite}
+      .fb-body{flex:1;padding:12px 14px 92px;max-width:1360px;width:100%;margin:0 auto;box-sizing:border-box}
+      .fb-tabs{display:flex;gap:8px;padding-bottom:12px;border-bottom:1px solid var(--fb-bd);margin-bottom:14px}
+      .fb-tab{height:30px;width:78px;border-radius:999px;background:var(--fb-sh)}
+      .fb-tab-on{width:84px;background:var(--fb-acc);opacity:.22}
+      .fb-sk{border-radius:10px;background:var(--fb-sh);animation:fb-p 1.35s ease-in-out infinite}
+      .fb-hero{padding:6px 0 14px;display:flex;flex-direction:column;gap:10px}
+      .fb-curve{height:172px;border-radius:16px;background:var(--fb-surf);border:1px solid var(--fb-bd);margin-bottom:12px}
+      .fb-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:12px 0;border-top:1px solid var(--fb-bd);border-bottom:1px solid var(--fb-bd);margin-bottom:14px}
+      .fb-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--fb-bd)}
+      .fb-dock{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);height:60px;border-radius:22px;background:var(--fb-surf);border:1px solid var(--fb-bd);display:flex;align-items:center;justify-content:space-around;padding:0 8px;box-shadow:0 8px 24px rgba(0,0,0,.12)}
+      .fb-dk{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10.5px;font-weight:600;color:var(--fb-mut)}
+      .fb-dk-ic{width:34px;height:22px;border-radius:999px;background:var(--fb-sh)}
+      .fb-dk-on{color:var(--fb-acc)}
+      .fb-dk-on .fb-dk-ic{background:var(--fb-acc);opacity:.2}
+      @media(min-width:768px){.fb-tabs,.fb-dock{display:none}.fb-body{padding:24px}}
+      @keyframes fb-p{0%,100%{opacity:.55}50%{opacity:1}}
     </style>
     <script>(function(){try{var s=localStorage.getItem('folio.theme')||'light',d=s==='system'?!!(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches):s==='dark',ls=localStorage.getItem('folio.lightSkin')==='porcelain'?'porcelain':'paper',ds=localStorage.getItem('folio.darkSkin')==='midnight'?'midnight':'graphite',sk=d?ds:ls,c=d?(ds==='midnight'?'#0b1120':'#0e0e0d'):(ls==='porcelain'?'#f5f7fa':'#f7f6f2');document.documentElement.setAttribute('data-theme',d?'dark':'light');document.documentElement.setAttribute('data-skin',sk);var ac=localStorage.getItem('folio.accent')||'bronze';if(['bronze','obsidian','cobalt','emerald'].indexOf(ac)>=0)document.documentElement.setAttribute('data-accent',ac);var es=localStorage.getItem('folio.editorialSerif');document.documentElement.setAttribute('data-editorial-serif',es==='0'?'0':'1');var m=document.querySelector('meta[name="theme-color"]');if(m){m.removeAttribute('media');m.setAttribute('content',c);}if(window.FolioApp&&typeof window.FolioApp.setSystemBars==='function'){window.FolioApp.setSystemBars(c,!d);}var cr=localStorage.getItem('folio.curveRange')||'1m';if(['1d','1w','1m','3m','6m','ytd','1y','all'].indexOf(cr)<0)cr='1m';var cb=localStorage.getItem('folio.curveBenchmark')||'SPY';if(cb!=='SPY'&&cb!=='QQQ')cb='SPY';if(location.pathname!=='/login'&&typeof fetch==='function'){var opt={credentials:'same-origin',cache:'no-cache',headers:{Accept:'application/json'}};window.__FOLIO_BOOT_PREFETCH__={cr:cr,cb:cb,p:fetch('/api/v1/bootstrap?slim=1&curve_range='+encodeURIComponent(cr)+'&curve_benchmark='+encodeURIComponent(cb),opt).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;})};var rm=location.pathname.match(/^\/(?:research|s)\/([^/?#]+)/i);if(rm&&rm[1]){var sym=decodeURIComponent(rm[1]).trim().toUpperCase();if(/^[A-Z0-9][A-Z0-9.-]{0,11}$/.test(sym)){var kr=localStorage.getItem('folio.klineRange')||'day',km={intraday:1,'1m':1,'5m':6,'15m':7,'30m':10,'60m':8,day:2,week:3,month:4,quarter:11,year:5},kt=km[kr]||2,isIntra=kt===1||kt===6||kt===7||kt===8||kt===10,ext=isIntra&&localStorage.getItem('folio.klineExtendedHours')!=='0',num=kt===2?360:(kt===3?160:0),kq='symbol='+encodeURIComponent(sym)+'&ktype='+kt+'&extended='+(ext?'1':'0')+(num>0?'&num='+num:'&all=1');window.__FOLIO_KLINE_PREFETCH__={sym:sym,kt:kt,ext:ext,num:num,p:fetch('/api/v1/klines?'+kq,opt).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;})};window.__FOLIO_OVERVIEW_PREFETCH__={sym:sym,p:fetch('/api/v1/research/'+encodeURIComponent(sym)+'/overview?refresh=0',opt).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;})};window.__FOLIO_EXEC_PREFETCH__={sym:sym,p:fetch('/api/v1/research/'+encodeURIComponent(sym)+'/executions',opt).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;})};}}}}catch(e){}})();</script>
     <meta name="mobile-web-app-capable" content="yes" />
@@ -37,9 +54,38 @@
       </div>
     </noscript>
     <div id="root">
-      <div class="folio-boot" aria-busy="true">
-        <span class="folio-boot-mark" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="44" height="44"><defs><linearGradient id="fb-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#11141c"/><stop offset="1" stop-color="#040507"/></linearGradient><linearGradient id="fb-ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34d399" stop-opacity="0.38"/><stop offset="0.8" stop-color="#34d399" stop-opacity="0"/></linearGradient><linearGradient id="fb-ln" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#a7f3d0"/></linearGradient><clipPath id="fb-clip"><rect width="512" height="512" rx="116"/></clipPath><radialGradient id="fb-hl" cx="0.22" cy="0.1" r="0.8"><stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient></defs><g clip-path="url(#fb-clip)"><rect width="512" height="512" fill="url(#fb-bg)"/><rect width="512" height="512" fill="url(#fb-hl)"/><path d="M92,352 L160,304 L214,328 L286,226 L338,262 L420,150 L420,512 L92,512 Z" fill="url(#fb-ar)"/><polyline points="92,352 160,304 214,328 286,226 338,262 420,150" fill="none" stroke="url(#fb-ln)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/><circle cx="420" cy="150" r="44" fill="#34d399" opacity="0.22"/><circle cx="420" cy="150" r="24" fill="#ecfdf5"/></g><rect x="3" y="3" width="506" height="506" rx="113" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="6"/></svg></span>
-        <div class="folio-boot-bar"><span></span></div>
+      <div class="fb-shell" aria-busy="true">
+        <div class="fb-top">
+          <div class="fb-brand">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="26" height="26" aria-hidden="true"><defs><linearGradient id="fb-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#11141c"/><stop offset="1" stop-color="#040507"/></linearGradient><linearGradient id="fb-ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34d399" stop-opacity="0.38"/><stop offset="0.8" stop-color="#34d399" stop-opacity="0"/></linearGradient><linearGradient id="fb-ln" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#a7f3d0"/></linearGradient><clipPath id="fb-clip"><rect width="512" height="512" rx="116"/></clipPath></defs><g clip-path="url(#fb-clip)"><rect width="512" height="512" fill="url(#fb-bg)"/><path d="M92,352 L160,304 L214,328 L286,226 L338,262 L420,150 L420,512 L92,512 Z" fill="url(#fb-ar)"/><polyline points="92,352 160,304 214,328 286,226 338,262 420,150" fill="none" stroke="url(#fb-ln)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/><circle cx="420" cy="150" r="26" fill="#ecfdf5"/></g></svg>
+            <span>Folio</span>
+          </div>
+          <span class="fb-pill"><span class="fb-dot"></span>正在打开…</span>
+        </div>
+        <div class="fb-body">
+          <div class="fb-tabs"><div class="fb-tab fb-tab-on"></div><div class="fb-tab"></div><div class="fb-tab"></div></div>
+          <div class="fb-hero">
+            <div class="fb-sk" style="height:13px;width:128px"></div>
+            <div class="fb-sk" style="height:34px;width:196px"></div>
+            <div class="fb-sk" style="height:16px;width:154px"></div>
+          </div>
+          <div class="fb-curve"></div>
+          <div class="fb-kpis">
+            <div class="fb-sk" style="height:38px"></div>
+            <div class="fb-sk" style="height:38px"></div>
+            <div class="fb-sk" style="height:38px"></div>
+          </div>
+          <div class="fb-row"><div class="fb-sk" style="height:32px;width:44%"></div><div class="fb-sk" style="height:28px;width:26%"></div></div>
+          <div class="fb-row"><div class="fb-sk" style="height:32px;width:48%"></div><div class="fb-sk" style="height:28px;width:24%"></div></div>
+          <div class="fb-row"><div class="fb-sk" style="height:32px;width:40%"></div><div class="fb-sk" style="height:28px;width:26%"></div></div>
+        </div>
+        <div class="fb-dock" aria-hidden="true">
+          <div class="fb-dk fb-dk-on"><span class="fb-dk-ic"></span><span>驾驶舱</span></div>
+          <div class="fb-dk"><span class="fb-dk-ic"></span><span>持仓</span></div>
+          <div class="fb-dk"><span class="fb-dk-ic"></span><span>投研</span></div>
+          <div class="fb-dk"><span class="fb-dk-ic"></span><span>账本</span></div>
+          <div class="fb-dk"><span class="fb-dk-ic"></span><span>更多</span></div>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>

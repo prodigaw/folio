@@ -53,28 +53,47 @@ if (typeof window !== 'undefined') {
   });
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.addEventListener('message', (event) => {
-      const data = event.data as { type?: string; entry?: string } | null;
-      if (data?.type === 'FOLIO_APP_UPDATED') {
-        window.dispatchEvent(new CustomEvent('folio:app-updated', { detail: data }));
+    const hasAndroidLocalBundle = (() => {
+      try {
+        return Boolean(window.FolioApp?.hasLocalBundle?.());
+      } catch {
+        return false;
       }
-    });
-    window.addEventListener('load', () => {
-      navigator.serviceWorker
-        .register('/sw.js', { updateViaCache: 'none' })
-        .then((reg) => {
-          reg.addEventListener('updatefound', () => {
-            const installing = reg.installing;
-            if (!installing) return;
-            installing.addEventListener('statechange', () => {
-              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                window.dispatchEvent(new CustomEvent('folio:app-updated', { detail: { type: 'SW_UPDATED' } }));
-              }
+    })();
+
+    if (hasAndroidLocalBundle) {
+      // Android Shell v1.3+ serves bundled + OTA local assets directly via shouldInterceptRequest
+      // (<1ms, zero V8 worker boot). Unregister any legacy SW from older APKs to avoid 80-250ms startup overhead.
+      window.addEventListener('load', () => {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => {});
+      });
+    } else {
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        const data = event.data as { type?: string; entry?: string } | null;
+        if (data?.type === 'FOLIO_APP_UPDATED') {
+          window.dispatchEvent(new CustomEvent('folio:app-updated', { detail: data }));
+        }
+      });
+      window.addEventListener('load', () => {
+        navigator.serviceWorker
+          .register('/sw.js', { updateViaCache: 'none' })
+          .then((reg) => {
+            reg.addEventListener('updatefound', () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener('statechange', () => {
+                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                  window.dispatchEvent(new CustomEvent('folio:app-updated', { detail: { type: 'SW_UPDATED' } }));
+                }
+              });
             });
-          });
-        })
-        .catch(() => {});
-    });
+          })
+          .catch(() => {});
+      });
+    }
   }
 }
 

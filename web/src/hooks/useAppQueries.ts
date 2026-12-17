@@ -19,6 +19,9 @@ const DEMO_SESSION_SNAPSHOT_KEY = 'folio.demo.snapshot.v4';
 const OWNER_SESSION_SNAPSHOT_KEY = 'folio.owner.snapshot.v4';
 const DEMO_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
 const OWNER_SNAPSHOT_TTL_MS = 10 * 60 * 1000;
+// Android native app stores snapshots in OS-sandboxed app-private no-backup storage (FBE-encrypted,
+// cookie-verified, cleared immediately on logout/expiry) so cold opens paint instantly before network completes.
+const ANDROID_NATIVE_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface StoredSessionSnapshot {
   savedAt: number;
@@ -44,9 +47,56 @@ if (typeof window !== 'undefined') {
 
 const memSnapshots: { demo?: StoredSessionSnapshot; live?: StoredSessionSnapshot } = {};
 const memSnapshotHydrated: { demo: boolean; live: boolean } = { demo: false, live: false };
+let nativeSnapshotHydrated = false;
+let nativeSnapshotEntry: StoredSessionSnapshot | null = null;
 let pendingSnapWrite: { key: string; otherKey: string; payload: StoredSessionSnapshot } | null = null;
 let snapFlushHandle: number | null = null;
 let snapPagehideHooked = false;
+
+function hasAndroidNativeSnapshotBridge(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.FolioApp?.getBootstrapSnapshot === 'function'
+  );
+}
+
+function readNativeAndroidSnapshot(isDemo: boolean): StoredSessionSnapshot | undefined {
+  if (!hasAndroidNativeSnapshotBridge()) return undefined;
+  if (!nativeSnapshotHydrated) {
+    nativeSnapshotHydrated = true;
+    try {
+      const raw = window.FolioApp?.getBootstrapSnapshot?.();
+      if (raw && raw.trim().startsWith('{')) {
+        const parsed = JSON.parse(raw) as StoredSessionSnapshot;
+        if (
+          parsed &&
+          parsed.data &&
+          parsed.session &&
+          typeof parsed.savedAt === 'number' &&
+          Date.now() - parsed.savedAt <= ANDROID_NATIVE_SNAPSHOT_TTL_MS
+        ) {
+          nativeSnapshotEntry = parsed;
+        } else {
+          window.FolioApp?.clearBootstrapSnapshot?.();
+        }
+      }
+    } catch {
+      nativeSnapshotEntry = null;
+    }
+  }
+  const hit = nativeSnapshotEntry;
+  if (!hit || Boolean(hit.isDemo) !== isDemo) return undefined;
+  if (Date.now() - hit.savedAt > ANDROID_NATIVE_SNAPSHOT_TTL_MS) {
+    nativeSnapshotEntry = null;
+    try {
+      window.FolioApp?.clearBootstrapSnapshot?.();
+    } catch {
+      // ignore bridge errors
+    }
+    return undefined;
+  }
+  return hit;
+}
 
 function flushPendingSnapshotWrite(): void {
   if (snapFlushHandle !== null && typeof window !== 'undefined') {
@@ -55,12 +105,27 @@ function flushPendingSnapshotWrite(): void {
   }
   const job = pendingSnapWrite;
   pendingSnapWrite = null;
-  if (!job || typeof window === 'undefined' || typeof sessionStorage === 'undefined') return;
+  if (!job || typeof window === 'undefined') return;
+  let serialized: string;
   try {
-    sessionStorage.removeItem(job.otherKey);
-    sessionStorage.setItem(job.key, JSON.stringify(job.payload));
+    serialized = JSON.stringify(job.payload);
   } catch {
-    // ignore storage quota errors
+    return;
+  }
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem(job.otherKey);
+      sessionStorage.setItem(job.key, serialized);
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  if (typeof window.FolioApp?.saveBootstrapSnapshot === 'function' && job.payload.session && job.payload.data) {
+    try {
+      window.FolioApp.saveBootstrapSnapshot(serialized);
+    } catch {
+      // ignore Android bridge errors
+    }
   }
 }
 
@@ -71,7 +136,8 @@ function readStoredSnapshot(isDemo: boolean): StoredSessionSnapshot | undefined 
 
   const mem = memSnapshots[slot];
   if (mem) {
-    if (Date.now() - mem.savedAt <= ttl) return mem;
+    const effectiveTtl = hasAndroidNativeSnapshotBridge() ? ANDROID_NATIVE_SNAPSHOT_TTL_MS : ttl;
+    if (Date.now() - mem.savedAt <= effectiveTtl) return mem;
     delete memSnapshots[slot];
     try {
       sessionStorage.removeItem(key);
@@ -80,35 +146,40 @@ function readStoredSnapshot(isDemo: boolean): StoredSessionSnapshot | undefined 
     }
     return undefined;
   }
-  if (memSnapshotHydrated[slot]) return undefined;
-  memSnapshotHydrated[slot] = true;
-
-  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return undefined;
-  try {
-    const raw = sessionStorage.getItem(key);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as StoredSessionSnapshot;
-    if (Boolean(parsed.isDemo) !== isDemo || !parsed.data) {
-      sessionStorage.removeItem(key);
-      return undefined;
+  if (!memSnapshotHydrated[slot]) {
+    memSnapshotHydrated[slot] = true;
+    if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+      try {
+        const raw = sessionStorage.getItem(key);
+        if (raw) {
+          const parsed = JSON.parse(raw) as StoredSessionSnapshot;
+          if (Boolean(parsed.isDemo) !== isDemo || !parsed.data || Date.now() - parsed.savedAt > ttl) {
+            sessionStorage.removeItem(key);
+          } else {
+            memSnapshots[slot] = parsed;
+            return parsed;
+          }
+        }
+      } catch {
+        // fall through to native Android snapshot check
+      }
     }
-    if (Date.now() - parsed.savedAt > ttl) {
-      sessionStorage.removeItem(key);
-      return undefined;
-    }
-    memSnapshots[slot] = parsed;
-    return parsed;
-  } catch {
-    return undefined;
   }
+
+  const nativeHit = readNativeAndroidSnapshot(isDemo);
+  if (nativeHit) {
+    memSnapshots[slot] = nativeHit;
+    return nativeHit;
+  }
+  return undefined;
 }
 
 function readCachedState(isDemo: boolean): StateResponse | undefined {
   return readStoredSnapshot(isDemo)?.data;
 }
 
-function readCachedBootstrap(curveRange: CurveRange, benchmark: string): BootstrapResponse | undefined {
-  // Prefer owner tab-ephemeral 10-minute snapshot if present, else 15-minute demo snapshot.
+export function readCachedBootstrap(curveRange: CurveRange, benchmark: string): BootstrapResponse | undefined {
+  // Prefer owner snapshot if present (tab-ephemeral sessionStorage on Web, OS-private no-backup file on Android App), else demo snapshot.
   const snap = readStoredSnapshot(false) ?? readStoredSnapshot(true);
   if (!snap || !snap.session || !snap.data) return undefined;
   const matchedCurve =
@@ -133,7 +204,8 @@ function writeCachedState(
   workspaceLayout?: BootstrapResponse['workspace_layout']
 ) {
   if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return;
-  // Strictly tab-ephemeral sessionStorage ONLY (never localStorage/disk); auto-clears on tab close & logout.
+  // Web: strictly tab-ephemeral sessionStorage ONLY (never browser localStorage).
+  // Android App: additionally mirrors into OS-private no-backup storage via window.FolioApp bridge.
   const slot = isDemo ? 'demo' : 'live';
   const otherSlot = isDemo ? 'live' : 'demo';
   const key = isDemo ? DEMO_SESSION_SNAPSHOT_KEY : OWNER_SESSION_SNAPSHOT_KEY;
@@ -151,11 +223,20 @@ function writeCachedState(
   memSnapshotHydrated[slot] = true;
   delete memSnapshots[otherSlot];
   memSnapshotHydrated[otherSlot] = true;
+  if (hasAndroidNativeSnapshotBridge() && payload.session) {
+    nativeSnapshotHydrated = true;
+    nativeSnapshotEntry = payload;
+  }
   pendingSnapWrite = { key, otherKey, payload };
 
   if (!snapPagehideHooked) {
     snapPagehideHooked = true;
     window.addEventListener('pagehide', flushPendingSnapshotWrite);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSnapshotWrite();
+      }
+    });
   }
   if (snapFlushHandle === null) {
     snapFlushHandle = window.setTimeout(flushPendingSnapshotWrite, 180);
@@ -180,8 +261,15 @@ export function clearCachedState() {
   delete memSnapshots.live;
   memSnapshotHydrated.demo = false;
   memSnapshotHydrated.live = false;
+  nativeSnapshotHydrated = false;
+  nativeSnapshotEntry = null;
   clearCachedKlines();
   clearSparklineMemoryCache();
+  try {
+    window.FolioApp?.clearBootstrapSnapshot?.();
+  } catch {
+    // ignore Android bridge errors
+  }
   try {
     localStorage.removeItem(LEGACY_LOCAL_SNAPSHOT_KEY);
     sessionStorage.removeItem(DEMO_SESSION_SNAPSHOT_KEY);
@@ -236,7 +324,8 @@ export function useBootstrapQuery(enabled = true) {
     queryKey: ['bootstrap'],
     enabled,
     staleTime: 30_000,
-    retry: 1,
+    retry: (failureCount) =>
+      typeof navigator !== 'undefined' && navigator.onLine === false ? false : failureCount < 1,
     placeholderData: () => readCachedBootstrap(curveRange, effectiveBench),
     queryFn: async ({ signal }) => {
       const prevSession = qc.getQueryData<SessionInfo>(['session']);
@@ -421,7 +510,11 @@ export function useKlinesQuery(
     enabled: enabled && Boolean(symbol),
     placeholderData: () => {
       if (endDate || !symbol) return undefined;
-      const curSession = qc.getQueryData<SessionInfo>(['session']);
+      const curSession =
+        qc.getQueryData<SessionInfo>(['session']) ??
+        qc.getQueryData<BootstrapResponse>(['bootstrap'])?.session ??
+        readStoredSnapshot(false)?.session ??
+        readStoredSnapshot(true)?.session;
       if (!curSession) return undefined;
       const isDemo = Boolean(curSession.is_demo);
       const direct = readCachedKlines(symbol, ktype, extended, isDemo, num);

@@ -83,13 +83,47 @@ import { PortfolioDesktopHoldingsCard } from '../components/portfolio/PortfolioD
 import { PortfolioSectorsWidget, PortfolioXRayStocksWidget } from '../components/portfolio/PortfolioXRayWidgets';
 import { PortfolioOrdersWidget } from '../components/portfolio/PortfolioOrdersWidget';
 
+const PortfolioLoadingSkeleton: React.FC = () => (
+  <div data-testid="portfolio-loading-skeleton" aria-busy="true" className="space-y-3 py-2">
+    <div className="flex items-center gap-2">
+      <Skeleton className="h-9 flex-1 rounded-xl" />
+      <Skeleton className="h-9 w-24 rounded-xl" />
+    </div>
+    <div className="flex items-center gap-1.5">
+      <Skeleton className="h-7 w-16 rounded-full" />
+      <Skeleton className="h-7 w-16 rounded-full" />
+      <Skeleton className="h-7 w-16 rounded-full" />
+      <Skeleton className="h-7 w-16 rounded-full" />
+    </div>
+    <div className="rounded-[var(--radius-card)] p-3 space-y-2.5" style={{ backgroundColor: 'var(--surface)', boxShadow: 'inset 0 0 0 1px var(--border)' }}>
+      {[0, 1, 2, 3, 4, 5, 6].map((idx) => (
+        <div key={idx} className="flex items-center justify-between py-2" style={{ borderBottom: idx < 6 ? '1px solid var(--border)' : undefined }}>
+          <div className="flex items-center gap-2.5">
+            <Skeleton className="h-8 w-8 rounded-xl shrink-0" />
+            <div className="space-y-1.5">
+              <Skeleton className="h-3.5 w-16" />
+              <Skeleton className="h-3 w-28" />
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <Skeleton className="h-4 w-16" />
+            <Skeleton className="h-6 w-16 rounded-lg" />
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
 export const PortfolioPage: React.FC<{
   state?: StateResponse;
   canTrade: boolean;
+  loadingData?: boolean;
+  liveDataReady?: boolean;
   onQuickPeek: (symbol: string) => void;
   onOpenTrade: (draft?: TradeDraft) => void;
   onSync?: () => void;
-}> = ({ state, canTrade, onQuickPeek, onOpenTrade, onSync }) => {
+}> = ({ state, canTrade, loadingData = false, liveDataReady = true, onQuickPeek, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { privacy, accountScope, toast, confirm } = usePreferences();
@@ -509,14 +543,15 @@ export const PortfolioPage: React.FC<{
     };
   }, [search, filteredPositions.length]);
 
+  const canQueryLive = Boolean(portfolio && liveDataReady);
   const {
     data: xrayData,
     isLoading: xrayLoading,
     isError: xrayError,
     error: xrayErrObj,
     refetch: refetchXRay,
-  } = useXRayQuery(acctQuery, Boolean(portfolio && (tab === 'xray' || editMode)));
-  const { data: calData } = useCalendarQuery(14, Boolean(portfolio && (tab === 'xray' || editMode)));
+  } = useXRayQuery(acctQuery, Boolean(canQueryLive && (tab === 'xray' || editMode)));
+  const { data: calData } = useCalendarQuery(14, Boolean(canQueryLive && (tab === 'xray' || editMode)));
   const {
     data: divLedgerData,
     isLoading: divLedgerLoading,
@@ -525,7 +560,7 @@ export const PortfolioPage: React.FC<{
     refetch: refetchDivLedger,
   } = useLedgerDividendsQuery(
     acctQuery || 'ALL',
-    Boolean(portfolio && (tab === 'dividends' || editMode))
+    Boolean(canQueryLive && (tab === 'dividends' || editMode))
   );
 
   const toggleCompareSymbol = (symbol: string) => {
@@ -554,7 +589,7 @@ export const PortfolioPage: React.FC<{
     isError: ordersError,
     error: ordersErrObj,
     refetch: refetchOrders,
-  } = useTradeOrdersQuery(orderDays, Boolean(canTrade && (tab === 'orders' || editMode)));
+  } = useTradeOrdersQuery(orderDays, Boolean(canQueryLive && canTrade && (tab === 'orders' || editMode)));
 
   const filteredOrders = useMemo(() => {
     const raw = ordersData?.orders ?? [];
@@ -949,6 +984,10 @@ export const PortfolioPage: React.FC<{
   const headerPositions = tab === 'holdings' ? scopedPositions : acctScopedPositions;
   const headerUnPl = headerView?.unPl ?? null;
   const headerUnPct = headerView?.unPct ?? null;
+
+  if (loadingData && !portfolio) {
+    return <PortfolioLoadingSkeleton />;
+  }
 
   return (
     <>
