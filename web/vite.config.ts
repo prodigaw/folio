@@ -20,6 +20,7 @@ function precompressStaticAssets(): Plugin {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
           const full = path.join(dir, entry.name);
           if (entry.isDirectory()) {
+            if (entry.name === '.vite') continue;
             walk(full);
             continue;
           }
@@ -69,6 +70,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
+    manifest: true,
     rollupOptions: {
       output: {
         manualChunks(id) {

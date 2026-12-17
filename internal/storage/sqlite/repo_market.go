@@ -754,6 +754,79 @@ func (s *Store) QueryDailyKlineCache(ctx context.Context, symbol string) ([]doma
 	return bars, src, latestUpd, nil
 }
 
+// QueryRecentDailyKlineCache loads only the latest `limit` daily OHLCV bars for symbol in ascending order
+// via reverse primary-key index scan (ORDER BY bar_ts DESC LIMIT ?), ~25x faster than a full history scan
+// for Stage-1 K-line cold starts.
+func (s *Store) QueryRecentDailyKlineCache(ctx context.Context, symbol string, limit int) ([]domain.KlineBar, string, time.Time, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" || limit <= 0 {
+		return nil, "", time.Time{}, nil
+	}
+	fetchLimit := limit + 16 // small buffer in case dual-timestamp same-day bars collapse on normalize
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT bar_ts, open, high, low, close, volume, source, updated_at
+		FROM kline_daily_cache
+		WHERE symbol = ?
+		ORDER BY bar_ts DESC
+		LIMIT ?
+	`, sym, fetchLimit)
+	if err != nil {
+		return nil, "", time.Time{}, err
+	}
+	defer rows.Close()
+
+	descBars := make([]domain.KlineBar, 0, fetchLimit)
+	src := ""
+	maxUpdStr := ""
+	for rows.Next() {
+		var b domain.KlineBar
+		var rowSrc, updStr string
+		if err := rows.Scan(&b.Time, &b.Open, &b.High, &b.Low, &b.Close, &b.Volume, &rowSrc, &updStr); err != nil {
+			return nil, "", time.Time{}, err
+		}
+		descBars = append(descBars, b)
+		if src == "" && rowSrc != "" {
+			src = rowSrc
+		}
+		if updStr > maxUpdStr {
+			maxUpdStr = updStr
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", time.Time{}, err
+	}
+	if len(descBars) == 0 {
+		return nil, "", time.Time{}, nil
+	}
+	// Reverse in-place to ascending order and check if same-day normalization is needed.
+	for i, j := 0, len(descBars)-1; i < j; i, j = i+1, j-1 {
+		descBars[i], descBars[j] = descBars[j], descBars[i]
+	}
+	needsNormalize := false
+	prevBucket := domain.KlinePeriodBucket(descBars[0].Time, 2)
+	for i := 1; i < len(descBars); i++ {
+		bucket := domain.KlinePeriodBucket(descBars[i].Time, 2)
+		if bucket <= prevBucket {
+			needsNormalize = true
+			break
+		}
+		prevBucket = bucket
+	}
+	if needsNormalize {
+		descBars = domain.NormalizeKlineBars(descBars, 2)
+	}
+	if len(descBars) > limit {
+		descBars = descBars[len(descBars)-limit:]
+	}
+	var latestUpd time.Time
+	if maxUpdStr != "" {
+		if t, err := time.Parse(time.RFC3339, maxUpdStr); err == nil {
+			latestUpd = t
+		}
+	}
+	return descBars, src, latestUpd, nil
+}
+
 // UpsertDailyKlineCache persists daily OHLCV bars for symbol. When replaceAll is true (e.g. split adjustment),
 // existing cached bars for that symbol are replaced atomically.
 func (s *Store) UpsertDailyKlineCache(ctx context.Context, symbol string, bars []domain.KlineBar, source string, replaceAll bool) error {

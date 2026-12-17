@@ -175,3 +175,56 @@ func MergeKlineBars(base, extra []KlineBar, ktype int) []KlineBar {
 	out = append(out, mergedTail...)
 	return out
 }
+
+// AggregateDailyBarsToPeriod derives exact weekly (3), monthly (4), quarterly (11), or yearly (5)
+// OHLCV bars from sorted daily bars in O(N) time without any upstream network roundtrip.
+// Each bucket preserves the first trading day's timestamp & Open, period High/Low, last trading day's
+// Close, and summed Volume.
+func AggregateDailyBarsToPeriod(daily []KlineBar, ktype int) []KlineBar {
+	if len(daily) == 0 {
+		return nil
+	}
+	switch ktype {
+	case 3, 4, 11, 5:
+	default:
+		return append([]KlineBar(nil), daily...)
+	}
+	norm := daily
+	if !isStrictlyNormalizedLongHorizon(daily, 2) {
+		norm = NormalizeKlineBars(daily, 2)
+	}
+	estCap := len(norm)/5 + 1
+	switch ktype {
+	case 4:
+		estCap = len(norm)/21 + 1
+	case 11:
+		estCap = len(norm)/63 + 1
+	case 5:
+		estCap = len(norm)/252 + 1
+	}
+	out := make([]KlineBar, 0, estCap)
+	var curBucket int64
+	hasCur := false
+	for _, b := range norm {
+		if b.Time <= 0 || b.Close <= 0 {
+			continue
+		}
+		bucket := KlinePeriodBucket(b.Time, ktype)
+		if !hasCur || bucket != curBucket {
+			out = append(out, b)
+			curBucket = bucket
+			hasCur = true
+			continue
+		}
+		last := &out[len(out)-1]
+		if b.High > last.High {
+			last.High = b.High
+		}
+		if b.Low > 0 && (last.Low <= 0 || b.Low < last.Low) {
+			last.Low = b.Low
+		}
+		last.Close = b.Close
+		last.Volume += b.Volume
+	}
+	return out
+}

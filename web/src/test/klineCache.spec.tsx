@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
 import {
+  KLINE_CACHE_MAX_ENTRIES,
+  aggregateKlineBars,
   clearCachedKlines,
   flushPendingPersist,
   readCachedKlines,
@@ -110,15 +112,50 @@ describe('Client K-line SWR cache & HTML prefetch consumption', () => {
     expect(sliced?.bars.length).toBe(60);
     expect(sliced?.bars[59].t).toBe(bigBars[499].t);
 
-    // LRU cap: write 20 distinct symbols -> keeps at most 16 most recent
-    for (let i = 0; i < 20; i++) {
+    // LRU cap: write KLINE_CACHE_MAX_ENTRIES + 4 distinct symbols -> keeps at most KLINE_CACHE_MAX_ENTRIES most recent
+    const total = KLINE_CACHE_MAX_ENTRIES + 4;
+    for (let i = 0; i < total; i++) {
       writeCachedKlines({ symbol: `SYM${i}`, ktype: 2, source: 'schwab', bars: makeBars(30) }, false, false);
     }
     expect(readCachedKlines('SYM0', 2, false, false)).toBeUndefined();
-    expect(readCachedKlines('SYM19', 2, false, false)?.bars.length).toBe(30);
+    expect(readCachedKlines(`SYM${total - 1}`, 2, false, false)?.bars.length).toBe(30);
 
     clearCachedKlines();
-    expect(readCachedKlines('SYM19', 2, false, false)).toBeUndefined();
+    expect(readCachedKlines(`SYM${total - 1}`, 2, false, false)).toBeUndefined();
+  });
+
+  it('derives weekly/monthly/quarterly/yearly bars from daily and 5m/15m/60m bars from 1m accurately', () => {
+    // 5 trading days in the same ISO week (Mon Dec 1 .. Fri Dec 5, 2025)
+    const mon = Math.floor(Date.UTC(2025, 11, 1, 6, 0, 0) / 1000);
+    const daily: KlineBar[] = [
+      { t: mon, o: 100, h: 105, l: 98, c: 104, v: 1000 },
+      { t: mon + 86400, o: 104, h: 110, l: 103, c: 108, v: 1500 },
+      { t: mon + 2 * 86400, o: 108, h: 109, l: 95, c: 97, v: 2000 },
+      { t: mon + 3 * 86400, o: 97, h: 112, l: 96, c: 111, v: 2500 },
+      { t: mon + 4 * 86400, o: 111, h: 115, l: 110, c: 114, v: 3000 },
+    ];
+    const weekly = aggregateKlineBars(daily, 3);
+    expect(weekly).toHaveLength(1);
+    expect(weekly[0]).toEqual({ t: mon, o: 100, h: 115, l: 95, c: 114, v: 10000 });
+
+    const monthly = aggregateKlineBars(daily, 4);
+    expect(monthly).toHaveLength(1);
+    expect(monthly[0].c).toBe(114);
+
+    // 10 consecutive 1m bars -> 2 exact 5m bars
+    const baseMin = 1764600000; // divisible by 300
+    const intra1m: KlineBar[] = Array.from({ length: 10 }, (_, i) => ({
+      t: baseMin + i * 60,
+      o: 200 + i,
+      h: 202 + i,
+      l: 199 + i,
+      c: 201 + i,
+      v: 500,
+    }));
+    const intra5m = aggregateKlineBars(intra1m, 6);
+    expect(intra5m).toHaveLength(2);
+    expect(intra5m[0]).toEqual({ t: baseMin, o: 200, h: 206, l: 199, c: 205, v: 2500 });
+    expect(intra5m[1]).toEqual({ t: baseMin + 300, o: 205, h: 211, l: 204, c: 210, v: 2500 });
   });
 
   it('consumes inline HTML __FOLIO_KLINE_PREFETCH__ without duplicate network fetch', async () => {

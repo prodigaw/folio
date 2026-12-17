@@ -542,6 +542,21 @@ chmod +x "$DIR/releases/$TAG/folio"
 rm -f "$TGZ" "$TGZ.part"
 find /tmp -maxdepth 1 -name 'folio-v4-*.tgz*' -mmin +30 -delete 2>/dev/null || true
 
+# 1b. Zero-404 rolling asset retention: hardlink non-colliding content-hashed /assets/* from the
+#     previous release (modified within last 14 days) so Cache-First SWR Service Workers and Android
+#     WebViews holding a cached index.html across deploys never hit a 404 while revalidating!
+if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE/web/dist/assets" ] && [ -d "$DIR/releases/$TAG/web/dist/assets" ]; then
+  find "$PREV_RELEASE/web/dist/assets" -maxdepth 1 -type f -mtime -14 -print0 2>/dev/null \
+    | while IFS= read -r -d '' f; do
+        base="$(basename "$f")"
+        dst="$DIR/releases/$TAG/web/dist/assets/$base"
+        if [ ! -e "$dst" ]; then
+          ln "$f" "$dst" 2>/dev/null || cp -p "$f" "$dst" 2>/dev/null || true
+        fi
+      done
+  echo "[ OK ] Retained recent content-hashed /assets/* from previous release for zero-404 SWR"
+fi
+
 # 2a. Hot-backup existing live folio.db BEFORE atomic release upgrade (umask 077 prevents transient exposure)
 if [ -f "$DIR/data/folio.db" ]; then
   (umask 077 && python3 -c "import os, sqlite3; s=sqlite3.connect(os.environ['DIR']+'/data/folio.db', timeout=15); d=sqlite3.connect(os.environ['DIR']+'/backups/folio-db-pre-'+os.environ['TAG']+'.db'); s.backup(d); d.close(); s.close()")

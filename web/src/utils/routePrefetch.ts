@@ -73,7 +73,16 @@ function runOnce(key: string, loader: () => Promise<unknown>) {
 export function prefetchRoute(path: string): void {
   if (!path) return;
   const p = path.split('?')[0].toLowerCase();
-  if (p === '/' || p === '/overview' || p.startsWith('/cockpit')) {
+  if (
+    p === '/' ||
+    p === '/overview' ||
+    p === '/me' ||
+    p === '/me/' ||
+    p.startsWith('/me/') ||
+    p === '/m' ||
+    p === '/m/' ||
+    p.startsWith('/cockpit')
+  ) {
     runOnce('cockpit', loadCockpitPage);
   } else if (p === '/positions' || p === '/holdings' || p.startsWith('/portfolio')) {
     runOnce('portfolio', loadPortfolioPage);
@@ -102,7 +111,16 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
   const p = rawPath.toLowerCase();
   const acctQuery = accountScope && accountScope !== 'ALL' ? accountScope : '';
 
-  if (p === '/' || p === '/overview' || p.startsWith('/cockpit')) {
+  if (
+    p === '/' ||
+    p === '/overview' ||
+    p === '/me' ||
+    p === '/me/' ||
+    p.startsWith('/me/') ||
+    p === '/m' ||
+    p === '/m/' ||
+    p.startsWith('/cockpit')
+  ) {
     const bench = benchmark || 'SPY';
     void qc.prefetchQuery({
       queryKey: ['equity-curve', curveRange, bench],
@@ -224,7 +242,39 @@ export function prefetchRouteWithData(path: string, ctx?: RoutePrefetchContext |
 }
 
 /**
- * Prefetches ResearchPage + klinecharts engine + K-lines + overview for a specific ticker
+ * Prefetches K-line bars for a specific symbol & timeframe (used on period button hover/touch
+ * and background adjacent-period warming so switching 分时 / 日 / 周 / 月 / 5分 feels instant).
+ */
+export function prefetchSymbolKlineRange(
+  qc: QueryClient,
+  symbol: string,
+  range: KlineRange,
+  extendedHours: boolean,
+  isDemo?: boolean
+): void {
+  const sym = symbol.trim().toUpperCase();
+  if (!sym || isConstrainedNetwork()) return;
+  const ktype = KLINE_KTYPE_BY_RANGE[range] ?? 2;
+  const ext = INTRADAY_KLINE_RANGES.has(range) && extendedHours;
+  const stage1Num = ktype === 2 ? 360 : ktype === 3 ? 160 : 0;
+  const isLongHorizon = ktype === 2 || ktype === 3 || ktype === 4 || ktype === 5 || ktype === 11;
+  void qc.prefetchQuery({
+    queryKey: ['klines', sym, ktype, ext ? 'ext' : 'reg', stage1Num > 0 ? stage1Num : 'all', 'latest'],
+    queryFn: async () => {
+      const res = await api.klines(sym, ktype, stage1Num, ext, '');
+      const sess = qc.getQueryData<SessionInfo>(['session']);
+      const demoFlag = isDemo ?? sess?.is_demo;
+      if (res?.bars?.length && demoFlag !== undefined) {
+        writeCachedKlines(res, ext, Boolean(demoFlag));
+      }
+      return res;
+    },
+    staleTime: isLongHorizon ? 60_000 : 15_000,
+  });
+}
+
+/**
+ * Prefetches ResearchPage + klinecharts engine + K-line/overview APIs for a specific ticker
  * (used on stock row touchstart / hover intent so K-line opens almost instantaneously).
  */
 export function prefetchSymbolResearch(symbol: string, ctx?: RoutePrefetchContext | null): void {

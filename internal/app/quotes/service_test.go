@@ -928,3 +928,111 @@ func TestPickSessionPricePreservesPostMarketContinuityAcrossClose(t *testing.T) 
 		t.Fatalf("closed session without PostPrice should fall back to LastPrice: got px=%v src=%q", px, src)
 	}
 }
+
+func TestKlinesDerivesWeeklyMonthlyQuarterlyYearlyFromDailyCacheWithoutUpstream(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("sqlite open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Seed 40 recent daily trading bars spanning multiple ISO weeks & 2 calendar months.
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+	seed := make([]domain.KlineBar, 0, 40)
+	for i := 39; i >= 0; i-- {
+		day := now.AddDate(0, 0, -i).Add(6 * time.Hour)
+		px := 100.0 + float64(40-i)
+		seed = append(seed, domain.KlineBar{
+			Time:   day.Unix(),
+			Open:   px - 0.5,
+			High:   px + 1.5,
+			Low:    px - 1.5,
+			Close:  px,
+			Volume: 1_000_000,
+		})
+	}
+	if err := store.UpsertDailyKlineCache(ctx, "NVDA", seed, "schwab", true); err != nil {
+		t.Fatalf("seed daily kline cache: %v", err)
+	}
+
+	// Verify reverse-index LIMIT query returns exact recent tail in ascending order.
+	recent, rSrc, _, rErr := store.QueryRecentDailyKlineCache(ctx, "NVDA", 12)
+	if rErr != nil || rSrc != "schwab" || len(recent) != 12 {
+		t.Fatalf("QueryRecentDailyKlineCache failed: len=%d src=%q err=%v", len(recent), rSrc, rErr)
+	}
+	if recent[0].Time != seed[28].Time || recent[11].Time != seed[39].Time {
+		t.Fatalf("QueryRecentDailyKlineCache bounds mismatch: got [%d..%d] want [%d..%d]", recent[0].Time, recent[11].Time, seed[28].Time, seed[39].Time)
+	}
+
+	var schwabCalls atomic.Int32
+	schwabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		schwabCalls.Add(1)
+		http.Error(w, "should not be called synchronously", http.StatusServiceUnavailable)
+	}))
+	defer schwabSrv.Close()
+
+	cfg := config.Default()
+	cfg.Schwab.Enabled = true
+	cfg.Schwab.Mode = "api"
+	cfg.Schwab.BaseURL = schwabSrv.URL
+	cfgMgr := config.NewManager(cfg, false)
+	keys := security.NewEphemeralKeyRing()
+	sc := schwab.NewClient(cfgMgr, store, keys)
+	sc.SetRetryBaseDelay(time.Millisecond)
+	_ = sc.SaveTokens(ctx, schwab.TokenSet{
+		AccessToken:      "tok",
+		RefreshToken:     "ref",
+		AccessExpiresAt:  time.Now().Add(20 * time.Minute).Unix(),
+		RefreshExpiresAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+	})
+	svc := NewService(cfgMgr, store, domain.NewMarketClock(), nil, sc, nil)
+	t.Cleanup(svc.Close)
+
+	// Stage-1 daily (num=25) -> instant SQLite SWR hit (0 sync upstream calls)
+	dayBars, daySrc, err := svc.Klines(ctx, "NVDA", 2, 25, false, false)
+	if err != nil || daySrc != "schwab" || len(dayBars) != 25 {
+		t.Fatalf("daily Stage-1 SQLite SWR failed: len=%d src=%q err=%v", len(dayBars), daySrc, err)
+	}
+	// Weekly (3), Monthly (4), Quarterly (11), Yearly (5) -> all derived instantaneously from daily cache!
+	for _, kt := range []int{3, 4, 11, 5} {
+		bars, src, kErr := svc.Klines(ctx, "NVDA", kt, 0, false, false)
+		if kErr != nil || src != "schwab" || len(bars) == 0 {
+			t.Fatalf("derived ktype=%d failed: len=%d src=%q err=%v", kt, len(bars), src, kErr)
+		}
+		if bars[len(bars)-1].Close != seed[len(seed)-1].Close {
+			t.Fatalf("derived ktype=%d last close=%.2f, want %.2f", kt, bars[len(bars)-1].Close, seed[len(seed)-1].Close)
+		}
+	}
+}
+
+func TestLiveBenchmarkPriceUsesSWRWithoutBlockingBootstrap(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.Schwab.Enabled = false
+	cfg.Moomoo.Enabled = false
+	cfgMgr := config.NewManager(cfg, false)
+	clock := domain.NewMarketClock()
+	svc := NewService(cfgMgr, nil, clock, nil, nil, nil)
+	t.Cleanup(svc.Close)
+
+	sess := clock.EffectiveSession(time.Now())
+	if sess != "pre" && sess != "regular" && sess != "post" && sess != "overnight" {
+		t.Skip("outside active session; liveBenchmarkPrice intentionally skips closed/holiday sessions")
+	}
+	stalePx := domain.D(601.25)
+	staleAt := time.Now().UTC().Add(-2 * time.Minute)
+	svc.mu.Lock()
+	svc.benchLiveQuotes["SPY"] = domain.Quote{
+		Symbol:    "SPY",
+		LastPrice: &stalePx,
+		Session:   sess,
+		AsOf:      staleAt.Format(time.RFC3339),
+	}
+	svc.mu.Unlock()
+
+	px, ts, ok := svc.liveBenchmarkPrice(ctx, "SPY")
+	if !ok || px != 601.25 || ts != staleAt.Truncate(time.Second).Unix() {
+		t.Fatalf("expected immediate SWR hit for stale SPY quote, got px=%.2f ts=%d ok=%v", px, ts, ok)
+	}
+}

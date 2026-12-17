@@ -14,10 +14,12 @@ import (
 )
 
 const (
-	ownerKlineCacheMaxBytes = 16 << 20 // 16 MiB
-	demoKlineCacheMaxBytes  = 8 << 20  // 8 MiB
-	maxKlineEntryBytes      = 2 << 20  // 2 MiB single entry cap
-	approxKlineBarBytes     = 72       // sizeof(domain.KlineBar) + slice overhead
+	ownerKlineCacheMaxBytes  = 36 << 20 // 36 MiB (covers all ~40+ held daily + intraday series in RAM)
+	demoKlineCacheMaxBytes   = 8 << 20  // 8 MiB
+	maxKlineEntryBytes       = 2 << 20  // 2 MiB single entry cap
+	maxKlineCacheEntries     = 512
+	approxKlineBarBytes      = 72 // sizeof(domain.KlineBar) + slice overhead
+	overnightFetchSubTimeout = 4 * time.Second
 )
 
 func mockBarCount(ktype, num int) int {
@@ -117,18 +119,18 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		offMarket = sess == "closed" || sess == "holiday"
 	}
 	ttl := 15 * time.Second
-	staleWindow := 3 * time.Minute
+	staleWindow := 5 * time.Minute
 	if isLongHorizonKType(ktype) {
 		ttl = 60 * time.Second
-		staleWindow = 15 * time.Minute
+		staleWindow = 30 * time.Minute
 	}
 	if offMarket {
 		if isLongHorizonKType(ktype) {
 			ttl = 5 * time.Minute
-			staleWindow = 30 * time.Minute
+			staleWindow = 4 * time.Hour
 		} else {
 			ttl = 2 * time.Minute
-			staleWindow = 10 * time.Minute
+			staleWindow = 60 * time.Minute
 		}
 	}
 	if isDemo {
@@ -255,7 +257,9 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 						ovBarsCh <- nil
 					}
 				}()
-				ovBarsCh <- s.fetchMoomooOvernightBars(fetchCtx, code, ktype, mmNum)
+				ovCtx, ovCancel := context.WithTimeout(fetchCtx, overnightFetchSubTimeout)
+				defer ovCancel()
+				ovBarsCh <- s.fetchMoomooOvernightBars(ovCtx, code, ktype, mmNum)
 			}()
 		}
 
@@ -465,17 +469,78 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		return staleBars, staleSource, nil
 	}
 
-	// SQLite-backed Stale-While-Revalidate for Stage-1 sliced daily K-lines (ktype=2, num>0) when RAM cache is cold
-	// (e.g., after server restart or cache eviction): serve persisted recent history + live quote bar in <5ms
-	// while reconciling the incremental Schwab tail & split-adjustment check asynchronously in the background.
-	if ktype == 2 && num > 0 && endStr == "" && !isDemo && s.store != nil {
-		if persistedBars, pSrc, latestUpd, pErr := s.store.QueryDailyKlineCache(ctx, sym); pErr == nil && len(persistedBars) >= 20 && pSrc == "schwab" && !latestUpd.IsZero() {
-			lastBarAge := time.Since(time.Unix(persistedBars[len(persistedBars)-1].Time, 0))
-			swrWindow := 30 * time.Minute
-			if offMarket {
-				swrWindow = 24 * time.Hour
+	// Fast local derivation for Weekly (3) / Monthly (4) / Quarterly (11) / Yearly (5) from warm
+	// RAM or persisted SQLite daily history: eliminates 500-1500ms US Schwab roundtrips on period switches!
+	if (ktype == 3 || ktype == 4 || ktype == 11 || ktype == 5) && endStr == "" && !isDemo {
+		fullDailyKey := fmt.Sprintf("%s:2:0:false:", sym)
+		var baseDaily []domain.KlineBar
+		var baseSrc string
+		var needsDailyRefresh bool
+
+		s.klineMu.RLock()
+		if dHit, ok := s.authKlineCache[fullDailyKey]; ok && len(dHit.bars) >= 20 {
+			dAge := now.Sub(dHit.fetchedAt)
+			if dAge < staleWindow {
+				dHit.lastUsedUnix.Store(nowNano)
+				baseDaily = append([]domain.KlineBar(nil), dHit.bars...)
+				baseSrc = dHit.source
+				needsDailyRefresh = dAge >= ttl
 			}
-			if lastBarAge < 5*24*time.Hour && time.Since(latestUpd) < swrWindow {
+		}
+		s.klineMu.RUnlock()
+
+		if len(baseDaily) == 0 && s.store != nil {
+			if persistedBars, pSrc, latestUpd, pErr := s.store.QueryDailyKlineCache(ctx, sym); pErr == nil && len(persistedBars) >= 20 && pSrc == "schwab" && !latestUpd.IsZero() {
+				lastBarAge := time.Since(time.Unix(persistedBars[len(persistedBars)-1].Time, 0))
+				swrWindow := 24 * time.Hour
+				if offMarket {
+					swrWindow = 72 * time.Hour
+				}
+				if lastBarAge < 7*24*time.Hour && time.Since(latestUpd) < swrWindow {
+					baseDaily = persistedBars
+					baseSrc = pSrc
+					needsDailyRefresh = time.Since(latestUpd) >= ttl
+					// Warm full daily RAM cache with truthful latestUpd timestamp so repeat queries hit RAM
+					// while background SWR still detects staleness and reconciles the Schwab incremental tail.
+					s.putKlineCacheAt(false, fullDailyKey, persistedBars, pSrc, latestUpd)
+				}
+			}
+		}
+
+		if len(baseDaily) >= 20 {
+			derivedFull := domain.AggregateDailyBarsToPeriod(baseDaily, ktype)
+			if len(derivedFull) > 0 {
+				derivedFull = s.enrichLivePeriodBar(ctx, sym, ktype, derivedFull)
+				if baseSrc == "" {
+					baseSrc = "schwab"
+				}
+				s.putKlineCache(false, fullCacheKey, derivedFull, baseSrc)
+				outBars := derivedFull
+				if num > 0 && len(outBars) > num {
+					outBars = outBars[len(outBars)-num:]
+					s.putKlineCache(false, cacheKey, outBars, baseSrc)
+				}
+				if needsDailyRefresh {
+					s.goBackground("kline-derived-daily-swr:"+sym, func(bgCtx context.Context) {
+						_, _, _ = s.Klines(bgCtx, sym, 2, 0, false, false)
+					})
+				}
+				return append([]domain.KlineBar(nil), outBars...), baseSrc, nil
+			}
+		}
+	}
+
+	// SQLite-backed Stale-While-Revalidate for Stage-1 sliced daily K-lines (ktype=2, num>0) when RAM cache is cold
+	// (e.g., after server restart or cache eviction): uses reverse-index LIMIT query (~1ms vs 27ms full scan)
+	// + live quote bar while reconciling the incremental Schwab tail & split-adjustment check asynchronously.
+	if ktype == 2 && num > 0 && endStr == "" && !isDemo && s.store != nil {
+		if persistedBars, pSrc, latestUpd, pErr := s.store.QueryRecentDailyKlineCache(ctx, sym, num); pErr == nil && len(persistedBars) >= 20 && pSrc == "schwab" && !latestUpd.IsZero() {
+			lastBarAge := time.Since(time.Unix(persistedBars[len(persistedBars)-1].Time, 0))
+			swrWindow := 24 * time.Hour
+			if offMarket {
+				swrWindow = 72 * time.Hour
+			}
+			if lastBarAge < 7*24*time.Hour && time.Since(latestUpd) < swrWindow {
 				enriched := s.enrichLivePeriodBar(ctx, sym, ktype, persistedBars)
 				outBars := enriched
 				if len(outBars) > num {
@@ -524,7 +589,7 @@ func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
 	if len(uniq) == 0 {
 		return 0
 	}
-	const maxWarmSymbols = 12
+	const maxWarmSymbols = 48
 	if len(uniq) > maxWarmSymbols {
 		uniq = uniq[:maxWarmSymbols]
 	}
@@ -532,23 +597,56 @@ func (s *Service) WarmHeldKlines(ctx context.Context, symbols []string) int {
 	offMarket := sess == "closed" || sess == "holiday"
 	dailyFreshTTL := 4 * time.Minute
 	intradayFreshTTL := 45 * time.Second
+	bench5mFreshTTL := 2 * time.Minute
+	maxIntradayWarmSymbols := 12
 	if offMarket {
 		dailyFreshTTL = 25 * time.Minute
-		intradayFreshTTL = 10 * time.Minute
+		intradayFreshTTL = 20 * time.Minute
+		bench5mFreshTTL = 20 * time.Minute
+		maxIntradayWarmSymbols = 8
 	}
-	const maxIntradayWarmSymbols = 3
 
-	sem := make(chan struct{}, 2)
+	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	warmed := 0
+
+	// Keep SPY & QQQ extended 5m K-lines warm in RAM so 1D/1W bootstrap equity curve never blocks on upstream.
+	for _, benchSym := range []string{"SPY", "QQQ"} {
+		if ctx.Err() != nil {
+			break
+		}
+		benchSym := benchSym
+		benchKey := fmt.Sprintf("%s:6:0:true:", benchSym)
+		if s.hasFreshKlineEntry(false, benchKey, bench5mFreshTTL) {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("warm benchmark 5m klines panicked", "symbol", benchSym, "recover", rec)
+				}
+			}()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			itemCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			_, _, _ = s.Klines(itemCtx, benchSym, 6, 0, true, false)
+		}()
+	}
 
 	for idx, sym := range uniq {
 		if ctx.Err() != nil {
 			break
 		}
 		sym := sym
-		warmIntraday := !offMarket && idx < maxIntradayWarmSymbols
+		warmIntraday := idx < maxIntradayWarmSymbols
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -642,14 +740,21 @@ func hasSplitAdjustmentDivergence(cached, tail []domain.KlineBar) bool {
 }
 
 func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar, source string) {
+	s.putKlineCacheAt(isDemo, key, bars, source, time.Now())
+}
+
+func (s *Service) putKlineCacheAt(isDemo bool, key string, bars []domain.KlineBar, source string, fetchedAt time.Time) {
 	entryBytes := len(bars)*approxKlineBarBytes + len(key) + len(source) + 128
 	if entryBytes > maxKlineEntryBytes {
 		return
 	}
 	storedBars := append([]domain.KlineBar(nil), bars...)
 	now := time.Now()
+	if fetchedAt.IsZero() {
+		fetchedAt = now
+	}
 	ent := &klineEntry{
-		fetchedAt: now,
+		fetchedAt: fetchedAt,
 		bars:      storedBars,
 		source:    source,
 		byteSize:  entryBytes,
@@ -672,7 +777,7 @@ func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar,
 			*bytesPtr = 0
 		}
 	}
-	for len(cache) >= 256 || (*bytesPtr+entryBytes > maxBytes && len(cache) > 0) {
+	for len(cache) >= maxKlineCacheEntries || (*bytesPtr+entryBytes > maxBytes && len(cache) > 0) {
 		var oldestKey string
 		var oldestUsed int64
 		for k, entry := range cache {

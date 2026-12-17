@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api, type BootstrapResponse } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
-import { clearCachedKlines, readCachedKlines, writeCachedKlines } from '../utils/klineCache';
+import { aggregateKlineBars, clearCachedKlines, readCachedKlines, writeCachedKlines } from '../utils/klineCache';
 import { clearSparklineMemoryCache } from '../utils/sessionCleanup';
 import {
   ACTIVE_ORDER_STATUSES,
@@ -423,7 +423,48 @@ export function useKlinesQuery(
       if (endDate || !symbol) return undefined;
       const curSession = qc.getQueryData<SessionInfo>(['session']);
       if (!curSession) return undefined;
-      return readCachedKlines(symbol, ktype, extended, Boolean(curSession.is_demo), num);
+      const isDemo = Boolean(curSession.is_demo);
+      const direct = readCachedKlines(symbol, ktype, extended, isDemo, num);
+      if (direct) return direct;
+
+      const symUpper = symbol.trim().toUpperCase();
+      // Instant client-side derivation for 周(3)/月(4)/季(11)/年(5) from warm daily bars (0ms period switch)
+      if (ktype === 3 || ktype === 4 || ktype === 11 || ktype === 5) {
+        const dailySrc =
+          qc.getQueryData<KlineResponse>(['klines', symUpper, 2, 'reg', 'all', 'latest']) ??
+          qc.getQueryData<KlineResponse>(['klines', symUpper, 2, 'reg', 360, 'latest']) ??
+          readCachedKlines(symUpper, 2, false, isDemo, 0, false);
+        if (dailySrc?.bars && dailySrc.bars.length >= 2) {
+          const derived = aggregateKlineBars(dailySrc.bars, ktype);
+          if (derived.length > 0) {
+            return {
+              symbol: symUpper,
+              ktype,
+              source: dailySrc.source,
+              bars: num > 0 && derived.length > num ? derived.slice(derived.length - num) : derived,
+            };
+          }
+        }
+      }
+      // Instant client-side derivation for 5m(6)/15m(7)/30m(10)/60m(8) from warm 1m bars while 10-day series loads
+      if (ktype === 6 || ktype === 7 || ktype === 10 || ktype === 8) {
+        const extTag = extended ? 'ext' : 'reg';
+        const intraSrc =
+          qc.getQueryData<KlineResponse>(['klines', symUpper, 1, extTag, 'all', 'latest']) ??
+          readCachedKlines(symUpper, 1, extended, isDemo, 0, false);
+        if (intraSrc?.bars && intraSrc.bars.length >= 2) {
+          const derived = aggregateKlineBars(intraSrc.bars, ktype);
+          if (derived.length > 0) {
+            return {
+              symbol: symUpper,
+              ktype,
+              source: intraSrc.source,
+              bars: num > 0 && derived.length > num ? derived.slice(derived.length - num) : derived,
+            };
+          }
+        }
+      }
+      return undefined;
     },
     queryFn: async ({ signal }) => {
       const res = await api.klines(symbol, ktype, num, extended, endDate, signal);

@@ -327,13 +327,25 @@ func quoteMatchesStrictSession(q domain.Quote, session string) bool {
 // and stores 5-minute intraday buckets in SQLite benchmark_bars.
 func (s *Service) recordLiveBenchmarkETFIntraday(ctx context.Context, session string) {
 	s.mu.RLock()
-	tooFresh := !s.benchRecordedAt.IsZero() && time.Since(s.benchRecordedAt) < 2*time.Minute
+	skipDB := !s.benchRecordedAt.IsZero() && time.Since(s.benchRecordedAt) < 2*time.Minute
+	// Also keep in-memory live SPY/QQQ quotes fresh (< 50s) on every 60s benchmark tick so
+	// /api/v1/bootstrap never experiences a cold liveBenchmarkPrice miss.
+	spyQ, hasSPY := s.benchLiveQuotes["SPY"]
+	qqqQ, hasQQQ := s.benchLiveQuotes["QQQ"]
 	s.mu.RUnlock()
-	if tooFresh {
+	memFresh := false
+	if hasSPY && hasQQQ && spyQ.Session == session && qqqQ.Session == session {
+		if t1, e1 := time.Parse(time.RFC3339, spyQ.AsOf); e1 == nil && time.Since(t1) < 50*time.Second {
+			if t2, e2 := time.Parse(time.RFC3339, qqqQ.AsOf); e2 == nil && time.Since(t2) < 50*time.Second {
+				memFresh = true
+			}
+		}
+	}
+	if skipDB && memFresh {
 		return
 	}
 	fetched := s.fetchLiveBenchmarkETFQuotes(ctx, session)
-	if len(fetched) == 0 {
+	if len(fetched) == 0 || skipDB {
 		return
 	}
 	now := time.Now().UTC()
@@ -440,10 +452,33 @@ func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, 
 	s.mu.RLock()
 	cachedQ, hasCached := s.benchLiveQuotes[u]
 	s.mu.RUnlock()
+	var stalePrice float64
+	var staleTS int64
 	if hasCached && cachedQ.Session == sess && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
-		if t, tErr := time.Parse(time.RFC3339, cachedQ.AsOf); tErr == nil && time.Since(t) < 45*time.Second {
-			return domain.Float64(*cachedQ.LastPrice, 4), t.UTC().Unix(), true
+		if t, tErr := time.Parse(time.RFC3339, cachedQ.AsOf); tErr == nil {
+			age := time.Since(t)
+			if age < 45*time.Second {
+				return domain.Float64(*cachedQ.LastPrice, 4), t.UTC().Unix(), true
+			}
+			if age < 10*time.Minute {
+				stalePrice = domain.Float64(*cachedQ.LastPrice, 4)
+				staleTS = t.UTC().Unix()
+			}
 		}
+	}
+	// Stale-While-Revalidate: return warm same-session ETF quote immediately (<0.1ms) while refreshing
+	// asynchronously so /api/v1/bootstrap never blocks on an upstream Moomoo/Schwab roundtrip.
+	if stalePrice > 0 {
+		if !s.cfgMgr.IsMock() {
+			s.goBackground("live-etf-swr:"+sess, func(parentCtx context.Context) {
+				_, _, _ = s.benchSF.Do("live-etf:"+sess, func() (any, error) {
+					bgCtx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+					defer cancel()
+					return s.fetchLiveBenchmarkETFQuotes(bgCtx, sess), nil
+				})
+			})
+		}
+		return stalePrice, staleTS, true
 	}
 	// Check stored quotes first if user holds SPY/QQQ and it was updated within 3 minutes for the SAME active session
 	if s.store != nil {
@@ -469,11 +504,6 @@ func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, 
 			}
 		}
 	case <-ctx.Done():
-	}
-	if hasCached && cachedQ.Session == sess && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
-		if t, tErr := time.Parse(time.RFC3339, cachedQ.AsOf); tErr == nil && time.Since(t) < 5*time.Minute {
-			return domain.Float64(*cachedQ.LastPrice, 4), t.UTC().Unix(), true
-		}
 	}
 	return 0, 0, false
 }

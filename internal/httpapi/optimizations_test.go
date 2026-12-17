@@ -231,3 +231,64 @@ func TestUSWatchlistIncludesQuoteMetricsFromSQLite(t *testing.T) {
 		}
 	}
 }
+
+func TestSPARouteAwareEarlyHintsPreloadFromViteManifest(t *testing.T) {
+	dist := t.TempDir()
+	rawHTML := []byte(`<!doctype html><html><head><link rel="stylesheet" href="/assets/index-AAA.css"><link rel="modulepreload" href="/assets/vendor-BBB.js"><script type="module" src="/assets/index-CCC.js"></script></head><body>ok</body></html>`)
+	if err := os.WriteFile(filepath.Join(dist, "index.html"), rawHTML, 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	viteDir := filepath.Join(dist, ".vite")
+	assetsDir := filepath.Join(dist, "assets")
+	if err := os.MkdirAll(viteDir, 0o755); err != nil {
+		t.Fatalf("mkdir .vite: %v", err)
+	}
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	// Create realistic asset files so size-ranked preload picks charts & WorkspaceGrid over tiny 300B icons
+	_ = os.WriteFile(filepath.Join(assetsDir, "tiny-icon.js"), make([]byte, 300), 0o644)
+	_ = os.WriteFile(filepath.Join(assetsDir, "WorkspaceGrid-222.js"), make([]byte, 32000), 0o644)
+	_ = os.WriteFile(filepath.Join(assetsDir, "charts-444.js"), make([]byte, 240000), 0o644)
+	manifestJSON := `{
+		"_CockpitPage-111.js": {"file": "assets/CockpitPage-111.js", "imports": ["_tiny-icon.js", "_WorkspaceGrid-222.js"]},
+		"_ResearchPage-333.js": {"file": "assets/ResearchPage-333.js", "imports": ["_tiny-icon.js", "_charts-444.js", "_WorkspaceGrid-222.js"]},
+		"_tiny-icon.js": {"file": "assets/tiny-icon.js"},
+		"_WorkspaceGrid-222.js": {"file": "assets/WorkspaceGrid-222.js"},
+		"_charts-444.js": {"file": "assets/charts-444.js"}
+	}`
+	if err := os.WriteFile(filepath.Join(viteDir, "manifest.json"), []byte(manifestJSON), 0o644); err != nil {
+		t.Fatalf("write manifest.json: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.Web.StaticDistDir = dist
+	srv := &Server{
+		cfgMgr:      config.NewManager(cfg, false),
+		staticCache: map[string]staticAssetMeta{},
+	}
+
+	// Android /me/ and /cockpit should preload CockpitPage + WorkspaceGrid chunks
+	for _, p := range []string{"/", "/cockpit", "/me/"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		w := httptest.NewRecorder()
+		srv.handleSPA(w, req)
+		links := strings.Join(w.Header().Values("Link"), "\n")
+		if !strings.Contains(links, "</assets/CockpitPage-111.js>; rel=modulepreload") {
+			t.Fatalf("path %q missing CockpitPage preload Link header, got:\n%s", p, links)
+		}
+		if !strings.Contains(links, "</assets/WorkspaceGrid-222.js>; rel=modulepreload") {
+			t.Fatalf("path %q missing WorkspaceGrid preload Link header, got:\n%s", p, links)
+		}
+	}
+
+	// /research/NVDA should preload ResearchPage + klinecharts (charts-444.js)
+	reqRes := httptest.NewRequest(http.MethodGet, "/research/NVDA", nil)
+	wRes := httptest.NewRecorder()
+	srv.handleSPA(wRes, reqRes)
+	resLinks := strings.Join(wRes.Header().Values("Link"), "\n")
+	if !strings.Contains(resLinks, "</assets/ResearchPage-333.js>; rel=modulepreload") ||
+		!strings.Contains(resLinks, "</assets/charts-444.js>; rel=modulepreload") {
+		t.Fatalf("/research/NVDA missing ResearchPage/charts preload Link headers, got:\n%s", resLinks)
+	}
+}

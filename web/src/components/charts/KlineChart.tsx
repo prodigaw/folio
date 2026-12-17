@@ -92,6 +92,7 @@ export const KlineChart: React.FC<{
   onToggleExtendedHours?: () => void;
   hasMoreHistory?: boolean;
   onRequestFullHistory?: () => void;
+  onPrefetchRange?: (range: KlineRange) => void;
   mainHeight?: number;
   timezone?: string;
 }> = React.memo(({
@@ -114,6 +115,7 @@ export const KlineChart: React.FC<{
   onToggleExtendedHours,
   hasMoreHistory = false,
   onRequestFullHistory,
+  onPrefetchRange,
   mainHeight: customMainHeight,
   timezone = DEFAULT_KLINE_TIMEZONE,
 }) => {
@@ -1142,6 +1144,13 @@ export const KlineChart: React.FC<{
     return () => window.cancelAnimationFrame(raf);
   }, [isFullscreen, totalChartHeight, volPaneH, subPaneH, subPane2H, klineSettings.volume, subInd, effectiveSubInd2]);
 
+  // Only rebuild canvas styles for prevClose when in Time-Sharing mode AND the up/down direction actually flips.
+  const timeShareTone = isTimeShare
+    ? latestClose >= (prevClose ?? latestClose)
+      ? 'up'
+      : 'down'
+    : 'na';
+
   // 3. Sync theme, updown semantic colors, timezone, candle style, static Y-axis width, and Y-axis scale (linear/log/%)
   useEffect(() => {
     const chart = chartRef.current;
@@ -1183,8 +1192,11 @@ export const KlineChart: React.FC<{
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedTheme, activeSkin, accentPreset, updown, fixedYAxisWidth, resolvedTimezone, klineStyle, isTimeShare, effectiveScale, prevClose]);
+  }, [resolvedTheme, activeSkin, accentPreset, updown, fixedYAxisWidth, resolvedTimezone, klineStyle, isTimeShare, effectiveScale, timeShareTone]);
 
+
+  // VWAP is the only indicator whose config depends on intraday vs daily; avoid tearing down MA/EMA/VOL/MACD on day<->5m switches when VWAP is off.
+  const vwapIntradayKey = klineSettings.vwap ? isIntraday : false;
 
   // 4. Sync main-pane indicators (MA/EMA/BOLL/VWAP/COMPARE), Volume pane, Sub-pane 1, and optional Sub-pane 2
   useEffect(() => {
@@ -1221,7 +1233,7 @@ export const KlineChart: React.FC<{
     klineParams,
     subInd,
     effectiveSubInd2,
-    isIntraday,
+    vwapIntradayKey,
     isTimeShare,
     activeCompareSymbol,
     compareBars,
@@ -1427,6 +1439,7 @@ export const KlineChart: React.FC<{
         subtitle={subtitle}
         klineRange={klineRange}
         setKlineRange={setKlineRange}
+        onPrefetchRange={onPrefetchRange}
         activeExtraMinute={activeExtraMinute}
         minuteMenuOpen={minuteMenuOpen}
         setMinuteMenuOpen={setMinuteMenuOpen}

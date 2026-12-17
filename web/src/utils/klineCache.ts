@@ -3,7 +3,8 @@ import type { KlineBar, KlineResponse } from '../types/api';
 const LEGACY_KLINE_CACHE_KEY = 'folio.klineCache.v1';
 const KLINE_INDEX_KEY = 'folio.klineCache.idx.v2';
 const KLINE_ITEM_PREFIX = 'folio.klineCache.item.v2.';
-const MAX_CACHE_ENTRIES = 16;
+export const KLINE_CACHE_MAX_ENTRIES = 48;
+const MAX_CACHE_ENTRIES = KLINE_CACHE_MAX_ENTRIES;
 const MAX_BARS_PER_ENTRY = 360;
 const LONG_HORIZON_KTYPES = new Set([2, 3, 4, 5, 11]);
 const LONG_HORIZON_TTL_MS = 24 * 60 * 60 * 1000; // 24h for daily/weekly/monthly/quarterly/yearly
@@ -111,6 +112,55 @@ export function deduplicateBarsByPeriod(bars: KlineBar[], ktype: number): KlineB
       out.push(bar);
       lastBucket = bucket;
     }
+  }
+  return out;
+}
+
+const INTRADAY_BUCKET_SECONDS: Record<number, number> = {
+  6: 300,  // 5m
+  7: 900,  // 15m
+  10: 1800, // 30m
+  8: 3600, // 60m
+};
+
+/**
+ * Derives higher-timeframe OHLCV bars locally in <1ms from already-loaded daily (ktype=2 -> 3/4/11/5)
+ * or 1-minute (ktype=1 -> 6/7/10/8) bars so period switches paint immediately with zero skeleton flash.
+ */
+export function aggregateKlineBars(bars: KlineBar[], targetKType: number): KlineBar[] {
+  if (!Array.isArray(bars) || bars.length === 0) return [];
+  const isLongTarget = targetKType === 3 || targetKType === 4 || targetKType === 11 || targetKType === 5;
+  const intraStepSec = INTRADAY_BUCKET_SECONDS[targetKType];
+  if (!isLongTarget && !intraStepSec) {
+    return bars;
+  }
+  const out: KlineBar[] = [];
+  let curBucket = NaN;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (!b || !Number.isFinite(b.t) || b.t <= 0 || !Number.isFinite(b.c) || b.c <= 0) {
+      continue;
+    }
+    const bucket = isLongTarget
+      ? periodBucketKey(b.t, targetKType)
+      : Math.floor(b.t / intraStepSec);
+    if (out.length === 0 || bucket !== curBucket) {
+      out.push({
+        t: isLongTarget ? b.t : bucket * intraStepSec,
+        o: b.o,
+        h: b.h,
+        l: b.l,
+        c: b.c,
+        v: b.v ?? 0,
+      });
+      curBucket = bucket;
+      continue;
+    }
+    const last = out[out.length - 1];
+    if (b.h > last.h) last.h = b.h;
+    if (b.l > 0 && (last.l <= 0 || b.l < last.l)) last.l = b.l;
+    last.c = b.c;
+    last.v = (last.v ?? 0) + (b.v ?? 0);
   }
   return out;
 }

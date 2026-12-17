@@ -20,6 +20,7 @@ export interface KlineToolbarProps {
   subtitle?: string;
   klineRange: KlineRange;
   setKlineRange: (range: KlineRange) => void;
+  onPrefetchRange?: (range: KlineRange) => void;
   activeExtraMinute?: { value: KlineRange; label: string };
   minuteMenuOpen: boolean;
   setMinuteMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -51,6 +52,7 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = React.memo(({
   subtitle,
   klineRange,
   setKlineRange,
+  onPrefetchRange,
   activeExtraMinute,
   minuteMenuOpen,
   setMinuteMenuOpen,
@@ -147,6 +149,12 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = React.memo(({
                 type="button"
                 aria-pressed={active}
                 data-active={active ? 'true' : undefined}
+                onMouseEnter={() => {
+                  if (!active) onPrefetchRange?.(p.value);
+                }}
+                onTouchStart={() => {
+                  if (!active) onPrefetchRange?.(p.value);
+                }}
                 onClick={() => {
                   setMinuteMenuOpen(false);
                   setKlineRange(p.value);
@@ -307,6 +315,12 @@ export const KlineToolbar: React.FC<KlineToolbarProps> = React.memo(({
                   type="button"
                   aria-pressed={active}
                   data-active={active ? 'true' : undefined}
+                  onMouseEnter={() => {
+                    if (!active) onPrefetchRange?.(opt.value);
+                  }}
+                  onTouchStart={() => {
+                    if (!active) onPrefetchRange?.(opt.value);
+                  }}
                   onClick={() => {
                     setKlineRange(opt.value);
                     setMinuteMenuOpen(false);

@@ -1,7 +1,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { Briefcase, ChevronDown, ChevronUp, ExternalLink, ShieldCheck } from 'lucide-react';
-import { useKlinePreferences, usePreferences } from '../context/PreferencesContext';
+import { useKlinePreferences, usePreferences, type KlineRange } from '../context/PreferencesContext';
 import {
   useWorkspaceEditState,
   type WidgetInstance,
@@ -28,7 +29,7 @@ import {
 } from '../hooks/useAppQueries';
 import { ACTIVE_ORDER_STATUSES, type StateResponse } from '../types/api';
 import { directionBg, directionColor, fmtCompactMoney, fmtInt, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
-import { isConstrainedNetwork } from '../utils/routePrefetch';
+import { isConstrainedNetwork, prefetchSymbolKlineRange } from '../utils/routePrefetch';
 import { safeExternalUrl } from '../utils/url';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
@@ -59,6 +60,7 @@ export const ResearchPage: React.FC<{
   onSync?: () => void;
 }> = ({ state, canTrade, sseConnected, onOpenTrade, onSync }) => {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const params = useParams<{ symbol?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { privacy } = usePreferences();
@@ -120,6 +122,13 @@ export const ResearchPage: React.FC<{
   const handleToggleExtendedHours = useCallback(() => {
     setKlineExtendedHours(!klineExtendedHours);
   }, [klineExtendedHours, setKlineExtendedHours]);
+
+  const handlePrefetchKlineRange = useCallback(
+    (nextRange: KlineRange) => {
+      prefetchSymbolKlineRange(qc, symbol, nextRange, klineExtendedHours, state?.is_demo);
+    },
+    [qc, symbol, klineExtendedHours, state?.is_demo]
+  );
 
   // Obsidian Pro keyboard synergy: `[` and `]` step smoothly through held positions without leaving Research.
   // Keep symbol order in a ref so live SSE price ticks never detach/re-attach the window keydown listener.
@@ -290,6 +299,20 @@ export const ResearchPage: React.FC<{
       ? fullKlinesData
       : stage1KlinesData;
   const hasMoreHistory = stage1MayHaveMore && !fullKlinesData;
+
+  // Idle-warm the complementary primary timeframe (day <-> intraday) for the active symbol
+  // so toggling between 日K and 分时图 responds in 0ms without a network roundtrip.
+  const hasActiveBars = Boolean(klinesData?.bars?.length);
+  useEffect(() => {
+    if (!klineEnabled || !hasActiveBars || isConstrainedNetwork()) return;
+    const companionRange: KlineRange | null =
+      klineRange === 'day' ? 'intraday' : isIntraday ? 'day' : null;
+    if (!companionRange) return;
+    const timer = window.setTimeout(() => {
+      prefetchSymbolKlineRange(qc, symbol, companionRange, klineExtendedHours, state?.is_demo);
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [klineEnabled, hasActiveBars, klineRange, isIntraday, qc, symbol, klineExtendedHours, state?.is_demo]);
 
   // Optional benchmark overlay comparison (SPY / QQQ) aligned with active history depth
   const { data: compareKlinesData } = useKlinesQuery(
@@ -597,6 +620,7 @@ export const ResearchPage: React.FC<{
               onToggleExtendedHours={handleToggleExtendedHours}
               hasMoreHistory={hasMoreHistory}
               onRequestFullHistory={requestFullHistory}
+              onPrefetchRange={handlePrefetchKlineRange}
               mainHeight={klineH}
               timezone={state?.server?.display_tz || 'Asia/Shanghai'}
             />

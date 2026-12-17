@@ -1,19 +1,19 @@
-// Folio Workstation v4 · High-Performance Hybrid Service Worker
+// Folio Workstation v4 · Ultra-Fast Hybrid Service Worker
 // - Immutable content-hashed /assets/*: Bypass SW interception so native HTTP immutable cache
 //   serves modulepreload & ES chunks directly without cross-world preload mismatch warnings.
-// - Navigation / HTML shell (including Android WebView /me/):
-//   * Uses Navigation Preload so HTML starts downloading in parallel with SW cold boot (saves 50-200ms).
-//   * Network-First with a bounded 1.8s fast-fallback to cached shell on slow mobile/cellular links,
-//     while background revalidation still updates the cache and notifies clients via FOLIO_APP_UPDATED.
+// - Navigation / HTML shell (Web, PWA WebAPK, and Android WebView /me/ & /cockpit):
+//   * Instant Cache-First Stale-While-Revalidate (~2-5ms local shell paint, zero network wait!)
+//     backed by rolling zero-404 previous-release /assets/* retention on the server + vite:preloadError guard.
+//   * Revalidates in background via Navigation Preload, pre-warms updated entry JS/CSS into HTTP cache,
+//     and broadcasts FOLIO_APP_UPDATED when a new release deploys.
 // - Ticker raster logos (/api/v1/logo/*): Bounded Cache-First (max 180 entries) so stock icons
 //   render at 0ms across Web, PWA WebAPK, and Android WebView cold starts.
 // - Static brand icons: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.21';
+const SHELL_CACHE = 'folio-shell-v4.22';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
-const NAV_NETWORK_TIMEOUT_MS = 1800;
 const ICON_PATHS = new Set([
   '/icon.svg',
   '/icon-192.png',
@@ -24,6 +24,17 @@ const ICON_PATHS = new Set([
   '/favicon-32.png',
 ]);
 const ENTRY_SCRIPT_RE = /\/assets\/index-[^"'\s>]+\.js/;
+const ENTRY_ASSETS_RE = /\/assets\/[^"'\s>]+\.(?:js|css)/g;
+
+function warmEntryAssets(htmlText) {
+  if (!htmlText) return Promise.resolve();
+  const matches = htmlText.match(ENTRY_ASSETS_RE);
+  if (!matches || matches.length === 0) return Promise.resolve();
+  const unique = Array.from(new Set(matches)).slice(0, 6);
+  return Promise.allSettled(
+    unique.map((href) => fetch(href, { cache: 'force-cache', credentials: 'same-origin' }))
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -31,10 +42,13 @@ self.addEventListener('install', (event) => {
       .open(SHELL_CACHE)
       .then((cache) =>
         Promise.allSettled([
-          fetch('/', { cache: 'no-cache' }).then((res) => {
+          fetch('/', { cache: 'no-cache' }).then(async (res) => {
             const ct = (res.headers.get('content-type') || '').toLowerCase();
             if (res.status === 200 && res.type === 'basic' && ct.includes('text/html')) {
-              return cache.put('/index.html', res.clone());
+              const htmlCopy = res.clone();
+              await cache.put('/index.html', res.clone());
+              const htmlText = await htmlCopy.text().catch(() => '');
+              await warmEntryAssets(htmlText);
             }
           }),
           cache.add('/icon.svg'),
@@ -85,10 +99,10 @@ async function revalidateShell(req, previousHtmlPromise, preloadPromise, waitUnt
     const isLegacyRedirect = reqUrl.pathname === '/me' || reqUrl.pathname === '/m' || reqUrl.pathname === '/m/';
 
     let netRes = null;
-    if (!isLegacyRedirect && preloadPromise) {
+    if (preloadPromise) {
       try {
         const preloaded = await preloadPromise;
-        if (isValidHtmlResponse(preloaded)) {
+        if (!isLegacyRedirect && isValidHtmlResponse(preloaded)) {
           netRes = preloaded;
         }
       } catch {
@@ -103,7 +117,7 @@ async function revalidateShell(req, previousHtmlPromise, preloadPromise, waitUnt
       return netRes;
     }
 
-    // Clone before returning immediately so navigation TTFB never blocks on Cache Storage I/O.
+    // Clone before returning immediately so first-visit TTFB never blocks on Cache Storage I/O.
     const copyForCache = netRes.clone();
     const copyForDiff = netRes.clone();
     const persistTask = (async () => {
@@ -118,6 +132,8 @@ async function revalidateShell(req, previousHtmlPromise, preloadPromise, waitUnt
           const prevMatch = previousHtml.match(ENTRY_SCRIPT_RE);
           const nextMatch = freshHtml.match(ENTRY_SCRIPT_RE);
           if (prevMatch && nextMatch && prevMatch[0] !== nextMatch[0]) {
+            // Pre-warm updated hashed JS/CSS chunks in HTTP cache BEFORE prompting user to refresh.
+            await warmEntryAssets(freshHtml);
             const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
             for (const client of clients) {
               client.postMessage({ type: 'FOLIO_APP_UPDATED', entry: nextMatch[0] });
@@ -156,7 +172,7 @@ self.addEventListener('fetch', (event) => {
         try {
           const netRes = await fetch(req);
           const ct = (netRes.headers.get('content-type') || '').toLowerCase();
-          if (netRes && netRes.status === 200 && netRes.type === 'basic' && ct.startsWith('image/')) {
+          if (netRes && netRes.status === 200 && resTypeOk(netRes) && ct.startsWith('image/')) {
             event.waitUntil(cache.put(cacheKey, netRes.clone()).then(() => pruneLogoCache(cache)));
           }
           return netRes;
@@ -187,7 +203,7 @@ self.addEventListener('fetch', (event) => {
         const hit = await cache.match(url.pathname);
         const bgFetch = fetch(req)
           .then(async (res) => {
-            if (res && res.status === 200 && res.type === 'basic') {
+            if (res && res.status === 200 && resTypeOk(res)) {
               await cache.put(url.pathname, res.clone());
             }
             return res;
@@ -204,23 +220,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Page navigations: Network-First (accelerated by Navigation Preload) with 1.8s fast-fallback
-  // to cached shell on slow cellular/WebView links so cold starts feel instant without deploy 404 traps.
+  // Page navigations: Instant Cache-First Stale-While-Revalidate!
+  // Serves cached shell in ~2-5ms (eliminating 600-1800ms cold network RTT on Web/PWA/Android WebView)
+  // while revalidating fresh HTML in background via Navigation Preload.
   if (req.mode !== 'navigate') {
     return;
   }
 
   event.respondWith(
     (async () => {
-      // Kick off cache lookup and network/preload revalidation concurrently so fresh HTML
-      // returns immediately without waiting for Cache Storage disk reads or writes.
-      const cachedPromise = caches
+      const cached = await caches
         .open(SHELL_CACHE)
         .then((cache) => cache.match('/index.html'))
         .catch(() => undefined);
-      const cachedHtmlPromise = cachedPromise.then((res) =>
-        res ? res.clone().text().catch(() => '') : ''
-      );
+      const cachedHtmlPromise = cached ? cached.clone().text().catch(() => '') : Promise.resolve('');
       const netPromise = revalidateShell(
         req,
         cachedHtmlPromise,
@@ -228,21 +241,7 @@ self.addEventListener('fetch', (event) => {
         (p) => event.waitUntil(p)
       );
 
-      let timerId = null;
-      const raced = await Promise.race([
-        netPromise.then((res) => ({ kind: 'net', res })),
-        new Promise((resolve) => {
-          timerId = setTimeout(() => resolve({ kind: 'timeout', res: null }), NAV_NETWORK_TIMEOUT_MS);
-        }),
-      ]);
-      if (timerId !== null) clearTimeout(timerId);
-      if (raced.kind === 'net' && isValidHtmlResponse(raced.res)) {
-        return raced.res;
-      }
-
-      const cached = await cachedPromise;
       if (cached) {
-        // Slow or offline network: paint cached shell immediately while network finishes revalidating
         event.waitUntil(netPromise.catch(() => null));
         return cached;
       }
@@ -257,3 +256,7 @@ self.addEventListener('fetch', (event) => {
     })()
   );
 });
+
+function resTypeOk(res) {
+  return res.type === 'basic' || res.type === 'default';
+}

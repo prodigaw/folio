@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,6 +94,7 @@ type Server struct {
 	spaMetaCheckedAt time.Time
 	spaETag          string
 	spaLinks         []string
+	spaRouteLinks    map[string][]string
 	spaRaw           []byte
 	spaBr            []byte
 	spaGz            []byte
@@ -672,12 +675,149 @@ var (
 )
 
 type spaIndexSnapshot struct {
-	etag    string
-	links   []string
-	raw     []byte
-	br      []byte
-	gz      []byte
-	modTime time.Time
+	etag       string
+	links      []string
+	routeLinks map[string][]string
+	raw        []byte
+	br         []byte
+	gz         []byte
+	modTime    time.Time
+}
+
+type viteManifestEntry struct {
+	File    string   `json:"file"`
+	Imports []string `json:"imports"`
+}
+
+var spaRouteManifestSpecs = []struct {
+	routeKey    string
+	srcKey      string
+	assetPrefix string
+}{
+	{"cockpit", "src/pages/CockpitPage.tsx", "assets/CockpitPage-"},
+	{"portfolio", "src/pages/PortfolioPage.tsx", "assets/PortfolioPage-"},
+	{"research", "src/pages/ResearchPage.tsx", "assets/ResearchPage-"},
+	{"ledger", "src/pages/LedgerPage.tsx", "assets/LedgerPage-"},
+	{"radar", "src/pages/RadarPage.tsx", "assets/RadarPage-"},
+	{"lab", "src/pages/LabPage.tsx", "assets/LabPage-"},
+	{"ai", "src/pages/AiConnectPage.tsx", "assets/AiConnectPage-"},
+	{"settings", "src/pages/SettingsPage.tsx", "assets/SettingsPage-"},
+	{"login", "src/pages/LoginPage.tsx", "assets/LoginPage-"},
+}
+
+func resolveSPARouteKey(reqPath string) string {
+	p := strings.ToLower(strings.TrimSpace(reqPath))
+	if p == "" || p == "/" || p == "/overview" || p == "/me" || p == "/me/" || strings.HasPrefix(p, "/me/") || p == "/m" || p == "/m/" || strings.HasPrefix(p, "/cockpit") {
+		return "cockpit"
+	}
+	if p == "/positions" || p == "/holdings" || strings.HasPrefix(p, "/portfolio") {
+		return "portfolio"
+	}
+	if strings.HasPrefix(p, "/research") || strings.HasPrefix(p, "/s/") {
+		return "research"
+	}
+	if strings.HasPrefix(p, "/ledger") {
+		return "ledger"
+	}
+	if strings.HasPrefix(p, "/radar") || strings.HasPrefix(p, "/insight") {
+		return "radar"
+	}
+	if strings.HasPrefix(p, "/lab") {
+		return "lab"
+	}
+	if strings.HasPrefix(p, "/ai") {
+		return "ai"
+	}
+	if strings.HasPrefix(p, "/settings") {
+		return "settings"
+	}
+	if p == "/login" {
+		return "login"
+	}
+	return "cockpit"
+}
+
+func loadSPARoutePreloadLinks(distDir string, baseSeen map[string]bool) map[string][]string {
+	manifestPath := filepath.Join(distDir, ".vite", "manifest.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var manifest map[string]viteManifestEntry
+	if err := json.Unmarshal(raw, &manifest); err != nil || len(manifest) == 0 {
+		return nil
+	}
+	type sizedAsset struct {
+		href string
+		size int64
+	}
+	out := make(map[string][]string, len(spaRouteManifestSpecs))
+	for _, spec := range spaRouteManifestSpecs {
+		entry, ok := manifest[spec.srcKey]
+		if !ok || strings.TrimSpace(entry.File) == "" {
+			for _, cand := range manifest {
+				if strings.HasPrefix(cand.File, spec.assetPrefix) && strings.HasSuffix(cand.File, ".js") {
+					entry = cand
+					ok = true
+					break
+				}
+			}
+		}
+		if !ok || strings.TrimSpace(entry.File) == "" {
+			continue
+		}
+		seen := make(map[string]bool, len(baseSeen)+8)
+		for k := range baseSeen {
+			seen[k] = true
+		}
+		var links []string
+		mainHref := "/" + strings.TrimPrefix(strings.TrimSpace(entry.File), "/")
+		if strings.HasPrefix(mainHref, "/assets/") && strings.HasSuffix(mainHref, ".js") && !seen[mainHref] {
+			seen[mainHref] = true
+			links = append(links, `<`+mainHref+`>; rel=modulepreload; crossorigin`)
+		}
+		// Collect direct + 1-hop transitive JS imports and preload the 2 largest non-trivial dependencies
+		// (e.g. charts-*.js & WorkspaceGrid-*.js) rather than tiny 300-byte icon chunks.
+		var deps []sizedAsset
+		collectDep := func(relFile string) {
+			f := "/" + strings.TrimPrefix(strings.TrimSpace(relFile), "/")
+			if !strings.HasPrefix(f, "/assets/") || !strings.HasSuffix(f, ".js") || seen[f] {
+				return
+			}
+			seen[f] = true
+			var sz int64
+			if info, sErr := os.Stat(filepath.Join(distDir, filepath.FromSlash(strings.TrimPrefix(f, "/")))); sErr == nil {
+				sz = info.Size()
+			}
+			deps = append(deps, sizedAsset{href: f, size: sz})
+		}
+		for _, imp := range entry.Imports {
+			if impEntry, exists := manifest[imp]; exists {
+				collectDep(impEntry.File)
+				for _, subImp := range impEntry.Imports {
+					if subEntry, subOk := manifest[subImp]; subOk {
+						collectDep(subEntry.File)
+					}
+				}
+			}
+		}
+		sort.SliceStable(deps, func(i, j int) bool {
+			if deps[i].size != deps[j].size {
+				return deps[i].size > deps[j].size
+			}
+			return deps[i].href < deps[j].href
+		})
+		for _, dep := range deps {
+			if len(links) >= 3 {
+				break
+			}
+			links = append(links, `<`+dep.href+`>; rel=modulepreload; crossorigin`)
+		}
+		if len(links) > 0 {
+			out[spec.routeKey] = links
+		}
+	}
+	return out
 }
 
 func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) {
@@ -685,12 +825,13 @@ func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) 
 	s.spaMetaMu.RLock()
 	if s.spaMetaPath == indexFile && len(s.spaRaw) > 0 && now.Sub(s.spaMetaCheckedAt) < 5*time.Second {
 		snap := spaIndexSnapshot{
-			etag:    s.spaETag,
-			links:   s.spaLinks,
-			raw:     s.spaRaw,
-			br:      s.spaBr,
-			gz:      s.spaGz,
-			modTime: s.spaMetaMod,
+			etag:       s.spaETag,
+			links:      s.spaLinks,
+			routeLinks: s.spaRouteLinks,
+			raw:        s.spaRaw,
+			br:         s.spaBr,
+			gz:         s.spaGz,
+			modTime:    s.spaMetaMod,
 		}
 		s.spaMetaMu.RUnlock()
 		return snap, true
@@ -705,12 +846,13 @@ func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) 
 	if s.spaMetaPath == indexFile && s.spaMetaMod.Equal(info.ModTime()) && s.spaMetaSize == info.Size() && len(s.spaRaw) > 0 {
 		s.spaMetaCheckedAt = now
 		snap := spaIndexSnapshot{
-			etag:    s.spaETag,
-			links:   s.spaLinks,
-			raw:     s.spaRaw,
-			br:      s.spaBr,
-			gz:      s.spaGz,
-			modTime: s.spaMetaMod,
+			etag:       s.spaETag,
+			links:      s.spaLinks,
+			routeLinks: s.spaRouteLinks,
+			raw:        s.spaRaw,
+			br:         s.spaBr,
+			gz:         s.spaGz,
+			modTime:    s.spaMetaMod,
 		}
 		s.spaMetaMu.Unlock()
 		return snap, true
@@ -745,6 +887,7 @@ func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) 
 	for _, m := range spaScriptModuleRe.FindAllStringSubmatch(html, -1) {
 		addLink(m[1], `<`+m[1]+`>; rel=modulepreload; crossorigin`)
 	}
+	routeLinks := loadSPARoutePreloadLinks(filepath.Dir(indexFile), seen)
 
 	s.spaMetaMu.Lock()
 	s.spaMetaPath = indexFile
@@ -753,18 +896,20 @@ func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) 
 	s.spaMetaCheckedAt = now
 	s.spaETag = e
 	s.spaLinks = outLinks
+	s.spaRouteLinks = routeLinks
 	s.spaRaw = raw
 	s.spaBr = brBytes
 	s.spaGz = gzBytes
 	s.spaMetaMu.Unlock()
 
 	return spaIndexSnapshot{
-		etag:    e,
-		links:   outLinks,
-		raw:     raw,
-		br:      brBytes,
-		gz:      gzBytes,
-		modTime: info.ModTime(),
+		etag:       e,
+		links:      outLinks,
+		routeLinks: routeLinks,
+		raw:        raw,
+		br:         brBytes,
+		gz:         gzBytes,
+		modTime:    info.ModTime(),
 	}, true
 }
 
@@ -972,6 +1117,11 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, l := range snap.links {
 		w.Header().Add("Link", l)
+	}
+	if len(snap.routeLinks) > 0 {
+		for _, rl := range snap.routeLinks[resolveSPARouteKey(r.URL.Path)] {
+			w.Header().Add("Link", rl)
+		}
 	}
 	if snap.etag != "" && etagMatches(r.Header.Get("If-None-Match"), snap.etag) {
 		w.WriteHeader(http.StatusNotModified)

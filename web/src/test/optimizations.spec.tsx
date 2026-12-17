@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import { PreferencesProvider, useKlinePreferences, usePreferences } from '../context/PreferencesContext';
-import { invalidatePortfolioQueries, useInvalidatePortfolio } from '../hooks/useAppQueries';
+import { invalidatePortfolioQueries, useInvalidatePortfolio, useKlinesQuery } from '../hooks/useAppQueries';
 import { applyLiveQuotesToState } from '../hooks/useLiveStream';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { SessionInfo, StateResponse } from '../types/api';
@@ -177,5 +177,45 @@ describe('Full-Stack Optimization Regressions', () => {
       getByText('toggle-kline').click();
     });
     expect(coreRenders).toBe(rendersBefore);
+  });
+
+  it('useKlinesQuery derives instant 0ms placeholderData for weekly bars from already-loaded daily bars', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData<SessionInfo>(['session'], {
+      mode: 'owner',
+      authenticated: true,
+      auth_enabled: true,
+      is_demo: false,
+      has_auth_hint: true,
+      user: 'admin',
+      public_demo: true,
+      mock: false,
+      display_tz: 'Asia/Shanghai',
+      refresh_seconds: 5,
+      ledger_method: 'hifo',
+      version: '4.2.0',
+    });
+    const mon = Math.floor(Date.UTC(2025, 11, 1, 6, 0, 0) / 1000);
+    qc.setQueryData(['klines', 'NVDA', 2, 'reg', 360, 'latest'], {
+      symbol: 'NVDA',
+      ktype: 2,
+      source: 'schwab',
+      bars: [
+        { t: mon, o: 100, h: 105, l: 99, c: 104, v: 1000 },
+        { t: mon + 86400, o: 104, h: 112, l: 103, c: 110, v: 2000 },
+        { t: mon + 7 * 86400, o: 110, h: 118, l: 108, c: 116, v: 3000 },
+      ],
+    });
+    // Keep network pending to verify placeholderData paints on frame 0 without waiting for network
+    vi.spyOn(api, 'klines').mockReturnValue(new Promise(() => {}));
+
+    const { result } = renderHook(
+      () => useKlinesQuery('NVDA', 3, true, false, 160, '', false, true),
+      { wrapper: makeWrapper(qc) }
+    );
+    expect(result.current.isPlaceholderData).toBe(true);
+    expect(result.current.data?.bars).toHaveLength(2);
+    expect(result.current.data?.bars[0].c).toBe(110);
+    expect(result.current.data?.bars[1].c).toBe(116);
   });
 });

@@ -131,28 +131,39 @@ export const App: React.FC = () => {
   const prefetchIsDemo = Boolean(session?.is_demo || state?.is_demo);
   const siblingPrefetchKeyRef = useRef<string>('');
 
-  // Idle-time background prefetch of lightweight sibling tabs once per session/mode.
-  // Heavy ResearchPage (~125 KB) + klinecharts engine (~243 KB) stay strictly deferred
-  // until hover/touch intent or direct /research navigation.
+  // Idle-time background prefetch of sibling tabs + K-line research engine once per session/mode.
+  // Warming ResearchPage (32KB br) + klinecharts (54KB br) during browser idle guarantees 0ms
+  // JS chunk latency when tapping any stock on mobile/Android WebView (where hover does not exist).
   useEffect(() => {
     if (!canLoadPortfolio || !hasState || isConstrainedNetwork()) return;
     const key = prefetchIsDemo ? 'd' : 'l';
     if (siblingPrefetchKeyRef.current === key) return;
+    let researchTimer: number | null = null;
     const warmSiblings = () => {
       siblingPrefetchKeyRef.current = key;
       prefetchRoute('/portfolio');
       prefetchRoute('/ledger');
+      researchTimer = window.setTimeout(() => {
+        researchTimer = null;
+        prefetchRoute('/research');
+      }, 900);
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(warmSiblings, { timeout: 3000 });
-      return () => w.cancelIdleCallback?.(id);
+      const id = w.requestIdleCallback(warmSiblings, { timeout: 2600 });
+      return () => {
+        w.cancelIdleCallback?.(id);
+        if (researchTimer !== null) window.clearTimeout(researchTimer);
+      };
     }
-    const timer = window.setTimeout(warmSiblings, 1800);
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(warmSiblings, 1400);
+    return () => {
+      window.clearTimeout(timer);
+      if (researchTimer !== null) window.clearTimeout(researchTimer);
+    };
   }, [canLoadPortfolio, hasState, prefetchIsDemo]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -449,6 +460,7 @@ export const App: React.FC = () => {
           <Suspense fallback={<PageFallback />}>
             <Routes>
               <Route path="/" element={<Navigate to="/cockpit" replace />} />
+              <Route path="/me/*" element={<Navigate to="/cockpit" replace />} />
               <Route path="/overview" element={<Navigate to="/cockpit" replace />} />
               <Route path="/positions" element={<Navigate to="/portfolio" replace />} />
               <Route path="/holdings" element={<Navigate to="/portfolio" replace />} />
