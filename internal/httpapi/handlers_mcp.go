@@ -447,11 +447,11 @@ func mcpReadOnlyTools() []mcpToolDef {
 					},
 					"short_term_rate_pct": map[string]any{
 						"type":        "number",
-						"description": "Optional short-term tax rate % for harvest estimation (default 35).",
+						"description": "Optional short-term tax rate % for harvest estimation (default 20 for CN NRA; pass 35 for US resident).",
 					},
 					"long_term_rate_pct": map[string]any{
 						"type":        "number",
-						"description": "Optional long-term tax rate % for harvest estimation (default 15).",
+						"description": "Optional long-term tax rate % for harvest estimation (default 20 for CN NRA; pass 15 for US resident).",
 					},
 				},
 				"additionalProperties": false,
@@ -835,7 +835,13 @@ func (s *Server) mcpPerformanceSummaryMode(ctx context.Context, rangeKey string,
 		if s.store == nil {
 			return nil
 		}
-		rows, err := s.store.QueryEquityCurve(ctx, rangeKey, 30)
+		displayTZ := "Asia/Shanghai"
+		if s.cfgMgr != nil {
+			if tz := strings.TrimSpace(s.cfgMgr.Snapshot().App.DisplayTimezone); tz != "" {
+				displayTZ = tz
+			}
+		}
+		rows, err := s.store.QueryEquityCurveInTZ(ctx, rangeKey, 30, domain.LoadTimezoneCached(displayTZ))
 		if err != nil || len(rows) < 2 {
 			return nil
 		}
@@ -1192,14 +1198,14 @@ func (s *Server) mcpTaxLotsAndWashSaleMode(ctx context.Context, method, symbol s
 		sym = validSym
 	}
 
-	stRate := 35.0
+	stRate := 20.0
 	if stRatePtr != nil {
 		if math.IsNaN(*stRatePtr) || math.IsInf(*stRatePtr, 0) || *stRatePtr < 0 || *stRatePtr > 55 {
 			return nil, fmt.Errorf("invalid tax rate: short_term_rate_pct must be between 0 and 55")
 		}
 		stRate = *stRatePtr
 	}
-	ltRate := 15.0
+	ltRate := 20.0
 	if ltRatePtr != nil {
 		if math.IsNaN(*ltRatePtr) || math.IsInf(*ltRatePtr, 0) || *ltRatePtr < 0 || *ltRatePtr > 35 {
 			return nil, fmt.Errorf("invalid tax rate: long_term_rate_pct must be between 0 and 35")
@@ -1231,6 +1237,23 @@ func (s *Server) mcpTaxLotsAndWashSaleMode(ctx context.Context, method, symbol s
 	}
 	harvest.Candidates = filteredCandidates
 	harvest.CandidateCount = len(filteredCandidates)
+	if sym != "" {
+		var totalLoss, totalSavings, cleanSavings float64
+		washFlagged := 0
+		for _, c := range filteredCandidates {
+			totalLoss += c.UnrealizedLoss
+			totalSavings += c.EstTaxSavings
+			if c.WashSaleRisk {
+				washFlagged++
+			} else {
+				cleanSavings += c.EstTaxSavings
+			}
+		}
+		harvest.TotalHarvestLoss = math.Round(totalLoss*100) / 100
+		harvest.TotalEstSavings = math.Round(totalSavings*100) / 100
+		harvest.CleanSavings = math.Round(cleanSavings*100) / 100
+		harvest.WashSaleFlagged = washFlagged
+	}
 
 	return map[string]any{
 		"method":          normMethod,

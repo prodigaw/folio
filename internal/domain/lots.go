@@ -152,10 +152,10 @@ func ComputeTaxLots(txs []BrokerTransaction, method string) TaxLotsReport {
 				continue
 			}
 		case "DEPOSIT":
-			netDeposits = netDeposits.Add(decimal.NewFromFloat(tx.NetAmount))
+			netDeposits = netDeposits.Add(decimal.NewFromFloat(math.Abs(tx.NetAmount)))
 			continue
 		case "WITHDRAWAL":
-			netDeposits = netDeposits.Add(decimal.NewFromFloat(tx.NetAmount))
+			netDeposits = netDeposits.Sub(decimal.NewFromFloat(math.Abs(tx.NetAmount)))
 			continue
 		case "INTEREST":
 			marginInterest = marginInterest.Add(decimal.NewFromFloat(tx.NetAmount))

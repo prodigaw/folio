@@ -442,9 +442,10 @@ func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, 
 	if u == "" {
 		return 0, 0, false
 	}
+	now := s.now()
 	sess := "regular"
 	if s.clock != nil {
-		sess = s.clock.EffectiveSession(time.Now())
+		sess = s.clock.EffectiveSession(now)
 	}
 	if sess != "pre" && sess != "regular" && sess != "post" && sess != "overnight" {
 		return 0, 0, false
@@ -456,7 +457,7 @@ func (s *Service) liveBenchmarkPrice(ctx context.Context, sym string) (float64, 
 	var staleTS int64
 	if hasCached && cachedQ.Session == sess && cachedQ.LastPrice != nil && cachedQ.LastPrice.GreaterThan(domain.Zero) {
 		if t, tErr := time.Parse(time.RFC3339, cachedQ.AsOf); tErr == nil {
-			age := time.Since(t)
+			age := now.Sub(t)
 			if age < 45*time.Second {
 				return domain.Float64(*cachedQ.LastPrice, 4), t.UTC().Unix(), true
 			}

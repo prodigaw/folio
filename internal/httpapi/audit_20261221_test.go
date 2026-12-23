@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,17 +32,30 @@ import (
 	"folio/internal/storage/sqlite"
 )
 
+var (
+	auditPassHashOnce sync.Once
+	auditPassHash     string
+)
+
+func getAuditTestPasswordHash(t *testing.T) string {
+	t.Helper()
+	auditPassHashOnce.Do(func() {
+		h, err := security.HashPassword("test-pass-123")
+		if err != nil {
+			panic(err)
+		}
+		auditPassHash = h
+	})
+	return auditPassHash
+}
+
 func buildAuditTestServer(t *testing.T, enabled bool, token, distDir string) (http.Handler, *stream.Hub) {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Web.PublicDemo = true
 	cfg.Web.StaticDistDir = distDir
-	h, err := security.HashPassword("test-pass-123")
-	if err != nil {
-		t.Fatal(err)
-	}
 	cfg.Web.AuthUser = "owner"
-	cfg.Web.AuthPasswordHash = h
+	cfg.Web.AuthPasswordHash = getAuditTestPasswordHash(t)
 	cfg.MCP.Enabled = enabled
 	cfg.MCP.ReadOnlyToken = token
 
@@ -71,6 +85,13 @@ func buildAuditTestServer(t *testing.T, enabled bool, token, distDir string) (ht
 
 	engine.FullSync(context.Background(), "test-audit")
 	srv := httpapi.NewServer(cfgMgr, store, clock, registry, authSvc, demoSvc, quoteSvc, insightSv, ledgerSvc, hub, engine, tradeSvc, sched, schwabCli)
+	t.Cleanup(func() {
+		srv.ShutdownBackground()
+		tradeSvc.Shutdown()
+		insightSv.Close()
+		quoteSvc.Close()
+		demoSvc.Close()
+	})
 	return srv.Handler(), hub
 }
 

@@ -227,7 +227,7 @@ export function useLiveStream(enabled: boolean, isDemo: boolean): LiveStreamStat
     const enqueueStateTick = (u: QuoteUpdate) => {
       pendingTicks.set(u.symbol.trim().toUpperCase(), u);
       if (tickFlushTimer === null) {
-        tickFlushTimer = window.setTimeout(flushPendingTicks, 120);
+        tickFlushTimer = window.setTimeout(flushPendingTicks, 250);
       }
     };
 

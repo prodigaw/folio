@@ -12,14 +12,14 @@ function formatTaxProfileLabel(profile?: string): string {
   return profile;
 }
 
-/** Neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`, tab, CR) on text CSV cells. */
+/** Neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`, tab, CR, or leading whitespace + formula) on text CSV cells. */
 export function csvSafeCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number') {
     return Number.isFinite(value) ? String(value) : '';
   }
   const str = String(value);
-  const needsFormulaGuard = /^[=+\-@\t\r]/.test(str);
+  const needsFormulaGuard = /^[\s\r\n]*[=+\-@]|^[\t\r\n]/.test(str);
   const safe = needsFormulaGuard ? `'${str}` : str;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;

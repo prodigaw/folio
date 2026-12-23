@@ -25,10 +25,6 @@ export function isConstrainedNetwork(): boolean {
   return Boolean(conn.saveData || conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g');
 }
 
-export function prefetchKlineChartsChunk(): void {
-  runOnce('klinecharts', loadKlineChartsEngine);
-}
-
 const prefetched = new Set<string>();
 const hoverTimers = new Map<string, number>();
 
@@ -217,8 +213,8 @@ export function prefetchRouteData(path: string, ctx?: RoutePrefetchContext | nul
       staleTime: 20_000,
     });
     void qc.prefetchQuery({
-      queryKey: ['lab-tax-harvest', 35, 15, accountScope],
-      queryFn: () => api.labTaxHarvest(35, 15, accountScope),
+      queryKey: ['lab-tax-harvest', 20, 20, accountScope],
+      queryFn: () => api.labTaxHarvest(20, 20, accountScope),
       staleTime: 60_000,
     });
   } else if (p.startsWith('/ai')) {

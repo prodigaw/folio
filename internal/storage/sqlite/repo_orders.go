@@ -352,19 +352,6 @@ func (s *Store) RecordSeenFillsBatch(ctx context.Context, fills []SeenFillInput)
 	return changed, err
 }
 
-// RecordSeenFill checks if a broker filled order is new or increased filled quantity.
-func (s *Store) RecordSeenFill(ctx context.Context, orderID, status, filledQty string) (changed bool, err error) {
-	res, err := s.RecordSeenFillsBatch(ctx, []SeenFillInput{{
-		OrderID:   orderID,
-		Status:    status,
-		FilledQty: filledQty,
-	}})
-	if err != nil {
-		return false, err
-	}
-	return res[strings.TrimSpace(orderID)], nil
-}
-
 func scanTradeOrder(sc rowScanner) (domain.TradeOrder, error) {
 	var o domain.TradeOrder
 	var qtyS, fillS, remS string

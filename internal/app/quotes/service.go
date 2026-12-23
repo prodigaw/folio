@@ -67,6 +67,7 @@ type Service struct {
 	hub       *stream.Hub
 
 	mu              sync.RWMutex
+	nowFunc         func() time.Time
 	lastRefresh     RefreshResult
 	pulseCache      []PulseItem
 	pulseAt         time.Time
@@ -110,6 +111,13 @@ func NewService(
 		bgCtx:           bgCtx,
 		bgCancel:        bgCancel,
 	}
+}
+
+func (s *Service) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
 }
 
 // Close cancels and waits for all detached SWR background refresh goroutines.

@@ -70,75 +70,117 @@ func (s *Service) Movers(ctx context.Context, summary domain.PortfolioSummary, f
 		wanted[p.Symbol] = true
 	}
 
-	board := make([]map[string]any, 0)
-	top := make([]map[string]any, 0)
-	scanned := 0
-	succeeded := 0
-	errs := []string{}
+	sfKey := moversCacheKey
+	if force {
+		sfKey += ":force"
+	}
+	ch := s.moversSF.DoChan(sfKey, func() (any, error) {
+		if !force {
+			if raw, _, expired, ok := s.store.LoadInsightCache(ctx, moversCacheKey); ok && !expired {
+				var cached map[string]any
+				if json.Unmarshal(raw, &cached) == nil {
+					return cached, nil
+				}
+			}
+		}
+		parentCtx := s.bgCtx
+		if parentCtx == nil {
+			parentCtx = context.WithoutCancel(ctx)
+		}
+		callCtx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+		defer cancel()
 
-	pairs := [][2]string{{"gain", "DESCENDING"}, {"loss", "ASCENDING"}}
-	for idx, pair := range pairs {
-		if ctx.Err() != nil {
-			break
-		}
-		side, dir := pair[0], pair[1]
-		data, err := s.moomooCli.GetData(ctx, ep[0], url.Values{"sort_dir": {dir}, "page_size": {"100"}})
-		if err != nil {
-			errs = append(errs, err.Error())
-			continue
-		}
-		succeeded++
-		rows, _ := data["items"].([]any)
-		for i, r := range rows {
-			m, ok := r.(map[string]any)
-			if !ok {
-				continue
-			}
-			scanned++
-			sym := domain.PlainCode(fmt.Sprint(m["code"]))
-			pct := domain.Float64(domain.D(m[ep[1]]), 2)
-			if i == 0 {
-				top = append(top, map[string]any{"symbol": sym, "pct": pct, "side": side})
-			}
-			if wanted[sym] {
-				priceKey := strings.Replace(ep[1], "_change_ratio", "_price", 1)
-				board = append(board, map[string]any{
-					"symbol": sym,
-					"side":   side,
-					"rank":   i + 1,
-					"pct":    pct,
-					"price":  domain.Float64(domain.D(m[priceKey]), 2),
-				})
-			}
-		}
-		if idx < len(pairs)-1 {
-			select {
-			case <-ctx.Done():
-			case <-time.After(550 * time.Millisecond):
-			}
-			if ctx.Err() != nil {
+		board := make([]map[string]any, 0)
+		top := make([]map[string]any, 0)
+		scanned := 0
+		succeeded := 0
+		errs := []string{}
+
+		pairs := [][2]string{{"gain", "DESCENDING"}, {"loss", "ASCENDING"}}
+		for idx, pair := range pairs {
+			if callCtx.Err() != nil {
 				break
 			}
+			side, dir := pair[0], pair[1]
+			data, err := s.moomooCli.GetData(callCtx, ep[0], url.Values{"sort_dir": {dir}, "page_size": {"100"}})
+			if err != nil {
+				errs = append(errs, err.Error())
+				continue
+			}
+			succeeded++
+			rows, _ := data["items"].([]any)
+			for i, r := range rows {
+				m, ok := r.(map[string]any)
+				if !ok {
+					continue
+				}
+				scanned++
+				sym := domain.PlainCode(fmt.Sprint(m["code"]))
+				pct := domain.Float64(domain.D(m[ep[1]]), 2)
+				if i == 0 {
+					top = append(top, map[string]any{"symbol": sym, "pct": pct, "side": side})
+				}
+				if wanted[sym] {
+					priceKey := strings.Replace(ep[1], "_change_ratio", "_price", 1)
+					board = append(board, map[string]any{
+						"symbol": sym,
+						"side":   side,
+						"rank":   i + 1,
+						"pct":    pct,
+						"price":  domain.Float64(domain.D(m[priceKey]), 2),
+					})
+				}
+			}
+			if idx < len(pairs)-1 {
+				select {
+				case <-callCtx.Done():
+				case <-time.After(550 * time.Millisecond):
+				}
+				if callCtx.Err() != nil {
+					break
+				}
+			}
 		}
-	}
 
-	sort.Slice(board, func(i, j int) bool {
-		return math.Abs(board[i]["pct"].(float64)) > math.Abs(board[j]["pct"].(float64))
+		sort.Slice(board, func(i, j int) bool {
+			return math.Abs(board[i]["pct"].(float64)) > math.Abs(board[j]["pct"].(float64))
+		})
+		payload := map[string]any{
+			"session":    session,
+			"label":      domain.SessionLabel(session),
+			"board":      board,
+			"top":        top,
+			"checked":    scanned,
+			"updated_at": time.Now().UTC().Format(time.RFC3339),
+			"errors":     errs,
+		}
+		if callCtx.Err() == nil && succeeded > 0 {
+			_ = s.store.SaveInsightCache(callCtx, moversCacheKey, payload, moversTTL)
+		}
+		return payload, nil
 	})
-	payload := map[string]any{
+	select {
+	case res := <-ch:
+		if cached, ok := res.Val.(map[string]any); ok {
+			out := make(map[string]any, len(cached)+1)
+			for k, v := range cached {
+				out[k] = v
+			}
+			out["by_session"] = bySession
+			return out
+		}
+	case <-ctx.Done():
+	}
+	return map[string]any{
 		"session":    session,
 		"label":      domain.SessionLabel(session),
-		"board":      board,
-		"top":        top,
+		"board":      []any{},
+		"top":        []any{},
 		"by_session": bySession,
-		"checked":    scanned,
+		"checked":    0,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
-		"errors":     errs,
+		"errors":     []string{},
 	}
-	if ctx.Err() == nil && succeeded > 0 {
-		_ = s.store.SaveInsightCache(ctx, moversCacheKey, payload, moversTTL)
-	}
-	return payload
 }
 
 func buildPortfolioBySessionMovers(summary domain.PortfolioSummary) map[string][]map[string]any {

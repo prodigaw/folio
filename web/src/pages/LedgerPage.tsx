@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CalendarClock,
@@ -24,13 +24,25 @@ import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { BrokerTransaction, CostBasisMethod, StateResponse } from '../types/api';
 import { directionColor, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { scopePortfolio } from '../utils/portfolioScope';
-import { DividendBarChart } from '../components/charts/DividendBarChart';
-import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
-import { buildAnnualTaxSummaryCsv, DividendTaxBreakdownBar } from '../components/tax/DividendTaxBreakdownBar';
-import { TaxHarvestPanel } from '../components/tax/TaxHarvestPanel';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
-import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { LazyCustomWidget } from '../components/workspace/LazyCustomWidget';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
+
+const DividendBarChart = lazy(() =>
+  import('../components/charts/DividendBarChart').then((m) => ({ default: m.DividendBarChart }))
+);
+const DividendTimelinePanel = lazy(() =>
+  import('../components/portfolio/DividendTimelinePanel').then((m) => ({ default: m.DividendTimelinePanel }))
+);
+const DividendTaxBreakdownBar = lazy(() =>
+  import('../components/tax/DividendTaxBreakdownBar').then((m) => ({ default: m.DividendTaxBreakdownBar }))
+);
+const TaxHarvestPanel = lazy(() =>
+  import('../components/tax/TaxHarvestPanel').then((m) => ({ default: m.TaxHarvestPanel }))
+);
+const SymbolSearchInput = lazy(() =>
+  import('../components/ui/SymbolSearchInput').then((m) => ({ default: m.SymbolSearchInput }))
+);
 import {
   AlertBanner,
   Badge,
@@ -47,7 +59,6 @@ import {
   Skeleton,
   StatTile,
 } from '../components/ui/Primitives';
-import { SymbolSearchInput } from '../components/ui/SymbolSearchInput';
 import { TickerBadge } from '../components/ui/TickerBadge';
 
 type LedgerTab = 'tax_lots' | 'harvest' | 'dividends' | 'transactions';
@@ -145,7 +156,8 @@ export const LedgerPage: React.FC<{
   const inCnFilingWindow = curMonth >= 3 && curMonth <= 6;
   const prevTaxYear = new Date().getFullYear() - 1;
 
-  const handleExportTaxCsv = () => {
+  const handleExportTaxCsv = async () => {
+    const { buildAnnualTaxSummaryCsv } = await import('../components/tax/DividendTaxBreakdownBar');
     const csv = buildAnnualTaxSummaryCsv({
       summary: lotsData?.summary,
       divData,
@@ -207,7 +219,7 @@ export const LedgerPage: React.FC<{
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
-        <CustomWidgetRenderer
+        <LazyCustomWidget
           page="ledger"
           widget={widget}
           state={state}
@@ -722,15 +734,17 @@ export const LedgerPage: React.FC<{
             subtitle={widget.subtitle || '统一聚合 Schwab + IBKR 买卖成交、派息、ACH 出入金与融资利息'}
             action={
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                <SymbolSearchInput
-                  value={txSymbol}
-                  onChange={setTxSymbol}
-                  onSelect={(sym) => setTxSymbol(sym)}
-                  size="md"
-                  alignRight
-                  className="flex-1 sm:flex-none sm:w-48"
-                  placeholder="筛选代码 / 中文名"
-                />
+                <Suspense fallback={<Skeleton className="h-9 flex-1 sm:flex-none sm:w-48 rounded-xl" />}>
+                  <SymbolSearchInput
+                    value={txSymbol}
+                    onChange={setTxSymbol}
+                    onSelect={(sym) => setTxSymbol(sym)}
+                    size="md"
+                    alignRight
+                    className="flex-1 sm:flex-none sm:w-48"
+                    placeholder="筛选代码 / 中文名"
+                  />
+                </Suspense>
                 <SegmentedControl<string>
                   size="sm"
                   value={txType}
@@ -923,7 +937,9 @@ export const LedgerPage: React.FC<{
                 </div>
               </div>
 
-              <DividendTaxBreakdownBar data={divData} privacy={privacy} />
+              <Suspense fallback={<Skeleton className="h-24" />}>
+                <DividendTaxBreakdownBar data={divData} privacy={privacy} />
+              </Suspense>
 
               {divError && !divData ? (
                 <QueryErrorPanel title="股息账本加载失败" error={divErrObj} onRetry={refetchDiv} />
@@ -933,13 +949,15 @@ export const LedgerPage: React.FC<{
                 <div className="space-y-6">
                   {/* Monthly Dividend Calendar & Cashflow Timeline */}
                   <div className="pb-5" style={{ borderBottom: '1px solid var(--border)' }}>
-                    <DividendTimelinePanel
-                      data={divData}
-                      privacy={privacy}
-                      onSelectSymbol={(sym) =>
-                        onQuickPeek ? onQuickPeek(sym) : navigate(`/research/${encodeURIComponent(sym)}`)
-                      }
-                    />
+                    <Suspense fallback={<Skeleton className="h-48" />}>
+                      <DividendTimelinePanel
+                        data={divData}
+                        privacy={privacy}
+                        onSelectSymbol={(sym) =>
+                          onQuickPeek ? onQuickPeek(sym) : navigate(`/research/${encodeURIComponent(sym)}`)
+                        }
+                      />
+                    </Suspense>
                   </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1181,7 +1199,9 @@ export const LedgerPage: React.FC<{
             title={widget.title || '近 12 个月派息现金流柱图'}
             subtitle={widget.subtitle || '按月度汇总持仓历史与预估现金派息'}
           >
-            <DividendBarChart positions={scopedPositions} privacy={privacy} height={h} />
+            <Suspense fallback={<Skeleton className="h-44" />}>
+              <DividendBarChart positions={scopedPositions} privacy={privacy} height={h} />
+            </Suspense>
           </Card>
         );
       }
@@ -1316,12 +1336,14 @@ export const LedgerPage: React.FC<{
     return (
       <div className="space-y-4 pb-10">
         {headerNode}
-        <TaxHarvestPanel
-          enabled
-          hasPortfolio={Boolean(state?.portfolio)}
-          canTrade={canTrade}
-          onOpenTrade={onOpenTrade}
-        />
+        <Suspense fallback={<Skeleton className="h-72 rounded-[var(--radius-card)]" />}>
+          <TaxHarvestPanel
+            enabled
+            hasPortfolio={Boolean(state?.portfolio)}
+            canTrade={canTrade}
+            onOpenTrade={onOpenTrade}
+          />
+        </Suspense>
       </div>
     );
   }

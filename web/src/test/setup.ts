@@ -1,4 +1,17 @@
 import '@testing-library/jest-dom/vitest';
+import { afterEach, vi } from 'vitest';
+import { clearBootPrefetches } from '../api/client';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  clearBootPrefetches();
+  if (typeof localStorage !== 'undefined') {
+    localStorage.clear();
+  }
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.clear();
+  }
+});
 
 if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
   Object.defineProperty(window, 'matchMedia', {

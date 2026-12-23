@@ -1131,11 +1131,16 @@ func (s *Server) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func slimPortfolio(pf *domain.PortfolioSummary) {
+	if pf == nil || len(pf.Positions) == 0 {
+		return
+	}
 	heavyKeys := []string{"holdings", "etf_dist", "splits", "buybacks", "plates"}
-	for i := range pf.Positions {
-		if pf.Positions[i].Fund != nil {
-			trimmed := make(map[string]any, len(pf.Positions[i].Fund))
-			for k, v := range pf.Positions[i].Fund {
+	positions := make([]domain.AggregatedPosition, len(pf.Positions))
+	copy(positions, pf.Positions)
+	for i := range positions {
+		if positions[i].Fund != nil {
+			trimmed := make(map[string]any, len(positions[i].Fund))
+			for k, v := range positions[i].Fund {
 				skip := false
 				for _, hk := range heavyKeys {
 					if k == hk {
@@ -1147,7 +1152,8 @@ func slimPortfolio(pf *domain.PortfolioSummary) {
 					trimmed[k] = v
 				}
 			}
-			pf.Positions[i].Fund = trimmed
+			positions[i].Fund = trimmed
 		}
 	}
+	pf.Positions = positions
 }

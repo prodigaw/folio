@@ -88,16 +88,7 @@ function getTzDateTimeFormatter(tz: string): Intl.DateTimeFormat {
   return fmt;
 }
 
-export function resolveTimezoneLabel(timezone: string): string {
-  const tz = timezone.trim();
-  if (!tz || tz === 'Asia/Shanghai' || tz === 'Asia/Hong_Kong' || tz === 'Asia/Chongqing') {
-    return '北京时间 (UTC+8)';
-  }
-  if (tz === 'America/New_York' || tz === 'US/Eastern') {
-    return '美东时间 (ET)';
-  }
-  return tz;
-}
+export { resolveTimezoneLabel } from '../../utils/format';
 
 export function isIntradayKlineRange(range: KlineRange): boolean {
   return (

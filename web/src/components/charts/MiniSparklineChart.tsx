@@ -117,7 +117,14 @@ export const MiniSparklineChart: React.FC<{
   const hoverRafRef = useRef<number>(0);
 
   useEffect(() => {
+    const clearRect = () => {
+      svgRectRef.current = null;
+    };
+    window.addEventListener('scroll', clearRect, { passive: true, capture: true });
+    window.addEventListener('resize', clearRect, { passive: true });
     return () => {
+      window.removeEventListener('scroll', clearRect, { capture: true });
+      window.removeEventListener('resize', clearRect);
       if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
     };
   }, []);

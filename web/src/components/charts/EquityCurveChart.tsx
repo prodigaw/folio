@@ -181,7 +181,14 @@ export const EquityCurveChart: React.FC<{
   const hoverRafRef = useRef<number>(0);
 
   useEffect(() => {
+    const clearRect = () => {
+      svgRectRef.current = null;
+    };
+    window.addEventListener('scroll', clearRect, { passive: true, capture: true });
+    window.addEventListener('resize', clearRect, { passive: true });
     return () => {
+      window.removeEventListener('scroll', clearRect, { capture: true });
+      window.removeEventListener('resize', clearRect);
       if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
     };
   }, []);
@@ -1110,7 +1117,7 @@ export const EquityCurveChart: React.FC<{
           {/* Desktop/Tablet Floating HUD Inspector Card */}
           {isHovering && activePt && !isMobile && (
             <div
-              className="popover-surface pointer-events-none absolute top-10 z-10 rounded-2xl px-4 py-3.5 text-xs space-y-2 backdrop-blur-md transition-opacity duration-100"
+              className="popover-surface pointer-events-none absolute top-10 z-10 rounded-2xl px-4 py-3.5 text-xs space-y-2 transition-opacity duration-100"
               style={{
                 left:
                   activePt.x > width * 0.54

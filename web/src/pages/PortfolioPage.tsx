@@ -28,12 +28,19 @@ import {
 } from '../utils/format';
 import { matchesPositionFuzzy } from '../utils/fuzzySearch';
 import { scopePortfolio } from '../utils/portfolioScope';
-import { AllocationDonut } from '../components/charts/AllocationDonut';
-import { DividendBarChart } from '../components/charts/DividendBarChart';
-import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
-import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { LazyCustomWidget } from '../components/workspace/LazyCustomWidget';
 import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
+
+const AllocationDonut = lazy(() =>
+  import('../components/charts/AllocationDonut').then((m) => ({ default: m.AllocationDonut }))
+);
+const DividendBarChart = lazy(() =>
+  import('../components/charts/DividendBarChart').then((m) => ({ default: m.DividendBarChart }))
+);
+const HoldingsHeatmap = lazy(() =>
+  import('../components/charts/HoldingsHeatmap').then((m) => ({ default: m.HoldingsHeatmap }))
+);
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
   Badge,
@@ -57,8 +64,23 @@ import {
 const CompareSymbolsDrawer = lazy(() =>
   import('../components/portfolio/CompareSymbolsDrawer').then((m) => ({ default: m.CompareSymbolsDrawer }))
 );
-import { DividendTimelinePanel } from '../components/portfolio/DividendTimelinePanel';
-import { DividendTaxBreakdownBar } from '../components/tax/DividendTaxBreakdownBar';
+const DividendTimelinePanel = lazy(() =>
+  import('../components/portfolio/DividendTimelinePanel').then((m) => ({ default: m.DividendTimelinePanel }))
+);
+const DividendTaxBreakdownBar = lazy(() =>
+  import('../components/tax/DividendTaxBreakdownBar').then((m) => ({ default: m.DividendTaxBreakdownBar }))
+);
+const loadXRayWidgets = () => import('../components/portfolio/PortfolioXRayWidgets');
+const PortfolioSectorsWidget = lazy(() =>
+  loadXRayWidgets().then((m) => ({ default: m.PortfolioSectorsWidget }))
+);
+const PortfolioXRayStocksWidget = lazy(() =>
+  loadXRayWidgets().then((m) => ({ default: m.PortfolioXRayStocksWidget }))
+);
+const PortfolioOrdersWidget = lazy(() =>
+  import('../components/portfolio/PortfolioOrdersWidget').then((m) => ({ default: m.PortfolioOrdersWidget }))
+);
+import { useIsDesktop } from '../hooks/useIsDesktop';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
 import {
@@ -80,8 +102,6 @@ import {
 } from '../components/portfolio/portfolioTypes';
 import { PortfolioMobileMatrix } from '../components/portfolio/PortfolioMobileMatrix';
 import { PortfolioDesktopHoldingsCard } from '../components/portfolio/PortfolioDesktopHoldingsCard';
-import { PortfolioSectorsWidget, PortfolioXRayStocksWidget } from '../components/portfolio/PortfolioXRayWidgets';
-import { PortfolioOrdersWidget } from '../components/portfolio/PortfolioOrdersWidget';
 
 const PortfolioLoadingSkeleton: React.FC = () => (
   <div data-testid="portfolio-loading-skeleton" aria-busy="true" className="space-y-3 py-2">
@@ -155,16 +175,7 @@ export const PortfolioPage: React.FC<{
   const [orderStatus, setOrderStatus] = useState<'ALL' | 'ACTIVE' | 'FILLED' | 'CLOSED'>('ALL');
   const [orderDays, setOrderDays] = useState(14);
   const [cancelingId, setCancelingId] = useState('');
-  const [isNarrowMobile, setIsNarrowMobile] = useState<boolean>(
-    () => typeof window !== 'undefined' && window.innerWidth < 768
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onResize = () => setIsNarrowMobile(window.innerWidth < 768);
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+  const isNarrowMobile = !useIsDesktop();
 
   const acctQuery = searchParams.get('acct') || (accountScope !== 'ALL' ? accountScope : '');
   const portfolio = state?.portfolio;
@@ -684,7 +695,7 @@ export const PortfolioPage: React.FC<{
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
-        <CustomWidgetRenderer
+        <LazyCustomWidget
           page="portfolio"
           widget={widget}
           state={state}
@@ -781,7 +792,9 @@ export const PortfolioPage: React.FC<{
             subtitle={widget.subtitle || '按标的、资产类型与多券商账户透视仓位'}
           >
             {acctScopedView?.portfolio ? (
-              <AllocationDonut portfolio={acctScopedView.portfolio} privacy={privacy} />
+              <Suspense fallback={<Skeleton className="h-44" />}>
+                <AllocationDonut portfolio={acctScopedView.portfolio} privacy={privacy} />
+              </Suspense>
             ) : (
               <Skeleton className="h-44" />
             )}
@@ -791,52 +804,58 @@ export const PortfolioPage: React.FC<{
 
       case 'portfolio_sectors':
         return (
-          <PortfolioSectorsWidget
-            widget={widget}
-            xrayData={xrayData}
-            xrayLoading={xrayLoading}
-            xrayError={xrayError}
-            xrayErrObj={xrayErrObj}
-            refetchXRay={refetchXRay}
-            privacy={privacy}
-          />
+          <Suspense fallback={<Skeleton className="h-56 rounded-[var(--radius-card)]" />}>
+            <PortfolioSectorsWidget
+              widget={widget}
+              xrayData={xrayData}
+              xrayLoading={xrayLoading}
+              xrayError={xrayError}
+              xrayErrObj={xrayErrObj}
+              refetchXRay={refetchXRay}
+              privacy={privacy}
+            />
+          </Suspense>
         );
 
       case 'portfolio_xray_stocks':
         return (
-          <PortfolioXRayStocksWidget
-            widget={widget}
-            xrayData={xrayData}
-            xrayLoading={xrayLoading}
-            xrayError={xrayError}
-            xrayErrObj={xrayErrObj}
-            refetchXRay={refetchXRay}
-            privacy={privacy}
-          />
+          <Suspense fallback={<Skeleton className="h-56 rounded-[var(--radius-card)]" />}>
+            <PortfolioXRayStocksWidget
+              widget={widget}
+              xrayData={xrayData}
+              xrayLoading={xrayLoading}
+              xrayError={xrayError}
+              xrayErrObj={xrayErrObj}
+              refetchXRay={refetchXRay}
+              privacy={privacy}
+            />
+          </Suspense>
         );
 
       case 'portfolio_orders':
         return (
-          <PortfolioOrdersWidget
-            widget={widget}
-            state={state}
-            canTrade={canTrade}
-            privacy={privacy}
-            orderStatus={orderStatus}
-            setOrderStatus={setOrderStatus}
-            orderDays={orderDays}
-            setOrderDays={setOrderDays}
-            ordersData={ordersData}
-            ordersLoading={ordersLoading}
-            ordersError={ordersError}
-            ordersErrObj={ordersErrObj}
-            refetchOrders={refetchOrders}
-            filteredOrders={filteredOrders}
-            cancelingId={cancelingId}
-            handleCancelOrder={handleCancelOrder}
-            onOpenTrade={onOpenTrade}
-            getPrefetchHandlers={getPrefetchHandlers}
-          />
+          <Suspense fallback={<Skeleton className="h-64 rounded-[var(--radius-card)]" />}>
+            <PortfolioOrdersWidget
+              widget={widget}
+              state={state}
+              canTrade={canTrade}
+              privacy={privacy}
+              orderStatus={orderStatus}
+              setOrderStatus={setOrderStatus}
+              orderDays={orderDays}
+              setOrderDays={setOrderDays}
+              ordersData={ordersData}
+              ordersLoading={ordersLoading}
+              ordersError={ordersError}
+              ordersErrObj={ordersErrObj}
+              refetchOrders={refetchOrders}
+              filteredOrders={filteredOrders}
+              cancelingId={cancelingId}
+              handleCancelOrder={handleCancelOrder}
+              onOpenTrade={onOpenTrade}
+              getPrefetchHandlers={getPrefetchHandlers}
+            />
+          </Suspense>
         );
 
       case 'heatmap': {
@@ -847,7 +866,9 @@ export const PortfolioPage: React.FC<{
             title={widget.title || '持仓市值热力图'}
             subtitle={widget.subtitle || '面积代表仓位权重，色彩映射当日涨跌表现'}
           >
-            <HoldingsHeatmap positions={acctScopedPositions} height={h} />
+            <Suspense fallback={<Skeleton className="h-[260px]" />}>
+              <HoldingsHeatmap positions={acctScopedPositions} height={h} />
+            </Suspense>
           </Card>
         );
       }
@@ -866,9 +887,13 @@ export const PortfolioPage: React.FC<{
             }
           >
             <div className="space-y-5">
-              <DividendTaxBreakdownBar data={divLedgerData} privacy={privacy} compact />
+              <Suspense fallback={<Skeleton className="h-24" />}>
+                <DividendTaxBreakdownBar data={divLedgerData} privacy={privacy} compact />
+              </Suspense>
 
-              <DividendBarChart positions={acctScopedPositions} privacy={privacy} height={h} />
+              <Suspense fallback={<Skeleton className="h-44" />}>
+                <DividendBarChart positions={acctScopedPositions} privacy={privacy} height={h} />
+              </Suspense>
 
               <div className="pt-4 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
                 <div className="flex items-center justify-between gap-2">
@@ -884,11 +909,13 @@ export const PortfolioPage: React.FC<{
                 ) : divLedgerLoading && !divLedgerData ? (
                   <Skeleton className="h-48" />
                 ) : (
-                  <DividendTimelinePanel
-                    data={divLedgerData}
-                    privacy={privacy}
-                    onSelectSymbol={onQuickPeek}
-                  />
+                  <Suspense fallback={<Skeleton className="h-48" />}>
+                    <DividendTimelinePanel
+                      data={divLedgerData}
+                      privacy={privacy}
+                      onSelectSymbol={onQuickPeek}
+                    />
+                  </Suspense>
                 )}
               </div>
 
@@ -915,9 +942,17 @@ export const PortfolioPage: React.FC<{
                         {dividendPayers.slice(0, 12).map((p) => (
                           <tr
                             key={p.symbol}
+                            tabIndex={0}
                             {...getPrefetchHandlers(p.symbol)}
                             onClick={() => onQuickPeek(p.symbol)}
                             onDoubleClick={() => navigate(`/research/${encodeURIComponent(p.symbol)}`)}
+                            onKeyDown={(e) => {
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                onQuickPeek(p.symbol);
+                              }
+                            }}
                             className="cursor-pointer"
                           >
                             <td>

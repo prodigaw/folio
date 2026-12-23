@@ -684,12 +684,9 @@ func (e *Engine) RefreshPositions(ctx context.Context, trigger string) map[strin
 				e.store.AddSystemEvent(ctx, "warn", "sync", msg, map[string]any{"broker": brk})
 				continue
 			}
-			_ = e.store.UpsertAccounts(ctx, bRes.Accounts)
-			_ = e.store.SaveBrokerCashBalances(ctx, brk, bRes.Cash, brk+"-api")
-			_ = e.store.UpsertMarginSnapshots(ctx, brk, bRes.Margins)
 			warnings = append(warnings, bRes.Warnings...)
 
-			bDiff, err := e.store.ReplaceBrokerPositions(ctx, brk, bRes.Positions)
+			bDiff, err := e.store.SyncBrokerPortfolio(ctx, brk, bRes.Accounts, bRes.Cash, brk+"-api", bRes.Margins, bRes.Positions)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("%s 持仓入库失败: %v", ad.Label(), err))
 				continue

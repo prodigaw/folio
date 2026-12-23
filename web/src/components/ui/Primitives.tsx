@@ -32,7 +32,6 @@ export {
 export {
   Card,
   StatTile,
-  MetricCard,
   SectionHeader,
   EmptyState,
   QueryErrorPanel,

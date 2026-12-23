@@ -300,8 +300,10 @@ func (s *Service) Report(ctx context.Context, method, accountFilter string, days
 			if !strings.EqualFold(strings.TrimSpace(tx.Side), "REINVEST") && !isDividendWithholdingTx(tx) {
 				dividendsCash += tx.NetAmount
 			}
-		case "DEPOSIT", "WITHDRAWAL":
-			netDeposits += tx.NetAmount
+		case "DEPOSIT":
+			netDeposits += math.Abs(tx.NetAmount)
+		case "WITHDRAWAL":
+			netDeposits -= math.Abs(tx.NetAmount)
 		case "INTEREST":
 			marginInterest += tx.NetAmount
 		}
@@ -604,7 +606,17 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 		if td != "" && td < cutoff365 {
 			continue
 		}
-		if strings.Contains(strings.ToUpper(tt.SubType), "ADR_FEE") || strings.Contains(strings.ToLower(tt.Description), "adr") {
+		subUpper := strings.ToUpper(strings.TrimSpace(tt.SubType))
+		lowDesc := strings.ToLower(strings.TrimSpace(tt.Description))
+		if strings.Contains(subUpper, "WITHHOLDING") || isDividendWithholdingTx(tt) {
+			continue
+		}
+		if strings.Contains(subUpper, "ADR_FEE") ||
+			strings.Contains(lowDesc, "adr fee") ||
+			strings.Contains(lowDesc, "adr pass") ||
+			strings.Contains(lowDesc, "pass-through") ||
+			strings.Contains(lowDesc, "custody") ||
+			strings.Contains(lowDesc, "depositary fee") {
 			adrFeeTotal += math.Abs(tt.NetAmount)
 		}
 	}

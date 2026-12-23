@@ -35,7 +35,7 @@ import { usePreferences } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type PageKey } from '../../context/WorkspaceLayoutContext';
 import { useLivePulseStore } from '../../hooks/useLiveStream';
 import { directionColor, fmtCompactMoney, fmtPct } from '../../utils/format';
-import { isValidTickerSyntax } from '../../utils/fuzzySearch';
+import { isValidTickerSyntax } from '../../utils/ticker';
 import {
   cancelHoverPrefetch,
   prefetchRouteWithData,

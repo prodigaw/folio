@@ -82,6 +82,7 @@ type Service struct {
 	calendarSF         singleflight.Group
 	radarSF            singleflight.Group
 	searchSF           singleflight.Group
+	moversSF           singleflight.Group
 
 	bgMu     sync.Mutex
 	bgClosed bool

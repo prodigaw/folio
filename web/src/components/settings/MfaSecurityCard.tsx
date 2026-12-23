@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -45,6 +45,15 @@ export const MfaSecurityCard: React.FC<{
   const [actionCode, setActionCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,7 +158,13 @@ export const MfaSecurityCard: React.FC<{
       toast(msg, 'success');
       if (isSecret) {
         setCopiedSecret(true);
-        window.setTimeout(() => setCopiedSecret(false), 1800);
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopiedSecret(false);
+        }, 1800);
       }
     } catch {
       toast('剪贴板写入受限，请手动选中复制', 'warning');

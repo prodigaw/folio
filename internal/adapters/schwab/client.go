@@ -151,7 +151,13 @@ type Client struct {
 	tokCacheSet bool
 	tokCacheAt  time.Time
 	tokCacheGen uint64
+
+	acctNumMu    sync.RWMutex
+	acctNumCache map[string]string
+	acctNumAt    time.Time
 }
+
+const schwabAcctNumCacheTTL = 6 * time.Hour
 
 var _ broker.Adapter = (*Client)(nil)
 
@@ -291,16 +297,6 @@ func (c *Client) BuildAuthURL(state string) string {
 
 const schwabTokenCacheTTL = 15 * time.Second
 
-// InvalidateTokenCache drops the short-lived in-memory decrypted token cache.
-func (c *Client) InvalidateTokenCache() {
-	c.tokCacheMu.Lock()
-	c.tokCacheGen++
-	c.tokCache = TokenSet{}
-	c.tokCacheSet = false
-	c.tokCacheAt = time.Time{}
-	c.tokCacheMu.Unlock()
-}
-
 func (c *Client) loadTokensUncached(ctx context.Context) (TokenSet, error) {
 	c.tokCacheMu.RLock()
 	gen := c.tokCacheGen
@@ -370,7 +366,15 @@ func (c *Client) SaveTokens(ctx context.Context, ts TokenSet) error {
 	c.tokCacheSet = true
 	c.tokCacheAt = time.Now()
 	c.tokCacheMu.Unlock()
+	c.invalidateAccountNumbersCache()
 	return nil
+}
+
+func (c *Client) invalidateAccountNumbersCache() {
+	c.acctNumMu.Lock()
+	c.acctNumCache = nil
+	c.acctNumAt = time.Time{}
+	c.acctNumMu.Unlock()
 }
 
 func (c *Client) TokenStatus(ctx context.Context) map[string]any {
@@ -658,17 +662,40 @@ func (c *Client) GetUserPreference(ctx context.Context) (StreamerInfo, error) {
 }
 
 // GetAccountNumbers fetches plaintext accountNumber -> encrypted hashValue mapping.
+// Results are cached in memory for 6 hours (accountNumber->hashValue mappings are static)
+// to eliminate redundant API round-trips on every 30s poll and live order submit.
 func (c *Client) GetAccountNumbers(ctx context.Context) (map[string]string, error) {
+	out, _, err := c.getAccountNumbersCached(ctx, false)
+	return out, err
+}
+
+func (c *Client) getAccountNumbersCached(ctx context.Context, forceRefresh bool) (map[string]string, bool, error) {
+	nowFn := c.nowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if !forceRefresh {
+		c.acctNumMu.RLock()
+		if len(c.acctNumCache) > 0 && nowFn().Sub(c.acctNumAt) < schwabAcctNumCacheTTL {
+			out := make(map[string]string, len(c.acctNumCache))
+			for k, v := range c.acctNumCache {
+				out[k] = v
+			}
+			c.acctNumMu.RUnlock()
+			return out, true, nil
+		}
+		c.acctNumMu.RUnlock()
+	}
 	b, _, err := c.doJSON(ctx, http.MethodGet, "/trader/v1/accounts/accountNumbers", nil, nil, true)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var rows []struct {
 		AccountNumber string `json:"accountNumber"`
 		HashValue     string `json:"hashValue"`
 	}
 	if err := json.Unmarshal(b, &rows); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make(map[string]string, len(rows))
 	for _, r := range rows {
@@ -676,13 +703,23 @@ func (c *Client) GetAccountNumbers(ctx context.Context) (map[string]string, erro
 			out[r.AccountNumber] = r.HashValue
 		}
 	}
-	return out, nil
+	if len(out) > 0 {
+		copied := make(map[string]string, len(out))
+		for k, v := range out {
+			copied[k] = v
+		}
+		c.acctNumMu.Lock()
+		c.acctNumCache = copied
+		c.acctNumAt = nowFn()
+		c.acctNumMu.Unlock()
+	}
+	return out, false, nil
 }
 
 // FetchPortfolio implements broker.Adapter and extracts accounts, fractional positions,
 // cash balances, and full margin snapshots across initial/current/projected balances.
 func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, error) {
-	hashByNo, err := c.GetAccountNumbers(ctx)
+	hashByNo, fromCache, err := c.getAccountNumbersCached(ctx, false)
 	if err != nil {
 		return broker.PortfolioResult{}, fmt.Errorf("获取 Schwab 账户哈希映射失败: %w", err)
 	}
@@ -693,6 +730,20 @@ func (c *Client) FetchPortfolio(ctx context.Context) (broker.PortfolioResult, er
 	var rawAccounts []map[string]any
 	if err := decodeJSONUseNumber(b, &rawAccounts); err != nil {
 		return broker.PortfolioResult{}, err
+	}
+	if fromCache {
+		for _, item := range rawAccounts {
+			sec, _ := item["securitiesAccount"].(map[string]any)
+			if sec == nil {
+				sec = item
+			}
+			if acctNo := strField(sec, "accountNumber"); acctNo != "" && hashByNo[acctNo] == "" {
+				if fresh, _, rErr := c.getAccountNumbersCached(ctx, true); rErr == nil {
+					hashByNo = fresh
+				}
+				break
+			}
+		}
 	}
 
 	scfg := c.cfgMgr.Current().Schwab

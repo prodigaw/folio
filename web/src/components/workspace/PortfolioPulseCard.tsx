@@ -34,7 +34,7 @@ export const PortfolioPulseCard: React.FC<{
   nextCatalyst?: PulseCatalyst | null;
   privacy: boolean;
   onQuickPeek?: (symbol: string) => void;
-}> = ({
+}> = React.memo(({
   title,
   subtitle,
   top5Pct,
@@ -163,4 +163,4 @@ export const PortfolioPulseCard: React.FC<{
       </div>
     </Card>
   );
-};
+});

@@ -239,7 +239,11 @@ func normalizeSchwabTx(raw map[string]any, acctHash, acctLabel string) (domain.B
 		}
 	case "TAX", "FOREIGN_TAX", "WITHHOLDING":
 		normType = "TAX"
-		if strings.Contains(lowDesc, "adr") || strings.Contains(lowDesc, "custody") {
+		if strings.Contains(lowDesc, "adr fee") ||
+			strings.Contains(lowDesc, "adr pass") ||
+			strings.Contains(lowDesc, "pass-through") ||
+			strings.Contains(lowDesc, "custody") ||
+			strings.Contains(lowDesc, "depositary fee") {
 			subTag = "ADR_FEE|" + rawType + "/" + subType
 		} else {
 			subTag = "WITHHOLDING|" + rawType + "/" + subType

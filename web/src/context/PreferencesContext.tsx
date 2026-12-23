@@ -258,12 +258,6 @@ interface PreferencesContextValue {
   refreshSec: number;
   setRefreshSec: (s: number) => void;
 
-  tableView: TableViewMode;
-  setTableView: (v: TableViewMode) => void;
-
-  posLayout: 'table' | 'cards';
-  setPosLayout: (v: 'table' | 'cards') => void;
-
   curveRange: CurveRange;
   setCurveRange: (r: CurveRange) => void;
 
@@ -375,6 +369,18 @@ let latestKlinePrefetchPrefs: { klineRange: KlineRange; klineExtendedHours: bool
 
 export function getKlinePrefetchPrefs(): { klineRange: KlineRange; klineExtendedHours: boolean } {
   return latestKlinePrefetchPrefs;
+}
+
+// Imperative snapshot of query-only preferences so App-level bootstrap/state queries never
+// subscribe <App /> to PreferencesContext and never trigger full-tree re-renders on UI toggles.
+let latestQueryPrefs: { curveRange: CurveRange; benchmark: BenchmarkSymbol; refreshSec: number } = {
+  curveRange: '1m',
+  benchmark: '',
+  refreshSec: 10,
+};
+
+export function getQueryPrefs(): { curveRange: CurveRange; benchmark: BenchmarkSymbol; refreshSec: number } {
+  return latestQueryPrefs;
 }
 
 function readLS<T extends string>(key: string, fallback: T): T {
@@ -558,13 +564,6 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const n = Number(readLS<string>('folio.refreshSec', '10'));
     return [5, 10, 30, 60].includes(n) ? n : 10;
   });
-  const [tableView, setTableViewState] = useState<TableViewMode>(() => {
-    const saved = readLS<TableViewMode>('folio.tableView', 'detail');
-    return (['detail', 'value', 'income'] as TableViewMode[]).includes(saved) ? saved : 'detail';
-  });
-  const [posLayout, setPosLayoutState] = useState<'table' | 'cards'>(() =>
-    readLS<string>('folio.posLayout', 'table') === 'cards' ? 'cards' : 'table'
-  );
   const [curveRange, setCurveRangeState] = useState<CurveRange>(() => {
     const saved = readLS<CurveRange>('folio.curveRange', '1m');
     return (['1d', '1w', '1m', '3m', '6m', 'ytd', '1y', 'all'] as CurveRange[]).includes(saved) ? saved : '1m';
@@ -736,8 +735,6 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
   }, []);
   const setRefreshSec = useCallback((s: number) => { setRefreshSecState(s); writeLS('folio.refreshSec', String(s)); }, []);
-  const setTableView = useCallback((v: TableViewMode) => { setTableViewState(v); writeLS('folio.tableView', v); }, []);
-  const setPosLayout = useCallback((v: 'table' | 'cards') => { setPosLayoutState(v); writeLS('folio.posLayout', v); }, []);
   const setCurveRange = useCallback((r: CurveRange) => { setCurveRangeState(r); writeLS('folio.curveRange', r); }, []);
   const setBenchmark = useCallback((b: BenchmarkSymbol) => { setBenchmarkState(b); writeLS('folio.curveBenchmark', b); }, []);
   const setKlineRange = useCallback((r: KlineRange) => { setKlineRangeState(r); writeLS('folio.klineRange', r); }, []);
@@ -916,6 +913,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   latestKlinePrefetchPrefs = { klineRange, klineExtendedHours };
+  latestQueryPrefs = { curveRange, benchmark, refreshSec };
 
   const klinePrefsValue = useMemo<KlinePreferencesContextValue>(
     () => ({
@@ -952,8 +950,6 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       updown, setUpdown,
       privacy, setPrivacy, togglePrivacy,
       refreshSec, setRefreshSec,
-      tableView, setTableView,
-      posLayout, setPosLayout,
       curveRange, setCurveRange,
       benchmark, setBenchmark,
       setKlineZoomScale,
@@ -972,8 +968,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       lightSkin, darkSkin, activeSkin, setSurfaceSkin,
       accentPreset, setAccentPreset, editorialSerif, setEditorialSerif,
       updown, setUpdown, privacy, setPrivacy, togglePrivacy,
-      refreshSec, setRefreshSec, tableView, setTableView,
-      posLayout, setPosLayout, curveRange, setCurveRange,
+      refreshSec, setRefreshSec, curveRange, setCurveRange,
       benchmark, setBenchmark,
       setKlineZoomScale, clearKlineZoomScale, resetKlineZoomScales,
       accountScope, setAccountScope, sidebarCollapsed, setSidebarCollapsed,

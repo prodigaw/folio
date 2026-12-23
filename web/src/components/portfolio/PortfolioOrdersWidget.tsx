@@ -5,8 +5,7 @@ import type { WidgetInstance } from '../../context/WorkspaceLayoutContext';
 import type { StateResponse, TradeOrder } from '../../types/api';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import type { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
-import { fmtDateTime, fmtMoney, fmtPrice, fmtQty, maskMoneyInText } from '../../utils/format';
-import { resolveTimezoneLabel } from '../charts/klineUtils';
+import { fmtDateTime, fmtMoney, fmtPrice, fmtQty, maskMoneyInText, resolveTimezoneLabel } from '../../utils/format';
 import {
   Badge,
   Button,

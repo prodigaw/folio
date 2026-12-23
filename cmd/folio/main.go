@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -147,6 +148,7 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	engine := syncengine.NewEngine(cfgMgr, store, clock, registry, schwabCli, moomooCli, quoteSvc, insightSv, ledgerSvc, hub)
 	engine.SetMetrics(col)
 	tradeSvc := trading.NewService(cfgMgr, store, registry, schwabCli, quoteSvc, engine, ledgerSvc, hub)
+	tradeSvc.SetClock(clock)
 	alertSvc := alerts.NewService(store, hub, col)
 	alertSvc.AttachKeyRing(keys)
 	labSvc := lab.NewService(store, clock, demoSvc, engine, ledgerSvc)
@@ -363,7 +365,7 @@ func cmdServe(args []string) error {
 	mockMode := fs.Bool("mock", false, "启用独立模拟沙盒模式")
 	host := fs.String("host", "", "覆盖监听地址")
 	port := fs.Int("port", 0, "覆盖监听端口")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderCLIFlags(args, map[string]bool{"mock": true}))
 
 	bundle, err := buildRuntime(*cfgPath, *mockMode)
 	if err != nil {
@@ -476,7 +478,7 @@ func cmdAuth(args []string) error {
 	brokerName := fs.String("broker", "schwab", "券商类型: schwab | ibkr")
 	manual := fs.Bool("manual", false, "手动粘贴回调 URL 或授权码")
 	importToken := fs.String("import-token", "", "IBKR MCP 专用：从 JSON 文件或 '-' (stdin) 加密导入已有 OAuth Token")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderCLIFlags(args, map[string]bool{"manual": true}))
 
 	bundle, err := buildRuntime(*cfgPath, false)
 	if err != nil {
@@ -501,13 +503,8 @@ func cmdAuth(args []string) error {
 		fmt.Print("\n请粘贴授权完成后的回调 URL 或 code：")
 		reader := bufio.NewReader(os.Stdin)
 		line, _ := reader.ReadString('\n')
-		trimmed := strings.TrimSpace(line)
-		if u, uErr := url.Parse(trimmed); uErr == nil && u.RawQuery != "" {
-			if gotState := strings.TrimSpace(u.Query().Get("state")); gotState != "" {
-				if subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
-					return fmt.Errorf("oauth state mismatch: 回调链接与本次授权请求不匹配，请重新发起授权")
-				}
-			}
+		if err := verifyManualCallbackState(line, state); err != nil {
+			return err
 		}
 		code = schwab.ExtractCodeFromManualInput(line)
 	} else {
@@ -536,8 +533,8 @@ func cmdAuthIBKR(bundle *runtimeBundle, importPath string) error {
 		var raw []byte
 		var err error
 		if strings.TrimSpace(importPath) == "-" {
-			raw, err = bufio.NewReader(os.Stdin).ReadBytes(0)
-			if err != nil && len(raw) == 0 {
+			raw, err = io.ReadAll(os.Stdin)
+			if err != nil {
 				return fmt.Errorf("read stdin token json: %w", err)
 			}
 		} else {
@@ -610,6 +607,9 @@ func cmdAuthIBKR(bundle *runtimeBundle, importPath string) error {
 	fmt.Print("\n请粘贴授权完成后的回调 URL 或 code：")
 	reader := bufio.NewReader(os.Stdin)
 	line, _ := reader.ReadString('\n')
+	if err := verifyManualCallbackState(line, startRes.State); err != nil {
+		return err
+	}
 	code := schwab.ExtractCodeFromManualInput(line)
 	tok, err := bundle.ibkrCli.CompleteMCPOAuth(ctx, code, startRes.State)
 	if err != nil {
@@ -650,7 +650,7 @@ func cmdDoctor(args []string) error {
 func cmdImportCSV(args []string) error {
 	fs := flag.NewFlagSet("import-csv", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "YAML 配置文件路径")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderCLIFlags(args, nil))
 	if fs.NArg() < 1 {
 		return fmt.Errorf("请指定 CSV 文件路径：folio import-csv <file.csv>")
 	}
@@ -736,7 +736,7 @@ func cmdMigrateLegacy(args []string) error {
 	fs := flag.NewFlagSet("migrate-legacy", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "目标新工程 YAML 配置文件路径")
 	tokensPath := fs.String("tokens", "", "可选：旧版 schwab_tokens.json 路径（只读导入并加密落库）")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderCLIFlags(args, nil))
 	if fs.NArg() < 1 {
 		return fmt.Errorf("请指定旧版只读数据库路径：folio migrate-legacy <old-state.db>")
 	}
@@ -813,4 +813,65 @@ func parseAnyUnix(v any) int64 {
 		}
 	}
 	return 0
+}
+
+// reorderCLIFlags moves flag arguments ahead of positional arguments so Go's stdlib
+// flag.FlagSet accepts both `folio import-csv --config c.yaml f.csv` and
+// `folio import-csv f.csv --config c.yaml` (matching printUsage and README docs).
+func reorderCLIFlags(args []string, boolFlags map[string]bool) []string {
+	if len(args) == 0 {
+		return args
+	}
+	flags := make([]string, 0, len(args))
+	pos := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			if strings.Contains(a, "=") {
+				continue
+			}
+			name := strings.TrimLeft(a, "-")
+			if !boolFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
+// verifyManualCallbackState enforces OAuth CSRF state matching whenever a pasted
+// manual callback looks like a URL or query string.
+func verifyManualCallbackState(rawInput, expectedState string) error {
+	trimmed := strings.TrimSpace(rawInput)
+	if trimmed == "" || expectedState == "" {
+		return nil
+	}
+	looksLikeURL := strings.Contains(trimmed, "://") || strings.Contains(trimmed, "?") || strings.Contains(trimmed, "&code=") || strings.HasPrefix(trimmed, "code=")
+	if !looksLikeURL {
+		return nil
+	}
+	parseTarget := trimmed
+	if !strings.Contains(parseTarget, "://") && !strings.Contains(parseTarget, "?") {
+		parseTarget = "https://localhost/callback?" + parseTarget
+	}
+	u, err := url.Parse(parseTarget)
+	if err != nil {
+		return fmt.Errorf("invalid oauth callback URL: %w", err)
+	}
+	gotState := strings.TrimSpace(u.Query().Get("state"))
+	if gotState == "" {
+		return fmt.Errorf("oauth state missing: 回调链接缺少 state 参数，请粘贴完整回调 URL 或重新发起授权")
+	}
+	if subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1 {
+		return fmt.Errorf("oauth state mismatch: 回调链接与本次授权请求不匹配，请重新发起授权")
+	}
+	return nil
 }

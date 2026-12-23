@@ -1016,12 +1016,17 @@ func TestLiveBenchmarkPriceUsesSWRWithoutBlockingBootstrap(t *testing.T) {
 	svc := NewService(cfgMgr, nil, clock, nil, nil, nil)
 	t.Cleanup(svc.Close)
 
-	sess := clock.EffectiveSession(time.Now())
-	if sess != "pre" && sess != "regular" && sess != "post" && sess != "overnight" {
-		t.Skip("outside active session; liveBenchmarkPrice intentionally skips closed/holiday sessions")
+	// Deterministic Wednesday 11:00 ET regular session (never skips on weekends/holidays)
+	nyLoc := domain.LoadTimezoneCached("America/New_York")
+	fixedNow := time.Date(2026, 6, 17, 11, 0, 0, 0, nyLoc)
+	svc.nowFunc = func() time.Time { return fixedNow }
+
+	sess := clock.EffectiveSession(fixedNow)
+	if sess != "regular" {
+		t.Fatalf("expected regular session at %v, got %q", fixedNow, sess)
 	}
 	stalePx := domain.D(601.25)
-	staleAt := time.Now().UTC().Add(-2 * time.Minute)
+	staleAt := fixedNow.UTC().Add(-2 * time.Minute)
 	svc.mu.Lock()
 	svc.benchLiveQuotes["SPY"] = domain.Quote{
 		Symbol:    "SPY",

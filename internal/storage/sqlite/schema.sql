@@ -1,4 +1,4 @@
--- Folio Workstation Normalized Relational Schema (v10)
+-- Folio Workstation Normalized Relational Schema (v11)
 -- 28 dedicated physical tables: Multi-broker (Schwab + IBKR), HIFO tax-lot ledger, margin & benchmark cache, cloud workspace layouts, multi-channel alerts, TOTP MFA, persistent daily K-line cache, and revocable read-only AI access tokens.
 
 PRAGMA foreign_keys = ON;
@@ -393,11 +393,19 @@ CREATE TABLE IF NOT EXISTS kline_daily_cache (
     PRIMARY KEY(symbol, bar_ts)
 );
 
--- v9/v10 Indexes: speed up housekeeping eviction, quote pruning, account-label ledger lookups & cash_ledger pruning
+-- v9/v10/v11 Indexes: speed up housekeeping eviction, quote pruning, account-label/date ledger lookups, active order guardrails & cash_ledger pruning
 CREATE INDEX IF NOT EXISTS idx_kline_daily_cache_sym_upd ON kline_daily_cache(symbol, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_cash_ledger_flow_id ON cash_ledger(flow_type, id DESC);
 CREATE INDEX IF NOT EXISTS idx_quotes_as_of ON quotes(as_of) WHERE as_of <> '';
 CREATE INDEX IF NOT EXISTS idx_broker_tx_acct_label ON broker_transactions(account_label, tx_time DESC);
+CREATE INDEX IF NOT EXISTS idx_broker_tx_trade_date ON broker_transactions(trade_date DESC);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_active ON trade_orders(mode, account_id, entered_at DESC)
+    WHERE status IN (
+        'NEW', 'ACCEPTED', 'WORKING', 'QUEUED', 'PENDING_ACTIVATION',
+        'PENDING_REPLACE', 'PENDING_CANCEL', 'AWAITING_PARENT_ORDER',
+        'AWAITING_CONDITION', 'AWAITING_STOP_CONDITION', 'AWAITING_MANUAL_REVIEW',
+        'AWAITING_UR_OUT', 'PENDING_SUBMIT', 'SUBMIT_UNKNOWN', 'PARTIALLY_FILLED'
+    );
 
 -- v6 Table: Revocable Read-Only AI Access Tokens (for MCP & /api/ai/v1/*)
 

@@ -337,7 +337,7 @@ html[data-font-scale="lg"] { font-size: 17px; }
     --ws-table-px: 0.45rem;
   }
 
-  body:has([data-testid="app-update-banner"]) {
+  html[data-update-banner="1"] {
     --update-banner-offset: 64px;
   }
 
@@ -390,8 +390,12 @@ html[data-theme="dark"][data-updown="cn"] {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
-    text-rendering: optimizeLegibility;
     min-height: 100%;
+  }
+
+  h1,
+  .editorial-display {
+    text-rendering: optimizeLegibility;
   }
 
   h1 {
@@ -684,11 +688,16 @@ html[data-theme="dark"][data-updown="cn"] {
   }
 
   .glass-dock {
-    background-color: color-mix(in srgb, var(--surface-raised) 95%, transparent);
-    backdrop-filter: saturate(160%) blur(20px);
-    -webkit-backdrop-filter: saturate(160%) blur(20px);
+    background-color: var(--surface-raised);
     border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-popover);
+  }
+  @media (min-width: 768px) {
+    .glass-dock {
+      background-color: color-mix(in srgb, var(--surface-raised) 95%, transparent);
+      backdrop-filter: saturate(160%) blur(20px);
+      -webkit-backdrop-filter: saturate(160%) blur(20px);
+    }
   }
 
   .popover-surface {

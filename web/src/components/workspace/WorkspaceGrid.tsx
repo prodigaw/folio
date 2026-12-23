@@ -706,30 +706,70 @@ const WidgetFrame: React.FC<{
         </div>
       )}
 
-      {/* Live Drag-to-Resize Handles (Edit Mode Only) */}
+      {/* Live Drag-to-Resize Handles (Edit Mode Only — mouse/touch + keyboard accessible) */}
       {editMode && !widget.collapsed && (
         <>
           {minSpan < 12 && (
             <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={`调整 ${displayName} 列宽（当前 ${activeSpan}/12 列）`}
+              aria-valuemin={minSpan}
+              aria-valuemax={12}
+              aria-valuenow={activeSpan}
+              tabIndex={0}
               onPointerDown={startHorizontalResize}
-              title="左右拖拽调整组件列宽"
-              className="hidden lg:flex absolute top-14 bottom-4 -right-2 w-4 items-center justify-center cursor-ew-resize group z-10"
+              onKeyDown={(e) => {
+                const validSpans = ALL_SPANS.filter((s) => s >= minSpan);
+                const curIdx = Math.max(0, validSpans.indexOf(activeSpan));
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  const next = validSpans[Math.min(validSpans.length - 1, curIdx + 1)];
+                  if (next !== widget.span) onUpdate({ span: next });
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  const prev = validSpans[Math.max(0, curIdx - 1)];
+                  if (prev !== widget.span) onUpdate({ span: prev });
+                }
+              }}
+              title="左右拖拽或按方向键调整组件列宽"
+              className="hidden lg:flex absolute top-14 bottom-4 -right-2 w-4 items-center justify-center cursor-ew-resize group z-10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
             >
               <span
-                className="h-12 w-1.5 rounded-full opacity-45 group-hover:opacity-100 transition-opacity"
+                className="h-12 w-1.5 rounded-full opacity-45 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
                 style={{ backgroundColor: 'var(--accent)' }}
               />
             </div>
           )}
 
           <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={`调整 ${displayName} 高度（双击或按 Home 恢复自动高度）`}
+            aria-valuemin={180}
+            aria-valuemax={960}
+            aria-valuenow={activeHeight ?? 0}
+            tabIndex={0}
             onPointerDown={startVerticalResize}
             onDoubleClick={() => onUpdate({ customHeight: null })}
-            title="上下拖拽调整组件高度（双击恢复自动高度）"
-            className="mt-1 flex h-3.5 w-full items-center justify-center cursor-ns-resize group"
+            onKeyDown={(e) => {
+              const curH = activeHeight ?? Math.round(frameRef.current?.getBoundingClientRect().height || 320);
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                onUpdate({ customHeight: Math.min(960, Math.round((curH + 32) / 8) * 8) });
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                onUpdate({ customHeight: Math.max(180, Math.round((curH - 32) / 8) * 8) });
+              } else if (e.key === 'Home' || e.key === 'Backspace' || e.key === 'Delete') {
+                e.preventDefault();
+                onUpdate({ customHeight: null });
+              }
+            }}
+            title="上下拖拽或按方向键调整组件高度（双击恢复自动高度）"
+            className="mt-1 flex h-3.5 w-full items-center justify-center cursor-ns-resize group focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
           >
             <span
-              className="h-1.5 w-16 rounded-full opacity-45 group-hover:opacity-100 transition-opacity"
+              className="h-1.5 w-16 rounded-full opacity-45 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
               style={{ backgroundColor: 'var(--accent)' }}
             />
           </div>

@@ -11,7 +11,7 @@
 // - Static brand icons: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.27';
+const SHELL_CACHE = 'folio-shell-v4.29';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
 const ICON_PATHS = new Set([
@@ -112,7 +112,11 @@ function isValidHtmlResponse(res) {
 async function revalidateShell(req, previousHtmlPromise, preloadPromise, waitUntil) {
   try {
     const reqUrl = new URL(req.url);
-    const isLegacyRedirect = reqUrl.pathname === '/me' || reqUrl.pathname === '/m' || reqUrl.pathname === '/m/';
+    const isLegacyRedirect =
+      reqUrl.pathname === '/me' ||
+      reqUrl.pathname === '/me/' ||
+      reqUrl.pathname === '/m' ||
+      reqUrl.pathname === '/m/';
 
     let netRes = null;
     if (preloadPromise) {
@@ -221,25 +225,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-First with background refresh for lightweight PWA brand icons
+  // Cache-First for versioned PWA brand icons (cache busts on SHELL_CACHE version bump or ?v= query)
   if (ICON_PATHS.has(url.pathname)) {
+    const iconCacheKey = url.pathname + url.search;
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
-        const hit = await cache.match(url.pathname);
-        const bgFetch = fetch(req)
-          .then(async (res) => {
-            if (res && res.status === 200 && resTypeOk(res)) {
-              await cache.put(url.pathname, res.clone());
-            }
-            return res;
-          })
-          .catch(() => null);
+        const hit = (await cache.match(iconCacheKey)) || (await cache.match(url.pathname));
         if (hit) {
-          event.waitUntil(bgFetch);
           return hit;
         }
-        const net = await bgFetch;
-        return net || new Response('', { status: 404 });
+        try {
+          const res = await fetch(req);
+          if (res && res.status === 200 && resTypeOk(res)) {
+            event.waitUntil(cache.put(iconCacheKey, res.clone()));
+          }
+          return res;
+        } catch {
+          return new Response('', { status: 404 });
+        }
       })
     );
     return;

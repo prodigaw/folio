@@ -401,7 +401,7 @@ describe('Meridian Private Bank UI upgrades', () => {
     );
 
     expect(screen.getByRole('tab', { name: '税损收割' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('tax-harvest-panel')).toBeInTheDocument();
+    expect(await screen.findByTestId('tax-harvest-panel')).toBeInTheDocument();
     expect((screen.getByLabelText('短期税率') as HTMLInputElement).value).toBe('20');
     expect((screen.getByLabelText('长期税率') as HTMLInputElement).value).toBe('20');
     expect(await screen.findByText('已确认：暂无需要收割的浮亏税批')).toBeInTheDocument();

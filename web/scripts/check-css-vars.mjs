@@ -55,7 +55,7 @@ for (const cssFile of styleFiles) {
   for (const match of strippedCss.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
     allDefined.add(match[1]);
   }
-  for (const cnMatch of strippedCss.matchAll(/html(?:\[data-theme="dark"\])?\[data-updown="cn"\]\s*\{([^}]*)\}/g)) {
+  for (const cnMatch of strippedCss.matchAll(/[^\n{}]*\[data-updown="cn"\][^\n{}]*\{([^}]*)\}/g)) {
     for (const propMatch of cnMatch[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
       if (!propMatch[1].startsWith('--market-')) {
         cnRuleViolations.push(`${path.basename(cssFile)}: ${propMatch[1]}`);
@@ -67,7 +67,8 @@ for (const cssFile of styleFiles) {
 const missing = new Map();
 const missingInRoot = new Map();
 const hardcodedMarketClasses = [];
-const TW_MARKET_RE = /\b(?:text|bg|border|ring)-(?:red|green|emerald|rose|lime)-[1-9]00\b/g;
+const TW_MARKET_RE =
+  /\b(?:text|bg|border|ring|from|to|via|fill|stroke|outline|decoration|shadow|divide)-(?:red|green|emerald|rose|lime)-(?:50|[1-9]00|950)\b/g;
 
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

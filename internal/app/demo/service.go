@@ -519,7 +519,7 @@ func (s *Service) PortfolioSummary(ctx context.Context) domain.PortfolioSummary 
 	s.mu.Lock()
 	qAt := s.quoteCacheAt
 	if s.pfCacheValid && s.pfCacheDay == dayKey && s.pfCacheQuote.Equal(qAt) && !qAt.IsZero() {
-		cached := s.pfCache
+		cached := cloneDemoPortfolioSummary(s.pfCache)
 		s.mu.Unlock()
 		return cached
 	}
@@ -557,7 +557,7 @@ func (s *Service) PortfolioSummary(ctx context.Context) domain.PortfolioSummary 
 	if !qAt.IsZero() {
 		s.mu.Lock()
 		if s.quoteCacheAt.Equal(qAt) {
-			s.pfCache = pf
+			s.pfCache = cloneDemoPortfolioSummary(pf)
 			s.pfCacheQuote = qAt
 			s.pfCacheDay = dayKey
 			s.pfCacheValid = true
@@ -565,6 +565,23 @@ func (s *Service) PortfolioSummary(ctx context.Context) domain.PortfolioSummary 
 		s.mu.Unlock()
 	}
 	return pf
+}
+
+func cloneDemoPortfolioSummary(pf domain.PortfolioSummary) domain.PortfolioSummary {
+	out := pf
+	if pf.Positions != nil {
+		out.Positions = make([]domain.AggregatedPosition, len(pf.Positions))
+		copy(out.Positions, pf.Positions)
+	}
+	if pf.Accounts != nil {
+		out.Accounts = make([]string, len(pf.Accounts))
+		copy(out.Accounts, pf.Accounts)
+	}
+	if pf.AccountDetails != nil {
+		out.AccountDetails = make([]domain.AccountSummary, len(pf.AccountDetails))
+		copy(out.AccountDetails, pf.AccountDetails)
+	}
+	return out
 }
 
 // EquityCurve generates a realistic historical curve anchored at today's demo TotalAssets

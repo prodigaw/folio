@@ -227,7 +227,11 @@ func (s *Service) RadarFeed(ctx context.Context, summary domain.PortfolioSummary
 				}
 				if qs, err := s.schwabCli.GetMarketQuotes(callCtx, bellSyms); err == nil && len(qs) > 0 {
 					upstreamSucceeded++
-					supp := buildSPXQuoteSupplement(qs, bellNames)
+					sess := domain.NewMarketClock().EffectiveSession(time.Now())
+					if s.clock != nil {
+						sess = s.clock.EffectiveSession(time.Now())
+					}
+					supp := buildSPXQuoteSupplementForSession(qs, bellNames, sess)
 					if len(supp) > 0 {
 						gainers, losers = partitionSPXMovers(gainers, losers, supp)
 						note = "Schwab S&P 500 实时广度（盘前/盘后含核心权重股补充）"

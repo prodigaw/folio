@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Banknote } from 'lucide-react';
 import type { AggregatedPosition } from '../../types/api';
 import { fmtCompactMoney, fmtMoney } from '../../utils/format';
@@ -11,6 +11,19 @@ export const DividendBarChart: React.FC<{
   loading?: boolean;
 }> = React.memo(({ positions, privacy, height, loading = false }) => {
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const positionsRef = useRef(positions);
+  positionsRef.current = positions;
+
+  // Key aggregation on dividend-relevant fields only so live SSE price ticks never recompute 12-month cashflow.
+  const dividendSignature = positions
+    .map((p) => {
+      const hist = p.fund?.div_history;
+      if (!hist || hist.length === 0) return '';
+      const last = hist[hist.length - 1];
+      return `${p.symbol}:${p.quantity}:${hist.length}:${last?.pay || last?.ex || ''}:${last?.ps ?? 0}`;
+    })
+    .filter(Boolean)
+    .join('|');
 
   const { months, maxVal, avgVal, sumVal, peakMonth } = useMemo(() => {
     const now = new Date();
@@ -25,7 +38,7 @@ export const DividendBarChart: React.FC<{
       map.set(key, 0);
     }
 
-    for (const p of positions) {
+    for (const p of positionsRef.current) {
       const hist = p.fund?.div_history ?? [];
       for (const h of hist) {
         const m = (h.pay || h.ex || '').slice(0, 7);
@@ -46,7 +59,8 @@ export const DividendBarChart: React.FC<{
     const mx = peakVal > 0 ? peakVal : 1;
     const sum = list.reduce((a, b) => a + b.total, 0);
     return { months: list, maxVal: mx, avgVal: sum / 12, sumVal: sum, peakMonth: peak };
-  }, [positions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dividendSignature]);
 
   const avgPct = sumVal > 0 ? Math.min(100, (avgVal / maxVal) * 100) : 0;
   const inspected = months.find((m) => m.key === activeKey) ?? null;

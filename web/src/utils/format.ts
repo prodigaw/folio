@@ -133,6 +133,17 @@ export function fmtDate(iso?: string): string {
   return new Date(t).toISOString().slice(0, 10);
 }
 
+export function resolveTimezoneLabel(timezone: string): string {
+  const tz = timezone.trim();
+  if (!tz || tz === 'Asia/Shanghai' || tz === 'Asia/Hong_Kong' || tz === 'Asia/Chongqing') {
+    return '北京时间 (UTC+8)';
+  }
+  if (tz === 'America/New_York' || tz === 'US/Eastern') {
+    return '美东时间 (ET)';
+  }
+  return tz;
+}
+
 export function fmtDateTime(iso?: string | null, timeZone?: string): string {
   const raw = iso?.trim();
   if (!raw) return '—';

@@ -113,33 +113,6 @@ export const StatTile: React.FC<{
   </div>
 );
 
-// --- Unified KPI Metric Card ---
-export const MetricCard: React.FC<{
-  label: React.ReactNode;
-  value: React.ReactNode;
-  sub?: React.ReactNode;
-  hero?: boolean;
-  surface?: 'card' | 'subtle';
-  tone?: 'neutral' | 'market-up' | 'market-down' | 'status-success' | 'status-warning' | 'status-danger' | 'accent';
-  className?: string;
-}> = ({ label, value, sub, hero = false, surface = 'card', tone = 'neutral', className = '' }) => {
-  const colorMap: Record<string, string> = {
-    neutral: 'var(--text)',
-    'market-up': 'var(--market-up)',
-    'market-down': 'var(--market-down)',
-    'status-success': 'var(--status-success)',
-    'status-warning': 'var(--status-warning)',
-    'status-danger': 'var(--status-danger)',
-    accent: 'var(--accent)',
-  };
-  const surfaceCls = hero ? 'hero-surface' : surface === 'subtle' ? 'subtle-surface rounded-2xl' : 'card-surface';
-  return (
-    <div className={`${surfaceCls} p-4 ${className}`}>
-      <StatTile label={label} value={value} hint={sub} valueColor={colorMap[tone] ?? 'var(--text)'} size="lg" />
-    </div>
-  );
-};
-
 // --- Section header (for groups inside a page) ---
 export const SectionHeader: React.FC<{
   title: string;

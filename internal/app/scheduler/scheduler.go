@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -459,16 +460,37 @@ func (s *Scheduler) runAlertsEval(ctx context.Context) error {
 	if s.alertSvc == nil {
 		return nil
 	}
+	var ruleSyms []string
 	if s.store != nil {
-		if has, err := s.store.HasEnabledAlertRules(ctx); err == nil && !has {
-			return nil
+		rules, rErr := s.store.ListAlertRules(ctx)
+		if rErr == nil {
+			enabledCount := 0
+			for _, r := range rules {
+				if !r.Enabled {
+					continue
+				}
+				enabledCount++
+				if sym := strings.ToUpper(strings.TrimSpace(r.Symbol)); sym != "" {
+					ruleSyms = append(ruleSyms, sym)
+				}
+			}
+			if enabledCount == 0 {
+				return nil
+			}
 		}
 	}
 	pf, err := s.engine.PortfolioSummaryLite(ctx)
 	if err != nil {
 		return err
 	}
-	qMap, _ := s.store.GetQuotesLite(ctx)
+	syms := make([]string, 0, len(pf.Positions)+len(ruleSyms))
+	for _, p := range pf.Positions {
+		if p.Symbol != "" {
+			syms = append(syms, p.Symbol)
+		}
+	}
+	syms = append(syms, ruleSyms...)
+	qMap, _ := s.store.GetQuotesBySymbols(ctx, syms, false)
 	margins, _ := s.store.ListMarginSnapshots(ctx)
 	_, err = s.alertSvc.Evaluate(ctx, pf, qMap, margins)
 	return err

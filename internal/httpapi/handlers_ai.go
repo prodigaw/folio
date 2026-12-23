@@ -414,8 +414,8 @@ func aiEndpointCatalog() []aiEndpointSpec {
 			Params: []aiParamSpec{
 				{Name: "method", In: "query", Type: "string", Default: "hifo", Enum: []string{"hifo", "fifo", "avg"}, Description: "成本法口径（默认 hifo）"},
 				{Name: "symbol", In: "query", Type: "string", Description: "可选：按股票代码筛选"},
-				{Name: "short_term_rate_pct", In: "query", Type: "number", Default: "35", Description: "可选：短期税率估算百分比"},
-				{Name: "long_term_rate_pct", In: "query", Type: "number", Default: "15", Description: "可选：长期税率估算百分比"},
+				{Name: "short_term_rate_pct", In: "query", Type: "number", Default: "20", Description: "可选：短期税率估算百分比（默认 CN NRA 20%）"},
+				{Name: "long_term_rate_pct", In: "query", Type: "number", Default: "20", Description: "可选：长期税率估算百分比（默认 CN NRA 20%）"},
 			},
 		},
 		{
@@ -668,22 +668,27 @@ func (s *Server) handleAISnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeLots := parseQueryBool(r, "include_tax_lots")
-	if wantsMarkdown(r) {
-		data, err := s.mcpFullPortfolioSnapshotMode(r.Context(), includeLots, false)
-		if err != nil {
-			slog.Error("ai snapshot failed", "err", err)
-			WriteError(w, http.StatusInternalServerError, "ai_snapshot_error", "获取组合快照失败")
-			return
-		}
-		writeMarkdownResponse(w, renderSnapshotMarkdown(data, false))
-		return
-	}
 	var ver int64
 	if s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
+	ttl := s.aiCacheTTL(10*time.Second, 30*time.Second)
+	if wantsMarkdown(r) {
+		cacheKey := fmt.Sprintf("ai-snap:md:%v", includeLots)
+		s.writeServerCachedMarkdownEndpointVersioned(w, r, cacheKey, ttl, ver, true, func(ctx context.Context) (string, error) {
+			data, err := s.mcpFullPortfolioSnapshotMode(ctx, includeLots, false)
+			if err != nil {
+				return "", err
+			}
+			return renderSnapshotMarkdown(data, false), nil
+		}, func(err error) {
+			slog.Error("ai snapshot failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_snapshot_error", "获取组合快照失败")
+		})
+		return
+	}
 	cacheKey := fmt.Sprintf("ai-snap:%v", includeLots)
-	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(10*time.Second, 30*time.Second), ver, true, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, true, func(ctx context.Context) (any, error) {
 		return s.mcpFullPortfolioSnapshotMode(ctx, includeLots, false)
 	}, func(err error) {
 		slog.Error("ai snapshot failed", "err", err)
@@ -695,21 +700,25 @@ func (s *Server) handleAISummary(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeReadOnlyAI(w, r, false) {
 		return
 	}
-	if wantsMarkdown(r) {
-		data, err := s.mcpTodayAssetSummaryMode(r.Context(), false)
-		if err != nil {
-			slog.Error("ai summary failed", "err", err)
-			WriteError(w, http.StatusInternalServerError, "ai_summary_error", "获取今日资产总览失败")
-			return
-		}
-		writeMarkdownResponse(w, renderSummaryMarkdown(data))
-		return
-	}
 	var ver int64
 	if s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
-	s.writeServerCachedNoStoreEndpointVersioned(w, r, "ai-summary", s.aiCacheTTL(10*time.Second, 30*time.Second), ver, true, func(ctx context.Context) (any, error) {
+	ttl := s.aiCacheTTL(10*time.Second, 30*time.Second)
+	if wantsMarkdown(r) {
+		s.writeServerCachedMarkdownEndpointVersioned(w, r, "ai-summary:md", ttl, ver, true, func(ctx context.Context) (string, error) {
+			data, err := s.mcpTodayAssetSummaryMode(ctx, false)
+			if err != nil {
+				return "", err
+			}
+			return renderSummaryMarkdown(data), nil
+		}, func(err error) {
+			slog.Error("ai summary failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_summary_error", "获取今日资产总览失败")
+		})
+		return
+	}
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, "ai-summary", ttl, ver, true, func(ctx context.Context) (any, error) {
 		return s.mcpTodayAssetSummaryMode(ctx, false)
 	}, func(err error) {
 		slog.Error("ai summary failed", "err", err)
@@ -731,22 +740,27 @@ func (s *Server) handleAIHoldings(w http.ResponseWriter, r *http.Request) {
 	}
 	includeLots := parseQueryBool(r, "include_tax_lots")
 
-	if wantsMarkdown(r) {
-		data, err := s.mcpHoldingsMode(r.Context(), sym, brk, sortBy, limit, includeLots, false)
-		if err != nil {
-			slog.Error("ai holdings failed", "err", err)
-			WriteError(w, http.StatusInternalServerError, "ai_holdings_error", "获取持仓明细失败")
-			return
-		}
-		writeMarkdownResponse(w, renderHoldingsMarkdown(data))
-		return
-	}
 	var ver int64
 	if s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
+	ttl := s.aiCacheTTL(10*time.Second, 30*time.Second)
+	if wantsMarkdown(r) {
+		cacheKey := fmt.Sprintf("ai-hold:md:%s:%s:%s:%d:%v", sym, brk, sortBy, limit, includeLots)
+		s.writeServerCachedMarkdownEndpointVersioned(w, r, cacheKey, ttl, ver, true, func(ctx context.Context) (string, error) {
+			data, err := s.mcpHoldingsMode(ctx, sym, brk, sortBy, limit, includeLots, false)
+			if err != nil {
+				return "", err
+			}
+			return renderHoldingsMarkdown(data), nil
+		}, func(err error) {
+			slog.Error("ai holdings failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_holdings_error", "获取持仓明细失败")
+		})
+		return
+	}
 	cacheKey := fmt.Sprintf("ai-hold:%s:%s:%s:%d:%v", sym, brk, sortBy, limit, includeLots)
-	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(10*time.Second, 30*time.Second), ver, true, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, true, func(ctx context.Context) (any, error) {
 		return s.mcpHoldingsMode(ctx, sym, brk, sortBy, limit, includeLots, false)
 	}, func(err error) {
 		slog.Error("ai holdings failed", "err", err)
@@ -758,21 +772,25 @@ func (s *Server) handleAIBriefing(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeReadOnlyAI(w, r, false) {
 		return
 	}
-	if wantsMarkdown(r) {
-		brief, err := s.labSvc.Briefing(r.Context(), false, "", false)
-		if err != nil {
-			slog.Error("ai briefing failed", "err", err)
-			WriteError(w, http.StatusInternalServerError, "ai_briefing_error", "生成组合简报失败")
-			return
-		}
-		writeMarkdownResponse(w, renderBriefingMarkdown(brief))
-		return
-	}
 	var ver int64
 	if s.engine != nil {
 		ver = s.engine.CacheVersion()
 	}
-	s.writeServerCachedNoStoreEndpointVersioned(w, r, "ai-briefing", s.aiCacheTTL(15*time.Second, 60*time.Second), ver, true, func(ctx context.Context) (any, error) {
+	ttl := s.aiCacheTTL(15*time.Second, 60*time.Second)
+	if wantsMarkdown(r) {
+		s.writeServerCachedMarkdownEndpointVersioned(w, r, "ai-briefing:md", ttl, ver, true, func(ctx context.Context) (string, error) {
+			brief, err := s.labSvc.Briefing(ctx, false, "", false)
+			if err != nil {
+				return "", err
+			}
+			return renderBriefingMarkdown(brief), nil
+		}, func(err error) {
+			slog.Error("ai briefing failed", "err", err)
+			WriteError(w, http.StatusInternalServerError, "ai_briefing_error", "生成组合简报失败")
+		})
+		return
+	}
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, "ai-briefing", ttl, ver, true, func(ctx context.Context) (any, error) {
 		return s.labSvc.Briefing(ctx, false, "", false)
 	}, func(err error) {
 		slog.Error("ai briefing failed", "err", err)
@@ -806,18 +824,26 @@ func (s *Server) handleAIResearch(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeReadOnlyAI(w, r, false) {
 		return
 	}
-	symbol := strings.TrimSpace(r.PathValue("symbol"))
-	data, err := s.mcpSymbolResearchMode(r.Context(), symbol, false)
+	sym, err := domain.ValidateSymbol(strings.TrimSpace(r.PathValue("symbol")))
 	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
+		return
+	}
+	var ver int64
+	if s.engine != nil {
+		ver = s.engine.CacheVersion()
+	}
+	cacheKey := fmt.Sprintf("ai-res:%s", sym)
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, s.aiCacheTTL(15*time.Second, 60*time.Second), ver, true, func(ctx context.Context) (any, error) {
+		return s.mcpSymbolResearchMode(ctx, sym, false)
+	}, func(err error) {
 		if strings.Contains(err.Error(), "invalid US ticker") {
 			WriteError(w, http.StatusBadRequest, "invalid_symbol", err.Error())
 			return
 		}
-		slog.Error("ai research failed", "symbol", symbol, "err", err)
+		slog.Error("ai research failed", "symbol", sym, "err", err)
 		WriteError(w, http.StatusBadGateway, "ai_research_error", "获取个股投研数据失败")
-		return
-	}
-	WriteOK(w, http.StatusOK, data)
+	})
 }
 
 func (s *Server) handleAITaxLots(w http.ResponseWriter, r *http.Request) {

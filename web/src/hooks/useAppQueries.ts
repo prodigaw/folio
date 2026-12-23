@@ -1,9 +1,9 @@
 import { useCallback } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api, clearBootPrefetches, type BootstrapResponse } from '../api/client';
-import { usePreferences } from '../context/PreferencesContext';
+import { getQueryPrefs } from '../context/PreferencesContext';
 import { aggregateKlineBars, clearCachedKlines, readCachedKlines, writeCachedKlines } from '../utils/klineCache';
-import { clearSparklineMemoryCache } from '../utils/sessionCleanup';
+import { clearSparklineMemoryCache, LOGO_CACHE_NAME } from '../utils/sessionCleanup';
 import {
   ACTIVE_ORDER_STATUSES,
   type CostBasisMethod,
@@ -346,7 +346,7 @@ export function clearCachedState() {
   clearSparklineMemoryCache();
   clearBootPrefetches();
   if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
-    void caches.delete('folio-logos-v1').catch(() => {});
+    void caches.delete(LOGO_CACHE_NAME).catch(() => {});
   }
   try {
     window.FolioApp?.clearBootstrapSnapshot?.();
@@ -401,16 +401,19 @@ function mergeSlimState(
 
 export function useBootstrapQuery(enabled = true) {
   const qc = useQueryClient();
-  const { curveRange, benchmark } = usePreferences();
-  const effectiveBench = benchmark || 'SPY';
   return useQuery<BootstrapResponse>({
     queryKey: ['bootstrap'],
     enabled,
     staleTime: 30_000,
     retry: (failureCount) =>
       typeof navigator !== 'undefined' && navigator.onLine === false ? false : failureCount < 1,
-    placeholderData: () => readCachedBootstrap(curveRange, effectiveBench),
+    placeholderData: () => {
+      const { curveRange, benchmark } = getQueryPrefs();
+      return readCachedBootstrap(curveRange, benchmark || 'SPY');
+    },
     queryFn: async ({ signal }) => {
+      const { curveRange, benchmark } = getQueryPrefs();
+      const effectiveBench = benchmark || 'SPY';
       const prevSession = qc.getQueryData<SessionInfo>(['session']);
       const prevMode = prevSession?.mode ?? lastBootstrapMode;
       const storedIsDemo = readStoredSnapshot(false) ? false : readStoredSnapshot(true) ? true : null;
@@ -471,7 +474,6 @@ export function useSessionQuery(enabled = true) {
 
 export function useStateQuery(enabled = true, isDemo = false, sseConnected = false) {
   const qc = useQueryClient();
-  const { refreshSec } = usePreferences();
   const stateKey = ['state', isDemo ? 'demo' : 'live'] as const;
   return useQuery<StateResponse>({
     queryKey: stateKey,
@@ -499,6 +501,7 @@ export function useStateQuery(enabled = true, isDemo = false, sseConnected = fal
     retry: (failureCount, error) =>
       error instanceof Error && error.message === 'SESSION_MODE_MISMATCH' ? false : failureCount < 1,
     refetchInterval: (query) => {
+      const { refreshSec } = getQueryPrefs();
       if (query.state.errorUpdateCount > 0) {
         return Math.min(refreshSec * 1000 * Math.pow(2, query.state.errorUpdateCount), 120_000);
       }

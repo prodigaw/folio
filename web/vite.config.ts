@@ -1,9 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { defineConfig, type Plugin } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+
+const gzipAsync = promisify(zlib.gzip);
+const brotliCompressAsync = promisify(zlib.brotliCompress);
 
 function precompressStaticAssets(): Plugin {
   const exts = new Set(['.js', '.css', '.svg', '.json', '.webmanifest', '.html']);
@@ -14,7 +18,8 @@ function precompressStaticAssets(): Plugin {
     configResolved(cfg) {
       outDir = path.resolve(cfg.root, cfg.build.outDir);
     },
-    closeBundle() {
+    async closeBundle() {
+      const files: string[] = [];
       const walk = (dir: string) => {
         if (!fs.existsSync(dir)) return;
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -25,24 +30,33 @@ function precompressStaticAssets(): Plugin {
             continue;
           }
           if (!exts.has(path.extname(entry.name).toLowerCase())) continue;
-          const raw = fs.readFileSync(full);
-          if (raw.length < 512) continue;
-          const gz = zlib.gzipSync(raw, { level: zlib.constants.Z_BEST_COMPRESSION });
-          if (gz.length < raw.length) {
-            fs.writeFileSync(`${full}.gz`, gz);
-          }
-          const br = zlib.brotliCompressSync(raw, {
-            params: {
-              [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
-              [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
-            },
-          });
-          if (br.length < raw.length) {
-            fs.writeFileSync(`${full}.br`, br);
-          }
+          files.push(full);
         }
       };
       walk(outDir);
+      await Promise.all(
+        files.map(async (full) => {
+          const raw = await fs.promises.readFile(full);
+          if (raw.length < 512) return;
+          const [gz, br] = await Promise.all([
+            gzipAsync(raw, { level: zlib.constants.Z_BEST_COMPRESSION }),
+            brotliCompressAsync(raw, {
+              params: {
+                [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+                [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+              },
+            }),
+          ]);
+          const writes: Promise<void>[] = [];
+          if (gz.length < raw.length) {
+            writes.push(fs.promises.writeFile(`${full}.gz`, gz));
+          }
+          if (br.length < raw.length) {
+            writes.push(fs.promises.writeFile(`${full}.br`, br));
+          }
+          await Promise.all(writes);
+        })
+      );
     },
   };
 }
@@ -64,6 +78,14 @@ export default defineConfig({
         target: 'http://127.0.0.1:8787',
         changeOrigin: true,
       },
+      '/llms.txt': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
+      '/.well-known': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
     },
   },
   build: {
@@ -73,12 +95,12 @@ export default defineConfig({
     manifest: true,
     rollupOptions: {
       output: {
+        experimentalMinChunkSize: 3000,
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
           const norm = id.replace(/\\/g, '/');
           if (norm.includes('/node_modules/klinecharts/')) return 'charts';
           if (norm.includes('/node_modules/qrcode/')) return 'qrcode';
-          if (norm.includes('/node_modules/lucide-react/')) return 'icons';
           if (
             norm.includes('/node_modules/react/') ||
             norm.includes('/node_modules/react-dom/') ||

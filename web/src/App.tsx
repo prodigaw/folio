@@ -26,7 +26,7 @@ import { BrandMark } from './components/ui/BrandMark';
 import { ConfirmDialogHost, ToastHost } from './components/ui/Primitives';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { clearLogoMemoryCache } from './components/ui/TickerBadge';
-import { clearPersistedDrawings } from './utils/sessionCleanup';
+import { clearPersistedDrawings, LOGO_CACHE_NAME } from './utils/sessionCleanup';
 import {
   isConstrainedNetwork,
   loadAiConnectPage,
@@ -108,6 +108,17 @@ export const App: React.FC = () => {
       window.removeEventListener('folio:native-navigate', onNativeNav);
     };
   }, [location.pathname, navigate]);
+
+  useEffect(() => {
+    if (updateAvailable) {
+      document.documentElement.setAttribute('data-update-banner', '1');
+    } else {
+      document.documentElement.removeAttribute('data-update-banner');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-update-banner');
+    };
+  }, [updateAvailable]);
 
   const appReadyNotifiedRef = useRef(false);
   useEffect(() => {
@@ -234,7 +245,7 @@ export const App: React.FC = () => {
     clearPersistedDrawings();
     setAccountScope('ALL');
     if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
-      void caches.delete('folio-logos-v1').catch(() => {});
+      void caches.delete(LOGO_CACHE_NAME).catch(() => {});
     }
   }, [setAccountScope]);
 
@@ -678,49 +689,55 @@ export const App: React.FC = () => {
         </ErrorBoundary>
       </WorkstationShell>
 
-      <Suspense fallback={null}>
-        {paletteOpen && (
-          <CommandPalette
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            positions={positions}
-            isDemo={isDemo}
-            canTrade={canTrade}
-            isCsvMode={isCsvMode}
-            onSync={handleSyncFull}
-            onExportCsv={handleExportCsv}
-            onOpenImportCsv={handleOpenImportCsv}
-            onOpenTrade={handleOpenTrade}
-          />
-        )}
+      <ErrorBoundary
+        compact
+        title="工作台弹窗"
+        resetKeys={[paletteOpen, importOpen, tradeOpen, globalPeekSymbol, editMode]}
+      >
+        <Suspense fallback={null}>
+          {paletteOpen && (
+            <CommandPalette
+              open={paletteOpen}
+              onClose={() => setPaletteOpen(false)}
+              positions={positions}
+              isDemo={isDemo}
+              canTrade={canTrade}
+              isCsvMode={isCsvMode}
+              onSync={handleSyncFull}
+              onExportCsv={handleExportCsv}
+              onOpenImportCsv={handleOpenImportCsv}
+              onOpenTrade={handleOpenTrade}
+            />
+          )}
 
-        {!isDemo && importOpen && <ImportCsvModal open={importOpen} onClose={() => setImportOpen(false)} />}
+          {!isDemo && importOpen && <ImportCsvModal open={importOpen} onClose={() => setImportOpen(false)} />}
 
-        {!isDemo && canTrade && tradeOpen && (
-          <OrderTicketDrawer
-            open={tradeOpen}
-            draft={tradeDraft}
-            state={state}
-            onClose={() => setTradeOpen(false)}
-          />
-        )}
+          {!isDemo && canTrade && tradeOpen && (
+            <OrderTicketDrawer
+              open={tradeOpen}
+              draft={tradeDraft}
+              state={state}
+              onClose={() => setTradeOpen(false)}
+            />
+          )}
 
-        {globalPeekSymbol && (
-          <QuickPeekDrawer
-            symbol={globalPeekSymbol}
-            position={positions.find((p) => p.symbol.toUpperCase() === globalPeekSymbol)}
-            canTrade={canTrade}
-            sseConnected={sseConnected}
-            isOffMarket={isOffMarket}
-            onClose={() => setGlobalPeekSymbol(null)}
-            onOpenTrade={handleOpenTrade}
-          />
-        )}
+          {globalPeekSymbol && (
+            <QuickPeekDrawer
+              symbol={globalPeekSymbol}
+              position={positions.find((p) => p.symbol.toUpperCase() === globalPeekSymbol)}
+              canTrade={canTrade}
+              sseConnected={sseConnected}
+              isOffMarket={isOffMarket}
+              onClose={() => setGlobalPeekSymbol(null)}
+              onOpenTrade={handleOpenTrade}
+            />
+          )}
 
-        {(editMode || catalogPage !== null || featureManagerOpen || editingWidget !== null) && (
-          <WorkspaceStudioModals />
-        )}
-      </Suspense>
+          {(editMode || catalogPage !== null || featureManagerOpen || editingWidget !== null) && (
+            <WorkspaceStudioModals />
+          )}
+        </Suspense>
+      </ErrorBoundary>
 
       {updateAvailable && (
         <div

@@ -12,7 +12,7 @@ import (
 
 var SymbolRegex = regexp.MustCompile(`^[A-Z0-9]+(?:[.\-][A-Z0-9]+)*$`)
 
-// Unified 12 active order statuses across backend and frontend.
+// Unified 13 active order statuses across backend and frontend.
 var ActiveOrderStatuses = map[string]struct{}{
 	"NEW":                     {},
 	"AWAITING_PARENT_ORDER":   {},
@@ -26,6 +26,7 @@ var ActiveOrderStatuses = map[string]struct{}{
 	"PENDING_CANCEL":          {},
 	"QUEUED":                  {},
 	"WORKING":                 {},
+	"PARTIALLY_FILLED":        {},
 }
 
 // Complete 20-state Schwab/IBKR normalized order status labels.

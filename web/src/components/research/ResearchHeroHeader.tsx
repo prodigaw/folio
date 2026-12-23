@@ -179,17 +179,27 @@ export const ResearchHeroHeader: React.FC<{
     };
 
     el.addEventListener('wheel', handleWheel, { passive: false });
-    window.addEventListener('resize', updateStripScrollState);
+    window.addEventListener('resize', updateStripScrollState, { passive: true });
+
+    let resizeRaf = 0;
+    const scheduleUpdate = () => {
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        updateStripScrollState();
+      });
+    };
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(updateStripScrollState);
+      ro = new ResizeObserver(scheduleUpdate);
       ro.observe(el);
     }
 
     return () => {
       el.removeEventListener('wheel', handleWheel);
       window.removeEventListener('resize', updateStripScrollState);
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       ro?.disconnect();
     };
   }, [quickSymbolsKey, updateStripScrollState]);

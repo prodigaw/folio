@@ -1306,6 +1306,12 @@ func mapIBKRStatus(s string) string {
 		return "WORKING"
 	case "presubmitted":
 		return "ACCEPTED"
+	case "partiallyfilled", "partially_filled", "partially filled":
+		return "PARTIALLY_FILLED"
+	case "pendingsubmit", "pending_submit":
+		return "PENDING_SUBMIT"
+	case "pendingcancel", "pending_cancel":
+		return "PENDING_CANCEL"
 	case "filled":
 		return "FILLED"
 	case "cancelled", "canceled":

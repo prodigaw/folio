@@ -55,7 +55,7 @@ function newestGoSourceMtimeMs(dir) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       newest = Math.max(newest, newestGoSourceMtimeMs(full));
-    } else if (entry.name.endsWith('.go') || entry.name === 'schema.sql') {
+    } else if ((entry.name.endsWith('.go') && !entry.name.endsWith('_test.go')) || entry.name === 'schema.sql') {
       newest = Math.max(newest, fs.statSync(full).mtimeMs);
     }
   }
@@ -132,6 +132,7 @@ const child = spawn(cmd, args, {
   cwd: repoRoot,
   stdio: 'inherit',
   env: childEnv,
+  detached: process.platform !== 'win32',
 });
 
 const cleanup = () => {
@@ -147,7 +148,11 @@ const forwardSignal = (sig) => {
     if (process.platform === 'win32') {
       spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     } else {
-      child.kill(sig);
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        child.kill(sig);
+      }
     }
   }
 };

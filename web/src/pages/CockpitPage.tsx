@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -27,13 +27,20 @@ import {
 import type { StateResponse } from '../types/api';
 import { directionBg, directionColor, fmtCompactMoney, fmtMoney, fmtPct, fmtPrice, fmtQty, maskMoneyInText } from '../utils/format';
 import { scopePortfolio } from '../utils/portfolioScope';
-import { AllocationDonut } from '../components/charts/AllocationDonut';
-import { DividendBarChart } from '../components/charts/DividendBarChart';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
-import { HoldingsHeatmap } from '../components/charts/HoldingsHeatmap';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
-import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { LazyCustomWidget } from '../components/workspace/LazyCustomWidget';
 import { DailyPnlAttributionCard } from '../components/workspace/DailyPnlAttributionCard';
+
+const AllocationDonut = lazy(() =>
+  import('../components/charts/AllocationDonut').then((m) => ({ default: m.AllocationDonut }))
+);
+const DividendBarChart = lazy(() =>
+  import('../components/charts/DividendBarChart').then((m) => ({ default: m.DividendBarChart }))
+);
+const HoldingsHeatmap = lazy(() =>
+  import('../components/charts/HoldingsHeatmap').then((m) => ({ default: m.HoldingsHeatmap }))
+);
 import { PortfolioPulseCard } from '../components/workspace/PortfolioPulseCard';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import { CopyAiMarkdownButton } from '../components/ui/CopyAiMarkdownButton';
@@ -55,6 +62,8 @@ import {
 import { TickerBadge } from '../components/ui/TickerBadge';
 import { DataTableContainer } from '../components/ui/DataTable';
 import { InlineMomentumSparkline, SymmetricPnlBar } from '../components/portfolio/InlineTrendVisuals';
+import { handleGroupKeyDown } from '../components/ui/primitives/controls';
+import { useIsDesktopMedia, useIsNarrowScreen } from '../hooks/useIsDesktop';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav';
 
@@ -185,31 +194,9 @@ export const CockpitPage: React.FC<{
   const { privacy, accountScope, curveRange, setCurveRange, benchmark, setBenchmark, ledgerMethod } = usePreferences();
   const { layout, editMode } = useWorkspaceLayout();
   const [mobileMetric, setMobileMetric] = useState<MobileHoldingMetric>('day_pct');
-  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
-    typeof window === 'undefined' ? true : window.innerWidth >= 768
-  );
-  const [isNarrowScreen, setIsNarrowScreen] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768
-  );
+  const isDesktopViewport = useIsDesktopMedia();
+  const isNarrowScreen = useIsNarrowScreen();
   const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio), canTrade);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(min-width: 768px)');
-    setIsDesktopViewport(mq.matches);
-    setIsNarrowScreen(window.innerWidth < 768);
-    const onChange = (e: MediaQueryListEvent) => {
-      setIsDesktopViewport(e.matches);
-      setIsNarrowScreen(window.innerWidth < 768);
-    };
-    const onResize = () => setIsNarrowScreen(window.innerWidth < 768);
-    mq.addEventListener('change', onChange);
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => {
-      mq.removeEventListener('change', onChange);
-      window.removeEventListener('resize', onResize);
-    };
-  }, []);
   const isRealMobileViewport = !isDesktopViewport && isNarrowScreen;
 
   const cycleMobileMetric = () => {
@@ -374,7 +361,7 @@ export const CockpitPage: React.FC<{
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
-        <CustomWidgetRenderer
+        <LazyCustomWidget
           page="cockpit"
           widget={widget}
           state={state}
@@ -861,7 +848,9 @@ export const CockpitPage: React.FC<{
               </Button>
             }
           >
-            <HoldingsHeatmap positions={scoped.positions} height={h} />
+            <Suspense fallback={<Skeleton className="h-[260px]" />}>
+              <HoldingsHeatmap positions={scoped.positions} height={h} />
+            </Suspense>
           </Card>
         );
       }
@@ -1045,7 +1034,9 @@ export const CockpitPage: React.FC<{
             icon={<PieChart className="h-4 w-4" />}
           >
             {scoped.portfolio ? (
-              <AllocationDonut portfolio={scoped.portfolio} privacy={privacy} />
+              <Suspense fallback={<Skeleton className="h-44" />}>
+                <AllocationDonut portfolio={scoped.portfolio} privacy={privacy} />
+              </Suspense>
             ) : (
               <EmptyState compact title="暂无持仓分布数据" />
             )}
@@ -1061,7 +1052,9 @@ export const CockpitPage: React.FC<{
             subtitle={widget.subtitle}
             icon={<Coins className="h-4 w-4" />}
           >
-            <DividendBarChart positions={scoped.positions} privacy={privacy} height={h} />
+            <Suspense fallback={<Skeleton className="h-44" />}>
+              <DividendBarChart positions={scoped.positions} privacy={privacy} height={h} />
+            </Suspense>
           </Card>
         );
       }
@@ -1410,6 +1403,15 @@ export const CockpitPage: React.FC<{
           <div
             role="tablist"
             aria-label="驾驶舱视图切换"
+            onKeyDown={(e) =>
+              handleGroupKeyDown(
+                e,
+                mobileTabs.map((item) => item.value),
+                tab,
+                changeTab,
+                '[role="tab"]'
+              )
+            }
             className="sticky top-[calc(var(--topbar-h)+var(--mobile-pulse-h)+env(safe-area-inset-top))] z-20 -mx-3 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
             style={{
               backgroundColor: 'var(--bg)',
@@ -1424,6 +1426,7 @@ export const CockpitPage: React.FC<{
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => changeTab(t.value)}
                   className="press inline-flex items-center gap-1.5 h-8 rounded-full px-3 text-[12px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
                   style={

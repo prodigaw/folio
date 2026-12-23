@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -13,11 +13,14 @@ import {
   Timer,
   Type,
 } from 'lucide-react';
-import { useKlinePreferences, useKlineZoom, usePreferences, type BenchmarkSymbol, type KlineRange, type SubIndicator } from '../../context/PreferencesContext';
+import { countActiveKlineIndicators, useKlinePreferences, useKlineZoom, usePreferences, type BenchmarkSymbol, type KlineRange, type SubIndicator } from '../../context/PreferencesContext';
 import { useWorkspaceLayout, type CanvasWidthMode, type DensityMode, type FontScaleMode } from '../../context/WorkspaceLayoutContext';
 import type { CostBasisMethod } from '../../types/api';
 import { Button, SectionHeader, SegmentedControl, Switch } from '../ui/Primitives';
-import { ChartIndicatorModal, countActiveKlineIndicators } from '../charts/ChartIndicatorModal';
+
+const ChartIndicatorModal = lazy(() =>
+  import('../charts/ChartIndicatorModal').then((m) => ({ default: m.ChartIndicatorModal }))
+);
 import {
   SETTING_ICON_TONE_STYLE as ICON_TONE_STYLE,
   SettingRow,
@@ -178,7 +181,11 @@ export const SettingsPrefsTab: React.FC = () => {
                   />
                 </div>
               </SettingRow>
-              <ChartIndicatorModal open={indicatorModalOpen} onClose={() => setIndicatorModalOpen(false)} />
+              {indicatorModalOpen && (
+                <Suspense fallback={null}>
+                  <ChartIndicatorModal open={indicatorModalOpen} onClose={() => setIndicatorModalOpen(false)} />
+                </Suspense>
+              )}
             </SettingsGroup>
           </div>
 

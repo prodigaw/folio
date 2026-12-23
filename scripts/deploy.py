@@ -14,6 +14,7 @@ import concurrent.futures
 import hashlib
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -71,9 +72,12 @@ def _kill_proc_tree(proc: subprocess.Popen) -> None:
         )
     else:
         try:
-            proc.kill()
+            os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
-            pass
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
 
 def _run_killable(
@@ -93,6 +97,7 @@ def _run_killable(
         stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        start_new_session=(os.name != "nt"),
     )
     try:
         out_b, err_b = proc.communicate(input=stdin_bytes, timeout=timeout)
@@ -260,6 +265,7 @@ def _stream_upload_once(local: Path, remote: str, *, proxy: str, expected_sha256
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        start_new_session=(os.name != "nt"),
     )
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
 
@@ -277,10 +283,13 @@ def _stream_upload_once(local: Path, remote: str, *, proxy: str, expected_sha256
                     proc.stdin.flush()
                     state["sent"] += len(chunk)
                     state["last_progress"] = time.monotonic()
-            proc.stdin.close()
         except Exception as exc:
             state["write_err"] = exc
         finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
             state["done"] = True
 
     wt = threading.Thread(target=_writer, daemon=True)
@@ -293,6 +302,9 @@ def _stream_upload_once(local: Path, remote: str, *, proxy: str, expected_sha256
         now = time.monotonic()
         elapsed = now - t0
         sent = state["sent"]
+        if state["write_err"] is not None:
+            _kill_proc_tree(proc)
+            raise RuntimeError(f"Upload writer failed at {sent // 1024} KB: {state['write_err']}")
         if now - last_log >= 4.0 and sent > 0:
             kb_s = (sent / 1024.0) / max(elapsed, 0.1)
             pct = min(100.0, sent * 100.0 / max(total_size, 1))
@@ -417,14 +429,18 @@ def build_linux_bundle(arch: str, tag: str) -> Path:
     if not dist_index.is_file():
         raise RuntimeError("Missing web/dist/index.html — run frontend build first")
 
+    def _posix_mode_filter(ti: tarfile.TarInfo) -> tarfile.TarInfo:
+        ti.mode = 0o755 if ti.isdir() else 0o644
+        return ti
+
     out_tgz = ROOT / "build" / f"folio-v4-{tag}.tgz"
     with tarfile.open(out_tgz, "w:gz", compresslevel=6) as tf:
         info = tf.gettarinfo(str(bin_path), arcname="folio")
         info.mode = 0o755
         with open(bin_path, "rb") as f:
             tf.addfile(info, f)
-        tf.add(ROOT / "web" / "dist", arcname="web/dist")
-        tf.add(ROOT / "config.example.yaml", arcname="config.example.yaml")
+        tf.add(ROOT / "web" / "dist", arcname="web/dist", filter=_posix_mode_filter)
+        tf.add(ROOT / "config.example.yaml", arcname="config.example.yaml", filter=_posix_mode_filter)
     print(f"[ OK ] Packed release bundle: {out_tgz.name} ({out_tgz.stat().st_size // 1024} KB)")
     old_bundles = sorted(bin_path.parent.glob("folio-v4-*.tgz"), key=lambda p: p.stat().st_mtime, reverse=True)
     for stale in old_bundles[KEEP_LOCAL_BUNDLES:]:
@@ -637,7 +653,7 @@ out = {{
         "currencies": ["USD"],
         "keepalive_seconds": 180,
         "base_url": "https://127.0.0.1:5000/v1/api",
-        "verify_ssl": False,
+        "verify_ssl": True,
         "account_ids": [],
         "fractional_enabled": True,
         "poll_seconds_market": 30,
@@ -700,7 +716,8 @@ fi
 ln -sfn "$DIR/releases/$TAG" "$DIR/current"
 
 # 6. Install/update dedicated folio-v3 systemd unit (leaves stockpanel.service intact)
-sudo tee /etc/systemd/system/folio-v3.service > /dev/null << 'UNIT'
+RUN_GROUP="$(id -gn)"
+sudo tee /etc/systemd/system/folio-v3.service > /dev/null << UNIT
 [Unit]
 Description=Folio Workstation v4 (Go + React)
 After=network-online.target
@@ -709,7 +726,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User={USER}
-Group={USER}
+Group=$RUN_GROUP
 WorkingDirectory={REMOTE_DIR}
 ExecStart={REMOTE_DIR}/current/folio serve --config {REMOTE_DIR}/config.yaml
 Restart=always
@@ -803,9 +820,9 @@ echo "$TAG" > "$DIR/VERSION"
 echo "[ OK ] Folio Workstation v4 (folio-v3.service) is LIVE and HEALTHY on 127.0.0.1:8787"
 
 # 10. Prune old releases, failed releases & DB backups to prevent VPS disk exhaustion
-ls -1dt "$DIR"/releases/* 2>/dev/null | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
-ls -1dt "$DIR"/failed-releases/* 2>/dev/null | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
-ls -1t "$DIR"/backups/folio-db-pre-*.db 2>/dev/null | tail -n +{KEEP_BACKUPS + 1} | xargs -r rm -f || true
+ls -1d "$DIR"/releases/* 2>/dev/null | sort -r | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
+ls -1d "$DIR"/failed-releases/* 2>/dev/null | sort -r | tail -n +{KEEP_RELEASES + 1} | xargs -r rm -rf || true
+ls -1 "$DIR"/backups/folio-db-pre-*.db 2>/dev/null | sort -r | tail -n +{KEEP_BACKUPS + 1} | xargs -r rm -f || true
 echo "[ OK ] Retained latest {KEEP_RELEASES} releases/failed-releases & {KEEP_BACKUPS} DB backups"
 set +eo pipefail
 echo "--- LOCAL VERIFY ---"
@@ -833,7 +850,7 @@ echo "--- DOCTOR ---"
 
     local_kv = {}
     for line in r.stdout.splitlines():
-        if "=" in line and line.split("=", 1)[0].strip() in ("SPA_COCKPIT", "UNUSUAL_STATUS", "HEALTH"):
+        if "=" in line and line.split("=", 1)[0].strip() in ("SPA_COCKPIT", "UNUSUAL_STATUS", "HEALTH", "SESSION"):
             k, v = line.split("=", 1)
             local_kv[k.strip()] = v.strip()
     local_failures = []
@@ -843,6 +860,8 @@ echo "--- DOCTOR ---"
         local_failures.append(f"UNUSUAL_STATUS={local_kv.get('UNUSUAL_STATUS')!r}")
     if '"ok":true' not in local_kv.get("HEALTH", ""):
         local_failures.append(f"HEALTH={local_kv.get('HEALTH')!r}")
+    if '"ok":true' not in local_kv.get("SESSION", ""):
+        local_failures.append(f"SESSION={local_kv.get('SESSION')!r}")
     if local_failures:
         print("[FAIL] Local endpoint assertions failed: " + "; ".join(local_failures) + " — rolling back...", file=sys.stderr)
         try:
@@ -941,7 +960,7 @@ def _rollback_with_backup(*, proxy: str, tag: str, restore_db: bool = True) -> N
     r = ssh(
         f"DIR={q_dir}; TAG={q_tag}; "
         "CUR=$(readlink -f \"$DIR/current\" 2>/dev/null || true); "
-        "PREV=$(ls -1dt \"$DIR\"/releases/* 2>/dev/null | grep -vxF \"$CUR\" | head -n 1 || true); "
+        "PREV=$(ls -1d \"$DIR\"/releases/* 2>/dev/null | sort -r | grep -vxF \"$CUR\" | head -n 1 || true); "
         "if [ -z \"$PREV\" ]; then "
         "  echo '[WARN] No previous release found; falling back to legacy stockpanel' >&2; "
         "  sudo systemctl stop folio-v3 2>/dev/null || true; "
@@ -977,7 +996,7 @@ def cmd_rollback_prev(args) -> int:
     r = ssh(
         f"DIR={q_dir}; "
         "CUR=$(readlink -f \"$DIR/current\" 2>/dev/null || true); "
-        "PREV=$(ls -1dt \"$DIR\"/releases/* | grep -vxF \"$CUR\" | head -n 1 || true); "
+        "PREV=$(ls -1d \"$DIR\"/releases/* 2>/dev/null | sort -r | grep -vxF \"$CUR\" | head -n 1 || true); "
         "if [ -z \"$PREV\" ]; then echo '[FAIL] No previous release found' >&2; exit 1; fi; "
         "echo \"Rolling back $CUR -> $PREV\"; "
         "ln -sfn \"$PREV\" \"$DIR/current\"; "

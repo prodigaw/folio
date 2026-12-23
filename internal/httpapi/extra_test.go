@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"folio/internal/adapters/moomoo"
-	"folio/internal/config"
 	"folio/internal/domain"
 	"github.com/shopspring/decimal"
 )
@@ -100,9 +99,6 @@ func TestCSVImportExportAndTradingDisabledGate(t *testing.T) {
 	if got := moomoo.ToSchwab("HK.00700", overrides); got != "00700" {
 		t.Fatalf("ToSchwab HK override got %s want 00700", got)
 	}
-
-	// Suppress unused import
-	_ = config.Default()
 }
 
 func TestDemoSettingsIsolationGzipAndLegacyAccountCleanup(t *testing.T) {

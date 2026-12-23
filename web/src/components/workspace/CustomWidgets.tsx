@@ -19,7 +19,7 @@ import { usePreferences, usePreferencesActions } from '../../context/Preferences
 import { useWorkspaceLayoutActions, type PageKey, type WidgetInstance } from '../../context/WorkspaceLayoutContext';
 import { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
 import { fmtMoney, fmtPct, fmtPrice } from '../../utils/format';
-import { isValidTickerSyntax } from '../../utils/fuzzySearch';
+import { isValidTickerSyntax } from '../../utils/ticker';
 import { safeExternalUrl, safeInternalRoute } from '../../utils/url';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import { Badge, Button, Card, DeltaPill, EmptyState, IconButton, ProgressBar } from '../ui/Primitives';

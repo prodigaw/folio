@@ -177,6 +177,44 @@ func (s *Store) GetQuotesBySymbols(ctx context.Context, symbols []string, includ
 	return out, nil
 }
 
+// SearchQuotesLite returns a bounded subset of lightweight quotes whose symbol, English name,
+// or Chinese name matches query (case-insensitive substring), avoiding full-table scans on search keystrokes.
+func (s *Store) SearchQuotesLite(ctx context.Context, query string, limit int) (map[string]domain.Quote, error) {
+	q := strings.TrimSpace(query)
+	out := make(map[string]domain.Quote)
+	if q == "" {
+		return out, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+	upperPat := "%" + strings.ToUpper(escaped) + "%"
+	lowerPat := "%" + strings.ToLower(escaped) + "%"
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT symbol, last_price, prev_close, pre_price, post_price, night_price,
+		       session, source, as_of, error, name, cn_name
+		FROM quotes
+		WHERE UPPER(symbol) LIKE ? ESCAPE '\'
+		   OR LOWER(name) LIKE ? ESCAPE '\'
+		   OR LOWER(cn_name) LIKE ? ESCAPE '\'
+		ORDER BY CASE WHEN UPPER(symbol) = ? THEN 0 WHEN UPPER(symbol) LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, symbol ASC
+		LIMIT ?
+	`, upperPat, lowerPat, lowerPat, strings.ToUpper(q), strings.ToUpper(escaped)+"%", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		item, scanErr := scanQuoteLite(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out[item.Symbol] = item
+	}
+	return out, rows.Err()
+}
+
 // CountPricedHeldSymbols returns (pricedCount, totalHeldSymbols) via a single SQL join without
 // scanning or JSON-decoding non-held quotes.
 func (s *Store) CountPricedHeldSymbols(ctx context.Context) (priced int, total int, err error) {
@@ -425,28 +463,6 @@ func (s *Store) GetFundamental(ctx context.Context, symbol string) (domain.Funda
 		return domain.FundamentalData{}, false, err
 	}
 	return f, true, nil
-}
-
-func (s *Store) GetFundamentals(ctx context.Context) (map[string]domain.FundamentalData, error) {
-	rows, err := s.reader.QueryContext(ctx, `
-		SELECT symbol, sector, industry, plates_json, dividends_json, etf_holdings_json,
-		       etf_sectors_json, style_json, splits_json, buybacks_json, updated_at, actions_updated_at
-		FROM fundamentals
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := map[string]domain.FundamentalData{}
-	for rows.Next() {
-		f, err := scanFundamentalRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out[f.Symbol] = f
-	}
-	return out, rows.Err()
 }
 
 // GetFundamentalsBySymbols loads full fundamental profiles only for the requested symbols.

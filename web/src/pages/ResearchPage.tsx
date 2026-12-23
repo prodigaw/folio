@@ -27,13 +27,13 @@ import {
   useTradeOrdersQuery,
   useUSWatchlistQuery,
 } from '../hooks/useAppQueries';
-import { ACTIVE_ORDER_STATUSES, type StateResponse } from '../types/api';
+import { ACTIVE_ORDER_STATUSES, type KlineBar, type StateResponse } from '../types/api';
 import { directionBg, directionColor, fmtCompactMoney, fmtInt, fmtMoney, fmtPct, fmtPrice, fmtQty } from '../utils/format';
 import { isConstrainedNetwork, prefetchSymbolKlineRange } from '../utils/routePrefetch';
 import { safeExternalUrl } from '../utils/url';
 import { useSymbolPrefetch } from '../hooks/useSymbolPrefetch';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
-import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { LazyCustomWidget } from '../components/workspace/LazyCustomWidget';
 import { resolveWidgetChartHeight, WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import { Badge, Button, Card, DeltaPill, EmptyState, hasOpenOverlay, ProgressBar, QueryErrorPanel, SegmentedControl, Skeleton } from '../components/ui/Primitives';
 import { TickerBadge } from '../components/ui/TickerBadge';
@@ -51,6 +51,7 @@ const CapitalSignalsPanel = lazy(() => loadResearchTabPanels().then((m) => ({ de
 const NewsPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.NewsPanel })));
 const CompanyExtrasPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.CompanyExtrasPanel })));
 const PositionExtrasPanel = lazy(() => loadResearchTabPanels().then((m) => ({ default: m.PositionExtrasPanel })));
+const EMPTY_BARS: KlineBar[] = [];
 
 export const ResearchPage: React.FC<{
   state?: StateResponse;
@@ -74,7 +75,11 @@ export const ResearchPage: React.FC<{
   const { editMode } = useWorkspaceEditState();
 
   const positions = useMemo(() => state?.portfolio?.positions ?? [], [state?.portfolio]);
-  const heldSymSet = useMemo(() => new Set(positions.map((p) => p.symbol.toUpperCase())), [positions]);
+  const heldSymKey = positions.map((p) => p.symbol.toUpperCase()).join(',');
+  const heldSymSet = useMemo(
+    () => new Set(heldSymKey ? heldSymKey.split(',') : []),
+    [heldSymKey]
+  );
   const symbol = (params.symbol || positions[0]?.symbol || 'NVDA').toUpperCase();
   const heldPos = positions.find((p) => p.symbol.toUpperCase() === symbol);
   const { getPrefetchHandlers } = useSymbolPrefetch(Boolean(state?.portfolio || symbol), canTrade);
@@ -163,20 +168,19 @@ export const ResearchPage: React.FC<{
   const sseLive = Boolean(
     state && !state.is_demo && (sseConnected !== undefined ? sseConnected : (state.status?.sse_clients ?? 0) > 0)
   );
-  const sortedHeldRailItems = useMemo(
-    () =>
-      [...positions]
-        .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0))
-        .map((p) => ({
-          symbol: p.symbol,
-          name: p.cn_name || p.description || '',
-          isEtf: p.asset_type === 'ETF',
-          price: p.last_price,
-          dayPct: p.day_change_pct,
-          sub: p.weight != null ? `权重 ${p.weight.toFixed(1)}%` : undefined,
-        })),
-    [positions]
-  );
+  const sortedHeldRailItems = useMemo(() => {
+    if (dockTab !== 'watchlist') return [];
+    return [...positions]
+      .sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0))
+      .map((p) => ({
+        symbol: p.symbol,
+        name: p.cn_name || p.description || '',
+        isEtf: p.asset_type === 'ETF',
+        price: p.last_price,
+        dayPct: p.day_change_pct,
+        sub: p.weight != null ? `权重 ${p.weight.toFixed(1)}%` : undefined,
+      }));
+  }, [dockTab, positions]);
 
   const watchRailItems = useMemo(
     () =>
@@ -539,7 +543,7 @@ export const ResearchPage: React.FC<{
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
-        <CustomWidgetRenderer
+        <LazyCustomWidget
           page="research"
           widget={widget}
           state={state}
@@ -606,7 +610,7 @@ export const ResearchPage: React.FC<{
               title={widget.title || '交互 K 线与盘中动量'}
               subtitle={widget.subtitle}
               symbol={symbol}
-              bars={klinesData?.bars ?? []}
+              bars={klinesData?.bars ?? EMPTY_BARS}
               source={klinesData?.source}
               prevClose={prevPx}
               avgCost={heldPos?.avg_cost ?? null}

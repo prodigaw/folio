@@ -197,11 +197,6 @@ func scanBrokerTransactionRows(rows *sql.Rows) ([]domain.BrokerTransaction, erro
 	return out, rows.Err()
 }
 
-// SumExternalCashFlowSince returns the summed net DEPOSIT/WITHDRAWAL rows on dayStr (YYYY-MM-DD) in UTC.
-func (s *Store) SumExternalCashFlowSince(ctx context.Context, dayStr string) (float64, error) {
-	return s.SumExternalCashFlowForDay(ctx, dayStr, time.UTC)
-}
-
 // SumExternalCashFlowForDay sums DEPOSIT/WITHDRAWAL rows whose timestamp falls on dayStr
 // inside loc (e.g. DisplayTimezone Asia/Shanghai). Querying from dayStr-1 ensures US Eastern
 // afternoon/post-market cashflows (which fall on dayStr in UTC+8) are never dropped.
@@ -409,72 +404,159 @@ func (s *Store) UpsertMarginSnapshots(ctx context.Context, broker string, snaps 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	brk := strings.ToLower(strings.TrimSpace(broker))
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		if brk != "" {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM margin_snapshots WHERE LOWER(broker) = ?`, brk); err != nil {
-				return err
-			}
-		}
-		stmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO margin_snapshots
-				(account_id, broker, account_type, is_day_trader, equity, cash_balance, buying_power,
-				 stock_buying_power, day_trading_bp, margin_balance, maintenance_req, maintenance_call,
-				 reg_t_call, is_in_call, sma, accrued_interest, raw_json, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
-			ON CONFLICT(account_id) DO UPDATE SET
-				broker = excluded.broker,
-				account_type = excluded.account_type,
-				is_day_trader = excluded.is_day_trader,
-				equity = excluded.equity,
-				cash_balance = excluded.cash_balance,
-				buying_power = excluded.buying_power,
-				stock_buying_power = excluded.stock_buying_power,
-				day_trading_bp = excluded.day_trading_bp,
-				margin_balance = excluded.margin_balance,
-				maintenance_req = excluded.maintenance_req,
-				maintenance_call = excluded.maintenance_call,
-				reg_t_call = excluded.reg_t_call,
-				is_in_call = excluded.is_in_call,
-				sma = excluded.sma,
-				accrued_interest = excluded.accrued_interest,
-				updated_at = excluded.updated_at
-		`)
+		return upsertMarginSnapshotsTx(ctx, tx, brk, snaps, nowISO)
+	})
+}
+
+func upsertMarginSnapshotsTx(ctx context.Context, tx *sql.Tx, brk string, snaps []domain.MarginSnapshot, nowISO string) error {
+	type marginRow struct {
+		broker     string
+		acctType   string
+		pdt        int
+		equity     string
+		cash       string
+		bp         string
+		stockBP    string
+		dtBP       string
+		marginBal  string
+		maintReq   string
+		maintCall  string
+		regTCall   string
+		inCall     int
+		sma        string
+		accruedInt string
+	}
+
+	existing := map[string]marginRow{}
+	if brk != "" {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT account_id, broker, account_type, is_day_trader, equity, cash_balance, buying_power,
+			       stock_buying_power, day_trading_bp, margin_balance, maintenance_req, maintenance_call,
+			       reg_t_call, is_in_call, sma, accrued_interest
+			FROM margin_snapshots WHERE LOWER(broker) = ?
+		`, brk)
 		if err != nil {
 			return err
 		}
-		defer stmt.Close()
-		for _, m := range snaps {
-			b := strings.ToLower(strings.TrimSpace(m.Broker))
-			if b == "" {
-				b = brk
-			}
-			pdt, inCall := 0, 0
-			if m.IsDayTrader {
-				pdt = 1
-			}
-			if m.IsInCall {
-				inCall = 1
-			}
-			if _, err := stmt.ExecContext(ctx,
-				m.AccountID, b, m.AccountType, pdt,
-				fmt.Sprintf("%.2f", m.Equity),
-				fmt.Sprintf("%.2f", m.CashBalance),
-				fmt.Sprintf("%.2f", m.BuyingPower),
-				fmt.Sprintf("%.2f", m.StockBP),
-				fmt.Sprintf("%.2f", m.DayTradingBP),
-				fmt.Sprintf("%.2f", m.MarginBalance),
-				fmt.Sprintf("%.2f", m.MaintenanceReq),
-				fmt.Sprintf("%.2f", m.MaintenanceCall),
-				fmt.Sprintf("%.2f", m.RegTCall),
-				inCall,
-				fmt.Sprintf("%.2f", m.SMA),
-				fmt.Sprintf("%.2f", m.AccruedInterest),
-				nowISO,
+		for rows.Next() {
+			var id string
+			var r marginRow
+			if err := rows.Scan(
+				&id, &r.broker, &r.acctType, &r.pdt, &r.equity, &r.cash, &r.bp,
+				&r.stockBP, &r.dtBP, &r.marginBal, &r.maintReq, &r.maintCall,
+				&r.regTCall, &r.inCall, &r.sma, &r.accruedInt,
 			); err != nil {
+				rows.Close()
 				return err
 			}
+			existing[id] = r
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+
+	desired := make(map[string]marginRow, len(snaps))
+	for _, m := range snaps {
+		b := strings.ToLower(strings.TrimSpace(m.Broker))
+		if b == "" {
+			b = brk
+		}
+		pdt, inCall := 0, 0
+		if m.IsDayTrader {
+			pdt = 1
+		}
+		if m.IsInCall {
+			inCall = 1
+		}
+		desired[m.AccountID] = marginRow{
+			broker:     b,
+			acctType:   m.AccountType,
+			pdt:        pdt,
+			equity:     fmt.Sprintf("%.2f", m.Equity),
+			cash:       fmt.Sprintf("%.2f", m.CashBalance),
+			bp:         fmt.Sprintf("%.2f", m.BuyingPower),
+			stockBP:    fmt.Sprintf("%.2f", m.StockBP),
+			dtBP:       fmt.Sprintf("%.2f", m.DayTradingBP),
+			marginBal:  fmt.Sprintf("%.2f", m.MarginBalance),
+			maintReq:   fmt.Sprintf("%.2f", m.MaintenanceReq),
+			maintCall:  fmt.Sprintf("%.2f", m.MaintenanceCall),
+			regTCall:   fmt.Sprintf("%.2f", m.RegTCall),
+			inCall:     inCall,
+			sma:        fmt.Sprintf("%.2f", m.SMA),
+			accruedInt: fmt.Sprintf("%.2f", m.AccruedInterest),
+		}
+	}
+
+	changed := brk == "" || len(desired) != len(existing)
+	if !changed {
+		for id, d := range desired {
+			if ex, ok := existing[id]; !ok || ex != d {
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
 		return nil
-	})
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO margin_snapshots
+			(account_id, broker, account_type, is_day_trader, equity, cash_balance, buying_power,
+			 stock_buying_power, day_trading_bp, margin_balance, maintenance_req, maintenance_call,
+			 reg_t_call, is_in_call, sma, accrued_interest, raw_json, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+		ON CONFLICT(account_id) DO UPDATE SET
+			broker = excluded.broker,
+			account_type = excluded.account_type,
+			is_day_trader = excluded.is_day_trader,
+			equity = excluded.equity,
+			cash_balance = excluded.cash_balance,
+			buying_power = excluded.buying_power,
+			stock_buying_power = excluded.stock_buying_power,
+			day_trading_bp = excluded.day_trading_bp,
+			margin_balance = excluded.margin_balance,
+			maintenance_req = excluded.maintenance_req,
+			maintenance_call = excluded.maintenance_call,
+			reg_t_call = excluded.reg_t_call,
+			is_in_call = excluded.is_in_call,
+			sma = excluded.sma,
+			accrued_interest = excluded.accrued_interest,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for id, d := range desired {
+		if brk != "" {
+			if ex, ok := existing[id]; ok && ex == d {
+				continue
+			}
+		}
+		if _, err := stmt.ExecContext(ctx,
+			id, d.broker, d.acctType, d.pdt,
+			d.equity, d.cash, d.bp, d.stockBP, d.dtBP,
+			d.marginBal, d.maintReq, d.maintCall, d.regTCall,
+			d.inCall, d.sma, d.accruedInt, nowISO,
+		); err != nil {
+			return err
+		}
+	}
+	if brk != "" {
+		for id := range existing {
+			if _, stillHere := desired[id]; !stillHere {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM margin_snapshots WHERE account_id = ?`, id); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) ListMarginSnapshots(ctx context.Context) ([]domain.MarginSnapshot, error) {

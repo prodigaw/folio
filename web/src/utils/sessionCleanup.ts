@@ -1,4 +1,5 @@
 export const DRAWINGS_LS_PREFIX = 'folio.klineDrawings.v1.';
+export const LOGO_CACHE_NAME = 'folio-logos-v1';
 
 let sparklineCleaner: (() => void) | null = null;
 

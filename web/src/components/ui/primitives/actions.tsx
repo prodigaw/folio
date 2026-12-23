@@ -225,7 +225,24 @@ export const PriceTick: React.FC<{
   );
 };
 
-// --- Smooth Animated Digits (rAF cubic-out interpolation respecting prefers-reduced-motion) ---
+// Module-level cached prefers-reduced-motion query so live-ticking AnimatedNumber instances
+// never allocate a MediaQueryList on every quote tick.
+let cachedReducedMotion: boolean | null = null;
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  if (cachedReducedMotion === null) {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    cachedReducedMotion = Boolean(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', (e) => {
+        cachedReducedMotion = e.matches;
+      });
+    }
+  }
+  return cachedReducedMotion;
+}
+
+// --- Smooth Animated Digits (zero-rerender imperative rAF cubic-out interpolation) ---
 export const AnimatedNumber: React.FC<{
   value: number | null | undefined;
   format: (val: number) => string;
@@ -236,50 +253,52 @@ export const AnimatedNumber: React.FC<{
   style?: React.CSSProperties;
 }> = ({ value, format, fallback = '—', disabled = false, durationMs = 280, className = '', style }) => {
   const valid = value !== null && value !== undefined && Number.isFinite(value);
-  const [display, setDisplay] = useState<number | null>(valid ? value : null);
+  const spanRef = useRef<HTMLSpanElement | null>(null);
   const currentRef = useRef<number | null>(valid ? value : null);
+  const formatRef = useRef(format);
+  formatRef.current = format;
 
   useEffect(() => {
     if (!valid) {
       currentRef.current = null;
-      setDisplay(null);
       return;
     }
     const target = value as number;
     const from = currentRef.current;
-    const reduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     if (
       disabled ||
-      reduced ||
+      prefersReducedMotion() ||
       from === null ||
       Math.abs(target - from) < 1e-6 ||
       typeof window === 'undefined' ||
       typeof window.requestAnimationFrame !== 'function' ||
-      document.visibilityState === 'hidden'
+      document.visibilityState === 'hidden' ||
+      !spanRef.current
     ) {
       currentRef.current = target;
-      setDisplay(target);
       return;
     }
 
     let rafId = 0;
     const start = performance.now();
+    spanRef.current.textContent = formatRef.current(from);
     const tick = (now: number) => {
       const elapsed = now - start;
       const t = Math.min(1, elapsed / Math.max(80, durationMs));
       const eased = 1 - Math.pow(1 - t, 3);
       const next = from + (target - from) * eased;
       currentRef.current = next;
-      setDisplay(next);
+      if (spanRef.current) {
+        spanRef.current.textContent = formatRef.current(next);
+      }
       if (t < 1) {
         rafId = window.requestAnimationFrame(tick);
       } else {
         currentRef.current = target;
-        setDisplay(target);
+        if (spanRef.current) {
+          spanRef.current.textContent = formatRef.current(target);
+        }
       }
     };
     rafId = window.requestAnimationFrame(tick);
@@ -289,8 +308,8 @@ export const AnimatedNumber: React.FC<{
   }, [valid, value, disabled, durationMs]);
 
   return (
-    <span className={`num ${className}`} style={style}>
-      {display !== null && Number.isFinite(display) ? format(display) : fallback}
+    <span ref={spanRef} className={`num ${className}`} style={style}>
+      {valid ? format(value as number) : fallback}
     </span>
   );
 };

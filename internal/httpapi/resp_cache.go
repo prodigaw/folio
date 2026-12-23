@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -357,6 +358,9 @@ func (s *Server) writeCachedEndpointVersioned(
 		if err != nil {
 			return computedResp{}, err
 		}
+		if ctx.Err() != nil {
+			return computedResp{}, ctx.Err()
+		}
 		cacheable := ttl > 0 && cache != nil
 		if u, ok := data.(uncacheablePayload); ok {
 			data = u.data
@@ -427,6 +431,9 @@ func (s *Server) writeCachedEndpointVersioned(
 		res, err = build(reqCtx)
 	}
 	if err != nil {
+		if r != nil && r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
 		if onErr != nil {
 			onErr(err)
 		}
@@ -489,6 +496,9 @@ computeFresh:
 		data, err := computeFn(ctx)
 		if err != nil {
 			return computedNoStore{}, err
+		}
+		if ctx.Err() != nil {
+			return computedNoStore{}, ctx.Err()
 		}
 		cacheable := ttl > 0 && cache != nil
 		if u, ok := data.(uncacheablePayload); ok {
@@ -557,6 +567,9 @@ computeFresh:
 		res, err = build(reqCtx)
 	}
 	if err != nil {
+		if r != nil && r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
 		if onErr != nil {
 			onErr(err)
 		}
@@ -568,7 +581,127 @@ computeFresh:
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	writePayloadMaybeGzip(w, r, res.raw, res.gz, res.rawLen)
+	if !writePayloadMaybeGzip(w, r, res.raw, res.gz, res.rawLen) {
+		WriteError(w, http.StatusInternalServerError, "cache_decode_error", "缓存解压失败，请重试")
+	}
+}
+
+// writeServerCachedMarkdownEndpointVersioned caches pre-rendered AI Markdown responses in the
+// server-side identity-scoped cache (no-store on wire, singleflight-coalesced, pre-gzipped).
+func (s *Server) writeServerCachedMarkdownEndpointVersioned(
+	w http.ResponseWriter,
+	r *http.Request,
+	cacheKey string,
+	ttl time.Duration,
+	ver int64,
+	isOwner bool,
+	computeFn func(ctx context.Context) (string, error),
+	onErr func(error),
+) {
+	cache := s.respCacheFor(isOwner)
+	if ttl > 0 && cache != nil {
+		if hit, ok := cache.Get(cacheKey, ver); ok {
+			raw := hit.raw
+			if len(raw) == 0 && len(hit.gz) > 0 && (r == nil || (r.Method != http.MethodHead && !acceptsEncoding(r, "gzip"))) {
+				if unzipped, uErr := gunzipBytes(hit.gz, hit.rawLen); uErr == nil {
+					raw = unzipped
+				} else {
+					cache.Delete(cacheKey)
+					goto computeFreshMD
+				}
+			}
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			writePayloadMaybeGzip(w, r, raw, hit.gz, hit.rawLen)
+			return
+		}
+	}
+computeFreshMD:
+
+	type computedMD struct {
+		raw    []byte
+		gz     []byte
+		rawLen int
+	}
+	build := func(ctx context.Context) (computedMD, error) {
+		md, err := computeFn(ctx)
+		if err != nil {
+			return computedMD{}, err
+		}
+		if ctx.Err() != nil {
+			return computedMD{}, ctx.Err()
+		}
+		raw := []byte(md)
+		rawLen := len(raw)
+		var gz []byte
+		if ttl > 0 && cache != nil {
+			gz = precompressGzip(raw)
+			cache.Set(cacheKey, &respCacheEntry{
+				raw:       raw,
+				gz:        gz,
+				rawLen:    rawLen,
+				version:   ver,
+				expiresAt: time.Now().Add(ttl),
+				isOwner:   isOwner,
+			})
+		}
+		return computedMD{raw: raw, gz: gz, rawLen: rawLen}, nil
+	}
+
+	var res computedMD
+	var err error
+	if ttl > 0 && cache != nil {
+		sfKey := fmt.Sprintf("md:%d:%s", ver, cacheKey)
+		ch := cache.sf.DoChan(sfKey, func() (any, error) {
+			if hit, ok := cache.Get(cacheKey, ver); ok {
+				return computedMD{raw: hit.raw, gz: hit.gz, rawLen: hit.rawLen}, nil
+			}
+			baseCtx, ok := s.beginBGTask()
+			if !ok {
+				return computedMD{}, context.Canceled
+			}
+			defer s.endBGTask()
+			sfCtx, cancel := context.WithTimeout(baseCtx, respCacheSFTimeout)
+			defer cancel()
+			return build(sfCtx)
+		})
+		var reqDone <-chan struct{}
+		if r != nil {
+			reqDone = r.Context().Done()
+		}
+		select {
+		case rslt := <-ch:
+			if rslt.Err != nil {
+				err = rslt.Err
+			} else {
+				res = rslt.Val.(computedMD)
+			}
+		case <-reqDone:
+			return
+		}
+	} else {
+		reqCtx := context.Background()
+		if r != nil {
+			reqCtx = r.Context()
+		}
+		res, err = build(reqCtx)
+	}
+	if err != nil {
+		if r != nil && r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
+		if onErr != nil {
+			onErr(err)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !writePayloadMaybeGzip(w, r, res.raw, res.gz, res.rawLen) {
+		WriteError(w, http.StatusInternalServerError, "cache_decode_error", "缓存解压失败，请重试")
+	}
 }
 
 func (s *Server) invalidateOwnerRespCache() {

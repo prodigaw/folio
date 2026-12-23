@@ -244,6 +244,4 @@ export function localPositionSearch(positions: AggregatedPosition[], query: stri
   return scored.slice(0, limit);
 }
 
-export function isValidTickerSyntax(raw: string): boolean {
-  return /^[A-Z][A-Z0-9.-]{0,9}$/.test(raw.trim().toUpperCase());
-}
+export { isValidTickerSyntax } from './ticker';

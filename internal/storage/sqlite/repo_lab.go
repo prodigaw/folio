@@ -153,11 +153,6 @@ func (s *Store) HasEnabledAlertRules(ctx context.Context) (bool, error) {
 	return exists != 0, err
 }
 
-func (s *Store) RecordAlertEvent(ctx context.Context, ev AlertEventRecord) error {
-	_, err := s.RecordAlertEventReturningID(ctx, ev)
-	return err
-}
-
 func (s *Store) RecordAlertEventReturningID(ctx context.Context, ev AlertEventRecord) (int64, error) {
 	if ev.CreatedAt == "" {
 		ev.CreatedAt = time.Now().UTC().Format(time.RFC3339)

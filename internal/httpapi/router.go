@@ -671,7 +671,6 @@ func isMissingStaticAssetPath(reqPath string) bool {
 var (
 	spaModulePreloadRe = regexp.MustCompile(`<link[^>]+rel="modulepreload"[^>]+href="(/assets/[^"]+)"`)
 	spaScriptModuleRe  = regexp.MustCompile(`<script[^>]+type="module"[^>]+src="(/assets/[^"]+)"`)
-	spaStylesheetRe    = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="(/assets/[^"]+)"`)
 )
 
 type spaIndexSnapshot struct {

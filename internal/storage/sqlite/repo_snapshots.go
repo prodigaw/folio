@@ -61,10 +61,14 @@ func (s *Store) recordEquitySnapshotsInternal(ctx context.Context, snap domain.E
 		if dailyTotalCF != nil {
 			var prevDailyCFS string
 			var prevDailyCF float64
-			if err := tx.QueryRowContext(ctx, `
+			err := tx.QueryRowContext(ctx, `
 				SELECT net_cash_flow FROM equity_snapshots
 				WHERE granularity = 'daily' AND bucket_key = ?
-			`, dailyKey).Scan(&prevDailyCFS); err == nil {
+			`, dailyKey).Scan(&prevDailyCFS)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if err == nil {
 				prevDailyCF = domain.Float64(domain.D(prevDailyCFS), 2)
 			}
 			dailyCFVal = domain.Float64(domain.D(*dailyTotalCF), 2)
@@ -265,7 +269,7 @@ func (s *Store) QueryEquityCurveInTZ(ctx context.Context, rangeKey string, daysF
 	if rangeKey == "1d" && len(out) < 2 {
 		if recent, err := s.queryLatestIntradaySnapshots(ctx, 48); err == nil && len(recent) >= 2 {
 			out = recent
-		} else if dailyFallback, err := s.querySnapshotsWindow(ctx, "daily", 0, nowUTC.AddDate(0, 0, -10).Format("2006-01-02")); err == nil && len(dailyFallback) >= 2 {
+		} else if dailyFallback, err := s.querySnapshotsWindow(ctx, "daily", 0, nowLocal.AddDate(0, 0, -10).Format("2006-01-02")); err == nil && len(dailyFallback) >= 2 {
 			out = dailyFallback
 		}
 	}
@@ -478,35 +482,6 @@ func normalizeSnapshotCashSeries(rows []domain.EquitySnapshot) []domain.EquitySn
 		}
 	}
 	return rows
-}
-
-// LatestDailySnapshot returns the most recent daily snapshot if any.
-func (s *Store) LatestDailySnapshot(ctx context.Context) (domain.EquitySnapshot, bool, error) {
-	var r domain.EquitySnapshot
-	var mvS, cbS, plS, dcS, cashS, totS, cfS string
-	err := s.reader.QueryRowContext(ctx, `
-		SELECT granularity, bucket_key, day, ts, market_value, cost_basis, unrealized_pl,
-		       day_change, cash_total, total_nav, priced_count, total_count, coverage_ratio, net_cash_flow
-		FROM equity_snapshots WHERE granularity = 'daily' ORDER BY day DESC LIMIT 1
-	`).Scan(
-		&r.Granularity, &r.BucketKey, &r.Day, &r.Timestamp,
-		&mvS, &cbS, &plS, &dcS, &cashS, &totS,
-		&r.PricedCount, &r.TotalCount, &r.CoverageRatio, &cfS,
-	)
-	if err == sql.ErrNoRows {
-		return domain.EquitySnapshot{}, false, nil
-	}
-	if err != nil {
-		return domain.EquitySnapshot{}, false, err
-	}
-	r.MarketValue = domain.Float64(domain.D(mvS), 2)
-	r.CostBasis = domain.Float64(domain.D(cbS), 2)
-	r.UnrealizedPL = domain.Float64(domain.D(plS), 2)
-	r.DayChange = domain.Float64(domain.D(dcS), 2)
-	r.Cash = domain.Float64(domain.D(cashS), 2)
-	r.Total = domain.Float64(domain.D(totS), 2)
-	r.NetCashFlow = domain.Float64(domain.D(cfS), 2)
-	return r, true, nil
 }
 
 // LatestIntradaySnapshot returns the most recent intraday snapshot if any.

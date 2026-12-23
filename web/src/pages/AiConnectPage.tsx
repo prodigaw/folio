@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -102,7 +102,16 @@ export const AiConnectPage: React.FC<{
   // Guide preset state
   const [clientPreset, setClientPreset] = useState<ClientPreset>('mcp');
   const [copiedKey, setCopiedKey] = useState('');
+  const copiedTimerRef = useRef<number | null>(null);
   const [copyingMd, setCopyingMd] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   // Docs view state
   const [docsMode, setDocsMode] = useState<DocsViewMode>('rest');
@@ -139,7 +148,13 @@ export const AiConnectPage: React.FC<{
       toast(`已复制：${label}`, 'success');
       if (key) {
         setCopiedKey(key);
-        window.setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 1800);
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopiedKey((prev) => (prev === key ? '' : prev));
+        }, 1800);
       }
     } catch {
       toast('剪贴板写入受限，请手动选中复制', 'warning');

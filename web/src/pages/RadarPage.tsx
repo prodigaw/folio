@@ -37,7 +37,7 @@ import { safeExternalUrl } from '../utils/url';
 import type { TradeDraft } from '../components/drawers/OrderTicketDrawer';
 import { usePreferences } from '../context/PreferencesContext';
 import { useWorkspaceEditState, type WidgetInstance, type WidgetSpan } from '../context/WorkspaceLayoutContext';
-import { CustomWidgetRenderer } from '../components/workspace/CustomWidgets';
+import { LazyCustomWidget } from '../components/workspace/LazyCustomWidget';
 import { WorkspaceGrid } from '../components/workspace/WorkspaceGrid';
 import {
   Badge,
@@ -234,7 +234,7 @@ export const RadarPage: React.FC<{
   const renderWidget = (widget: WidgetInstance): React.ReactNode => {
     if (widget.type.startsWith('custom_')) {
       return (
-        <CustomWidgetRenderer
+        <LazyCustomWidget
           page="radar"
           widget={widget}
           state={state}

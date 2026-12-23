@@ -195,11 +195,11 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 		}
 	}
 
-	// 2. Search local SQLite quotes & instruments cache (previously synced moomoo CN names!)
+	// 2. Search local SQLite quotes & instruments cache via targeted LIKE lookup (avoids full-table scan per keystroke!)
 	// Only attach LastPrice / DayChangePct if the cached quote is fresh so sold/stale symbols never display outdated prices.
 	if !isDemo && s.store != nil {
 		_, dbTTL := s.quoteTTLs()
-		if quotesMap, err := s.store.GetQuotesLite(ctx); err == nil {
+		if quotesMap, err := s.store.SearchQuotesLite(ctx, q, 60); err == nil {
 			for sym, qt := range quotesMap {
 				var aliases []string
 				if cat, ok := domain.LookupCatalogEntry(sym); ok {
@@ -283,6 +283,41 @@ func (s *Service) SearchSymbols(ctx context.Context, query string, pf domain.Por
 	}
 
 	out := finalizeSearchResults(bySym, limit)
+
+	// Hydrate any unpriced catalog/portfolio/remote matches from fresh local SQLite quotes via indexed IN (...) lookup
+	// before making outbound live quote calls.
+	if !isDemo && s.store != nil && len(out) > 0 {
+		_, dbTTL := s.quoteTTLs()
+		var missingLocal []string
+		for i := range out {
+			if out[i].LastPrice == nil {
+				missingLocal = append(missingLocal, out[i].Symbol)
+			}
+		}
+		if len(missingLocal) > 0 {
+			if localMap, err := s.store.GetQuotesBySymbols(ctx, missingLocal, false); err == nil {
+				for i := range out {
+					if out[i].LastPrice != nil {
+						continue
+					}
+					if qt, ok := localMap[out[i].Symbol]; ok && s.isQuoteFresh(qt, dbTTL) {
+						v := domain.Float64(*qt.LastPrice, 4)
+						out[i].LastPrice = &v
+						if qt.PrevClose != nil && qt.PrevClose.GreaterThan(domain.Zero) {
+							p := domain.Float64(qt.LastPrice.Sub(*qt.PrevClose).Div(*qt.PrevClose).Mul(domain.Hundred), 2)
+							out[i].DayChangePct = &p
+						}
+						if out[i].CNName == "" && qt.CNName != "" {
+							out[i].CNName = qt.CNName
+						}
+						if out[i].Name == "" && qt.Name != "" {
+							out[i].Name = qt.Name
+						}
+					}
+				}
+			}
+		}
+	}
 
 	// Enrich top unpriced non-held search hits with live quotes (bounded 1.2s timeout, cached in liveQuoteCache)
 	// so searching MU/SNDK/etc. immediately shows accurate prices in the dropdown and warms the research view.

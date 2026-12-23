@@ -19,7 +19,7 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-const CurrentSchemaVersion = 10
+const CurrentSchemaVersion = 11
 
 var memDBSeq atomic.Int64
 
@@ -48,7 +48,7 @@ func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		escaped := escapeSQLiteURIPath(dbPath)
 		writerDSN = fmt.Sprintf(
-			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_pragma=auto_vacuum(INCREMENTAL)&_txlock=immediate",
+			"file:%s?_auto_vacuum=2&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_txlock=immediate",
 			escaped,
 		)
 		readerDSN = fmt.Sprintf(
@@ -164,6 +164,9 @@ func (s *Store) migrate() error {
 
 	var curVersion int
 	_ = s.writer.QueryRow("PRAGMA user_version").Scan(&curVersion)
+	if curVersion == CurrentSchemaVersion {
+		return nil
+	}
 
 	if curVersion < 8 {
 		if err := s.prepareTradeOrdersUniqueIdempotencyIndex(); err != nil {
@@ -224,19 +227,21 @@ func (s *Store) migrate() error {
 
 	// v10: Existing databases created prior to auto_vacuum=INCREMENTAL ignore the PRAGMA until
 	// a one-time VACUUM rewrites the freelist mode, enabling incremental_vacuum() during housekeeping.
+	targetVersion := CurrentSchemaVersion
 	if curVersion > 0 && curVersion < 10 && s.path != ":memory:" {
 		var avMode int
 		if err := s.writer.QueryRow(`PRAGMA auto_vacuum`).Scan(&avMode); err == nil && avMode != 2 {
 			if _, avErr := s.writer.Exec(`PRAGMA auto_vacuum = INCREMENTAL`); avErr != nil {
-				slog.Warn("sqlite auto_vacuum=INCREMENTAL failed", "err", avErr)
-			}
-			if _, vErr := s.writer.Exec(`VACUUM`); vErr != nil {
-				slog.Warn("sqlite migration VACUUM failed; incremental auto_vacuum may not be active", "err", vErr)
+				slog.Warn("sqlite auto_vacuum=INCREMENTAL failed; deferring v10 version stamp", "err", avErr)
+				targetVersion = 9
+			} else if _, vErr := s.writer.Exec(`VACUUM`); vErr != nil {
+				slog.Warn("sqlite migration VACUUM failed; deferring v10 version stamp so next boot retries", "err", vErr)
+				targetVersion = 9
 			}
 		}
 	}
 
-	if _, err := s.writer.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
+	if _, err := s.writer.Exec(fmt.Sprintf("PRAGMA user_version = %d", targetVersion)); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
 	return nil
