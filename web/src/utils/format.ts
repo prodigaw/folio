@@ -93,12 +93,70 @@ export function fmtQty(val: number | null | undefined, privacy = false): string 
   return rounded.toFixed(4).replace(/\.?0+$/, '');
 }
 
+const DT_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function getDateTimeFormatter(timeZone?: string): Intl.DateTimeFormat {
+  const key = timeZone?.trim() || '__local__';
+  let fmt = DT_FORMATTERS.get(key);
+  if (!fmt) {
+    const opts: Intl.DateTimeFormatOptions = {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    };
+    if (key !== '__local__') {
+      opts.timeZone = key;
+    }
+    try {
+      fmt = new Intl.DateTimeFormat('en-CA', opts);
+    } catch {
+      delete opts.timeZone;
+      fmt = new Intl.DateTimeFormat('en-CA', opts);
+    }
+    if (DT_FORMATTERS.size > 16) {
+      DT_FORMATTERS.clear();
+    }
+    DT_FORMATTERS.set(key, fmt);
+  }
+  return fmt;
+}
+
 export function fmtDate(iso?: string): string {
   if (!iso) return '—';
   if (/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso.slice(0, 10);
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return iso;
   return new Date(t).toISOString().slice(0, 10);
+}
+
+export function fmtDateTime(iso?: string | null, timeZone?: string): string {
+  const raw = iso?.trim();
+  if (!raw) return '—';
+  // Normalize compact timezone offsets like "+0000" -> "+00:00" for cross-engine ISO parsing.
+  const normalized = raw.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  const ms = Date.parse(normalized);
+  if (Number.isNaN(ms)) return raw;
+  const parts = getDateTimeFormatter(timeZone).formatToParts(new Date(ms));
+  let y = '';
+  let m = '';
+  let d = '';
+  let h = '';
+  let min = '';
+  let s = '';
+  for (const p of parts) {
+    if (p.type === 'year') y = p.value;
+    else if (p.type === 'month') m = p.value;
+    else if (p.type === 'day') d = p.value;
+    else if (p.type === 'hour') h = p.value === '24' ? '00' : p.value;
+    else if (p.type === 'minute') min = p.value;
+    else if (p.type === 'second') s = p.value;
+  }
+  if (!y || !m || !d) return raw;
+  return `${y}-${m}-${d} ${h}:${min}:${s}`;
 }
 
 export function fmtRelativeTime(isoStr: string | null | undefined): string {

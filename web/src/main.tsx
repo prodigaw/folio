@@ -45,7 +45,27 @@ if (typeof window !== 'undefined') {
       if (Date.now() - last > 15_000) {
         event.preventDefault();
         sessionStorage.setItem(key, String(Date.now()));
-        window.location.reload();
+        const reloadOnce = (() => {
+          let done = false;
+          return () => {
+            if (!done) {
+              done = true;
+              window.location.reload();
+            }
+          };
+        })();
+        if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+          const purge = caches
+            .keys()
+            .then((keys) =>
+              Promise.all(keys.filter((k) => k.startsWith('folio-shell-')).map((k) => caches.delete(k)))
+            )
+            .catch(() => undefined);
+          const timeout = new Promise<void>((resolve) => window.setTimeout(resolve, 500));
+          void Promise.race([purge, timeout]).finally(reloadOnce);
+        } else {
+          reloadOnce();
+        }
       }
     } catch {
       // ignore storage errors

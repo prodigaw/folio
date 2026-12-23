@@ -167,7 +167,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | 后端 / CLI | Go 1.26 · `net/http` · `shopspring/decimal` · `gorilla/websocket` | 单静态二进制（内嵌 tzdata 与 Schema）、同步调度、风控委托、SSE、只读 MCP |
 | 存储 | SQLite（WAL）via `modernc.org/sqlite` | 28 张规范化表（Schema v10）、4 路只读连接池 + 串行写连接、增量空闲页回收、券商 / 账户隔离 |
-| 前端 | React 19 · TypeScript strict · Vite 6 · Tailwind v4 · TanStack Query v5 · KLineChart v10 | Meridian 私行极简设计系统（4 套表面皮肤 × 4 套强调色）、bootstrap 预取、ETag / 预压缩、Network-First Service Worker v4.21 |
+| 前端 | React 19 · TypeScript strict · Vite 6 · Tailwind v4 · TanStack Query v5 · KLineChart v10 | Meridian 私行极简设计系统（4 套表面皮肤 × 4 套强调色）、bootstrap 预取、ETag / 预压缩、Cache-First SWR Service Worker v4.25 |
 | 安全 | Argon2id · AES-256-GCM · TOTP · CSRF · SSRF 防护 · 分级限流 | 单用户强认证、密钥加密落盘、可吊销会话 |
 
 > [!TIP]

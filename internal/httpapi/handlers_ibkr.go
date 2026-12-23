@@ -244,15 +244,11 @@ func isValidCallbackHost(raw string) bool {
 func deriveIBKRCallbackURL(r *http.Request, trustedProxies []string) string {
 	trusted := security.IsTrustedProxy(r.RemoteAddr, trustedProxies)
 	host := ""
-	if trusted {
-		cand := rightmostForwardedHeader(r, "X-Forwarded-Host")
-		if isValidCallbackHost(cand) {
-			host = cand
-		}
+	if cand := strings.TrimSpace(r.Host); isValidCallbackHost(cand) {
+		host = cand
 	}
-	if host == "" {
-		cand := strings.TrimSpace(r.Host)
-		if isValidCallbackHost(cand) {
+	if trusted && isLoopbackCallbackHost(host) {
+		if cand := rightmostForwardedHeader(r, "X-Forwarded-Host"); isValidCallbackHost(cand) && !isLoopbackCallbackHost(cand) {
 			host = cand
 		}
 	}

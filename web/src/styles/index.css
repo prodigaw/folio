@@ -23,6 +23,7 @@
 /* ---------- Light theme (default — Warm Linen Paper) ---------- */
 :root {
   color-scheme: light;
+  --mobile-pulse-h: 0px;
   --bg: #f7f6f2;
   --bg-glow: rgba(138, 93, 36, 0.045);
   --surface: #ffffff;
@@ -342,6 +343,11 @@ html[data-font-scale="lg"] { font-size: 17px; }
 
   [data-mobile-topbar="hidden"] {
     --topbar-h: 0px;
+    --mobile-pulse-h: 0px;
+  }
+
+  [data-mobile-pulse="visible"] {
+    --mobile-pulse-h: 24px;
   }
 
   html[data-font-scale="sm"] { font-size: 13.5px; }

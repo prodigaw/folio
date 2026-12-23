@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -96,7 +98,14 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 	effectiveCfg := cfgMgr.Current()
 	configureLogging(effectiveCfg.App.LogLevel)
 	if effectiveCfg.Web.AuthEnabled() {
-		pwdDigest := security.HashToken(effectiveCfg.Web.EffectivePasswordHash())
+		effHash := effectiveCfg.Web.EffectivePasswordHash()
+		if !strings.HasPrefix(effHash, "$argon2id$") {
+			slog.Warn("legacy password hash format detected; migrate to Argon2id via `folio hash-password`")
+		}
+		if strings.TrimSpace(effectiveCfg.App.PublicURL) == "" {
+			slog.Warn("app.public_url is unset while auth is enabled; configure it to prevent Host/X-Forwarded-Host reflection in AI discovery and OAuth callbacks")
+		}
+		pwdDigest := security.HashToken(effHash)
 		prevDigest, hasPrev, mErr := store.GetSystemMeta(context.Background(), "_auth_pwd_digest")
 		if mErr == nil {
 			if hasPrev && prevDigest != "" && prevDigest != pwdDigest {
@@ -162,12 +171,15 @@ func buildRuntime(cfgPath string, mockMode bool) (*runtimeBundle, error) {
 			return out
 		},
 		OnQuoteTick: func(tick schwab.QuoteTick) {
-			if tick.LastPrice != nil && *tick.LastPrice > 0 {
+			sess := clock.EffectiveSession(time.Now())
+			// Schwab LEVELONE_EQUITIES lacks 24h overnight feeds and replays regular close on reconnects;
+			// skip DB enqueue during overnight/closed/holiday so Moomoo night/post prices stay intact.
+			if tick.LastPrice != nil && *tick.LastPrice > 0 && sess != "overnight" && sess != "closed" && sess != "holiday" {
 				px := domain.Q6(decimal.NewFromFloat(*tick.LastPrice))
 				coalescer.Enqueue(domain.Quote{
 					Symbol:    tick.Symbol,
 					LastPrice: &px,
-					Session:   clock.EffectiveSession(time.Now()),
+					Session:   sess,
 					Source:    "schwab-wss",
 					AsOf:      time.Now().UTC().Format(time.RFC3339),
 				})
@@ -489,6 +501,14 @@ func cmdAuth(args []string) error {
 		fmt.Print("\n请粘贴授权完成后的回调 URL 或 code：")
 		reader := bufio.NewReader(os.Stdin)
 		line, _ := reader.ReadString('\n')
+		trimmed := strings.TrimSpace(line)
+		if u, uErr := url.Parse(trimmed); uErr == nil && u.RawQuery != "" {
+			if gotState := strings.TrimSpace(u.Query().Get("state")); gotState != "" {
+				if subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
+					return fmt.Errorf("oauth state mismatch: 回调链接与本次授权请求不匹配，请重新发起授权")
+				}
+			}
+		}
 		code = schwab.ExtractCodeFromManualInput(line)
 	} else {
 		fmt.Println("\n正在本地 HTTPS 回调端口等待授权完成...")

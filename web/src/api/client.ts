@@ -165,6 +165,82 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   }
 }
 
+type PrefetchResult<T> =
+  | ApiEnvelope<T>
+  | { __httpError: true; status: number; body?: ApiEnvelope<T> | null }
+  | { __netError: true }
+  | null;
+
+const BOOT_PREFETCH_TTL_MS = 15_000;
+
+export function clearBootPrefetches(): void {
+  if (typeof window === 'undefined') return;
+  delete window.__FOLIO_BOOT_PREFETCH__;
+  delete window.__FOLIO_KLINE_PREFETCH__;
+  delete window.__FOLIO_OVERVIEW_PREFETCH__;
+  delete window.__FOLIO_EXEC_PREFETCH__;
+}
+
+function isPrefetchFresh(ts?: number): boolean {
+  if (ts === undefined) return true;
+  return Number.isFinite(ts) && Date.now() - ts <= BOOT_PREFETCH_TTL_MS;
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function consumePrefetch<T>(
+  pre: { ts?: number; p: Promise<PrefetchResult<T>> },
+  path: string,
+  signal?: AbortSignal
+): Promise<T | null> {
+  if (!isPrefetchFresh(pre.ts)) return null;
+  const res = await raceAbort(pre.p, signal);
+  if (!res) return null;
+  if ('__netError' in res) {
+    throw new ApiError(0, 'network_error', '无法连接服务器，请检查网络或服务状态');
+  }
+  if ('__httpError' in res) {
+    const env = res.body ?? null;
+    const code = env?.error?.code ?? `http_${res.status}`;
+    const msg = env?.error?.message ?? `请求失败（HTTP ${res.status}）`;
+    if (
+      res.status === 401 &&
+      (code === 'session_expired' || code === 'auth_required') &&
+      !path.startsWith('/api/v1/auth/')
+    ) {
+      const now = Date.now();
+      if (onSessionExpired && now - lastExpiredNotifyAt > 2000) {
+        lastExpiredNotifyAt = now;
+        onSessionExpired(code, msg);
+      }
+    }
+    throw new ApiError(res.status, code, msg, env?.error?.details);
+  }
+  if (res.ok && res.data) {
+    return res.data;
+  }
+  return null;
+}
+
 declare global {
   interface Window {
     FolioApp?: {
@@ -182,24 +258,28 @@ declare global {
       onAppReady?: () => void;
     };
     __FOLIO_BOOT_PREFETCH__?: {
+      ts?: number;
       cr: string;
       cb: string;
-      p: Promise<ApiEnvelope<BootstrapResponse> | null>;
+      p: Promise<PrefetchResult<BootstrapResponse>>;
     };
     __FOLIO_KLINE_PREFETCH__?: {
+      ts?: number;
       sym: string;
       kt: number;
       ext: boolean;
       num: number;
-      p: Promise<ApiEnvelope<KlineResponse> | null>;
+      p: Promise<PrefetchResult<KlineResponse>>;
     };
     __FOLIO_OVERVIEW_PREFETCH__?: {
+      ts?: number;
       sym: string;
-      p: Promise<ApiEnvelope<SymbolDetailResponse> | null>;
+      p: Promise<PrefetchResult<SymbolDetailResponse>>;
     };
     __FOLIO_EXEC_PREFETCH__?: {
+      ts?: number;
       sym: string;
-      p: Promise<ApiEnvelope<SymbolExecutionsResponse> | null>;
+      p: Promise<PrefetchResult<SymbolExecutionsResponse>>;
     };
   }
 }
@@ -222,14 +302,8 @@ export const api = {
       const pre = window.__FOLIO_BOOT_PREFETCH__;
       delete window.__FOLIO_BOOT_PREFETCH__;
       if (pre.cr === curveRange && pre.cb === curveBenchmark) {
-        try {
-          const env = await pre.p;
-          if (env && env.ok && env.data) {
-            return env.data;
-          }
-        } catch {
-          // Fall through to normal request
-        }
+        const hit = await consumePrefetch(pre, '/api/v1/bootstrap', signal);
+        if (hit) return hit;
       }
     }
     const q = new URLSearchParams({
@@ -289,14 +363,8 @@ export const api = {
       const pre = window.__FOLIO_KLINE_PREFETCH__;
       if (pre.sym === normSym && pre.kt === ktype && pre.ext === extended && pre.num === num) {
         delete window.__FOLIO_KLINE_PREFETCH__;
-        try {
-          const env = await pre.p;
-          if (env && env.ok && env.data) {
-            return env.data;
-          }
-        } catch {
-          // Fall through to normal request
-        }
+        const hit = await consumePrefetch(pre, '/api/v1/klines', signal);
+        if (hit) return hit;
       }
     }
     const q = new URLSearchParams({
@@ -362,14 +430,8 @@ export const api = {
       const pre = window.__FOLIO_OVERVIEW_PREFETCH__;
       if (pre.sym === normSym) {
         delete window.__FOLIO_OVERVIEW_PREFETCH__;
-        try {
-          const env = await pre.p;
-          if (env && env.ok && env.data) {
-            return env.data;
-          }
-        } catch {
-          // Fall through to normal request
-        }
+        const hit = await consumePrefetch(pre, `/api/v1/research/${encodeURIComponent(symbol)}/overview`, signal);
+        if (hit) return hit;
       }
     }
     return request<SymbolDetailResponse>(
@@ -405,14 +467,8 @@ export const api = {
       const pre = window.__FOLIO_EXEC_PREFETCH__;
       if (pre.sym === normSym) {
         delete window.__FOLIO_EXEC_PREFETCH__;
-        try {
-          const env = await pre.p;
-          if (env && env.ok && env.data) {
-            return env.data;
-          }
-        } catch {
-          // Fall through to normal request
-        }
+        const hit = await consumePrefetch(pre, `/api/v1/research/${encodeURIComponent(symbol)}/executions`, signal);
+        if (hit) return hit;
       }
     }
     return request<SymbolExecutionsResponse>(`/api/v1/research/${encodeURIComponent(symbol)}/executions`, { signal });

@@ -690,14 +690,7 @@ func (c *Client) fetchTransactionsGateway(ctx context.Context, accountID string)
 			}
 		}
 		fees := math.Abs(domain.Float64(domain.D(r["commission"]), 2))
-		txTime := strOr(r, "trade_time")
-		if txTime == "" {
-			txTime = time.Now().UTC().Format(time.RFC3339)
-		}
-		td := txTime
-		if len(td) >= 10 {
-			td = td[:10]
-		}
+		txTime, td := parseIBKRTradeTime(strOr(r, "trade_time"), r["trade_time_r"])
 		orderID := firstNonEmptyStr(strOr(r, "order_id"), strOr(r, "orderId"), strOr(r, "order_ref"))
 		out = append(out, domain.BrokerTransaction{
 			TxID:         "ibkr:" + execID,
@@ -762,14 +755,49 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 		qty := domain.Float64(domain.D(r["totalSize"]), 4)
 		filled := domain.Float64(domain.D(r["filledQuantity"]), 4)
 		rem := math.Max(0, qty-filled)
-		var pPtr *float64
+		var pPtr, spPtr, cashPtr, avgFillPtr *float64
 		if p := domain.D(r["price"]); p.GreaterThan(domain.Zero) {
 			pPtr = domain.Float64Ptr(&p, 4)
+		}
+		if ap := domain.D(r["avgPrice"]); ap.GreaterThan(domain.Zero) {
+			avgFillPtr = domain.Float64Ptr(&ap, 4)
+		}
+		spRaw := domain.D(r["auxPrice"])
+		if !spRaw.GreaterThan(domain.Zero) {
+			spRaw = domain.D(r["stopPrice"])
+		}
+		if spRaw.GreaterThan(domain.Zero) {
+			spPtr = domain.Float64Ptr(&spRaw, 4)
+		}
+		orderMode := "SHARES"
+		if cq := domain.D(r["cashQty"]); cq.GreaterThan(domain.Zero) {
+			cashPtr = domain.Float64Ptr(&cq, 2)
+			orderMode = "DOLLARS"
+		}
+		session := "NORMAL"
+		if outsideRTH, ok := r["outsideRTH"].(bool); ok && outsideRTH {
+			session = "SEAMLESS"
 		}
 		isAct := domain.IsOrderActive(st)
 		tifRaw := strOr(r, "timeInForce")
 		if tifRaw == "" {
 			tifRaw = strOr(r, "tif")
+		}
+		lastExecTime := parseIBKROrderTime(strOr(r, "lastExecutionTime"), r["lastExecutionTime_r"])
+		enteredTime := parseIBKROrderTime(
+			firstNonEmptyStr(strOr(r, "enteredTime"), strOr(r, "created_at"), strOr(r, "createdAt"), strOr(r, "orderTime"), strOr(r, "submitTime")),
+			firstNonNil(r["orderTime_r"], r["created_at_r"]),
+		)
+		if enteredTime == "" {
+			enteredTime = lastExecTime
+		}
+		filledTime := ""
+		if st == "FILLED" || filled > 0 {
+			filledTime = lastExecTime
+		}
+		closeTime := ""
+		if !isAct {
+			closeTime = lastExecTime
 		}
 		out = append(out, domain.TradeOrder{
 			OrderID:           strOr(r, "orderId"),
@@ -781,22 +809,140 @@ func (c *Client) ListOrders(ctx context.Context, accountID string, daysBack int,
 			AssetType:         "EQUITY",
 			Side:              strings.ToUpper(strOr(r, "side")),
 			OrderType:         mapIBKROrderTypeReverse(strOr(r, "orderType")),
-			OrderMode:         "SHARES",
-			Session:           "NORMAL",
+			OrderMode:         orderMode,
+			Session:           session,
 			Duration:          mapIBKRTIFReverse(tifRaw),
 			Quantity:          qty,
+			CashAmount:        cashPtr,
 			FilledQuantity:    filled,
 			RemainingQuantity: rem,
 			Price:             pPtr,
+			StopPrice:         spPtr,
+			AvgFillPrice:      avgFillPtr,
 			Status:            st,
 			StatusLabel:       domain.OrderStatusLabel(st),
 			Mode:              "live",
 			Editable:          isAct,
 			Cancelable:        isAct,
-			EnteredTime:       strOr(r, "lastExecutionTime"),
+			EnteredTime:       enteredTime,
+			FilledTime:        filledTime,
+			CloseTime:         closeTime,
 		})
 	}
 	return out, nil
+}
+
+func firstNonNil(vals ...any) any {
+	for _, v := range vals {
+		if v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+// parseIBKROrderTime parses IBKR Gateway/MCP order timestamps (compact UTC "YYMMDDHHMMSS",
+// "YYYYMMDD-HH:MM:SS", RFC3339, or epoch ms/sec) into canonical UTC RFC3339.
+// Returns "" when both inputs are empty or unparseable.
+func parseIBKROrderTime(rawTime string, rawEpoch any) string {
+	s := strings.TrimSpace(rawTime)
+	if s != "" {
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02T15:04:05.999999999-0700",
+			"2006-01-02T15:04:05-0700",
+			"20060102-15:04:05",
+			"20060102;150405",
+			"20060102150405",
+			"060102150405",
+			"2006-01-02T15:04:05",
+			"2006-01-02 15:04:05",
+			"2006-01-02",
+			"20060102",
+		} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	if rawEpoch != nil {
+		var ms int64
+		switch v := rawEpoch.(type) {
+		case float64:
+			ms = int64(v)
+		case int64:
+			ms = v
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				ms = n
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				ms = n
+			}
+		}
+		if ms > 0 {
+			if ms > 1e11 {
+				return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+			}
+			return time.Unix(ms, 0).UTC().Format(time.RFC3339)
+		}
+	}
+	return s
+}
+
+// parseIBKRTradeTime parses IBKR Gateway/MCP trade_time (compact UTC "YYYYMMDD-HH:MM:SS",
+// RFC3339, or epoch ms trade_time_r) into canonical UTC RFC3339 TxTime and US Eastern YYYY-MM-DD TradeDate.
+func parseIBKRTradeTime(rawTime string, rawEpoch any) (string, string) {
+	nyLoc := domain.LoadTimezoneCached("America/New_York")
+	s := strings.TrimSpace(rawTime)
+	if s != "" {
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"20060102-15:04:05",
+			"20060102;150405",
+			"20060102150405",
+			"2006-01-02T15:04:05",
+			"2006-01-02 15:04:05",
+			"2006-01-02",
+			"20060102",
+		} {
+			if t, err := time.Parse(layout, s); err == nil {
+				u := t.UTC()
+				return u.Format(time.RFC3339), u.In(nyLoc).Format("2006-01-02")
+			}
+		}
+	}
+	if rawEpoch != nil {
+		var ms int64
+		switch v := rawEpoch.(type) {
+		case float64:
+			ms = int64(v)
+		case int64:
+			ms = v
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				ms = n
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				ms = n
+			}
+		}
+		if ms > 0 {
+			var u time.Time
+			if ms > 1e11 {
+				u = time.UnixMilli(ms).UTC()
+			} else {
+				u = time.Unix(ms, 0).UTC()
+			}
+			return u.Format(time.RFC3339), u.In(nyLoc).Format("2006-01-02")
+		}
+	}
+	nowUTC := time.Now().UTC()
+	return nowUTC.Format(time.RFC3339), nowUTC.In(nyLoc).Format("2006-01-02")
 }
 
 // normalizeIBKRSymbol canonicalizes ticker class separators (e.g. "BRK B", "BRK-B", "BRK/B" -> "BRK.B")

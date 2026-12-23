@@ -1410,7 +1410,7 @@ export const CockpitPage: React.FC<{
           <div
             role="tablist"
             aria-label="驾驶舱视图切换"
-            className="sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top))] z-20 -mx-3 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+            className="sticky top-[calc(var(--topbar-h)+var(--mobile-pulse-h)+env(safe-area-inset-top))] z-20 -mx-3 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
             style={{
               backgroundColor: 'var(--bg)',
               borderBottom: '1px solid var(--border)',

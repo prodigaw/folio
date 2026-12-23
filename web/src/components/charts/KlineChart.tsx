@@ -18,7 +18,16 @@ import {
 } from '../../context/PreferencesContext';
 import { subscribeLiveQuote } from '../../hooks/useLiveStream';
 import { colorWithAlpha, readNovaChartPalette } from '../../utils/themeTokens';
-import { EmptyState, Skeleton, hasOpenOverlay } from '../ui/Primitives';
+import {
+  EmptyState,
+  Skeleton,
+  acquireBodyScrollLock,
+  hasOpenOverlay,
+  isTopOverlayToken,
+  popOverlayToken,
+  pushOverlayToken,
+  releaseBodyScrollLock,
+} from '../ui/Primitives';
 import {
   ensureKLineExtensionsRegistered,
   findNearestBarIndex,
@@ -88,6 +97,7 @@ export const KlineChart: React.FC<{
   corporateEvents?: KlineCorporateEvent[];
   compareBars?: KlineBar[];
   loading?: boolean;
+  isPlaceholderData?: boolean;
   extendedHours?: boolean;
   onToggleExtendedHours?: () => void;
   hasMoreHistory?: boolean;
@@ -111,6 +121,7 @@ export const KlineChart: React.FC<{
   corporateEvents,
   compareBars,
   loading,
+  isPlaceholderData = false,
   extendedHours,
   onToggleExtendedHours,
   hasMoreHistory = false,
@@ -170,6 +181,8 @@ export const KlineChart: React.FC<{
   const lastDataSigRef = useRef<string>('');
   const lastFirstTsRef = useRef<number>(0);
   const lastBarLenRef = useRef<number>(0);
+  const lastWasPlaceholderRef = useRef<boolean>(false);
+  const fullscreenOverlayTokenRef = useRef<symbol | null>(null);
   const suppressDataLoadRef = useRef<boolean>(false);
   const appliedSymbolKeyRef = useRef<string>('');
   const appliedPeriodKeyRef = useRef<string>('');
@@ -882,20 +895,22 @@ export const KlineChart: React.FC<{
     }
 
     const viewportChanged = viewportKey !== lastViewportKeyRef.current;
-    if (viewportChanged) {
+    const transitionedFromPlaceholder = lastWasPlaceholderRef.current && !isPlaceholderData;
+    const shouldResetViewport = viewportChanged || transitionedFromPlaceholder;
+    if (shouldResetViewport) {
       flushPendingZoomSave();
       syncCrosshairPctBadge(null);
     }
     const prevFirstT = lastFirstTsRef.current;
     const prevLen = lastBarLenRef.current;
     const canIncrementalUpdate =
-      !viewportChanged &&
+      !shouldResetViewport &&
       liveUpdateCbRef.current !== null &&
       prevFirstT === bars[0].t &&
       bars.length >= prevLen &&
       bars.length - prevLen <= 3;
     const isHistoryBackfill =
-      !viewportChanged &&
+      !shouldResetViewport &&
       prevLen > 0 &&
       bars.length > prevLen &&
       prevFirstT > bars[0].t;
@@ -918,6 +933,7 @@ export const KlineChart: React.FC<{
     lastDataSigRef.current = dataSig;
     lastFirstTsRef.current = bars[0].t;
     lastBarLenRef.current = bars.length;
+    lastWasPlaceholderRef.current = isPlaceholderData;
 
     if (canIncrementalUpdate && liveUpdateCbRef.current) {
       const startIdx = Math.max(0, prevLen - 1);
@@ -959,7 +975,7 @@ export const KlineChart: React.FC<{
       }
     }
     chart.resetData();
-    if (viewportChanged) {
+    if (shouldResetViewport) {
       ohlcStripRef.current?.update(null);
       pendingZoomRef.current = null;
       applyViewport(chart, bars, klineRange);
@@ -984,7 +1000,7 @@ export const KlineChart: React.FC<{
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, klineRange, extendedHours, klineData, hasMoreHistory]);
+  }, [symbol, klineRange, extendedHours, klineData, hasMoreHistory, isPlaceholderData]);
 
   // 2b. Direct SSE real-time tick streaming into the forming last candle (zero React re-renders)
   useEffect(() => {
@@ -1083,6 +1099,20 @@ export const KlineChart: React.FC<{
     chart.overrideOverlay({ groupId: USER_DRAW_GROUP, visible: !drawingsHidden });
   }, [drawingsHidden]);
 
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const token = pushOverlayToken('kline-fullscreen');
+    fullscreenOverlayTokenRef.current = token;
+    acquireBodyScrollLock();
+    return () => {
+      popOverlayToken(token);
+      if (fullscreenOverlayTokenRef.current === token) {
+        fullscreenOverlayTokenRef.current = null;
+      }
+      releaseBodyScrollLock();
+    };
+  }, [isFullscreen]);
+
   // 2e. Keyboard shortcuts: Esc cancels active drawing or exits fullscreen; Delete/Backspace removes selected drawing
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1091,7 +1121,8 @@ export const KlineChart: React.FC<{
         return;
       }
       if (e.key === 'Escape') {
-        if (indicatorModalOpen || hasOpenOverlay()) return;
+        const fsToken = fullscreenOverlayTokenRef.current;
+        if (indicatorModalOpen || (hasOpenOverlay() && !(isFullscreen && fsToken && isTopOverlayToken(fsToken)))) return;
         if (pendingDrawIdRef.current && chartRef.current) {
           suppressDrawingPersistRef.current = true;
           try {
@@ -1432,6 +1463,9 @@ export const KlineChart: React.FC<{
   return (
     <div
       className={rootClass}
+      role={isFullscreen ? 'dialog' : undefined}
+      aria-modal={isFullscreen ? true : undefined}
+      aria-label={isFullscreen ? '全屏 K 线图表' : undefined}
       style={isFullscreen ? { backgroundColor: 'var(--surface)' } : undefined}
     >
       <KlineToolbar

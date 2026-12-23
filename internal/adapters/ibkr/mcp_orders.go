@@ -73,7 +73,7 @@ func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]doma
 			filled = domain.Float64(domain.D(r["filledQuantity"]), 4)
 		}
 		rem := math.Max(0, qty-filled)
-		var pPtr, spPtr *float64
+		var pPtr, spPtr, avgFillPtr *float64
 		if p := domain.D(r["limit_price"]); p.GreaterThan(domain.Zero) {
 			pPtr = domain.Float64Ptr(&p, 4)
 		} else if p := domain.D(r["price"]); p.GreaterThan(domain.Zero) {
@@ -82,10 +82,44 @@ func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]doma
 		if sp := domain.D(r["stop_price"]); sp.GreaterThan(domain.Zero) {
 			spPtr = domain.Float64Ptr(&sp, 4)
 		}
+		if ap := domain.D(r["avg_price"]); ap.GreaterThan(domain.Zero) {
+			avgFillPtr = domain.Float64Ptr(&ap, 4)
+		} else if ap := domain.D(r["avg_fill_price"]); ap.GreaterThan(domain.Zero) {
+			avgFillPtr = domain.Float64Ptr(&ap, 4)
+		} else if ap := domain.D(r["avgPrice"]); ap.GreaterThan(domain.Zero) {
+			avgFillPtr = domain.Float64Ptr(&ap, 4)
+		}
 		isAct := domain.IsOrderActive(st)
 		sym := strings.ToUpper(strOr(r, "symbol"))
 		if sym == "" {
 			sym = strings.ToUpper(strOr(r, "ticker"))
+		}
+		lastExecTime := parseIBKROrderTime(
+			firstNonEmptyStr(strOr(r, "filled_at"), strOr(r, "filledAt"), strOr(r, "executed_at"), strOr(r, "executedAt"), strOr(r, "execution_time"), strOr(r, "last_execution_time"), strOr(r, "lastExecutionTime")),
+			firstNonNil(r["filled_at_r"], r["last_execution_time_r"], r["lastExecutionTime_r"]),
+		)
+		enteredTime := parseIBKROrderTime(
+			firstNonEmptyStr(strOr(r, "created_at"), strOr(r, "createdAt"), strOr(r, "entered_at"), strOr(r, "entered_time"), strOr(r, "submitted_at"), strOr(r, "timestamp")),
+			firstNonNil(r["created_at_r"], r["entered_at_r"]),
+		)
+		if enteredTime == "" {
+			enteredTime = lastExecTime
+		}
+		explicitClose := parseIBKROrderTime(
+			firstNonEmptyStr(strOr(r, "closed_at"), strOr(r, "closedAt"), strOr(r, "close_time"), strOr(r, "closeTime")),
+			firstNonNil(r["closed_at_r"], r["close_time_r"]),
+		)
+		updatedTime := parseIBKROrderTime(firstNonEmptyStr(strOr(r, "updated_at"), strOr(r, "updatedAt")), r["updated_at_r"])
+		filledTime := ""
+		if st == "FILLED" || filled > 0 {
+			filledTime = firstNonEmptyStr(lastExecTime, explicitClose)
+			if filledTime == "" && st == "FILLED" {
+				filledTime = updatedTime
+			}
+		}
+		closeTime := explicitClose
+		if !isAct && closeTime == "" {
+			closeTime = firstNonEmptyStr(filledTime, updatedTime, lastExecTime)
 		}
 		out = append(out, domain.TradeOrder{
 			OrderID:           oid,
@@ -105,12 +139,15 @@ func (c *Client) listOrdersMCP(ctx context.Context, statusFilter string) ([]doma
 			RemainingQuantity: rem,
 			Price:             pPtr,
 			StopPrice:         spPtr,
+			AvgFillPrice:      avgFillPtr,
 			Status:            st,
 			StatusLabel:       domain.OrderStatusLabel(st),
 			Mode:              "live",
 			Editable:          isAct && isAutonomous,
 			Cancelable:        isAct,
-			EnteredTime:       strOr(r, "created_at"),
+			EnteredTime:       enteredTime,
+			FilledTime:        filledTime,
+			CloseTime:         closeTime,
 		})
 	}
 
@@ -192,7 +229,13 @@ func parseOrderInstructionsMCP(raw json.RawMessage) []domain.TradeOrder {
 		} else if p := domain.D(r["price"]); p.GreaterThan(domain.Zero) {
 			pPtr = domain.Float64Ptr(&p, 4)
 		}
-		entered := firstNonEmptyStr(strOr(r, "created_at"), strOr(r, "createdAt"), strOr(r, "timestamp"), time.Now().UTC().Format(time.RFC3339))
+		entered := parseIBKROrderTime(
+			firstNonEmptyStr(strOr(r, "created_at"), strOr(r, "createdAt"), strOr(r, "timestamp")),
+			r["created_at_r"],
+		)
+		if entered == "" {
+			entered = time.Now().UTC().Format(time.RFC3339)
+		}
 		desc := "IBKR AI 委托草稿（需在 IBKR 客户端确认后生效）"
 		if deepURL := strOr(r, "url"); deepURL != "" {
 			desc = desc + " " + deepURL

@@ -5,7 +5,8 @@ import type { WidgetInstance } from '../../context/WorkspaceLayoutContext';
 import type { StateResponse, TradeOrder } from '../../types/api';
 import type { TradeDraft } from '../drawers/OrderTicketDrawer';
 import type { useSymbolPrefetch } from '../../hooks/useSymbolPrefetch';
-import { fmtMoney, fmtPrice, fmtQty, maskMoneyInText } from '../../utils/format';
+import { fmtDateTime, fmtMoney, fmtPrice, fmtQty, maskMoneyInText } from '../../utils/format';
+import { resolveTimezoneLabel } from '../charts/klineUtils';
 import {
   Badge,
   Button,
@@ -60,6 +61,14 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
   getPrefetchHandlers,
 }) => {
   const navigate = useNavigate();
+  const displayTz = state?.server?.display_tz || state?.status?.display_tz || 'Asia/Shanghai';
+
+  const resolveFilledTime = (o: TradeOrder): string | undefined => {
+    const explicit = o.filled_time?.trim();
+    if (explicit) return explicit;
+    if (o.status === 'FILLED' && o.close_time?.trim()) return o.close_time.trim();
+    return undefined;
+  };
 
   const renderOrderStatusBadge = (o: TradeOrder) => {
     if (o.status === 'FILLED') return <Badge tone="success" dot>{o.status_label}</Badge>;
@@ -74,7 +83,9 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
             title={widget.title || '活动与历史委托工作台'}
             subtitle={
               widget.subtitle ||
-              (canTrade ? `当前模式：${ordersData?.mode || state?.status?.trading?.mode}` : '当前未启用交易权限')
+              (canTrade
+                ? `当前模式：${ordersData?.mode || state?.status?.trading?.mode} · 时区：${resolveTimezoneLabel(displayTz)}`
+                : '当前未启用交易权限')
             }
             action={
               <div className="flex flex-wrap items-center gap-2">
@@ -142,11 +153,21 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                         <th className="text-right">委托数量 / 金额</th>
                         <th className="text-right">价格</th>
                         <th>状态</th>
+                        <th className="whitespace-nowrap">提交时间</th>
+                        <th className="whitespace-nowrap">成交时间</th>
                         <th className="text-right">操作</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredOrders.map((o) => (
+                      {filteredOrders.map((o) => {
+                        const filledTime = resolveFilledTime(o);
+                        const closedHint =
+                          !filledTime && o.close_time
+                            ? `结束时间：${fmtDateTime(o.close_time, displayTz)}`
+                            : o.status === 'PARTIALLY_FILLED' && filledTime
+                              ? '最近部分成交时间'
+                              : undefined;
+                        return (
                         <tr key={o.order_id}>
                           <td>
                             <div className="num font-semibold">{o.order_id}</div>
@@ -183,6 +204,19 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                             {o.price ? fmtPrice(o.price) : o.stop_price ? `触发 ${fmtPrice(o.stop_price)}` : '市价'}
                           </td>
                           <td>{renderOrderStatusBadge(o)}</td>
+                          <td
+                            className="num text-xs whitespace-nowrap"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {fmtDateTime(o.entered_time, displayTz)}
+                          </td>
+                          <td
+                            className="num text-xs whitespace-nowrap"
+                            style={{ color: filledTime ? 'var(--text)' : 'var(--text-muted)' }}
+                            title={closedHint}
+                          >
+                            {filledTime ? fmtDateTime(filledTime, displayTz) : '—'}
+                          </td>
                           <td className="text-right">
                             <div className="inline-flex items-center gap-1.5">
                               {o.editable && (
@@ -224,14 +258,17 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
                 {/* Mobile Orders Editorial Hairline List */}
                 <div className="md:hidden divide-y border-t -mx-2">
-                  {filteredOrders.map((o) => (
+                  {filteredOrders.map((o) => {
+                    const filledTime = resolveFilledTime(o);
+                    return (
                     <div key={o.order_id} className="px-2.5 py-3.5 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -284,6 +321,31 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                         </div>
                       </div>
 
+                      <div
+                        className="grid grid-cols-2 gap-2 pt-2 text-xs"
+                        style={{ borderTop: '1px solid var(--border)' }}
+                      >
+                        <div>
+                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            提交时间
+                          </div>
+                          <div className="num font-medium mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                            {fmtDateTime(o.entered_time, displayTz)}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            成交时间
+                          </div>
+                          <div
+                            className="num font-medium mt-0.5"
+                            style={{ color: filledTime ? 'var(--text)' : 'var(--text-muted)' }}
+                          >
+                            {filledTime ? fmtDateTime(filledTime, displayTz) : '—'}
+                          </div>
+                        </div>
+                      </div>
+
                       {(o.editable || o.cancelable) && (
                         <div className="flex items-center justify-end gap-2 pt-0.5">
                           {o.editable && (
@@ -325,7 +387,8 @@ export const PortfolioOrdersWidget: React.FC<PortfolioOrdersWidgetProps> = ({
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}

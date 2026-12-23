@@ -205,9 +205,19 @@ func (s *Store) BulkInsertSnapshots(ctx context.Context, rows []domain.EquitySna
 	})
 }
 
-// QueryEquityCurve returns snapshots by calendar date/time window (NOT broken row-count slicing!).
+// QueryEquityCurve returns snapshots by calendar date/time window in UTC.
 func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallback int) ([]domain.EquitySnapshot, error) {
-	now := time.Now().UTC()
+	return s.QueryEquityCurveInTZ(ctx, rangeKey, daysFallback, time.UTC)
+}
+
+// QueryEquityCurveInTZ returns snapshots by calendar date/time window anchored to loc
+// (e.g. DisplayTimezone Asia/Shanghai) so ytd/1m windows match written snapshot days.
+func (s *Store) QueryEquityCurveInTZ(ctx context.Context, rangeKey string, daysFallback int, loc *time.Location) ([]domain.EquitySnapshot, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	nowUTC := time.Now().UTC()
+	nowLocal := nowUTC.In(loc)
 	var gran string
 	var sinceTS int64
 	var sinceDay string
@@ -215,26 +225,26 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 	switch rangeKey {
 	case "1d":
 		gran = "intraday"
-		sinceTS = now.Add(-24 * time.Hour).Unix()
+		sinceTS = nowUTC.Add(-24 * time.Hour).Unix()
 	case "1w":
 		gran = "intraday"
-		sinceTS = now.AddDate(0, 0, -7).Unix()
-		sinceDay = now.AddDate(0, 0, -7).Format("2006-01-02")
+		sinceTS = nowUTC.AddDate(0, 0, -7).Unix()
+		sinceDay = nowLocal.AddDate(0, 0, -7).Format("2006-01-02")
 	case "1m":
 		gran = "daily"
-		sinceDay = now.AddDate(0, 0, -31).Format("2006-01-02")
+		sinceDay = nowLocal.AddDate(0, 0, -31).Format("2006-01-02")
 	case "3m":
 		gran = "daily"
-		sinceDay = now.AddDate(0, -3, 0).Format("2006-01-02")
+		sinceDay = nowLocal.AddDate(0, -3, 0).Format("2006-01-02")
 	case "6m":
 		gran = "daily"
-		sinceDay = now.AddDate(0, -6, 0).Format("2006-01-02")
+		sinceDay = nowLocal.AddDate(0, -6, 0).Format("2006-01-02")
 	case "ytd":
 		gran = "daily"
-		sinceDay = fmt.Sprintf("%04d-01-01", now.Year())
+		sinceDay = fmt.Sprintf("%04d-01-01", nowLocal.Year())
 	case "1y":
 		gran = "daily"
-		sinceDay = now.AddDate(-1, 0, 0).Format("2006-01-02")
+		sinceDay = nowLocal.AddDate(-1, 0, 0).Format("2006-01-02")
 	case "all":
 		gran = "daily"
 		sinceDay = ""
@@ -243,7 +253,7 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 		if daysFallback <= 0 {
 			daysFallback = 120
 		}
-		sinceDay = now.AddDate(0, 0, -daysFallback).Format("2006-01-02")
+		sinceDay = nowLocal.AddDate(0, 0, -daysFallback).Format("2006-01-02")
 	}
 
 	out, err := s.querySnapshotsWindow(ctx, gran, sinceTS, sinceDay)
@@ -255,7 +265,7 @@ func (s *Store) QueryEquityCurve(ctx context.Context, rangeKey string, daysFallb
 	if rangeKey == "1d" && len(out) < 2 {
 		if recent, err := s.queryLatestIntradaySnapshots(ctx, 48); err == nil && len(recent) >= 2 {
 			out = recent
-		} else if dailyFallback, err := s.querySnapshotsWindow(ctx, "daily", 0, now.AddDate(0, 0, -10).Format("2006-01-02")); err == nil && len(dailyFallback) >= 2 {
+		} else if dailyFallback, err := s.querySnapshotsWindow(ctx, "daily", 0, nowUTC.AddDate(0, 0, -10).Format("2006-01-02")); err == nil && len(dailyFallback) >= 2 {
 			out = dailyFallback
 		}
 	}

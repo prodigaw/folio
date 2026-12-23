@@ -353,6 +353,9 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 					}
 					s.putKlineCache(isDemo, cacheKey, sliced, src)
 				}
+				if ktype == 2 && endStr == "" && !isDemo {
+					s.evictDerivedKlineCache(sym)
+				}
 				return sfRes{bars: append([]domain.KlineBar(nil), bars...), source: src}, nil
 			}
 			if err != nil {
@@ -475,15 +478,17 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 		fullDailyKey := fmt.Sprintf("%s:2:0:false:", sym)
 		var baseDaily []domain.KlineBar
 		var baseSrc string
+		var baseFetchedAt time.Time
 		var needsDailyRefresh bool
 
 		s.klineMu.RLock()
-		if dHit, ok := s.authKlineCache[fullDailyKey]; ok && len(dHit.bars) >= 20 {
+		if dHit, ok := s.authKlineCache[fullDailyKey]; ok && len(dHit.bars) >= 20 && dHit.source == "schwab" {
 			dAge := now.Sub(dHit.fetchedAt)
 			if dAge < staleWindow {
 				dHit.lastUsedUnix.Store(nowNano)
 				baseDaily = append([]domain.KlineBar(nil), dHit.bars...)
 				baseSrc = dHit.source
+				baseFetchedAt = dHit.fetchedAt
 				needsDailyRefresh = dAge >= ttl
 			}
 		}
@@ -499,6 +504,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				if lastBarAge < 7*24*time.Hour && time.Since(latestUpd) < swrWindow {
 					baseDaily = persistedBars
 					baseSrc = pSrc
+					baseFetchedAt = latestUpd
 					needsDailyRefresh = time.Since(latestUpd) >= ttl
 					// Warm full daily RAM cache with truthful latestUpd timestamp so repeat queries hit RAM
 					// while background SWR still detects staleness and reconciles the Schwab incremental tail.
@@ -514,11 +520,14 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				if baseSrc == "" {
 					baseSrc = "schwab"
 				}
-				s.putKlineCache(false, fullCacheKey, derivedFull, baseSrc)
+				if baseFetchedAt.IsZero() {
+					baseFetchedAt = now
+				}
+				s.putKlineCacheAt(false, fullCacheKey, derivedFull, baseSrc, baseFetchedAt)
 				outBars := derivedFull
 				if num > 0 && len(outBars) > num {
 					outBars = outBars[len(outBars)-num:]
-					s.putKlineCache(false, cacheKey, outBars, baseSrc)
+					s.putKlineCacheAt(false, cacheKey, outBars, baseSrc, baseFetchedAt)
 				}
 				if needsDailyRefresh {
 					s.goBackground("kline-derived-daily-swr:"+sym, func(bgCtx context.Context) {
@@ -546,7 +555,7 @@ func (s *Service) Klines(ctx context.Context, symbol string, ktype, num int, ext
 				if len(outBars) > num {
 					outBars = outBars[len(outBars)-num:]
 				}
-				s.putKlineCache(false, cacheKey, outBars, pSrc)
+				s.putKlineCacheAt(false, cacheKey, outBars, pSrc, latestUpd)
 				s.goBackground("kline-sqlite-swr:"+sym, func(bgCtx context.Context) {
 					_, _, _ = s.klineSF.Do(fmt.Sprintf("%v:%s", false, fullCacheKey), func() (any, error) {
 						return runFetch(bgCtx, 0, true)
@@ -741,6 +750,31 @@ func hasSplitAdjustmentDivergence(cached, tail []domain.KlineBar) bool {
 
 func (s *Service) putKlineCache(isDemo bool, key string, bars []domain.KlineBar, source string) {
 	s.putKlineCacheAt(isDemo, key, bars, source, time.Now())
+}
+
+// evictDerivedKlineCache drops cached Weekly/Monthly/Quarterly/Yearly derived entries for sym
+// whenever fresh daily history lands so long-period charts never stay pinned to stale bars.
+func (s *Service) evictDerivedKlineCache(sym string) {
+	prefixes := []string{
+		sym + ":3:",
+		sym + ":4:",
+		sym + ":5:",
+		sym + ":11:",
+	}
+	s.klineMu.Lock()
+	for k, ent := range s.authKlineCache {
+		for _, p := range prefixes {
+			if strings.HasPrefix(k, p) {
+				s.authKlineBytes -= ent.byteSize
+				delete(s.authKlineCache, k)
+				break
+			}
+		}
+	}
+	if s.authKlineBytes < 0 {
+		s.authKlineBytes = 0
+	}
+	s.klineMu.Unlock()
 }
 
 func (s *Service) putKlineCacheAt(isDemo bool, key string, bars []domain.KlineBar, source string, fetchedAt time.Time) {

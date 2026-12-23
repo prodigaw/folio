@@ -315,3 +315,80 @@ func TestSchwabAccountHashesDoesNotBlockIBKR(t *testing.T) {
 		t.Fatal("expected Schwab.AccountHashes allowlist never to block IBKR accounts")
 	}
 }
+
+func TestEnrichLiveOrderTimesBackfillsEnteredAndFilledTimestamps(t *testing.T) {
+	ctx := context.Background()
+	svc, st, _ := newTestMockTradingService(t, nil, nil)
+
+	// Seed a local live order submitted 10 minutes earlier than IBKR's lastExecutionTime
+	if err := st.SaveTradeOrder(ctx, domain.TradeOrder{
+		OrderID:       "IB-9001",
+		BrokerOrderID: "IB-9001",
+		Broker:        "ibkr",
+		AccountID:     "ibkr-mcp-primary",
+		Account:       "IBKR MCP",
+		Symbol:        "VOO",
+		AssetType:     "ETF",
+		Side:          "BUY",
+		OrderType:     "LIMIT",
+		OrderMode:     "SHARES",
+		Quantity:      1,
+		Status:        "ACCEPTED",
+		Mode:          "live",
+		EnteredTime:   "2026-12-22T14:20:00Z",
+	}, "idem-live-1", "hash-live-1", "submitted_live", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a synced broker trade transaction for an order whose broker response lacked FilledTime
+	if err := st.UpsertBrokerTransactions(ctx, []domain.BrokerTransaction{
+		{
+			TxID:         "ibkr:exec-9002",
+			Broker:       "ibkr",
+			AccountID:    "ibkr-mcp-primary",
+			AccountLabel: "IBKR MCP",
+			TxType:       "TRADE",
+			Symbol:       "QQQ",
+			AssetType:    "ETF",
+			Side:         "BUY",
+			Quantity:     2,
+			Price:        500,
+			NetAmount:    -1000,
+			OrderID:      "IB-9002",
+			TradeDate:    "2026-12-22",
+			TxTime:       "2026-12-22T15:02:11Z",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	orders := []domain.TradeOrder{
+		{
+			OrderID:        "IB-9001",
+			BrokerOrderID:  "IB-9001",
+			Broker:         "ibkr",
+			Status:         "FILLED",
+			FilledQuantity: 1,
+			EnteredTime:    "2026-12-22T14:30:00Z",
+			FilledTime:     "2026-12-22T14:30:00Z",
+			CloseTime:      "2026-12-22T14:30:00Z",
+		},
+		{
+			OrderID:        "IB-9002",
+			BrokerOrderID:  "IB-9002",
+			Broker:         "ibkr",
+			Status:         "FILLED",
+			FilledQuantity: 2,
+			EnteredTime:    "2026-12-22T15:00:00Z",
+		},
+	}
+
+	svc.enrichLiveOrderTimes(ctx, orders, 14, "")
+
+	if orders[0].EnteredTime != "2026-12-22T14:20:00Z" || orders[0].FilledTime != "2026-12-22T14:30:00Z" {
+		t.Fatalf("expected IB-9001 EnteredTime backfilled to local submit time, got %+v", orders[0])
+	}
+	if orders[1].FilledTime != "2026-12-22T15:02:11Z" || orders[1].CloseTime != "2026-12-22T15:02:11Z" {
+		t.Fatalf("expected IB-9002 FilledTime/CloseTime backfilled from broker_transactions, got %+v", orders[1])
+	}
+}

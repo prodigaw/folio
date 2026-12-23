@@ -116,12 +116,12 @@ func parseOptionalFloatRange(raw string, def, minVal, maxVal float64) (float64, 
 
 func (s *Server) handleLabTaxHarvest(w http.ResponseWriter, r *http.Request) {
 	id := GetIdentity(r)
-	stRate, ok := parseOptionalFloatRange(r.URL.Query().Get("st_rate"), 35.0, 0.0, 55.0)
+	stRate, ok := parseOptionalFloatRange(r.URL.Query().Get("st_rate"), 20.0, 0.0, 55.0)
 	if !ok {
 		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "短期税率 st_rate 须为 0%–55% 之间的有效数字")
 		return
 	}
-	ltRate, ok := parseOptionalFloatRange(r.URL.Query().Get("lt_rate"), 15.0, 0.0, 35.0)
+	ltRate, ok := parseOptionalFloatRange(r.URL.Query().Get("lt_rate"), 20.0, 0.0, 35.0)
 	if !ok {
 		WriteError(w, http.StatusBadRequest, "invalid_tax_rate", "长期税率 lt_rate 须为 0%–35% 之间的有效数字")
 		return
@@ -139,7 +139,7 @@ func (s *Server) handleLabTaxHarvest(w http.ResponseWriter, r *http.Request) {
 		ver = s.engine.CacheVersion()
 	}
 	cacheKey := fmt.Sprintf("lab-tax-harvest:%s:%.2f:%.2f:%s", id.Mode, stRate, ltRate, account)
-	s.writeCachedEndpointVersioned(w, r, cacheKey, "lab-tax-harvest:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(ctx context.Context) (any, error) {
 		return s.labSvc.TaxHarvest(ctx, stRate, ltRate, account, id.IsDemo)
 	}, func(err error) {
 		slog.Error("lab endpoint error", "path", r.URL.Path, "err", err)

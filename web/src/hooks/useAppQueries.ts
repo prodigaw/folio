@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { api, type BootstrapResponse } from '../api/client';
+import { api, clearBootPrefetches, type BootstrapResponse } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { aggregateKlineBars, clearCachedKlines, readCachedKlines, writeCachedKlines } from '../utils/klineCache';
 import { clearSparklineMemoryCache } from '../utils/sessionCleanup';
@@ -344,6 +344,10 @@ export function clearCachedState() {
   nativeSnapshotEntry = null;
   clearCachedKlines();
   clearSparklineMemoryCache();
+  clearBootPrefetches();
+  if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+    void caches.delete('folio-logos-v1').catch(() => {});
+  }
   try {
     window.FolioApp?.clearBootstrapSnapshot?.();
   } catch {

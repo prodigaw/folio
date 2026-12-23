@@ -540,17 +540,36 @@ func normalizeSchwabScreener(rows []map[string]any) []map[string]any {
 	return out
 }
 
-func buildSPXQuoteSupplement(quotes map[string]domain.Quote, names map[string]string) []map[string]any {
-	out := make([]map[string]any, 0, len(quotes))
-	for sym, q := range quotes {
+func buildSPXQuoteSupplement(quotesMap map[string]domain.Quote, names map[string]string) []map[string]any {
+	return buildSPXQuoteSupplementForSession(quotesMap, names, domain.NewMarketClock().EffectiveSession(time.Now()))
+}
+
+func buildSPXQuoteSupplementForSession(quotesMap map[string]domain.Quote, names map[string]string, sess string) []map[string]any {
+	out := make([]map[string]any, 0, len(quotesMap))
+	for sym, q := range quotesMap {
 		if q.PrevClose == nil || !q.PrevClose.GreaterThan(domain.Zero) {
 			continue
 		}
 		px := q.LastPrice
-		if q.PrePrice != nil && q.PrePrice.GreaterThan(domain.Zero) {
-			px = q.PrePrice
-		} else if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
-			px = q.PostPrice
+		switch sess {
+		case "pre":
+			if q.PrePrice != nil && q.PrePrice.GreaterThan(domain.Zero) {
+				px = q.PrePrice
+			}
+		case "post":
+			if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+				px = q.PostPrice
+			}
+		case "overnight":
+			if q.NightPrice != nil && q.NightPrice.GreaterThan(domain.Zero) {
+				px = q.NightPrice
+			} else if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+				px = q.PostPrice
+			}
+		case "closed", "holiday":
+			if q.PostPrice != nil && q.PostPrice.GreaterThan(domain.Zero) {
+				px = q.PostPrice
+			}
 		}
 		if px == nil || !px.GreaterThan(domain.Zero) {
 			continue

@@ -161,13 +161,15 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 		sectorBySym[u] = positionSector(p)
 	}
 
-	// Detect recent BUY / REINVEST transactions within past 30 days per symbol (IRS §1091 wash sale window across ALL accounts)
+	// Detect recent BUY / REINVEST transactions within past 30 US Eastern calendar days per symbol
+	// (IRS §1091 wash sale window across ALL accounts, inclusive of calendar day T-30).
 	type recentBuy struct {
 		date string
 		txID string
 	}
+	nyLoc := LoadTimezoneCached("America/New_York")
+	cutoffDay := now.In(nyLoc).AddDate(0, 0, -30).Format("2006-01-02")
 	recentBuys := map[string][]recentBuy{}
-	cutoff := now.UTC().AddDate(0, 0, -30)
 	for _, tx := range txs {
 		side := strings.ToUpper(strings.TrimSpace(tx.Side))
 		if side != "BUY" && side != "REINVEST" {
@@ -178,9 +180,15 @@ func ComputeTaxHarvest(pf PortfolioSummary, openLots []OpenTaxLot, txs []BrokerT
 			continue
 		}
 		tt := parseTxTime(tx.TxTime, tx.TradeDate)
-		if !tt.IsZero() && tt.After(cutoff) {
+		txDay := ""
+		if len(strings.TrimSpace(tx.TradeDate)) >= 10 {
+			txDay = strings.TrimSpace(tx.TradeDate)[:10]
+		} else if !tt.IsZero() {
+			txDay = tt.In(nyLoc).Format("2006-01-02")
+		}
+		if txDay != "" && txDay >= cutoffDay {
 			recentBuys[sym] = append(recentBuys[sym], recentBuy{
-				date: tt.Format("2006-01-02"),
+				date: txDay,
 				txID: strings.TrimSpace(tx.TxID),
 			})
 		}

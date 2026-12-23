@@ -508,45 +508,56 @@ def cmd_deploy(args) -> int:
         print("[ OK ] Frontend build passed")
 
     bundle = build_linux_bundle(arch, tag)
+    bundle_sha256 = hashlib.sha256(bundle.read_bytes()).hexdigest()
 
-    # 3. Upload bundle and perform atomic upgrade with SQLite hot backup & automatic rollback
-    remote_tgz = f"/tmp/folio-v4-{tag}.tgz"
+    # 3. Upload bundle to a private staging dir and perform atomic upgrade with SHA-256 verification, SQLite hot backup & automatic rollback
+    q_dir = shlex.quote(REMOTE_DIR)
+    ssh(
+        f"DIR={q_dir}; sudo mkdir -p \"$DIR/.staging\" && sudo chown $(id -un):$(id -gn) \"$DIR/.staging\" && chmod 700 \"$DIR/.staging\"",
+        proxy=proxy,
+    )
+    remote_tgz = f"{REMOTE_DIR}/.staging/folio-v4-{tag}.tgz"
     proxy = scp(bundle, remote_tgz, proxy=proxy, allow_fallback=(args.proxy == "auto"))
     print(f"[ OK ] Uploaded bundle to {remote_tgz}", flush=True)
 
-    q_dir = shlex.quote(REMOTE_DIR)
     q_legacy = shlex.quote(LEGACY_DIR)
     q_tag = shlex.quote(tag)
     q_tgz = shlex.quote(remote_tgz)
+    q_sha = shlex.quote(bundle_sha256)
+    q_public_url = shlex.quote(PUBLIC_URL)
     setup_script = f"""
 set -euo pipefail
 export DIR={q_dir}
 export LEGACY={q_legacy}
 export TAG={q_tag}
 export TGZ={q_tgz}
-sudo mkdir -p "$DIR/releases/$TAG" "$DIR/data/downloads" "$DIR/backups"
+export EXPECTED_SHA256={q_sha}
+export DEPLOY_PUBLIC_URL={q_public_url}
+sudo mkdir -p "$DIR/releases/$TAG" "$DIR/data/downloads" "$DIR/backups" "$DIR/.staging"
 if [ "$(stat -c %U "$DIR" 2>/dev/null || true)" != "$(id -un)" ]; then
   sudo chown -R $(id -un):$(id -gn) "$DIR"
 else
-  sudo chown $(id -un):$(id -gn) "$DIR" "$DIR/releases" "$DIR/data" "$DIR/data/downloads" "$DIR/backups"
+  sudo chown $(id -un):$(id -gn) "$DIR" "$DIR/releases" "$DIR/data" "$DIR/data/downloads" "$DIR/backups" "$DIR/.staging"
   sudo chown -R $(id -un):$(id -gn) "$DIR/releases/$TAG"
 fi
+chmod 700 "$DIR/.staging"
 
 # 0. Record current release before making any changes (for atomic rollback)
 PREV_RELEASE="$(readlink -f "$DIR/current" 2>/dev/null || true)"
 echo "PREV_RELEASE=${{PREV_RELEASE:-none}}"
 
-# 1. Unpack new release cleanly into immutable version directory & prune stale /tmp bundles
+# 1. Verify bundle SHA-256, unpack cleanly into immutable version directory & prune stale staging bundles
+echo "$EXPECTED_SHA256  $TGZ" | sha256sum -c -
 tar xzf "$TGZ" -C "$DIR/releases/$TAG"
 chmod +x "$DIR/releases/$TAG/folio"
 rm -f "$TGZ" "$TGZ.part"
-find /tmp -maxdepth 1 -name 'folio-v4-*.tgz*' -mmin +30 -delete 2>/dev/null || true
+find "$DIR/.staging" -maxdepth 1 -name 'folio-v4-*.tgz*' -mmin +30 -delete 2>/dev/null || true
 
 # 1b. Zero-404 rolling asset retention: hardlink non-colliding content-hashed /assets/* from the
-#     previous release (modified within last 14 days) so Cache-First SWR Service Workers and Android
+#     previous release (modified within last 30 days) so Cache-First SWR Service Workers and Android
 #     WebViews holding a cached index.html across deploys never hit a 404 while revalidating!
 if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE/web/dist/assets" ] && [ -d "$DIR/releases/$TAG/web/dist/assets" ]; then
-  find "$PREV_RELEASE/web/dist/assets" -maxdepth 1 -type f -mtime -14 -print0 2>/dev/null \
+  find "$PREV_RELEASE/web/dist/assets" -maxdepth 1 -type f -mtime -30 -print0 2>/dev/null \
     | while IFS= read -r -d '' f; do
         base="$(basename "$f")"
         dst="$DIR/releases/$TAG/web/dist/assets/$base"
@@ -597,6 +608,7 @@ out = {{
         "display_timezone": app_s.get("display_timezone", "Asia/Shanghai"),
         "market_timezone": app_s.get("market_timezone", "America/New_York"),
         "data_dir": remote_dir + "/data",
+        "public_url": os.environ.get("DEPLOY_PUBLIC_URL", ""),
         "cors_origins": [],
         "trusted_proxies": ["127.0.0.1", "::1"],
     }},
@@ -673,6 +685,9 @@ out = {{
         "downloads_dir": remote_dir + "/data/downloads",
     }},
 }}
+legacy_pw_hash = web_s.get("auth_password_sha256", "")
+if legacy_pw_hash and not str(legacy_pw_hash).startswith("$argon2id$"):
+    print("[WARN] Copied legacy non-Argon2id auth_password_sha256; run `folio hash-password` to upgrade to Argon2id")
 with open(remote_dir + "/config.yaml", "w", encoding="utf-8") as f:
     yaml.safe_dump(out, f, allow_unicode=True, sort_keys=False)
 PYEOF
@@ -761,9 +776,7 @@ if [ "$HEALTHY" != "1" ]; then
     mkdir -p "$DIR/failed-releases"
     mv "$DIR/releases/$TAG" "$DIR/failed-releases/$TAG" 2>/dev/null || rm -rf "$DIR/releases/$TAG" || true
     if [ -f "$DIR/backups/folio-db-pre-$TAG.db" ]; then
-      cp -f "$DIR/backups/folio-db-pre-$TAG.db" "$DIR/data/folio.db"
-      rm -f "$DIR/data/folio.db-wal" "$DIR/data/folio.db-shm"
-      chmod 600 "$DIR/data/folio.db"
+      (umask 077 && cp -f "$DIR/backups/folio-db-pre-$TAG.db" "$DIR/data/folio.db" && rm -f "$DIR/data/folio.db-wal" "$DIR/data/folio.db-shm" && chmod 600 "$DIR/data/folio.db")
       echo "[ROLLBACK] Restored pre-upgrade folio.db snapshot" >&2
     fi
     sudo systemctl start folio-v3 || true
@@ -918,9 +931,9 @@ def _rollback_with_backup(*, proxy: str, tag: str, restore_db: bool = True) -> N
     q_tag = shlex.quote(tag)
     db_restore_cmd = (
         "if [ -f \"$DIR/backups/folio-db-pre-$TAG.db\" ]; then "
-        "  cp -f \"$DIR/backups/folio-db-pre-$TAG.db\" \"$DIR/data/folio.db\"; "
-        "  rm -f \"$DIR/data/folio.db-wal\" \"$DIR/data/folio.db-shm\"; "
-        "  chmod 600 \"$DIR/data/folio.db\"; "
+        "  (umask 077 && cp -f \"$DIR/backups/folio-db-pre-$TAG.db\" \"$DIR/data/folio.db\" && "
+        "  rm -f \"$DIR/data/folio.db-wal\" \"$DIR/data/folio.db-shm\" && "
+        "  chmod 600 \"$DIR/data/folio.db\"); "
         "fi; "
         if restore_db
         else ""

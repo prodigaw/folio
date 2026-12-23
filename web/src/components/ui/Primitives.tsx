@@ -5,6 +5,9 @@
  */
 export {
   hasOpenOverlay,
+  pushOverlayToken,
+  popOverlayToken,
+  isTopOverlayToken,
   acquireBodyScrollLock,
   releaseBodyScrollLock,
   useDialogOverlay,

@@ -547,23 +547,25 @@ func ComputeEquityMetricsWithBenchmark(rangeKey string, rows []EquitySnapshot, b
 			if prev.Total > 0 {
 				cf := pt.NetCashFlow
 				adjEnd := pt.Total - cf
-				r := (adjEnd / prev.Total) - 1.0
-				twrFactor *= (1.0 + r)
-				rPct := r * 100.0
-				amt := pt.Total - prev.Total - cf
-				if math.Abs(rPct) > 1e-6 {
-					periodRets = append(periodRets, r)
-					if r > 0 {
-						winDays++
-					} else if r < 0 {
-						loseDays++
+				if adjEnd > 0 {
+					r := (adjEnd / prev.Total) - 1.0
+					twrFactor *= (1.0 + r)
+					rPct := r * 100.0
+					amt := pt.Total - prev.Total - cf
+					if math.Abs(rPct) > 1e-6 {
+						periodRets = append(periodRets, r)
+						if r > 0 {
+							winDays++
+						} else if r < 0 {
+							loseDays++
+						}
 					}
-				}
-				if bestDay == nil || rPct > bestDay.Pct {
-					bestDay = &DayExtreme{Day: lbl, Pct: math.Round(rPct*100) / 100, Amt: math.Round(amt*100) / 100}
-				}
-				if worstDay == nil || rPct < worstDay.Pct {
-					worstDay = &DayExtreme{Day: lbl, Pct: math.Round(rPct*100) / 100, Amt: math.Round(amt*100) / 100}
+					if bestDay == nil || rPct > bestDay.Pct {
+						bestDay = &DayExtreme{Day: lbl, Pct: math.Round(rPct*100) / 100, Amt: math.Round(amt*100) / 100}
+					}
+					if worstDay == nil || rPct < worstDay.Pct {
+						worstDay = &DayExtreme{Day: lbl, Pct: math.Round(rPct*100) / 100, Amt: math.Round(amt*100) / 100}
+					}
 				}
 			}
 		}
@@ -840,7 +842,9 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 		twr := 1.0
 		for i, s := range series {
 			if i > 0 && series[i-1].Total > 0 {
-				twr *= ((s.Total - s.NetCashFlow) / series[i-1].Total)
+				if adjEnd := s.Total - s.NetCashFlow; adjEnd > 0 {
+					twr *= adjEnd / series[i-1].Total
+				}
 			}
 			bc := findByTS(s.Timestamp)
 			if bc <= 0 {
@@ -916,7 +920,9 @@ func alignBenchmark(series []EquitySnapshot, bars []BenchmarkBar, basePort float
 	twr := 1.0
 	for i, s := range series {
 		if i > 0 && series[i-1].Total > 0 {
-			twr *= ((s.Total - s.NetCashFlow) / series[i-1].Total)
+			if adjEnd := s.Total - s.NetCashFlow; adjEnd > 0 {
+				twr *= adjEnd / series[i-1].Total
+			}
 		}
 		var bc float64
 		if singleDay && singleDayEndBench > 0 && len(series) > 1 {

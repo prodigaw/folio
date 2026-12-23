@@ -1022,4 +1022,137 @@ describe('Cockpit, Portfolio matrix, live quotes & shell theme', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it('displays submission time and execution time in PortfolioPage orders workbench', async () => {
+    window.localStorage.removeItem('folio.privacy');
+    window.localStorage.removeItem('folio.workspace.layout.v1');
+    try {
+      vi.spyOn(api, 'tradeOrders').mockResolvedValue({
+        mode: 'live',
+        days: 14,
+        orders: [
+          {
+            order_id: 'ord-filled-1',
+            account_id: 'sch1',
+            account: 'Schwab …4402',
+            broker: 'schwab',
+            symbol: 'NVDA',
+            asset_type: 'EQUITY',
+            side: 'BUY',
+            order_type: 'LIMIT',
+            order_mode: 'SHARES',
+            quantity: 10,
+            remaining_quantity: 0,
+            filled_quantity: 10,
+            price: 135,
+            stop_price: null,
+            avg_fill_price: 134.9,
+            status: 'FILLED',
+            status_label: '已成交',
+            mode: 'live',
+            simulated: false,
+            session: 'NORMAL',
+            duration: 'DAY',
+            editable: false,
+            cancelable: false,
+            entered_time: '2026-12-22T14:30:05Z',
+            filled_time: '2026-12-22T14:35:08Z',
+            close_time: '2026-12-22T14:35:10Z',
+          },
+          {
+            order_id: 'ord-canceled-1',
+            account_id: 'sch1',
+            account: 'Schwab …4402',
+            broker: 'schwab',
+            symbol: 'AAPL',
+            asset_type: 'EQUITY',
+            side: 'SELL',
+            order_type: 'LIMIT',
+            order_mode: 'SHARES',
+            quantity: 5,
+            remaining_quantity: 5,
+            filled_quantity: 0,
+            price: 250,
+            stop_price: null,
+            avg_fill_price: null,
+            status: 'CANCELED',
+            status_label: '已撤单',
+            mode: 'live',
+            simulated: false,
+            session: 'NORMAL',
+            duration: 'DAY',
+            editable: false,
+            cancelable: false,
+            entered_time: '2026-12-22T15:00:00Z',
+            close_time: '2026-12-22T15:10:00Z',
+          },
+        ],
+      });
+
+      const baseState = {
+        is_demo: false,
+        portfolio: {
+          count: 0,
+          priced_count: 0,
+          coverage_ratio: 1,
+          market_value: 0,
+          cost_basis: 0,
+          priced_cost_basis: 0,
+          unrealized_pl: 0,
+          unrealized_pct: 0,
+          day_change: 0,
+          day_change_pct: 0,
+          cash: 5000,
+          cash_detail: { total: 5000, by_account: {}, source: 'mock', as_of: '', stale: false },
+          total_assets: 5000,
+          annual_dividend: 0,
+          portfolio_yield: 0,
+          monthly_dividend: 0,
+          top5_concentration: 0,
+          accounts: [],
+          positions: [],
+        },
+        status: {
+          market_label: '盘中',
+          market_session: 'regular',
+          display_tz: 'Asia/Shanghai',
+          trading: { enabled: true, can_trade: true, mode: 'live' },
+        } as unknown as StateResponse['status'],
+        events: [],
+        server: { version: '4.0.0', display_tz: 'Asia/Shanghai', refresh_seconds: 5, time: '' },
+      } as unknown as StateResponse;
+
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/portfolio?tab=orders']}>
+            <PreferencesProvider>
+              <WorkspaceLayoutProvider>
+                <PortfolioPage
+                  state={baseState}
+                  canTrade={true}
+                  onQuickPeek={() => {}}
+                  onOpenTrade={() => {}}
+                />
+              </WorkspaceLayoutProvider>
+            </PreferencesProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      expect(await screen.findAllByText('提交时间')).not.toHaveLength(0);
+      expect(screen.getAllByText('成交时间')).not.toHaveLength(0);
+      // Asia/Shanghai (+08:00): 14:30:05Z -> 22:30:05, 14:35:08Z -> 22:35:08
+      expect(screen.getAllByText('2026-12-22 22:30:05')).not.toHaveLength(0);
+      expect(screen.getAllByText('2026-12-22 22:35:08')).not.toHaveLength(0);
+      // CANCELED order shows submission time (23:00:00) and does NOT render cancel time (23:10:00) as fill time
+      expect(screen.getAllByText('2026-12-22 23:00:00')).not.toHaveLength(0);
+      expect(screen.queryByText('2026-12-22 23:10:00')).toBeNull();
+      view.unmount();
+    } finally {
+      window.localStorage.removeItem('folio.privacy');
+      window.localStorage.removeItem('folio.workspace.layout.v1');
+      vi.restoreAllMocks();
+    }
+  });
 });

@@ -340,7 +340,10 @@ func (s *Service) SymbolDetail(ctx context.Context, symbol string, force bool, i
 	}
 
 	cfg := s.cfgMgr.Current()
-	code := moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+	code := "US." + sym
+	if !isDemo && !s.cfgMgr.IsMock() {
+		code = moomoo.ToMoomoo(sym, cfg.Moomoo.MarketPrefix, cfg.Moomoo.SymbolOverrides)
+	}
 
 	if s.cfgMgr.IsMock() || isDemo {
 		q := demoQuotes[sym]

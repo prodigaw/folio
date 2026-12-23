@@ -143,13 +143,18 @@ export function aggregateKlineBars(bars: KlineBar[], targetKType: number): Kline
     }
     const bucket = isLongTarget
       ? periodBucketKey(b.t, targetKType)
+      : targetKType === 8
+      ? Math.floor((b.t - 1800) / intraStepSec)
       : Math.floor(b.t / intraStepSec);
+    const safeOpen = Number.isFinite(b.o) && b.o > 0 ? b.o : b.c;
+    const safeHigh = Number.isFinite(b.h) && b.h > 0 ? Math.max(b.h, safeOpen, b.c) : Math.max(safeOpen, b.c);
+    const safeLow = Number.isFinite(b.l) && b.l > 0 ? Math.min(b.l, safeOpen, b.c) : Math.min(safeOpen, b.c);
     if (out.length === 0 || bucket !== curBucket) {
       out.push({
-        t: isLongTarget ? b.t : bucket * intraStepSec,
-        o: b.o,
-        h: b.h,
-        l: b.l,
+        t: isLongTarget || targetKType === 8 ? b.t : bucket * intraStepSec,
+        o: safeOpen,
+        h: safeHigh,
+        l: safeLow,
         c: b.c,
         v: b.v ?? 0,
       });
@@ -157,8 +162,8 @@ export function aggregateKlineBars(bars: KlineBar[], targetKType: number): Kline
       continue;
     }
     const last = out[out.length - 1];
-    if (b.h > last.h) last.h = b.h;
-    if (b.l > 0 && (last.l <= 0 || b.l < last.l)) last.l = b.l;
+    if (safeHigh > last.h) last.h = safeHigh;
+    if (safeLow > 0 && (last.l <= 0 || safeLow < last.l)) last.l = safeLow;
     last.c = b.c;
     last.v = (last.v ?? 0) + (b.v ?? 0);
   }
@@ -466,15 +471,23 @@ export function writeCachedKlines(
       : dedupedBars;
 
   const existing = memCache.get(key) ?? (indexOrder.some((it) => it.key === key) ? loadEntryFromStorage(key) : undefined);
+  let finalBars = cappedBars;
   // Avoid shrinking a fuller cached slice with a tiny preview slice (e.g. QuickPeek 90-bar fetch)
-  // while the existing entry is still within its cache TTL.
+  // while the existing entry is still within its cache TTL — merge fresher tails instead of dropping them.
   if (
     existing &&
     existing.bars.length > cappedBars.length &&
     Date.now() - existing.savedAt < entryTtlMs(res.ktype)
   ) {
-    memCache.set(key, existing);
-    return;
+    const incomingLast = cappedBars[cappedBars.length - 1];
+    const existingLast = existing.bars[existing.bars.length - 1];
+    if (incomingLast && existingLast && incomingLast.t >= existingLast.t) {
+      const merged = deduplicateBarsByPeriod([...existing.bars, ...cappedBars], res.ktype);
+      finalBars = merged.length > MAX_BARS_PER_ENTRY ? merged.slice(merged.length - MAX_BARS_PER_ENTRY) : merged;
+    } else {
+      memCache.set(key, existing);
+      return;
+    }
   }
 
   const now = Date.now();
@@ -485,7 +498,7 @@ export function writeCachedKlines(
     extended,
     isDemo,
     source: res.source || 'cache',
-    bars: cappedBars,
+    bars: finalBars,
     savedAt: now,
   };
 

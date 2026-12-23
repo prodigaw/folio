@@ -56,9 +56,11 @@ type cachedMFAEnabled struct {
 }
 
 const (
-	sessionCacheTTL = 15 * time.Second
-	sessionCacheMax = 64
-	mfaCacheTTL     = 30 * time.Second
+	sessionCacheTTL     = 15 * time.Second
+	sessionCacheMax     = 64
+	sessionMissCacheTTL = 30 * time.Second
+	sessionMissCacheMax = 2048
+	mfaCacheTTL         = 30 * time.Second
 )
 
 type Service struct {
@@ -74,6 +76,7 @@ type Service struct {
 	challenges        map[string]*mfaChallenge
 	sessMu            sync.RWMutex
 	sessCache         map[string]cachedSession
+	sessMissCache     map[string]time.Time
 	sessGen           uint64
 	mfaCacheMu        sync.RWMutex
 	mfaCache          map[string]cachedMFAEnabled
@@ -93,6 +96,7 @@ func NewService(cfgMgr *config.Manager, store *sqlite.Store) *Service {
 		keys:              security.NewEphemeralKeyRing(),
 		challenges:        map[string]*mfaChallenge{},
 		sessCache:         map[string]cachedSession{},
+		sessMissCache:     map[string]time.Time{},
 		mfaCache:          map[string]cachedMFAEnabled{},
 	}
 }
@@ -102,8 +106,10 @@ func (s *Service) invalidateSessionCache(tokenHash string) {
 	s.sessGen++
 	if tokenHash == "" {
 		clear(s.sessCache)
+		clear(s.sessMissCache)
 	} else {
 		delete(s.sessCache, tokenHash)
+		delete(s.sessMissCache, tokenHash)
 	}
 	s.sessMu.Unlock()
 }
@@ -146,14 +152,40 @@ func (s *Service) lookupActiveSession(ctx context.Context, th string) (sqlite.Se
 		}
 		return ent.rec, true, nil
 	}
+	if missExp, ok := s.sessMissCache[th]; ok && now.Before(missExp) {
+		s.sessMu.RUnlock()
+		return sqlite.SessionRecord{}, false, nil
+	}
 	s.sessMu.RUnlock()
 
 	rec, ok, err := s.store.FindActiveSession(ctx, th)
-	if err != nil || !ok {
+	if err != nil {
 		return sqlite.SessionRecord{}, false, err
+	}
+	if !ok {
+		s.sessMu.Lock()
+		if s.sessGen == gen {
+			if s.sessMissCache == nil {
+				s.sessMissCache = map[string]time.Time{}
+			}
+			if len(s.sessMissCache) >= sessionMissCacheMax {
+				for k, exp := range s.sessMissCache {
+					if !now.Before(exp) {
+						delete(s.sessMissCache, k)
+					}
+				}
+				if len(s.sessMissCache) >= sessionMissCacheMax {
+					clear(s.sessMissCache)
+				}
+			}
+			s.sessMissCache[th] = now.Add(sessionMissCacheTTL)
+		}
+		s.sessMu.Unlock()
+		return sqlite.SessionRecord{}, false, nil
 	}
 	s.sessMu.Lock()
 	if s.sessGen == gen {
+		delete(s.sessMissCache, th)
 		if len(s.sessCache) >= sessionCacheMax {
 			for k, v := range s.sessCache {
 				if now.Sub(v.cachedAt) >= sessionCacheTTL {

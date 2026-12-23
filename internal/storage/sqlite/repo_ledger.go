@@ -197,19 +197,32 @@ func scanBrokerTransactionRows(rows *sql.Rows) ([]domain.BrokerTransaction, erro
 	return out, rows.Err()
 }
 
-// SumExternalCashFlowSince returns the summed net DEPOSIT/WITHDRAWAL rows on or after dayStr (YYYY-MM-DD)
-// in a single SQL query (used for 20s equity snapshot TWR cashflow tracking).
+// SumExternalCashFlowSince returns the summed net DEPOSIT/WITHDRAWAL rows on dayStr (YYYY-MM-DD) in UTC.
 func (s *Store) SumExternalCashFlowSince(ctx context.Context, dayStr string) (float64, error) {
+	return s.SumExternalCashFlowForDay(ctx, dayStr, time.UTC)
+}
+
+// SumExternalCashFlowForDay sums DEPOSIT/WITHDRAWAL rows whose timestamp falls on dayStr
+// inside loc (e.g. DisplayTimezone Asia/Shanghai). Querying from dayStr-1 ensures US Eastern
+// afternoon/post-market cashflows (which fall on dayStr in UTC+8) are never dropped.
+func (s *Store) SumExternalCashFlowForDay(ctx context.Context, dayStr string, loc *time.Location) (float64, error) {
 	if len(dayStr) < 10 {
 		return 0, nil
 	}
+	if loc == nil {
+		loc = time.UTC
+	}
 	day := dayStr[:10]
+	queryFrom := day
+	if parsed, err := time.Parse("2006-01-02", day); err == nil {
+		queryFrom = parsed.AddDate(0, 0, -1).Format("2006-01-02")
+	}
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT tx_type, net_amount, trade_date, tx_time
 		FROM broker_transactions
 		WHERE tx_type IN ('DEPOSIT', 'WITHDRAWAL')
 		  AND (trade_date >= ? OR tx_time >= ?)
-	`, day, day)
+	`, queryFrom, queryFrom)
 	if err != nil {
 		return 0, err
 	}
@@ -221,10 +234,31 @@ func (s *Store) SumExternalCashFlowSince(ctx context.Context, dayStr string) (fl
 			return 0, err
 		}
 		rowDay := ""
-		if len(tradeDate) >= 10 {
-			rowDay = tradeDate[:10]
-		} else if len(txTime) >= 10 {
-			rowDay = txTime[:10]
+		if ts := strings.TrimSpace(txTime); ts != "" {
+			for _, layout := range []string{
+				time.RFC3339Nano,
+				time.RFC3339,
+				"2006-01-02T15:04:05-0700",
+				"2006-01-02T15:04:05+0000",
+				"2006-01-02 15:04:05-07:00",
+				"2006-01-02 15:04:05",
+				"2006-01-02T15:04:05",
+				"20060102-15:04:05",
+				"20060102;150405",
+				"20060102150405",
+			} {
+				if t, pErr := time.Parse(layout, ts); pErr == nil {
+					rowDay = t.In(loc).Format("2006-01-02")
+					break
+				}
+			}
+		}
+		if rowDay == "" {
+			if len(tradeDate) >= 10 {
+				rowDay = tradeDate[:10]
+			} else if len(txTime) >= 10 {
+				rowDay = txTime[:10]
+			}
 		}
 		if rowDay != day {
 			continue
@@ -238,6 +272,33 @@ func (s *Store) SumExternalCashFlowSince(ctx context.Context, dayStr string) (fl
 		total += amt
 	}
 	return math.Round(total*100) / 100, rows.Err()
+}
+
+// ListAllBrokerTransactionsByType returns ALL matching broker_transactions for a tx_type
+// (ordered newest-first) with no row-limit clamp.
+func (s *Store) ListAllBrokerTransactionsByType(ctx context.Context, txType, accountID string) ([]domain.BrokerTransaction, error) {
+	query := `
+		SELECT tx_id, broker, account_id, account_label, tx_type, sub_type, symbol, asset_type, side,
+		       quantity, price, net_amount, fees, currency, order_id, trade_date, settlement_date,
+		       tx_time, description, synced_at
+		FROM broker_transactions WHERE 1=1
+	`
+	var args []any
+	if tt := strings.ToUpper(strings.TrimSpace(txType)); tt != "" && tt != "ALL" {
+		query += ` AND tx_type = ?`
+		args = append(args, tt)
+	}
+	if acct := strings.TrimSpace(accountID); acct != "" && !strings.EqualFold(acct, "ALL") {
+		query += ` AND (account_id = ? OR account_label = ?)`
+		args = append(args, acct, acct)
+	}
+	query += ` ORDER BY tx_time DESC, tx_id DESC`
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanBrokerTransactionRows(rows)
 }
 
 // ListInstrumentNames returns cached symbol -> English name pairs from the instruments table.

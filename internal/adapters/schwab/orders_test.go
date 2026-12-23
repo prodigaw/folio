@@ -198,3 +198,72 @@ func TestValidateSchwabSocketURL(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeSchwabOrderExtractsEnteredAndFilledTimes(t *testing.T) {
+	filled := NormalizeSchwabOrder(map[string]any{
+		"orderId":        1008815000001,
+		"orderType":      "LIMIT",
+		"price":          150.0,
+		"session":        "NORMAL",
+		"duration":       "DAY",
+		"quantity":       10,
+		"filledQuantity": 10,
+		"status":         "FILLED",
+		"enteredTime":    "2026-12-22T14:30:05+0000",
+		"closeTime":      "2026-12-22T14:35:10+0000",
+		"orderLegCollection": []any{
+			map[string]any{
+				"instruction": "BUY",
+				"quantity":    10,
+				"instrument":  map[string]any{"symbol": "AAPL", "assetType": "EQUITY"},
+			},
+		},
+		"orderActivityCollection": []any{
+			map[string]any{
+				"activityType": "EXECUTION",
+				"executionLegs": []any{
+					map[string]any{"quantity": 4, "price": 149.5, "time": "2026-12-22T14:31:00+0000"},
+					map[string]any{"quantity": 6, "price": 150.0, "time": "2026-12-22T14:35:08+0000"},
+				},
+			},
+		},
+	}, "HASH1", "…1234")
+
+	if filled.EnteredTime != "2026-12-22T14:30:05Z" {
+		t.Fatalf("expected canonical EnteredTime 2026-12-22T14:30:05Z, got %q", filled.EnteredTime)
+	}
+	if filled.FilledTime != "2026-12-22T14:35:08Z" {
+		t.Fatalf("expected latest execution leg FilledTime 2026-12-22T14:35:08Z, got %q", filled.FilledTime)
+	}
+	if filled.CloseTime != "2026-12-22T14:35:10Z" {
+		t.Fatalf("expected canonical CloseTime 2026-12-22T14:35:10Z, got %q", filled.CloseTime)
+	}
+	if filled.AvgFillPrice == nil || *filled.AvgFillPrice != 149.8 {
+		t.Fatalf("expected weighted AvgFillPrice 149.8, got %v", filled.AvgFillPrice)
+	}
+
+	canceled := NormalizeSchwabOrder(map[string]any{
+		"orderId":        1008815000002,
+		"orderType":      "LIMIT",
+		"price":          140.0,
+		"quantity":       5,
+		"filledQuantity": 0,
+		"status":         "CANCELED",
+		"enteredTime":    "2026-12-22T14:30:05+0000",
+		"closeTime":      "2026-12-22T14:40:00+0000",
+		"orderLegCollection": []any{
+			map[string]any{
+				"instruction": "BUY",
+				"quantity":    5,
+				"instrument":  map[string]any{"symbol": "AAPL", "assetType": "EQUITY"},
+			},
+		},
+	}, "HASH1", "…1234")
+
+	if canceled.FilledTime != "" {
+		t.Fatalf("expected empty FilledTime for CANCELED order, got %q", canceled.FilledTime)
+	}
+	if canceled.CloseTime != "2026-12-22T14:40:00Z" {
+		t.Fatalf("expected CloseTime for CANCELED order, got %q", canceled.CloseTime)
+	}
+}

@@ -15,7 +15,7 @@ import {
   User,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, clearBootPrefetches } from '../api/client';
 import { usePreferences } from '../context/PreferencesContext';
 import { clearOwnerWorkspaceCache } from '../context/WorkspaceLayoutContext';
 import { clearCachedState } from '../hooks/useAppQueries';
@@ -42,7 +42,14 @@ export const LoginPage: React.FC<{ publicDemo?: boolean }> = ({ publicDemo = tru
     setPassword('');
     setMfaChallenge('');
     setMfaCode('');
+    clearBootPrefetches();
     clearCachedState();
+    setAccountScope('ALL');
+    try {
+      window.localStorage.removeItem('folio.accountScope');
+    } catch {
+      // ignore storage errors
+    }
     qc.clear();
     if (usedRecovery) {
       toast(`已通过一次性恢复码登录（剩余 ${remaining ?? 0} 枚恢复码）`, 'warning');

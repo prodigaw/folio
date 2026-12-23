@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -226,8 +227,12 @@ func (s *Store) migrate() error {
 	if curVersion > 0 && curVersion < 10 && s.path != ":memory:" {
 		var avMode int
 		if err := s.writer.QueryRow(`PRAGMA auto_vacuum`).Scan(&avMode); err == nil && avMode != 2 {
-			_, _ = s.writer.Exec(`PRAGMA auto_vacuum = INCREMENTAL`)
-			_, _ = s.writer.Exec(`VACUUM`)
+			if _, avErr := s.writer.Exec(`PRAGMA auto_vacuum = INCREMENTAL`); avErr != nil {
+				slog.Warn("sqlite auto_vacuum=INCREMENTAL failed", "err", avErr)
+			}
+			if _, vErr := s.writer.Exec(`VACUUM`); vErr != nil {
+				slog.Warn("sqlite migration VACUUM failed; incremental auto_vacuum may not be active", "err", vErr)
+			}
 		}
 	}
 

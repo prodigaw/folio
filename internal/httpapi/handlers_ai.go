@@ -197,18 +197,27 @@ func (s *Server) authorizeReadOnlyAI(w http.ResponseWriter, r *http.Request, isM
 
 // --- Public Request Base URL Helper ---
 
+func isLoopbackCallbackHost(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	hOnly := raw
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		hOnly = h
+	}
+	return hOnly == "127.0.0.1" || hOnly == "localhost" || hOnly == "::1"
+}
+
 func deriveRequestBaseURL(r *http.Request, trustedProxies []string) string {
 	trusted := security.IsTrustedProxy(r.RemoteAddr, trustedProxies)
 	host := ""
-	if trusted {
-		cand := rightmostForwardedHeader(r, "X-Forwarded-Host")
-		if isValidCallbackHost(cand) {
-			host = cand
-		}
+	if cand := strings.TrimSpace(r.Host); isValidCallbackHost(cand) {
+		host = cand
 	}
-	if host == "" {
-		cand := strings.TrimSpace(r.Host)
-		if isValidCallbackHost(cand) {
+	// Only fall back to X-Forwarded-Host when r.Host is missing/loopback and peer is trusted,
+	// preventing untrusted header reflection from poisoning discovery/OAuth URLs.
+	if trusted && isLoopbackCallbackHost(host) {
+		if cand := rightmostForwardedHeader(r, "X-Forwarded-Host"); isValidCallbackHost(cand) && !isLoopbackCallbackHost(cand) {
 			host = cand
 		}
 	}

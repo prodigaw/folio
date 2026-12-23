@@ -50,12 +50,40 @@ func parseSchwabEpochTime(raw any) (time.Time, bool) {
 }
 
 // classifyExtendedSession determines whether Schwab's single extended-hours quote belongs
-// to pre-market or post-market using extended.tradeTime/quoteTime first, falling back to
-// the current US market clock session so PrePrice and PostPrice never blindly overwrite each other.
-func classifyExtendedSession(clock *domain.MarketClock, extSec map[string]any, now time.Time) string {
+// to pre-market or post-market using extended.tradeTime/quoteTime first (discarding prints
+// older than the latest regular session trade so yesterday's after-hours trade on illiquid
+// stocks/ETFs never overrides today's 16:00 close), falling back to the current US market clock session.
+func classifyExtendedSession(clock *domain.MarketClock, extSec, regSec, qSec map[string]any, now time.Time) string {
+	var regTS time.Time
+	hasRegTS := false
+	for _, src := range []struct {
+		m    map[string]any
+		keys []string
+	}{
+		{regSec, []string{"regularMarketTradeTime"}},
+		{qSec, []string{"tradeTime"}},
+	} {
+		if src.m == nil {
+			continue
+		}
+		for _, k := range src.keys {
+			if ts, ok := parseSchwabEpochTime(src.m[k]); ok {
+				regTS = ts
+				hasRegTS = true
+				break
+			}
+		}
+		if hasRegTS {
+			break
+		}
+	}
 	if extSec != nil {
 		for _, k := range []string{"tradeTime", "quoteTime"} {
 			if ts, ok := parseSchwabEpochTime(extSec[k]); ok {
+				if hasRegTS && ts.Before(regTS) {
+					// Stale extended-hours print from an earlier session; discard it.
+					return ""
+				}
 				switch clock.MarketSession(ts) {
 				case "pre":
 					return "pre"
@@ -205,7 +233,7 @@ func (c *Client) GetMarketQuotes(ctx context.Context, symbols []string) (map[str
 
 				var prePtr, postPtr *decimal.Decimal
 				if extPtr != nil {
-					switch classifyExtendedSession(clock, extSec, nowTime) {
+					switch classifyExtendedSession(clock, extSec, regSec, qSec, nowTime) {
 					case "pre":
 						prePtr = extPtr
 					case "post":

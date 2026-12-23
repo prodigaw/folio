@@ -166,8 +166,12 @@ export const OrderTicketDrawer: React.FC<{
     }
     if (!allowFractional && orderMode === 'SHARES') {
       const qNum = Number(quantity);
-      if (Number.isFinite(qNum) && qNum > 0 && Math.abs(qNum - Math.round(qNum)) > 1e-6) {
-        setQuantity(String(Math.max(1, Math.floor(qNum))));
+      if (Number.isFinite(qNum) && qNum > 0) {
+        if (qNum < 1) {
+          setQuantity('');
+        } else if (Math.abs(qNum - Math.round(qNum)) > 1e-6) {
+          setQuantity(String(Math.floor(qNum)));
+        }
       }
     }
   }, [selectedAcct, allowDollars, allowFractional, orderMode, quantity]);

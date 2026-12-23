@@ -423,23 +423,68 @@ func (s *Service) mockCalendar(symbols []string, days int) map[string]any {
 	if len(picks) == 0 {
 		picks = []string{"NVDA", "MSFT", "VOO", "AAPL", "SCHD"}
 	}
+	isETFSym := func(sym string) bool {
+		u := strings.ToUpper(strings.TrimSpace(sym))
+		if cat, ok := domain.LookupCatalogEntry(u); ok && strings.EqualFold(cat.AssetType, "ETF") {
+			return true
+		}
+		switch u {
+		case "VOO", "SPY", "QQQ", "VTI", "SCHD", "IVV", "VEA", "VWO", "BND", "SGOV", "BIL", "JEPI", "JEPQ", "VYM", "DGRO", "HDV", "XLK", "XLF", "XLE", "XLV", "SMH", "SOXX", "DIA", "IWM", "TLT", "GLD", "SLV":
+			return true
+		}
+		return false
+	}
+	var equities, etfs []string
+	seen := map[string]bool{}
+	for _, raw := range picks {
+		u := strings.ToUpper(strings.TrimSpace(raw))
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		if isETFSym(u) {
+			etfs = append(etfs, u)
+		} else {
+			equities = append(equities, u)
+		}
+	}
 	type evtSpec struct {
 		gap          int
 		kind, detail string
+		preferETF    bool
 	}
 	plan := []evtSpec{
-		{2, "earnings", "FY27 Q3 · 盘后 · 预期 EPS 0.89"},
-		{4, "exdiv", "每股 $0.75"},
-		{6, "earnings", "FY27 Q2 · 盘后 · 预期 EPS 3.18"},
-		{9, "exdiv", "每股 $1.71"},
-		{12, "buyback", "授权回购 10,000,000,000 USD"},
+		{2, "earnings", "FY27 Q3 · 盘后 · 预期 EPS 0.89", false},
+		{4, "exdiv", "每股 $0.75", true},
+		{6, "earnings", "FY27 Q2 · 盘后 · 预期 EPS 3.18", false},
+		{9, "exdiv", "每股 $1.71", true},
+		{12, "buyback", "授权回购 10,000,000,000 USD", false},
 	}
+	eqIdx, etfIdx := 0, 0
 	var items []map[string]any
-	for i, spec := range plan {
-		if i >= len(picks) || spec.gap > days {
-			break
+	for _, spec := range plan {
+		if spec.gap > days {
+			continue
 		}
-		sym := picks[i]
+		var sym string
+		if spec.preferETF {
+			if etfIdx < len(etfs) {
+				sym = etfs[etfIdx]
+				etfIdx++
+			} else if eqIdx < len(equities) {
+				sym = equities[eqIdx]
+				eqIdx++
+			}
+		} else {
+			// Never assign quarterly EPS earnings or share buybacks to an ETF.
+			if eqIdx < len(equities) {
+				sym = equities[eqIdx]
+				eqIdx++
+			}
+		}
+		if sym == "" {
+			continue
+		}
 		d := today.AddDate(0, 0, spec.gap).Format("2006-01-02")
 		titleMap := map[string]string{"earnings": " 财报", "exdiv": " 除息", "split": " 拆股", "buyback": " 回购"}
 		items = append(items, map[string]any{

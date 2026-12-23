@@ -878,9 +878,9 @@ func (s *Server) getSPAIndexSnapshot(indexFile string) (spaIndexSnapshot, bool) 
 		seen[href] = true
 		outLinks = append(outLinks, headerVal)
 	}
-	for _, m := range spaStylesheetRe.FindAllStringSubmatch(html, -1) {
-		addLink(m[1], `<`+m[1]+`>; rel=preload; as=style; crossorigin`)
-	}
+	// Do not emit HTTP Link rel=preload for the main stylesheet because <link rel="stylesheet" crossorigin>
+	// is already declared in the first packet of <head>; duplicate HTTP Link preloads trigger Chrome's
+	// "preloaded using link preload but not used" warning alongside SW/crossorigin cache semantics.
 	for _, m := range spaModulePreloadRe.FindAllStringSubmatch(html, -1) {
 		addLink(m[1], `<`+m[1]+`>; rel=modulepreload; crossorigin`)
 	}
@@ -1081,16 +1081,18 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(reqPath, "/me/") {
 		reqPath = strings.TrimPrefix(reqPath, "/me")
 	}
-	if meta, ok := s.resolveStaticAsset(distDir, reqPath); ok {
-		lowerCand := strings.ToLower(meta.fullPath)
-		if strings.HasSuffix(lowerCand, ".webmanifest") {
-			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	if reqPath != "/index.html" {
+		if meta, ok := s.resolveStaticAsset(distDir, reqPath); ok {
+			lowerCand := strings.ToLower(meta.fullPath)
+			if strings.HasSuffix(lowerCand, ".webmanifest") {
+				w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+			}
+			if w.Header().Get("Cache-Control") == "" && !strings.HasSuffix(lowerCand, ".html") {
+				w.Header().Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
+			}
+			servePrecompressedStaticMeta(w, r, meta)
+			return
 		}
-		if w.Header().Get("Cache-Control") == "" && !strings.HasSuffix(lowerCand, ".html") {
-			w.Header().Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
-		}
-		servePrecompressedStaticMeta(w, r, meta)
-		return
 	}
 
 	if isMissingStaticAssetPath(reqPath) {

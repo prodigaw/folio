@@ -182,3 +182,85 @@ func TestFetchPortfolioFailsOnLaterPageErrorAndReplaceOrderConfirmLoop(t *testin
 		t.Fatalf("expected nid=ORD-2 and 1 confirm call, got nid=%q confirmHits=%d", nid, confirmHits)
 	}
 }
+
+func TestListOrdersGatewayParsesOrderTimestamps(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/iserver/account/orders" {
+			_, _ = w.Write([]byte(`{
+				"orders": [
+					{
+						"acct": "U1234567",
+						"orderId": "IB-101",
+						"ticker": "NVDA",
+						"assetClass": "STK",
+						"side": "BUY",
+						"orderType": "LMT",
+						"totalSize": 5,
+						"filledQuantity": 5,
+						"price": 135.5,
+						"avgPrice": 135.25,
+						"status": "Filled",
+						"lastExecutionTime": "261222143509"
+					},
+					{
+						"acct": "U1234567",
+						"orderId": "IB-102",
+						"ticker": "AAPL",
+						"assetClass": "STK",
+						"side": "BUY",
+						"orderType": "LMT",
+						"totalSize": 2,
+						"filledQuantity": 0,
+						"price": 210.0,
+						"status": "Submitted",
+						"lastExecutionTime": "261222150000"
+					},
+					{
+						"acct": "U1234567",
+						"orderId": "IB-103",
+						"ticker": "MSFT",
+						"assetClass": "STK",
+						"side": "SELL",
+						"orderType": "LMT",
+						"totalSize": 3,
+						"filledQuantity": 0,
+						"price": 450.0,
+						"status": "Cancelled",
+						"lastExecutionTime": "261222151000"
+					}
+				]
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.IBKR.Enabled = true
+	cfg.IBKR.Mode = "gateway"
+	cfg.IBKR.BaseURL = srv.URL
+	cli := NewClient(config.NewManager(cfg, false))
+
+	orders, err := cli.ListOrders(context.Background(), "U1234567", 14, "")
+	if err != nil {
+		t.Fatalf("ListOrders failed: %v", err)
+	}
+	if len(orders) != 3 {
+		t.Fatalf("expected 3 orders, got %d", len(orders))
+	}
+
+	if orders[0].EnteredTime != "2026-12-22T14:35:09Z" || orders[0].FilledTime != "2026-12-22T14:35:09Z" || orders[0].CloseTime != "2026-12-22T14:35:09Z" {
+		t.Fatalf("unexpected filled order timestamps: %+v", orders[0])
+	}
+	if orders[0].AvgFillPrice == nil || *orders[0].AvgFillPrice != 135.25 {
+		t.Fatalf("expected AvgFillPrice 135.25, got %v", orders[0].AvgFillPrice)
+	}
+	if orders[1].EnteredTime != "2026-12-22T15:00:00Z" || orders[1].FilledTime != "" || orders[1].CloseTime != "" {
+		t.Fatalf("unexpected working order timestamps: %+v", orders[1])
+	}
+	if orders[2].EnteredTime != "2026-12-22T15:10:00Z" || orders[2].FilledTime != "" || orders[2].CloseTime != "2026-12-22T15:10:00Z" {
+		t.Fatalf("unexpected canceled order timestamps: %+v", orders[2])
+	}
+}

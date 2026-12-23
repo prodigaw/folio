@@ -154,7 +154,7 @@ export const WorkspaceGrid: React.FC<{
       {editMode && (
         <div
           data-testid="layout-studio-toolbar"
-          className="anim-pop sticky top-[calc(var(--topbar-h)+env(safe-area-inset-top)+8px)] z-[25] rounded-2xl px-3.5 py-2.5 glass-dock"
+          className="anim-pop sticky top-[calc(var(--topbar-h)+var(--mobile-pulse-h)+env(safe-area-inset-top)+8px)] z-[25] rounded-2xl px-3.5 py-2.5 glass-dock"
           style={{
             borderColor: 'color-mix(in srgb, var(--accent) 45%, var(--border-strong))',
           }}
@@ -252,7 +252,7 @@ export const WorkspaceGrid: React.FC<{
 
       {headerSlot}
 
-      {widgets.length === 0 ? (
+      {allWidgets.length === 0 ? (
         <div className="card-surface p-6">
           <EmptyState
             icon={<LayoutGrid className="h-6 w-6" />}
@@ -270,7 +270,7 @@ export const WorkspaceGrid: React.FC<{
             }
           />
         </div>
-      ) : (
+      ) : widgets.length === 0 ? null : (
         <div className="workspace-grid">
           {widgets.map((widget, idx) => {
             const rawEffectiveSpan = !editMode

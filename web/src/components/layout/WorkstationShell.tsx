@@ -148,7 +148,13 @@ const MobileMarketPulseStrip: React.FC<{
   const pulseItems = overridePulse ?? storePulse ?? fallbackPulse ?? [];
   if (pulseItems.length === 0) return null;
   return (
-    <div className="lg:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3.5 pb-1.5 -mt-0.5">
+    <div
+      className="lg:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar h-6 px-3.5 pr-6 pb-0.5"
+      style={{
+        WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 20px), transparent)',
+        maskImage: 'linear-gradient(to right, #000 calc(100% - 20px), transparent)',
+      }}
+    >
       {pulseItems.map((pt) => (
         <div key={pt.symbol} className="flex items-center gap-1.5 text-[11px] shrink-0">
           <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -477,6 +483,14 @@ export const WorkstationShell: React.FC<{
   return (
     <div
       data-mobile-topbar={showMobileTopbar ? 'visible' : 'hidden'}
+      data-mobile-pulse={
+        showMobileTopbar &&
+        topBar.showMarketIndices &&
+        !hideMobileTickerStrip &&
+        ((livePulse ?? state?.pulse)?.length ?? 0) > 0
+          ? 'visible'
+          : 'hidden'
+      }
       className="min-h-dvh flex flex-col md:flex-row"
       style={{ color: 'var(--text)' }}
     >

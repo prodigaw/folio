@@ -397,31 +397,44 @@ func (s *Service) OpenLots(ctx context.Context, symbol, accountFilter, method st
 	return out, nil
 }
 
-// OpenLotsAndRecentTxs computes open lots and extracts recent N-day transactions from a single
-// SQLite load (avoiding double full-table reads inside Lab TaxHarvest).
+// OpenLotsAndRecentTxs computes account-scoped open lots while returning recent N-day
+// transactions across ALL accounts (IRS §1091 wash-sale rule aggregates buys/DRIPs taxpayer-wide).
 func (s *Service) OpenLotsAndRecentTxs(ctx context.Context, accountFilter string, recentDays int, isDemo bool) ([]domain.OpenTaxLot, []domain.BrokerTransaction, error) {
 	m := s.EffectiveMethod("")
-	var txs []domain.BrokerTransaction
+	var allTxs []domain.BrokerTransaction
 	var err error
 	if isDemo {
-		txs, err = s.loadTransactions(ctx, sqlite.TransactionFilter{AccountID: accountFilter, Days: 0}, true)
+		allTxs, err = s.loadTransactions(ctx, sqlite.TransactionFilter{AccountID: "", Days: 0}, true)
 	} else {
 		s.ensureEmptySymbolsBackfilled(ctx)
-		txs, err = s.store.ListAllBrokerTransactions(ctx, accountFilter)
+		allTxs, err = s.store.ListAllBrokerTransactions(ctx, "")
 		if err == nil {
-			s.resolveTransactionsSlice(ctx, txs, false, true)
+			s.resolveTransactionsSlice(ctx, allTxs, false, true)
 		}
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	rep := domain.ComputeTaxLots(txs, m)
+	acctTrim := strings.TrimSpace(accountFilter)
+	var lotTxs []domain.BrokerTransaction
+	if acctTrim == "" || strings.EqualFold(acctTrim, "ALL") {
+		lotTxs = allTxs
+	} else {
+		lotTxs = make([]domain.BrokerTransaction, 0, len(allTxs))
+		for _, t := range allTxs {
+			if strings.EqualFold(t.AccountID, acctTrim) || strings.EqualFold(t.AccountLabel, acctTrim) {
+				lotTxs = append(lotTxs, t)
+			}
+		}
+	}
+	rep := domain.ComputeTaxLots(lotTxs, m)
 	cutoff := ""
 	if recentDays > 0 {
-		cutoff = time.Now().UTC().AddDate(0, 0, -recentDays).Format("2006-01-02")
+		nyLoc := domain.LoadTimezoneCached("America/New_York")
+		cutoff = time.Now().In(nyLoc).AddDate(0, 0, -recentDays).Format("2006-01-02")
 	}
 	recent := make([]domain.BrokerTransaction, 0, 32)
-	for _, t := range txs {
+	for _, t := range allTxs {
 		if cutoff != "" && t.TradeDate < cutoff && t.TxTime < cutoff {
 			continue
 		}
@@ -493,20 +506,39 @@ func (s *Service) SymbolExecutions(ctx context.Context, symbol string, isDemo bo
 // DividendsReport strictly separates Realized Received Cash Dividends (from broker_transactions)
 // from Projected Upcoming 45D & Annual Dividends (from fundamentals + current fractional shares).
 func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioSummary, funds map[string]domain.FundamentalData, accountFilter string, isDemo bool) (domain.DividendLedgerReport, error) {
-	txs, err := s.loadTransactions(ctx, sqlite.TransactionFilter{
-		TxType:    "DIVIDEND",
-		AccountID: accountFilter,
-		Limit:     1000,
-	}, isDemo)
-	if err != nil {
-		return domain.DividendLedgerReport{}, err
+	var txs, taxTxs, journalFees []domain.BrokerTransaction
+	var err error
+	if isDemo {
+		txs, err = s.loadTransactions(ctx, sqlite.TransactionFilter{
+			TxType:    "DIVIDEND",
+			AccountID: accountFilter,
+		}, true)
+		if err != nil {
+			return domain.DividendLedgerReport{}, err
+		}
+		taxTxs, _ = s.loadTransactions(ctx, sqlite.TransactionFilter{
+			TxType:    "TAX",
+			AccountID: accountFilter,
+			Days:      365,
+		}, true)
+	} else {
+		s.ensureEmptySymbolsBackfilled(ctx)
+		txs, err = s.store.ListAllBrokerTransactionsByType(ctx, "DIVIDEND", accountFilter)
+		if err != nil {
+			return domain.DividendLedgerReport{}, err
+		}
+		s.resolveTransactionsSlice(ctx, txs, false, true)
+		taxTxs, _ = s.store.ListAllBrokerTransactionsByType(ctx, "TAX", accountFilter)
+		journalFees, _ = s.store.ListAllBrokerTransactionsByType(ctx, "JOURNAL", accountFilter)
 	}
-	taxTxs, _ := s.loadTransactions(ctx, sqlite.TransactionFilter{
-		TxType:    "TAX",
-		AccountID: accountFilter,
-		Days:      365,
-		Limit:     200,
-	}, isDemo)
+	for _, jf := range journalFees {
+		if strings.EqualFold(jf.SubType, "BROKER_FEE") {
+			dl := strings.ToLower(jf.Description)
+			if strings.Contains(dl, "adr") || strings.Contains(dl, "custody") || strings.Contains(dl, "pass-through") || strings.Contains(dl, "depositary") {
+				taxTxs = append(taxTxs, jf)
+			}
+		}
+	}
 
 	effSummary := domain.FilterPortfolioByAccount(summary, accountFilter)
 
@@ -648,6 +680,10 @@ func (s *Service) DividendsReport(ctx context.Context, summary domain.PortfolioS
 	// Foreign WHT depends on issuer domicile; CN top-up = max(0, 20% - foreignWHT);
 	// when foreign WHT > 20%, excess is non-refundable so effective tax = foreignWHT.
 	foreignWHTRate := func(sym string) float64 {
+		// K-1 / MLP / PTP partnerships can face up to 37% non-refundable ECI withholding.
+		if k1Syms[sym] {
+			return 0.37
+		}
 		switch sym {
 		// UK / Singapore / HK origin: 0% foreign dividend WHT -> 20% CN declaration
 		case "HSBC", "BP", "SHEL", "UL", "AZN", "ARM", "SE", "GRAB", "BTI", "RIO", "GSK", "DEO", "NGG", "VOD", "ES3":

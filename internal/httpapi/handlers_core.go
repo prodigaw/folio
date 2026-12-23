@@ -507,7 +507,8 @@ func (s *Server) buildEquityCurvePayload(ctx context.Context, id auth.Identity, 
 		}, nil
 	}
 
-	rows, err := s.store.QueryEquityCurve(ctx, rangeKey, days)
+	loc := domain.LoadTimezoneCached(s.cfgMgr.Snapshot().App.DisplayTimezone)
+	rows, err := s.store.QueryEquityCurveInTZ(ctx, rangeKey, days, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +813,7 @@ func (s *Server) handleXRay(w http.ResponseWriter, r *http.Request) {
 		ver = s.engine.CacheVersion()
 	}
 	cacheKey := fmt.Sprintf("xray:%s:%s", id.Mode, acctFilter)
-	s.writeCachedEndpointVersioned(w, r, cacheKey, "xray:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(ctx context.Context) (any, error) {
 		if id.IsDemo {
 			return s.demoSvc.XRay(ctx, acctFilter), nil
 		}
@@ -869,7 +870,7 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
-		ver = s.engine.PositionVersion()
+		ver = s.engine.PositionVersion()*1_000_000 + s.engine.FundamentalsVersion()
 	}
 	cacheKey := fmt.Sprintf("calendar:%s:%d", id.Mode, days)
 	s.writeCachedEndpointVersioned(w, r, cacheKey, "calendar:"+string(id.Mode), ttl, ver, !id.IsDemo, force, func(ctx context.Context) (any, error) {
@@ -900,7 +901,7 @@ func (s *Server) handleMovers(w http.ResponseWriter, r *http.Request) {
 	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
-		ver = s.engine.PositionVersion()
+		ver = s.engine.PositionVersion()*1_000_000 + s.engine.FundamentalsVersion()
 	}
 	cacheKey := fmt.Sprintf("movers:%s", id.Mode)
 	s.writeCachedEndpointVersioned(w, r, cacheKey, "movers:"+string(id.Mode), ttl, ver, !id.IsDemo, force, func(ctx context.Context) (any, error) {

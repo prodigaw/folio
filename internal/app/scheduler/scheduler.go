@@ -402,7 +402,7 @@ func (s *Scheduler) runFundamentals(ctx context.Context) error {
 		return err
 	}
 	res := s.insightSv.RefreshFundamentals(ctx, pos, false)
-	if updated, ok := res["updated"].(int); ok && updated > 0 && s.engine != nil {
+	if count, ok := res["count"].(int); ok && count > 0 && s.engine != nil {
 		s.engine.InvalidateFundamentals()
 	}
 	return nil

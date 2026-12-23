@@ -84,8 +84,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			// Double-guard: Demo visitors NEVER receive private owner events
-			if id.IsDemo && evt.Type != "pulse" {
+			// Double-guard: Demo visitors NEVER receive private owner events or live Schwab/Moomoo pulse
+			// updates that would clash with the initial synthetic GenerateMockPulse() snapshot.
+			if id.IsDemo {
 				continue
 			}
 			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -148,7 +149,7 @@ func (s *Server) handleLedgerSummary(w http.ResponseWriter, r *http.Request) {
 		ver = s.engine.LedgerVersion()
 	}
 	cacheKey := fmt.Sprintf("ledger-summary:%s:%s:%s:%d", id.Mode, method, acct, days)
-	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-summary:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(ctx context.Context) (any, error) {
 		rep, err := s.ledgerSvc.Report(ctx, method, acct, days, id.IsDemo)
 		if err != nil {
 			return nil, err
@@ -185,7 +186,7 @@ func (s *Server) handleLedgerTaxLots(w http.ResponseWriter, r *http.Request) {
 		ver = s.engine.LedgerVersion()
 	}
 	cacheKey := fmt.Sprintf("ledger-tax-lots:%s:%s:%s:%d", id.Mode, method, acct, days)
-	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-tax-lots:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(ctx context.Context) (any, error) {
 		return s.ledgerSvc.Report(ctx, method, acct, days, id.IsDemo)
 	}, func(err error) {
 		slog.Error("ledger error", "path", r.URL.Path, "err", err)
@@ -217,7 +218,7 @@ func (s *Server) handleLedgerTransactions(w http.ResponseWriter, r *http.Request
 		ver = s.engine.LedgerVersion()
 	}
 	cacheKey := fmt.Sprintf("ledger-tx:%s:%s:%s:%s:%d", id.Mode, txType, sym, acct, days)
-	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-tx:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(ctx context.Context) (any, error) {
 		txs, err := s.ledgerSvc.Transactions(ctx, txType, sym, acct, days, id.IsDemo)
 		if err != nil {
 			return nil, err
@@ -241,10 +242,10 @@ func (s *Server) handleLedgerDividends(w http.ResponseWriter, r *http.Request) {
 	}
 	var ver int64
 	if !id.IsDemo && s.engine != nil {
-		ver = s.engine.LedgerVersion()
+		ver = s.engine.LedgerVersion()*1_000_000 + s.engine.FundamentalsVersion()
 	}
 	cacheKey := fmt.Sprintf("ledger-div:%s:%s", id.Mode, acct)
-	s.writeCachedEndpointVersioned(w, r, cacheKey, "ledger-div:"+string(id.Mode), ttl, ver, !id.IsDemo, false, func(ctx context.Context) (any, error) {
+	s.writeServerCachedNoStoreEndpointVersioned(w, r, cacheKey, ttl, ver, !id.IsDemo, func(ctx context.Context) (any, error) {
 		var pf domain.PortfolioSummary
 		var funds map[string]domain.FundamentalData
 		if id.IsDemo {

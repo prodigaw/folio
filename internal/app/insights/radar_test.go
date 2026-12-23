@@ -61,7 +61,7 @@ func TestPartitionSPXMoversPreventsDuplicateSidesAndSupplements(t *testing.T) {
 		x := decimal.NewFromFloat(v)
 		return &x
 	}
-	supp := buildSPXQuoteSupplement(map[string]domain.Quote{
+	supp := buildSPXQuoteSupplementForSession(map[string]domain.Quote{
 		"NVDA": {Symbol: "NVDA", LastPrice: d(152.66), PrevClose: d(155.80)},
 		"LLY":  {Symbol: "LLY", PrePrice: d(840.0), LastPrice: d(820.0), PrevClose: d(800.0)},
 		"XOM":  {Symbol: "XOM", PrePrice: d(123.6), LastPrice: d(120.0), PrevClose: d(120.0)},
@@ -74,7 +74,7 @@ func TestPartitionSPXMoversPreventsDuplicateSidesAndSupplements(t *testing.T) {
 		"WMT": "WALMART INC",
 		"UNH": "UNITEDHEALTH GROUP",
 		"PG":  "PROCTER & GAMBLE",
-	})
+	}, "pre")
 
 	gainers2, losers2 := partitionSPXMovers(gainers, losers, supp)
 	if len(gainers2) < 4 || len(losers2) != 4 {
@@ -82,6 +82,15 @@ func TestPartitionSPXMoversPreventsDuplicateSidesAndSupplements(t *testing.T) {
 	}
 	if gainers2[0]["symbol"] != "LLY" || gainers2[1]["symbol"] != "XOM" {
 		t.Fatalf("expected LLY (+5%%), XOM (+3%%) first, got %+v", gainers2)
+	}
+
+	// Verify regular session ignores sticky PrePrice/PostPrice and uses LastPrice only.
+	regSupp := buildSPXQuoteSupplementForSession(map[string]domain.Quote{
+		"LLY": {Symbol: "LLY", PrePrice: d(840.0), PostPrice: d(850.0), LastPrice: d(820.0), PrevClose: d(800.0)},
+		"XOM": {Symbol: "XOM", PrePrice: d(123.6), PostPrice: d(125.0), LastPrice: d(120.0), PrevClose: d(120.0)},
+	}, map[string]string{"LLY": "ELI LILLY & CO", "XOM": "EXXON MOBIL CORP"}, "regular")
+	if len(regSupp) != 1 || regSupp[0]["symbol"] != "LLY" || regSupp[0]["pct"] != 2.5 {
+		t.Fatalf("expected regular session to use LastPrice only (LLY +2.5%%, XOM 0%% dropped), got %+v", regSupp)
 	}
 	// Guarantee zero overlap between gainers and losers
 	gSet := map[string]bool{}

@@ -648,7 +648,7 @@ func ParseFlexStatementXML(raw []byte, accountFilter string, allowedCurrencies [
 				if amt == 0 {
 					continue
 				}
-				txType, subType := classifyFlexCashType(ct.Type, amt)
+				txType, subType := classifyFlexCashType(ct.Type, amt, ct.Description)
 				if txType == "" {
 					continue
 				}
@@ -733,8 +733,12 @@ func ParseFlexStatementXML(raw []byte, accountFilter string, allowedCurrencies [
 	return out, nil
 }
 
-func classifyFlexCashType(rawType string, amt float64) (string, string) {
+func classifyFlexCashType(rawType string, amt float64, desc ...string) (string, string) {
 	t := strings.ToUpper(strings.TrimSpace(rawType))
+	d := ""
+	if len(desc) > 0 {
+		d = strings.ToLower(strings.TrimSpace(desc[0]))
+	}
 	switch {
 	case strings.Contains(t, "WITHHOLDING") || strings.Contains(t, "TAX"):
 		return "DIVIDEND", "WITHHOLDING_TAX"
@@ -750,6 +754,9 @@ func classifyFlexCashType(rawType string, amt float64) (string, string) {
 	case strings.Contains(t, "INTEREST"):
 		return "INTEREST", "MARGIN_INTEREST"
 	case strings.Contains(t, "FEE"):
+		if strings.Contains(d, "adr") || strings.Contains(d, "custody") || strings.Contains(d, "pass-through") || strings.Contains(d, "depositary") {
+			return "TAX", "ADR_FEE"
+		}
 		return "JOURNAL", "BROKER_FEE"
 	default:
 		return "", ""

@@ -140,7 +140,9 @@ export const App: React.FC = () => {
     refetch: refetchBoot,
   } = useBootstrapQuery(!isLoginRoute);
   const lastBootRef = useRef<BootstrapResponse | undefined>(undefined);
-  if (bootData) {
+  const hasAndroidNativeBoot =
+    typeof window !== 'undefined' && typeof window.FolioApp?.getBootstrapSnapshot === 'function';
+  if (bootData && (!bootIsPlaceholder || bootData.session?.is_demo || hasAndroidNativeBoot)) {
     lastBootRef.current = bootData;
   }
   const effectiveBoot = bootData ?? (bootFailed ? lastBootRef.current : undefined);
@@ -262,15 +264,33 @@ export const App: React.FC = () => {
         qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' && q.queryKey[0] !== 'bootstrap' });
       }
     }
+    if (session.mode === 'demo') {
+      let hasStaleOwnerLayout = false;
+      try {
+        hasStaleOwnerLayout = window.localStorage.getItem('folio.workspace.layout.v1') !== null;
+      } catch {
+        // ignore storage errors
+      }
+      if (prevModeRef.current === 'owner' || hasStaleOwnerLayout) {
+        clearOwnerWorkspaceCache();
+        clearLogoMemoryCache();
+        clearPersistedDrawings();
+        setAccountScope('ALL');
+        try {
+          window.localStorage.removeItem('folio.accountScope');
+        } catch {
+          // ignore storage errors
+        }
+        if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+          void caches.delete('folio-logos-v1').catch(() => {});
+        }
+      }
+    }
     prevModeRef.current = session.mode;
 
     if (location.pathname !== '/login' && (session.mode === 'expired' || session.mode === 'anonymous')) {
       lastBootRef.current = undefined;
-      if (session.mode === 'expired') {
-        clearClientSessionArtifacts();
-      } else {
-        clearCachedState();
-      }
+      clearClientSessionArtifacts();
       navigate('/login', { replace: true });
     }
   }, [
@@ -284,6 +304,7 @@ export const App: React.FC = () => {
     qc,
     syncSessionMode,
     clearClientSessionArtifacts,
+    setAccountScope,
   ]);
 
   useEffect(() => {

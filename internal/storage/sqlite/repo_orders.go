@@ -212,6 +212,45 @@ func (s *Store) ListTradeOrders(ctx context.Context, mode string, days int, acco
 	return out, rows.Err()
 }
 
+// ListActiveTradeOrders returns ALL active/in-flight local ledger orders for a mode and optional account
+// with NO days-window or LIMIT cutoff, ensuring GTC orders older than 60 days are never missed by guardrails.
+func (s *Store) ListActiveTradeOrders(ctx context.Context, mode, accountID string) ([]domain.TradeOrder, error) {
+	query := `
+		SELECT order_id, broker_order_id, broker, account_id, account_label, symbol, asset_type, side, order_type,
+		       order_mode, session, duration, quantity, cash_amount, filled_quantity, remaining_quantity, limit_price, stop_price,
+		       avg_fill_price, status, status_description, mode, editable, cancelable, entered_at, closed_at
+		FROM trade_orders
+		WHERE mode = ? AND status IN (
+			'NEW', 'AWAITING_PARENT_ORDER', 'AWAITING_CONDITION', 'AWAITING_STOP_CONDITION',
+			'AWAITING_MANUAL_REVIEW', 'ACCEPTED', 'AWAITING_UR_OUT', 'PENDING_ACTIVATION',
+			'PENDING_REPLACE', 'PENDING_CANCEL', 'QUEUED', 'WORKING',
+			'PENDING_SUBMIT', 'SUBMIT_UNKNOWN', 'PARTIALLY_FILLED'
+		)
+	`
+	args := []any{mode}
+	if strings.TrimSpace(accountID) != "" {
+		query += ` AND (account_id = ? OR account_label = ?)`
+		args = append(args, accountID, accountID)
+	}
+	query += ` ORDER BY entered_at DESC`
+
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.TradeOrder, 0)
+	for rows.Next() {
+		o, err := scanTradeOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
 // SeenFillInput represents one broker filled-order observation for batch deduplication.
 type SeenFillInput struct {
 	OrderID   string
@@ -366,6 +405,9 @@ func hydrateOrderFields(o *domain.TradeOrder, qtyS string, cashS sql.NullString,
 	o.Simulated = o.Mode != "live"
 	o.Editable = editI != 0
 	o.Cancelable = cancI != 0
+	if o.FilledTime == "" && o.Status == "FILLED" && o.CloseTime != "" {
+		o.FilledTime = o.CloseTime
+	}
 }
 
 func nullFloat(v *float64) sql.NullString {

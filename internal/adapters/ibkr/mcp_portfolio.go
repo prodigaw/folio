@@ -351,14 +351,7 @@ func (c *Client) fetchTransactionsMCP(ctx context.Context, accountID string) ([]
 			}
 		}
 		fees := math.Abs(domain.Float64(domain.D(r["commission"]), 2))
-		txTime := strOr(r, "trade_time")
-		if txTime == "" {
-			txTime = time.Now().UTC().Format(time.RFC3339)
-		}
-		td := txTime
-		if len(td) >= 10 {
-			td = td[:10]
-		}
+		txTime, td := parseIBKRTradeTime(strOr(r, "trade_time"), r["trade_time_r"])
 		desc := firstNonEmptyStr(strOr(r, "company_name"), strOr(r, "description"))
 		assetType := "EQUITY"
 		if ac == "ETF" || domain.IsETFDescription(desc) {

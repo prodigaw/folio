@@ -193,7 +193,7 @@ func (s *Service) Briefing(ctx context.Context, useLLM bool, account string, isD
 	if err != nil {
 		return PortfolioBriefing{}, err
 	}
-	harvest := s.taxHarvestWithPortfolio(ctx, pf, 35, 15, account, isDemo)
+	harvest := s.taxHarvestWithPortfolio(ctx, pf, 20, 20, account, isDemo)
 	stress := domain.ComputeStressTest(pf, margins)
 	fx := domain.ComputeFXExposure(pf)
 

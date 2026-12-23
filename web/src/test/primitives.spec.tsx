@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   fmtDate,
+  fmtDateTime,
   fmtMoney,
   fmtPct,
   fmtPrice,
@@ -26,6 +27,10 @@ describe('Formatting, fractional shares & privacy masking', () => {
     expect(fmtQty(0.1234)).toBe('0.1234');
     expect(fmtQty(1250)).toBe('1,250');
     expect(fmtDate('2026-11-23T15:30:00Z')).toBe('2026-11-23');
+    expect(fmtDateTime('2026-12-22T14:30:05Z', 'Asia/Shanghai')).toBe('2026-12-22 22:30:05');
+    expect(fmtDateTime('2026-12-22T14:30:05+0000', 'America/New_York')).toBe('2026-12-22 09:30:05');
+    expect(fmtDateTime('')).toBe('—');
+    expect(fmtDateTime(null)).toBe('—');
     expect(fmtMoney(12345.67, false)).toBe('$12,345.67');
     expect(fmtMoney(12345.67, true)).toBe('••••');
     expect(fmtPrice(0.4521)).toBe('$0.4521');

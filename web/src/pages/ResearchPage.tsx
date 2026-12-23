@@ -240,6 +240,7 @@ export const ResearchPage: React.FC<{
   const {
     data: fullKlinesData,
     isLoading: fullKlineLoading,
+    isPlaceholderData: fullKlinesPlaceholder,
     refetch: refetchFullKlines,
   } = useKlinesQuery(
     symbol,
@@ -258,6 +259,7 @@ export const ResearchPage: React.FC<{
   const {
     data: stage1KlinesData,
     isLoading: stage1KlineLoading,
+    isPlaceholderData: stage1KlinesPlaceholder,
     isError: klineError,
     error: klineErrObj,
     refetch: refetchStage1Klines,
@@ -294,10 +296,10 @@ export const ResearchPage: React.FC<{
     return () => window.clearTimeout(timer);
   }, [klineEnabled, stage1MayHaveMore, fullHistoryRequested, klineWindowKey]);
 
-  const klinesData =
-    stage1Num > 0 && fullKlinesData && (fullKlinesData.bars?.length ?? 0) >= stage1BarCount
-      ? fullKlinesData
-      : stage1KlinesData;
+  const useFullKlines =
+    stage1Num > 0 && fullKlinesData && (fullKlinesData.bars?.length ?? 0) >= stage1BarCount;
+  const klinesData = useFullKlines ? fullKlinesData : stage1KlinesData;
+  const klinesIsPlaceholder = Boolean(useFullKlines ? fullKlinesPlaceholder : stage1KlinesPlaceholder);
   const hasMoreHistory = stage1MayHaveMore && !fullKlinesData;
 
   // Idle-warm the complementary primary timeframe (day <-> intraday) for the active symbol
@@ -616,6 +618,7 @@ export const ResearchPage: React.FC<{
               corporateEvents={corporateEvents}
               compareBars={compareKlinesData?.bars}
               loading={klineLoading}
+              isPlaceholderData={klinesIsPlaceholder}
               extendedHours={klineExtendedHours}
               onToggleExtendedHours={handleToggleExtendedHours}
               hasMoreHistory={hasMoreHistory}

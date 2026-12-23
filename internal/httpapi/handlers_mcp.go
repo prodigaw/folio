@@ -870,8 +870,11 @@ func (s *Server) mcpFullPortfolioSnapshotMode(ctx context.Context, includeTaxLot
 	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", includeTaxLots, isDemo)
 
 	now := time.Now()
-	cfg := s.cfgMgr.Snapshot()
-	displayTime := now.In(domain.LoadTimezoneCached(cfg.App.DisplayTimezone)).Format(time.RFC3339)
+	displayTZ := "Asia/Shanghai"
+	if !isDemo {
+		displayTZ = s.cfgMgr.Snapshot().App.DisplayTimezone
+	}
+	displayTime := now.In(domain.LoadTimezoneCached(displayTZ)).Format(time.RFC3339)
 	session := s.clock.EffectiveSession(now)
 
 	safeAccounts := make([]map[string]any, 0, len(pf.AccountDetails))
@@ -896,7 +899,7 @@ func (s *Server) mcpFullPortfolioSnapshotMode(ctx context.Context, includeTaxLot
 	return map[string]any{
 		"as_of":                displayTime,
 		"as_of_utc":            now.UTC().Format(time.RFC3339),
-		"display_timezone":     cfg.App.DisplayTimezone,
+		"display_timezone":     displayTZ,
 		"market_session":       session,
 		"market_session_label": domain.SessionLabel(session),
 		"summary": map[string]any{
@@ -943,8 +946,11 @@ func (s *Server) mcpTodayAssetSummaryMode(ctx context.Context, isDemo bool) (map
 	allHoldings := s.buildEnrichedMCPHoldings(ctx, pf, funds, "", "", "weight", false, isDemo)
 
 	now := time.Now()
-	cfg := s.cfgMgr.Snapshot()
-	displayTime := now.In(domain.LoadTimezoneCached(cfg.App.DisplayTimezone)).Format(time.RFC3339)
+	displayTZ := "Asia/Shanghai"
+	if !isDemo {
+		displayTZ = s.cfgMgr.Snapshot().App.DisplayTimezone
+	}
+	displayTime := now.In(domain.LoadTimezoneCached(displayTZ)).Format(time.RFC3339)
 	session := s.clock.EffectiveSession(now)
 
 	type mover struct {
@@ -1017,7 +1023,7 @@ func (s *Server) mcpTodayAssetSummaryMode(ctx context.Context, isDemo bool) (map
 	out := map[string]any{
 		"as_of":                displayTime,
 		"as_of_utc":            now.UTC().Format(time.RFC3339),
-		"display_timezone":     cfg.App.DisplayTimezone,
+		"display_timezone":     displayTZ,
 		"market_session":       session,
 		"market_session_label": domain.SessionLabel(session),
 		"currency":             "USD",

@@ -44,9 +44,16 @@ func TestSchedulerSpawnWakePanicRecoveryAndCleanStop(t *testing.T) {
 		return 10 * time.Second
 	})
 
-	// Wait for first panicking run to finish, then trigger WakeAll for the second run.
-	deadline := time.Now().Add(2 * time.Second)
-	for runs.Load() < 1 && time.Now().Before(deadline) {
+	// Wait for first panicking run to finish recording in WorkerStatus (post-recover)
+	// before triggering WakeAll so the buffered wake signal is never coalesced into run 1.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := sched.Status()
+		if workers, ok := st["workers"].(map[string]WorkerStatus); ok {
+			if w, exists := workers["panic_test_worker"]; exists && w.RunCount >= 1 {
+				break
+			}
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if runs.Load() < 1 {
@@ -56,7 +63,7 @@ func TestSchedulerSpawnWakePanicRecoveryAndCleanStop(t *testing.T) {
 	sched.WakeAll()
 	select {
 	case <-ranSecond:
-	case <-time.After(2 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatalf("worker did not recover from panic and run on WakeAll")
 	}
 

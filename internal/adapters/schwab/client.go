@@ -1112,12 +1112,22 @@ func NormalizeSchwabOrder(raw map[string]any, acctHash, acctLabel string) domain
 	ot := strings.ToUpper(strField(raw, "orderType"))
 	isAct := domain.IsOrderActive(status)
 
-	var pPtr, spPtr *float64
+	var pPtr, spPtr, avgFillPtr *float64
 	if d, ok := domain.ParseDecimal(raw["price"]); ok && d.GreaterThan(domain.Zero) {
 		pPtr = domain.Float64Ptr(&d, 4)
 	}
 	if d, ok := domain.ParseDecimal(raw["stopPrice"]); ok && d.GreaterThan(domain.Zero) {
 		spPtr = domain.Float64Ptr(&d, 4)
+	}
+
+	enteredTime := normalizeSchwabOrderTime(strField(raw, "enteredTime"))
+	closeTime := normalizeSchwabOrderTime(strField(raw, "closeTime"))
+	filledTime, execAvgPrice := extractSchwabOrderExecution(raw)
+	if execAvgPrice != nil {
+		avgFillPtr = execAvgPrice
+	}
+	if filledTime == "" && (status == "FILLED" || filled > 0) && closeTime != "" {
+		filledTime = closeTime
 	}
 
 	return domain.TradeOrder{
@@ -1138,6 +1148,7 @@ func NormalizeSchwabOrder(raw map[string]any, acctHash, acctLabel string) domain
 		RemainingQuantity: rem,
 		Price:             pPtr,
 		StopPrice:         spPtr,
+		AvgFillPrice:      avgFillPtr,
 		Status:            status,
 		StatusLabel:       domain.OrderStatusLabel(status),
 		StatusDescription: strField(raw, "statusDescription"),
@@ -1145,9 +1156,81 @@ func NormalizeSchwabOrder(raw map[string]any, acctHash, acctLabel string) domain
 		Simulated:         false,
 		Editable:          isAct && len(legs) <= 1,
 		Cancelable:        isAct,
-		EnteredTime:       strField(raw, "enteredTime"),
-		CloseTime:         strField(raw, "closeTime"),
+		EnteredTime:       enteredTime,
+		FilledTime:        filledTime,
+		CloseTime:         closeTime,
 	}
+}
+
+func normalizeSchwabOrderTime(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Format(time.RFC3339)
+		}
+	}
+	return s
+}
+
+func extractSchwabOrderExecution(raw map[string]any) (string, *float64) {
+	activities, ok := raw["orderActivityCollection"].([]any)
+	if !ok || len(activities) == 0 {
+		return "", nil
+	}
+	var latestTime time.Time
+	var latestStr string
+	var qtySum, notionalSum float64
+
+	for _, actRaw := range activities {
+		act, ok := actRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		actType := strings.ToUpper(strField(act, "activityType"))
+		if actType != "" && actType != "EXECUTION" {
+			continue
+		}
+		legs, _ := act["executionLegs"].([]any)
+		for _, legRaw := range legs {
+			leg, ok := legRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if tsRaw := normalizeSchwabOrderTime(strField(leg, "time")); tsRaw != "" {
+				if parsed, err := time.Parse(time.RFC3339, tsRaw); err == nil {
+					if latestStr == "" || parsed.After(latestTime) {
+						latestTime = parsed
+						latestStr = tsRaw
+					}
+				} else if latestStr == "" {
+					latestStr = tsRaw
+				}
+			}
+			lQty := domain.Float64(domain.D(leg["quantity"]), 4)
+			lPx := domain.Float64(domain.D(leg["price"]), 4)
+			if lQty > 0 && lPx > 0 {
+				qtySum += lQty
+				notionalSum += lQty * lPx
+			}
+		}
+	}
+
+	var avgPtr *float64
+	if qtySum > 0 && notionalSum > 0 {
+		avg := math.Round((notionalSum/qtySum)*10000) / 10000
+		avgPtr = &avg
+	}
+	return latestStr, avgPtr
 }
 
 func MaskAccount(num string) string {

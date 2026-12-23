@@ -420,6 +420,7 @@ type TradeOrder struct {
 	Editable          bool     `json:"editable"`
 	Cancelable        bool     `json:"cancelable"`
 	EnteredTime       string   `json:"entered_time"`
+	FilledTime        string   `json:"filled_time,omitempty"`
 	CloseTime         string   `json:"close_time,omitempty"`
 }
 

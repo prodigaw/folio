@@ -390,16 +390,7 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                         return (
                           <div
                             key={p.symbol}
-                            role="button"
-                            tabIndex={0}
                             onClick={() => onQuickPeek(p.symbol)}
-                            onKeyDown={(e) => {
-                              if (e.target !== e.currentTarget) return;
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                onQuickPeek(p.symbol);
-                              }
-                            }}
                             className={`row-hover w-full grid ${
                               activeMobileCols.length >= 5
                                 ? 'grid-cols-[43fr_19fr_18fr_20fr_21fr_21fr]'
@@ -418,56 +409,64 @@ export const PortfolioMobileMatrix: React.FC<PortfolioMobileMatrixProps> = ({
                               }}
                             >
                               <div className="flex items-center gap-2 min-w-0">
-                                <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1">
-                                    <span className="text-[13px] font-bold tracking-tight truncate">{p.symbol}</span>
-                                    {p.asset_type === 'ETF' ? (
-                                      <span
-                                        className="rounded px-1 text-[9.5px] font-bold leading-[15px] shrink-0"
-                                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                                      >
-                                        ETF
-                                      </span>
-                                    ) : p.lots.length > 1 ? (
-                                      <span
-                                        className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
-                                        style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
-                                      >
-                                        {p.lots.length}户
-                                      </span>
-                                    ) : p.brokers?.[0] === 'ibkr' ? (
-                                      <span
-                                        className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
-                                        style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
-                                      >
-                                        IB
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                  <div className="flex items-center justify-between gap-1 mt-0.5">
-                                    <span className="text-[11px] leading-tight truncate" style={{ color: 'var(--text-muted)' }}>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onQuickPeek(p.symbol);
+                                  }}
+                                  aria-label={`查看 ${p.symbol} 详情`}
+                                  className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                                >
+                                  <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} size="sm" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1">
+                                      <span className="text-[13px] font-bold tracking-tight truncate">{p.symbol}</span>
+                                      {p.asset_type === 'ETF' ? (
+                                        <span
+                                          className="rounded px-1 text-[9.5px] font-bold leading-[15px] shrink-0"
+                                          style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                        >
+                                          ETF
+                                        </span>
+                                      ) : p.lots.length > 1 ? (
+                                        <span
+                                          className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
+                                          style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                                        >
+                                          {p.lots.length}户
+                                        </span>
+                                      ) : p.brokers?.[0] === 'ibkr' ? (
+                                        <span
+                                          className="rounded px-1 text-[9.5px] font-semibold leading-[15px] shrink-0"
+                                          style={{ backgroundColor: 'var(--status-info-soft)', color: 'var(--status-info)' }}
+                                        >
+                                          IB
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div className="text-[11px] leading-tight truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
                                       {displayName || '—'}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      aria-label={isCompared ? `移出对比 ${p.symbol}` : `加入横向对比 ${p.symbol}`}
-                                      aria-pressed={isCompared}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        toggleCompareSymbol(p.symbol);
-                                      }}
-                                      className={`press shrink-0 inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] font-semibold cursor-pointer transition-colors ${
-                                        isCompared
-                                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                          : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
-                                      }`}
-                                    >
-                                      <GitCompareArrows className="h-2.5 w-2.5" />
-                                      <span>PK</span>
-                                    </button>
+                                    </div>
                                   </div>
-                                </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={isCompared ? `移出对比 ${p.symbol}` : `加入横向对比 ${p.symbol}`}
+                                  aria-pressed={isCompared}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleCompareSymbol(p.symbol);
+                                  }}
+                                  className={`press shrink-0 inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] font-semibold cursor-pointer transition-colors ${
+                                    isCompared
+                                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                                  }`}
+                                >
+                                  <GitCompareArrows className="h-2.5 w-2.5" />
+                                  <span>PK</span>
+                                </button>
                               </div>
                             </div>
 

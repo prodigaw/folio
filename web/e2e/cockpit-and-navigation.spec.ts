@@ -44,6 +44,11 @@ test.describe('Folio Workstation v4 · Cockpit, API Invariants & Full Navigation
     const unusualResp = await request.get('/api/v1/unusual');
     expect(unusualResp.status()).toBe(404);
 
+    // /llms.txt must serve plain text directly (never redirected to SPA cockpit)
+    const llmsResp = await request.get('/llms.txt');
+    expect(llmsResp.status()).toBe(200);
+    expect(llmsResp.headers()['content-type']).toContain('text/plain');
+
     // 2. Load Cockpit SPA served by the real Go binary in --mock mode
     const monitor = attachRuntimeMonitors(page);
     await page.goto('/cockpit');
@@ -87,6 +92,7 @@ test.describe('Folio Workstation v4 · Cockpit, API Invariants & Full Navigation
     await page.goto('/cockpit');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('body')).toBeVisible();
+    await expect(page.getByText(/当前没有已启用的组件/)).toHaveCount(0);
 
     const overflowPx = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth

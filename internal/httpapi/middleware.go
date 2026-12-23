@@ -243,9 +243,10 @@ func cacheHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.Hand
 			if cfgMgr != nil && normalizedPublicOrigin(cfgMgr.Snapshot().App.PublicURL) != "" {
 				w.Header().Set("Cache-Control", "public, max-age=300")
 			} else {
-				// Avoid shared proxy/CDN cache poisoning when base URL is derived from request Host.
+				// Avoid shared proxy/CDN cache poisoning when base URL is derived from request Host/X-Forwarded-Host.
 				w.Header().Set("Cache-Control", "private, no-cache")
 				w.Header().Add("Vary", "Host")
+				w.Header().Add("Vary", "X-Forwarded-Host")
 			}
 		case strings.HasPrefix(p, "/api/") || p == "/mcp":
 			w.Header().Set("Cache-Control", "no-store")
@@ -260,12 +261,19 @@ func cacheHeadersMiddleware(cfgMgr *config.Manager, next http.Handler) http.Hand
 
 func csrfMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg := cfgMgr.Snapshot()
 		// /mcp is strictly authenticated by a dedicated read-only Bearer token and never reads session cookies.
+		// Native MCP clients send no Origin header (allowed); if a browser Origin header is present,
+		// validate it strictly to defend against localhost DNS rebinding per MCP Streamable HTTP 2025-03-26.
 		if r.URL.Path == "/mcp" {
+			if strings.TrimSpace(r.Header.Get("Origin")) != "" &&
+				!security.ValidateCSRFOriginForRequest(r, cfg.App.CORSOrigins, cfg.App.TrustedProxies) {
+				WriteError(w, http.StatusForbidden, "csrf_blocked", "跨站请求已被安全策略拦截")
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
-		cfg := cfgMgr.Snapshot()
 		if !security.ValidateCSRFOriginForRequest(r, cfg.App.CORSOrigins, cfg.App.TrustedProxies) {
 			WriteError(w, http.StatusForbidden, "csrf_blocked", "跨站写请求已被安全策略拦截")
 			return
@@ -277,12 +285,14 @@ func csrfMiddleware(cfgMgr *config.Manager, next http.Handler) http.Handler {
 func isPublicNoIdentityPath(p string) bool {
 	return strings.HasPrefix(p, "/assets/") ||
 		strings.HasPrefix(p, "/static/download/") ||
+		strings.HasPrefix(p, "/api/ai/v1/") ||
+		p == "/mcp" ||
+		p == "/api/v1/auth/login" ||
+		p == "/api/v1/auth/mfa/verify" ||
 		p == "/sw.js" ||
 		p == "/manifest.webmanifest" ||
 		p == "/.well-known/security.txt" ||
-		p == "/llms.txt" ||
-		p == "/api/ai/v1/openapi.json" ||
-		p == "/api/ai/v1/catalog"
+		p == "/llms.txt"
 }
 
 func identityMiddleware(authSvc *auth.Service, next http.Handler) http.Handler {

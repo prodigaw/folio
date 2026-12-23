@@ -219,7 +219,10 @@ func (s *Service) mockMovers(summary domain.PortfolioSummary, rawSession, active
 	if rawSession == "closed" || rawSession == "holiday" {
 		label = domain.SessionLabel(rawSession) + "（最近交易日快照）"
 	}
-	tzName := s.cfgMgr.Current().App.DisplayTimezone
+	tzName := "Asia/Shanghai"
+	if !s.cfgMgr.IsMock() {
+		tzName = s.cfgMgr.Current().App.DisplayTimezone
+	}
 	return map[string]any{
 		"session":    activeSession,
 		"label":      label,

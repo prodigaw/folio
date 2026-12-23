@@ -613,6 +613,7 @@ export interface TradeOrder {
   editable: boolean;
   cancelable: boolean;
   entered_time: string;
+  filled_time?: string;
   close_time?: string;
 }
 

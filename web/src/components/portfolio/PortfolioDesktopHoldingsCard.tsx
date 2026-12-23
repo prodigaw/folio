@@ -497,7 +497,18 @@ export const PortfolioDesktopHoldingsCard: React.FC<PortfolioDesktopHoldingsCard
                                   <TickerBadge symbol={p.symbol} isEtf={p.asset_type === 'ETF'} />
                                   <div className="min-w-0">
                                     <div className="num text-[13.5px] font-bold flex items-center gap-1.5">
-                                      <span>{p.symbol}</span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          kbNav.setActiveIndex(rowIdx);
+                                          onQuickPeek(p.symbol);
+                                        }}
+                                        className="cursor-pointer hover:underline text-left"
+                                        aria-label={`查看 ${p.symbol} 详情`}
+                                      >
+                                        {p.symbol}
+                                      </button>
                                       {p.asset_type === 'ETF' && <Badge tone="accent">ETF</Badge>}
                                     </div>
                                     <div className="text-xs truncate max-w-[126px] 2xl:max-w-[180px]" style={{ color: 'var(--text-muted)' }}>

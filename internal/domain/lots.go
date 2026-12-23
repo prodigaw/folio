@@ -716,6 +716,7 @@ func parseTxTime(txTime, tradeDate string) time.Time {
 			"2006-01-02 15:04:05-07:00",
 			"2006-01-02 15:04:05",
 			"2006-01-02T15:04:05",
+			"20060102-15:04:05",
 			"20060102;150405",
 			"20060102150405",
 			"2006-01-02",
@@ -749,8 +750,11 @@ func calcHoldingDays(openT, closeT time.Time) int {
 
 func termLabelFor(openT, closeT time.Time) string {
 	if !openT.IsZero() && !closeT.IsZero() {
-		openDay := time.Date(openT.Year(), openT.Month(), openT.Day(), 0, 0, 0, 0, time.UTC)
-		closeDay := time.Date(closeT.Year(), closeT.Month(), closeT.Day(), 0, 0, 0, 0, time.UTC)
+		nyLoc := LoadTimezoneCached("America/New_York")
+		openET := openT.In(nyLoc)
+		closeET := closeT.In(nyLoc)
+		openDay := time.Date(openET.Year(), openET.Month(), openET.Day(), 0, 0, 0, 0, time.UTC)
+		closeDay := time.Date(closeET.Year(), closeET.Month(), closeET.Day(), 0, 0, 0, 0, time.UTC)
 		var oneYear time.Time
 		if openDay.Month() == time.February && openDay.Day() == 29 {
 			// IRS Pub 544/550: asset acquired on Feb 29 reaches 1 year on Feb 28 of next year (non-leap).

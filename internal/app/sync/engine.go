@@ -55,23 +55,24 @@ type Engine struct {
 	lastError        string
 	moomooGroups     []string
 
-	cacheMu         sync.RWMutex
-	quoteVersion    int64
-	positionVersion int64
-	ledgerVersion   int64
-	fullCacheVer    int64
-	fullCacheAt     time.Time
-	fullCache       domain.PortfolioSummary
-	liteCacheVer    int64
-	liteCacheAt     time.Time
-	liteCache       domain.PortfolioSummary
-	hifoHintsVer    int64
-	hifoHintsAt     time.Time
-	hifoHints       map[string]float64
-	cashFlowDay     string
-	cashFlowVer     int64
-	cashFlowVal     float64
-	summarySF       singleflight.Group
+	cacheMu             sync.RWMutex
+	quoteVersion        int64
+	positionVersion     int64
+	ledgerVersion       int64
+	fundamentalsVersion int64
+	fullCacheVer        int64
+	fullCacheAt         time.Time
+	fullCache           domain.PortfolioSummary
+	liteCacheVer        int64
+	liteCacheAt         time.Time
+	liteCache           domain.PortfolioSummary
+	hifoHintsVer        int64
+	hifoHintsAt         time.Time
+	hifoHints           map[string]float64
+	cashFlowDay         string
+	cashFlowVer         int64
+	cashFlowVal         float64
+	summarySF           singleflight.Group
 
 	fillsMu      sync.Mutex
 	fillsRunning bool
@@ -140,11 +141,12 @@ func (e *Engine) InvalidateLedger() {
 	e.cacheMu.Unlock()
 }
 
-// InvalidateFundamentals clears cached full portfolio summaries when fundamentals change,
-// without wiping ledger/HIFO tax-lot hints.
+// InvalidateFundamentals clears cached full portfolio summaries and bumps fundamentalsVersion
+// so dividends, calendars, and X-Ray caches refresh immediately without wiping ledger/HIFO hints.
 func (e *Engine) InvalidateFundamentals() {
 	e.cacheMu.Lock()
 	e.quoteVersion++
+	e.fundamentalsVersion++
 	e.fullCacheAt = time.Time{}
 	e.cacheMu.Unlock()
 }
@@ -184,7 +186,18 @@ func (e *Engine) CacheVersion() int64 {
 		return 0
 	}
 	e.cacheMu.RLock()
-	v := e.quoteVersion + e.positionVersion + e.ledgerVersion
+	v := e.quoteVersion + e.positionVersion + e.ledgerVersion + e.fundamentalsVersion
+	e.cacheMu.RUnlock()
+	return v
+}
+
+// FundamentalsVersion returns the monotonic fundamentals generation (refreshed by scheduler/manual pulls).
+func (e *Engine) FundamentalsVersion() int64 {
+	if e == nil {
+		return 0
+	}
+	e.cacheMu.RLock()
+	v := e.fundamentalsVersion
 	e.cacheMu.RUnlock()
 	return v
 }
@@ -366,6 +379,10 @@ func (e *Engine) portfolioSummary(ctx context.Context, lite bool) (domain.Portfo
 		accts, _ := e.store.ListAccounts(callCtx)
 		cashByAcct := make(map[string]domain.CashBalance, len(cashRows))
 		for _, cb := range cashRows {
+			cur := strings.ToUpper(strings.TrimSpace(cb.Currency))
+			if cur != "" && cur != "USD" {
+				continue
+			}
 			cashByAcct[cb.AccountID] = cb
 		}
 		details := make([]domain.AccountSummary, 0, len(accts))
@@ -971,7 +988,7 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 	loc := domain.LoadTimezoneCached(tzName)
 	now := time.Now()
 	dayStr := now.In(loc).Format("2006-01-02")
-	netCashFlow := e.todayNetExternalCashFlow(ctx, dayStr)
+	netCashFlow := e.todayNetExternalCashFlow(ctx, dayStr, loc)
 	pl := 0.0
 	if pf.UnrealizedPL != nil {
 		pl = *pf.UnrealizedPL
@@ -991,7 +1008,7 @@ func (e *Engine) recordCoverageGuardedSnapshot(ctx context.Context) {
 	}, netCashFlow)
 }
 
-func (e *Engine) todayNetExternalCashFlow(ctx context.Context, dayStr string) float64 {
+func (e *Engine) todayNetExternalCashFlow(ctx context.Context, dayStr string, loc *time.Location) float64 {
 	if e.store == nil || dayStr == "" {
 		return 0
 	}
@@ -1004,7 +1021,7 @@ func (e *Engine) todayNetExternalCashFlow(ctx context.Context, dayStr string) fl
 	}
 	e.cacheMu.RUnlock()
 
-	total, err := e.store.SumExternalCashFlowSince(ctx, dayStr)
+	total, err := e.store.SumExternalCashFlowForDay(ctx, dayStr, loc)
 	if err != nil {
 		return 0
 	}

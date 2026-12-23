@@ -68,6 +68,7 @@ type Service struct {
 	inflightIdem map[string]bool
 	acctCacheAt  time.Time
 	acctCache    []domain.TradeAccount
+	acctCacheGen uint64
 	acctSF       singleflight.Group
 
 	acctLocksMu  sync.Mutex
@@ -309,6 +310,9 @@ func (s *Service) ListAccounts(ctx context.Context, forceRefresh bool) ([]domain
 }
 
 func (s *Service) loadTradeAccountsUncached(ctx context.Context) ([]domain.TradeAccount, error) {
+	s.mu.Lock()
+	cacheGen := s.acctCacheGen
+	s.mu.Unlock()
 	var accounts []domain.TradeAccount
 	var partialErr error
 	mode := s.Mode()
@@ -425,8 +429,10 @@ func (s *Service) loadTradeAccountsUncached(ctx context.Context) ([]domain.Trade
 	})
 	if partialErr == nil {
 		s.mu.Lock()
-		s.acctCache = cloneTradeAccounts(accounts)
-		s.acctCacheAt = time.Now()
+		if s.acctCacheGen == cacheGen {
+			s.acctCache = cloneTradeAccounts(accounts)
+			s.acctCacheAt = time.Now()
+		}
 		s.mu.Unlock()
 	}
 	return accounts, nil
@@ -517,8 +523,12 @@ func (s *Service) ListOrders(ctx context.Context, days int, statusFilter, accoun
 		if successBrokers == 0 && lastErr != nil {
 			return nil, lastErr
 		}
+		s.enrichLiveOrderTimes(ctx, orders, days, accountFilter)
 		if mode == "dry_run" {
-			dryOrders, _ := s.store.ListTradeOrders(ctx, "dry_run", days, accountFilter)
+			dryOrders, dErr := s.store.ListTradeOrders(ctx, "dry_run", days, accountFilter)
+			if dErr != nil {
+				return nil, dErr
+			}
 			orders = append(orders, dryOrders...)
 		}
 	}
@@ -548,8 +558,132 @@ func (s *Service) ListOrders(ctx context.Context, days int, statusFilter, accoun
 		orders = filtered
 	}
 
-	sort.Slice(orders, func(i, j int) bool { return orders[i].EnteredTime > orders[j].EnteredTime })
+	sort.Slice(orders, func(i, j int) bool {
+		ti, okI := parseOrderTimestamp(orders[i].EnteredTime)
+		tj, okJ := parseOrderTimestamp(orders[j].EnteredTime)
+		if okI && okJ && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return orders[i].EnteredTime > orders[j].EnteredTime
+	})
 	return orders, nil
+}
+
+func parseOrderTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02T15:04:05-0700",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// enrichLiveOrderTimes backfills missing submission/fill timestamps on live broker orders
+// from local trade_orders and synced broker_transactions (for example, when IBKR Gateway
+// only reports lastExecutionTime or IBKR MCP omits filled_at).
+func (s *Service) enrichLiveOrderTimes(ctx context.Context, orders []domain.TradeOrder, days int, accountFilter string) {
+	if s.store == nil || len(orders) == 0 {
+		return
+	}
+
+	// 1. Backfill true submission time (EnteredTime) from local live trade_orders ledger.
+	if localOrders, err := s.store.ListTradeOrders(ctx, "live", days+7, accountFilter); err == nil && len(localOrders) > 0 {
+		byID := make(map[string]domain.TradeOrder, len(localOrders)*2)
+		for _, lo := range localOrders {
+			if lo.OrderID != "" {
+				byID[lo.OrderID] = lo
+			}
+			if lo.BrokerOrderID != "" {
+				byID[lo.BrokerOrderID] = lo
+			}
+		}
+		for i := range orders {
+			o := &orders[i]
+			lo, ok := byID[o.OrderID]
+			if !ok && o.BrokerOrderID != "" {
+				lo, ok = byID[o.BrokerOrderID]
+			}
+			if !ok || strings.TrimSpace(lo.EnteredTime) == "" {
+				continue
+			}
+			if strings.TrimSpace(o.EnteredTime) == "" {
+				o.EnteredTime = lo.EnteredTime
+				continue
+			}
+			// IBKR Gateway often reports only lastExecutionTime for both submission and fill;
+			// prefer the earlier local Folio submission timestamp when they match.
+			if o.Broker == "ibkr" && o.FilledTime != "" && o.EnteredTime == o.FilledTime {
+				localT, okL := parseOrderTimestamp(lo.EnteredTime)
+				brokerT, okB := parseOrderTimestamp(o.EnteredTime)
+				if okL && okB && localT.Before(brokerT) {
+					o.EnteredTime = lo.EnteredTime
+				}
+			}
+		}
+	}
+
+	// 2. Backfill missing FilledTime for filled/partially-filled orders from synced trade transactions.
+	needFillLookup := false
+	for _, o := range orders {
+		if (o.Status == "FILLED" || o.FilledQuantity > 0) && strings.TrimSpace(o.FilledTime) == "" {
+			needFillLookup = true
+			break
+		}
+	}
+	if !needFillLookup {
+		return
+	}
+	txs, err := s.store.ListBrokerTransactions(ctx, sqlite.TransactionFilter{
+		TxType:    "TRADE",
+		AccountID: accountFilter,
+		Days:      days + 7,
+		Limit:     500,
+	})
+	if err != nil || len(txs) == 0 {
+		return
+	}
+	latestTxByOrder := make(map[string]string, len(txs))
+	latestTxTime := make(map[string]time.Time, len(txs))
+	for _, tx := range txs {
+		oid := strings.TrimSpace(tx.OrderID)
+		ts := strings.TrimSpace(tx.TxTime)
+		if oid == "" || ts == "" {
+			continue
+		}
+		if parsed, ok := parseOrderTimestamp(ts); ok {
+			if prev, exists := latestTxTime[oid]; !exists || parsed.After(prev) {
+				latestTxTime[oid] = parsed
+				latestTxByOrder[oid] = parsed.UTC().Format(time.RFC3339)
+			}
+		} else if _, exists := latestTxByOrder[oid]; !exists {
+			latestTxByOrder[oid] = ts
+		}
+	}
+	for i := range orders {
+		o := &orders[i]
+		if (o.Status != "FILLED" && o.FilledQuantity <= 0) || strings.TrimSpace(o.FilledTime) != "" {
+			continue
+		}
+		ts := latestTxByOrder[o.OrderID]
+		if ts == "" && o.BrokerOrderID != "" {
+			ts = latestTxByOrder[o.BrokerOrderID]
+		}
+		if ts != "" {
+			o.FilledTime = ts
+			if o.Status == "FILLED" && strings.TrimSpace(o.CloseTime) == "" {
+				o.CloseTime = ts
+			}
+		}
+	}
 }
 
 type PreviewResult struct {
@@ -986,6 +1120,7 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 		var avgFill *float64
 		editable, cancelable := true, true
 		closeTime := ""
+		filledTime := ""
 
 		if spec.OrderType == "MARKET" {
 			status = "FILLED"
@@ -996,6 +1131,7 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			editable = false
 			cancelable = false
 			closeTime = nowISO
+			filledTime = nowISO
 		}
 
 		order = domain.TradeOrder{
@@ -1024,6 +1160,7 @@ func (s *Service) SubmitOrder(ctx context.Context, in SubmitInput, replaceOrderI
 			Editable:          editable,
 			Cancelable:        cancelable,
 			EnteredTime:       nowISO,
+			FilledTime:        filledTime,
 			CloseTime:         closeTime,
 		}
 		if mode == "mock" && status == "FILLED" {
@@ -1232,6 +1369,40 @@ func (s *Service) computeHifoSellPreview(ctx context.Context, acct domain.TradeA
 	return &prev
 }
 
+func (s *Service) listActiveOrdersForGuardrails(ctx context.Context, acct domain.TradeAccount) ([]domain.TradeOrder, error) {
+	mode := s.Mode()
+	if mode == "mock" {
+		return s.store.ListActiveTradeOrders(ctx, "mock", acct.AccountHash)
+	}
+	ad := s.adapterForBroker(acct.Broker)
+	if ad == nil {
+		return nil, fmt.Errorf("broker adapter %s unavailable", acct.Broker)
+	}
+	days := 60
+	if strings.EqualFold(acct.Broker, "schwab") {
+		// Schwab GTC orders remain working up to 180 calendar days.
+		days = 180
+	}
+	bOrders, err := ad.ListOrders(ctx, acct.AccountHash, days, "")
+	if err != nil {
+		return nil, mapBrokerErr(acct.Broker, err)
+	}
+	orders := make([]domain.TradeOrder, 0, len(bOrders))
+	for _, o := range bOrders {
+		if domain.IsOrderActive(o.Status) {
+			orders = append(orders, o)
+		}
+	}
+	if mode == "dry_run" {
+		dryActive, dErr := s.store.ListActiveTradeOrders(ctx, "dry_run", acct.AccountHash)
+		if dErr != nil {
+			return nil, dErr
+		}
+		orders = append(orders, dryActive...)
+	}
+	return orders, nil
+}
+
 func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAccount, spec domain.OrderSpec, estShares, estNotional float64, isReplace bool) error {
 	tcfg := s.cfgMgr.Current().Trading
 	if tcfg.MaxOrderNotional > 0 && estNotional > tcfg.MaxOrderNotional {
@@ -1242,7 +1413,7 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 		}
 	}
 
-	orders, listErr := s.ListOrders(ctx, 60, "ACTIVE", acct.AccountHash)
+	orders, listErr := s.listActiveOrdersForGuardrails(ctx, acct)
 	if listErr != nil {
 		// Fail-closed: never place live/simulated risk orders without verifying active open orders
 		return &TradeError{
@@ -1278,6 +1449,7 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 		reservedBuy := 0.0
 		unstagedBuy := 0.0
 		prevNotional := 0.0
+		prevStatus := ""
 		var quoteCache map[string]domain.Quote
 		needQuoteSyms := make([]string, 0, len(orders))
 		needSeen := make(map[string]bool, len(orders))
@@ -1328,6 +1500,7 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 			n := orderNotional(o)
 			if isReplace && spec.ReplaceOrderID != "" && o.OrderID == spec.ReplaceOrderID {
 				prevNotional = n
+				prevStatus = o.Status
 				continue
 			}
 			reservedBuy += n
@@ -1338,6 +1511,7 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 		if isReplace && prevNotional == 0 && spec.ReplaceOrderID != "" {
 			if prev, ok, _ := s.store.GetTradeOrder(ctx, spec.ReplaceOrderID); ok && prev.Side == "BUY" && prev.AccountID == acct.AccountHash && domain.IsOrderActive(prev.Status) {
 				prevNotional = orderNotional(prev)
+				prevStatus = prev.Status
 			}
 		}
 
@@ -1350,7 +1524,7 @@ func (s *Service) enforceRiskGuardrails(ctx context.Context, acct domain.TradeAc
 			// only unstaged AWAITING_MANUAL_REVIEW drafts have not yet reduced broker BP.
 			effectiveReserved = unstagedBuy
 			availBP = math.Max(0, acct.BuyingPower-unstagedBuy)
-			if isReplace {
+			if isReplace && !strings.EqualFold(prevStatus, "AWAITING_MANUAL_REVIEW") {
 				neededNotional = math.Max(0, estNotional-prevNotional)
 			}
 		}
@@ -1493,7 +1667,8 @@ func (s *Service) buildTradeAccountsFromPortfolio(ad broker.Adapter, bRes broker
 // so submitting a Schwab order never stalls waiting on IBKR (or vice versa).
 func (s *Service) refreshAccountForSubmit(ctx context.Context, acct domain.TradeAccount) (domain.TradeAccount, error) {
 	if s.Mode() == "mock" {
-		freshAccts, err := s.ListAccounts(ctx, true)
+		// Bypass shared acctSF during locked mock submit so a concurrent force-refresh cannot return pre-fill balances.
+		freshAccts, err := s.loadTradeAccountsUncached(ctx)
 		if err != nil {
 			return domain.TradeAccount{}, err
 		}
@@ -1857,6 +2032,7 @@ func (s *Service) claimPreviewToken(tok, expectedFP string) error {
 
 func (s *Service) invalidateAccountCache() {
 	s.mu.Lock()
+	s.acctCacheGen++
 	s.acctCache = nil
 	s.acctCacheAt = time.Time{}
 	s.mu.Unlock()

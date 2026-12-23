@@ -11,7 +11,7 @@
 // - Static brand icons: Cache-First / SWR with background refresh.
 // - Other /api/*, /mcp, and /static/download/*: Never intercepted (live data & SSE always direct).
 
-const SHELL_CACHE = 'folio-shell-v4.24';
+const SHELL_CACHE = 'folio-shell-v4.25';
 const LOGO_CACHE = 'folio-logos-v1';
 const LOGO_CACHE_MAX = 180;
 const ICON_PATHS = new Set([
@@ -36,6 +36,21 @@ function warmEntryAssets(htmlText) {
   );
 }
 
+async function stripLinkHeader(res) {
+  try {
+    const body = await res.clone().arrayBuffer();
+    const headers = new Headers(res.headers);
+    headers.delete('link');
+    return new Response(body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
+  } catch {
+    return res.clone();
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -46,7 +61,8 @@ self.addEventListener('install', (event) => {
             const ct = (res.headers.get('content-type') || '').toLowerCase();
             if (res.status === 200 && res.type === 'basic' && ct.includes('text/html')) {
               const htmlCopy = res.clone();
-              await cache.put('/index.html', res.clone());
+              const cleanRes = await stripLinkHeader(res);
+              await cache.put('/index.html', cleanRes);
               const htmlText = await htmlCopy.text().catch(() => '');
               await warmEntryAssets(htmlText);
             }
@@ -127,7 +143,7 @@ async function revalidateShell(req, previousHtmlPromise, preloadPromise, waitUnt
           previousHtmlPromise,
           copyForDiff.text(),
         ]);
-        await cache.put('/index.html', copyForCache);
+        await cache.put('/index.html', await stripLinkHeader(copyForCache));
         if (previousHtml) {
           const prevMatch = previousHtml.match(ENTRY_SCRIPT_RE);
           const nextMatch = freshHtml.match(ENTRY_SCRIPT_RE);
@@ -172,7 +188,11 @@ self.addEventListener('fetch', (event) => {
         try {
           const netRes = await fetch(req);
           const ct = (netRes.headers.get('content-type') || '').toLowerCase();
-          if (netRes && netRes.status === 200 && resTypeOk(netRes) && ct.startsWith('image/')) {
+          const cc = (netRes.headers.get('cache-control') || '').toLowerCase();
+          const vary = (netRes.headers.get('vary') || '').toLowerCase();
+          const cacheable =
+            !cc.includes('private') && !cc.includes('no-store') && !vary.includes('cookie');
+          if (netRes && netRes.status === 200 && resTypeOk(netRes) && ct.startsWith('image/') && cacheable) {
             event.waitUntil(cache.put(cacheKey, netRes.clone()).then(() => pruneLogoCache(cache)));
           }
           return netRes;
@@ -191,7 +211,12 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/assets/') ||
     url.pathname === '/mcp' ||
     url.pathname.startsWith('/mcp/') ||
-    url.pathname.startsWith('/static/download/')
+    url.pathname.startsWith('/static/download/') ||
+    url.pathname === '/llms.txt' ||
+    url.pathname === '/robots.txt' ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname === '/sw.js' ||
+    url.pathname.startsWith('/.well-known/')
   ) {
     return;
   }
