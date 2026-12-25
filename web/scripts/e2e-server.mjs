@@ -128,11 +128,13 @@ for (const key of [
   delete childEnv[key];
 }
 
+// Keep child in the same process group as this wrapper so Playwright's
+// process.kill(-pid, 'SIGKILL') on POSIX tears down both wrapper and backend
+// cleanly without leaving an orphaned server holding stdio pipes open.
 const child = spawn(cmd, args, {
   cwd: repoRoot,
   stdio: 'inherit',
   env: childEnv,
-  detached: process.platform !== 'win32',
 });
 
 const cleanup = () => {
@@ -148,11 +150,7 @@ const forwardSignal = (sig) => {
     if (process.platform === 'win32') {
       spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     } else {
-      try {
-        process.kill(-child.pid, sig);
-      } catch {
-        child.kill(sig);
-      }
+      child.kill(sig);
     }
   }
 };
