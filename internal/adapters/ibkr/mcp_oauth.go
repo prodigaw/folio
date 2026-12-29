@@ -32,9 +32,20 @@ func (c *Client) StartMCPOAuthWithSession(ctx context.Context, redirectURI, sess
 	}
 	scope := c.oauthScope()
 
-	clientID, err := c.registerOAuthClient(ctx, redir, scope)
-	if err != nil {
-		return StartOAuthResult{}, err
+	var clientID string
+	if existing, loadErr := c.LoadMCPTokens(ctx); loadErr == nil {
+		cid := strings.TrimSpace(existing.ClientID)
+		savedRedir := strings.TrimSpace(existing.RedirectURI)
+		if cid != "" && (savedRedir == "" || savedRedir == redir) {
+			clientID = cid
+		}
+	}
+	if clientID == "" {
+		var err error
+		clientID, err = c.registerOAuthClient(ctx, redir, scope)
+		if err != nil {
+			return StartOAuthResult{}, err
+		}
 	}
 
 	verifier, err := randomB64URL(32)

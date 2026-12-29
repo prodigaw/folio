@@ -297,7 +297,17 @@ func TestIBKRMCP_OAuth_Keepalive_And_PortfolioSync(t *testing.T) {
 		t.Fatalf("expected keepalive refresh+ping, got ref=%d flow=%d", refreshCalls.Load(), flowCalls.Load())
 	}
 
-	// 6. Order guard: MCP rejects fractional & STOP orders cleanly, resolves US results[] schema, lists & deletes instructions via id
+	// 6. Re-authorization reuses existing registered client_id for matching redirect_uri without hitting DCR again
+	reauth, err := cli.StartMCPOAuth(ctx, "https://folio.example.com/api/v1/ibkr/oauth/callback")
+	if err != nil {
+		t.Fatalf("StartMCPOAuth reuse: %v", err)
+	}
+	ru, err := url.Parse(reauth.AuthURL)
+	if err != nil || ru.Query().Get("client_id") != "dcr-client-123" {
+		t.Fatalf("expected reused client_id dcr-client-123, got %s", reauth.AuthURL)
+	}
+
+	// 7. Order guard: MCP rejects fractional & STOP orders cleanly, resolves US results[] schema, lists & deletes instructions via id
 	prevFrac, err := cli.PreviewOrder(ctx, MCPPrimaryAccountID, domain.OrderSpec{
 		Symbol: "VOO", Side: "BUY", OrderType: "MARKET", OrderMode: "SHARES", Quantity: 0.25,
 	})
