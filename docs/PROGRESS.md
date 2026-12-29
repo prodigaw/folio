@@ -1,6 +1,6 @@
 # Folio Workstation v4 · 版本演进与发布验收记录
 
-> 最后更新时间：2026-12-23  
+> 最后更新时间：2026-12-29  
 > 工程目录：项目根目录（v3 旧版 Python + Vue 逆向分析基线已归档至 [`docs/archive/rebuild-analysis/`](archive/rebuild-analysis/README.md)）
 
 ## 1. Workstation v4 演进里程碑总览
@@ -32,14 +32,18 @@
 | **瞬时壳层、原生首帧与启动预取**<br>`2026-12-17` | 落地 Cache-First SWR 壳层、路由 Early Hints、本地周期推导与预热扩展（`2b7a5e3`）；App-first 瞬时壳、Android 离线资源内置、私有快照与并行 bootstrap 预取（`e7ddbd4`）；约 35ms 原生首帧驾驶舱、预置启动资源、首页包提前加载与移动端 DOM 裁剪（`8f57e6a`） | 已上线 | 前后端门禁与线上验收通过 |
 | **回退实验主题偏好清理（SW v4.27）**<br>`2026-12-23` | 清除已回退的 `folio.designRev=5` 本地皮肤/强调色/衬线偏好，并将 Service Worker 壳缓存升至 **v4.27**（`f183d96`） | 已上线 | 前端构建与线上壳缓存刷新通过 |
 | **全面工程规范化整理与全栈深度优化（Schema v11 · SW v4.29）**<br>`2026-12-23` | **后端正确性与性能**：消除 Demo `PortfolioSummary`/`slimPortfolio` 并发数据竞争与缓存污染、阻断取消/超时请求投毒 `respCache`、修复 ADR 股息预扣税被重复计为托管费、补齐实盘 `PENDING_SUBMIT`/`SUBMIT_UNKNOWN`/`PARTIALLY_FILLED` 风控校验与 IBKR 状态映射、统一 CN NRA 20% 默认税率与 MCP 单标的洗售统计、修复正数出金符号归集与 CLI 位置参数/手动 OAuth `state` 校验；SQLite 升至 **Schema v11**（新增活跃委托部分索引与 `trade_date` 索引、启动快速短路、`auto_vacuum` 迁移安全降级、单事务 `SyncBrokerPortfolio` 合并 4 次 WAL 写并跳过零变更）、Schwab `accountNumbers` 6h 缓存、消除搜索与告警全表 `quotes` 扫描、补齐 AI Markdown 与 `/api/ai/v1/research` 缓存及 `moversSF` 防击穿，并按领域拆解 `domain/lab.go` 与 `trading/service.go` 超大单体。**前端体积与运行时**：移除整包 `icons` 预加载与冗余死代码、并行异步 Brotli/GZip 预压缩、懒加载 `CustomWidgets`/非首屏图表与二级页签使冷启入口 JS 缩减约 58 KB（`PortfolioPage` 缩减 33%）；解耦 `useBootstrapQuery`/`useStateQuery` 彻底消除切换偏好触发的 `<App />` 全树重渲染、优化 `AnimatedNumber` 零重渲染 rAF 插值与 SSE 250ms 微批合流、修复移动端 `.glass-dock` 模糊与悬浮框滚缩对齐、补齐弹窗隔离 `ErrorBoundary` / 键盘拖拽无障碍与 CSV 前导空白公式注入防护，升级 SW **v4.29**。**工程与测试**：加固 `deploy.py` / `verify-live.ps1` / `e2e-server.mjs` / `check-css-vars.mjs` / CI 固定 `govulncheck@v1.1.4`、消除周末测试跳过并新增前后端全量回归单测 | 已上线 | `gofmt`、`go vet`、`go test -race`、`eslint` / `check:css` / `tsc` / Vitest / `build` 与 `deploy.py deploy` 全绿 |
+| **原香港 Azure 生产环境退役、全量离线备份与自动部署暂停**<br>`2026-12-29` | 因 Azure 学生赠金耗尽触发 Spending Limit 停机，临时恢复订阅开机后于 09:03–09:12 完成 `/opt/folio-v3` 全量归档与 `folio.db` SQLite 在线一致性快照（70.16 MB，464,400 行，`PRAGMA integrity_check=ok`，SHA-256 一致）；随后用户保留订阅不注销、删除整个 `myVm_group` 资源组（含 VM、磁盘与原静态 IP）。暂停 `AGENTS.md` 自动生产部署规则并同步本文件与 README；源码与本地开发流程不受影响 | 生产已归档（自动部署暂停） | 备份归档 SHA-256 复核全部 OK；4 库快照 `integrity_check=ok`；文档更新不改应用运行代码 |
 
 ---
 
-## 2. 生产运行与运维基线（香港 VPS）
+## 2. 生产运行与运维基线（历史：原香港 VPS，已于 2026-12-29 退役删除）
 
-- **公网访问架构**：Cloudflare Edge -> Caddy 反向代理 -> 本机回环 `127.0.0.1:8787`（具体目标主机与公网域名通过本地 `.env.deploy` 配置）
-- **服务单元**：`folio-v3.service`（`active`，旧版 `stockpanel.service` 保持 `disabled` 仅作应急回滚，严禁并跑以免冲突单次 Schwab `refresh_token`）
-- **部署拓扑**：`/opt/folio-v3/current -> /opt/folio-v3/releases/<YYYYMMDD-HHMMSS>`
+> **当前状态**：原香港 VPS 与整个资源组已删除，`folio-v3.service` 线上实例已不存在，`stock.prodigan.me` 暂不可达（Cloudflare 记录尚未改指新主机）。以下描述的是**删除前的生产基线与新机重建时的参考目标**，不代表当前有在线服务。
+
+- **公网访问架构（原基线，新机可参照）**：Cloudflare Edge -> Caddy 反向代理 -> 本机回环 `127.0.0.1:8787`（具体目标主机与公网域名通过本地 `.env.deploy` 配置；当前 `.env.deploy` 中旧 IP 已失效）
+- **服务单元（删除前状态）**：`folio-v3.service`（删除前为 `active`；旧版 `stockpanel.service` 为 `disabled` 仅作应急回滚，该回滚目录已随 VM 一并删除）。新机上恢复时请使用 SQLite 一致性快照，不要直接启用旧 `stockpanel`
+- **离线数据备份位置**：运维本机本地备份目录 `HK_export_20261229_090334` 中的 `verified_sqlite_snapshots/opt/folio-v3/data/folio.db`（权威一致性快照，恢复时删除目标 `-wal/-shm`）与 `archives/02_opt_all_business.tar.gz`（`/opt/folio-v3` 全量归档，含历史 releases/backups/config）。**该备份含密钥与业务数据，严禁入库。**
+- **原部署拓扑**：`/opt/folio-v3/current -> /opt/folio-v3/releases/<YYYYMMDD-HHMMSS>`
 - **自动备份与留存**：
   - 每次执行 `python scripts/deploy.py deploy` 自动热备线上 SQLite 至 `/opt/folio-v3/backups/folio-db-pre-<tag>.db`（`chmod 600`），健康检查失败自动原子切回上一版；
   - 远端自动保留最近 **5** 个版本目录与最近 **10** 份数据库热备份；本地 `build/` 自动保留最近 **3** 个 `.tgz` 发布包。

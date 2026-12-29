@@ -20,6 +20,9 @@
 
 </div>
 
+> [!IMPORTANT]
+> **生产实例状态（2026-12-29）**：原维护者的公网生产实例（原自托管于 Azure 香港 VPS）已于 **2026-12-29 随服务器退役删除而下线**，删除前的数据库一致性快照已离线备份保存（不随本仓库分发）。**本地 `--mock` 沙盒与自行部署不受影响**；如需公网运行，请使用你自己的服务器、域名与券商凭证，并参考下方已更新的生产发布说明。
+
 ---
 
 ## ✨ 为什么是 Folio
@@ -282,8 +285,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\verify-live.ps1
 
 **生产发布**
 
+> [!NOTE]
+> 发布脚本面向 Linux 生产服务器（`systemd` + 本机回环端口 + 反向代理架构）。**原维护者的香港 Azure 生产主机已于 2026-12-29 退役删除**，仓库维护者本地的旧部署目标已不再可达。在以下命令可用之前，请先在你自己的服务器上配置好运行目录（默认 `/opt/folio-v3`）、`systemd` 服务（`folio-v3.service`）、反向代理，并在本地创建 `.env.deploy`（已 gitignore）填入新主机的 `DEPLOY_HOST` / `DEPLOY_PORT` / `DEPLOY_USER` / `DEPLOY_KEY` / `DEPLOY_PUBLIC_URL` 等参数。`rollback-legacy` 依赖的历史 `/opt/stockpanel` 回滚目录属于原已删除环境，新部署无需关注。
+
 ```powershell
-python scripts/deploy.py inspect        # 只读巡检
+python scripts/deploy.py inspect        # 只读巡检（需目标服务器在线）
 python scripts/deploy.py deploy         # 门禁 → 交叉编译 → 热备 DB → 原子升级 → 健康验收（失败自动回滚）
 python scripts/deploy.py status         # 服务状态与日志
 python scripts/deploy.py rollback-prev  # 回滚到上一版本
